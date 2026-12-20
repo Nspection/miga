@@ -33,6 +33,17 @@ namespace MIGA_Agent.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? MirrorTransport => MirrorProfileId is null ? null : "mirror";
 
+        [JsonPropertyName("pinned_port")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int PinnedPort { get; set; }
+
+        [JsonPropertyName("access_protocol")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? AccessProtocol { get; set; }
+
+        [JsonIgnore]
+        internal bool FixedTransport => PinnedPort != 0 || AccessProtocol != null;
+
         [JsonPropertyName("mirror_profile_id")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? MirrorProfileId { get; set; }

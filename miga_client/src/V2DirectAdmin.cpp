@@ -1,4 +1,5 @@
 #include "V2Transport.h"
+#include "AccessProfile.h"
 #include "V3Transport.h"
 #include "MirrorTransport.h"
 #include "ProtocolProfiles.h"
@@ -16,6 +17,7 @@ int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText,
     if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) return 1;
     struct WinsockCleanup { ~WinsockCleanup() { WSACleanup(); } } cleanup;
     Invitation invitation;
+    uint16_t pinned{};
     Key fingerprint{};
     Id initiator{};
     const auto readHex = [](std::string_view text, auto& output) {
@@ -23,8 +25,8 @@ int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText,
             text.data(), text.size(), nullptr, nullptr, nullptr) == 0;
     };
     if (!Initialize() || !readHex(fingerprintText, fingerprint) || !readHex(clientText, initiator) ||
-        !(std::string_view(profile).starts_with("miga2:") ? ParseInvitation(profile, invitation) :
-          ProtocolProfiles::Load(profile, invitation))) return 1;
+        !(std::string_view(profile).starts_with("miga") ? access::Miga(profile, invitation,pinned) :
+          ProtocolProfiles::Load(profile, invitation,&pinned)) || (pinned && mirrorText)) return 1;
     Invitation via;
     IN_ADDR target{};
     if (mirrorText && (!ParseInvitation(mirrorText,via) || via.serverKey == invitation.serverKey ||
@@ -54,14 +56,18 @@ int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText,
     const DWORD timeout = 150;
     if (::bind(data.value, reinterpret_cast<sockaddr*>(&local), sizeof(local)) != 0 ||
         setsockopt(data.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) != 0) return 1;
-    if (mirrorText) {
+    if (mirrorText || pinned) {
+        std::shared_ptr<runtime::ClientSession> outer;
+        if(pinned) target=ip;
+        else {
         if (ip.s_addr==target.s_addr) return 1;
         auto entry = std::make_shared<V2Transport>(via,ip.s_addr,data.value,V2Transport::MirrorLogin(via,mode));
         if (mode != "auto" && mode != "3.0" && mode != "2.1") return 1;
-        std::shared_ptr<runtime::ClientSession> outer = entry;
+        outer = entry;
         if (mode != "2.1")
             outer = std::make_shared<v3::Transport>(via,ip.s_addr,data.value,"",entry,mode=="3.0");
-        runtime::MirrorTransport link(outer,data.value,ip.s_addr,target.s_addr,invitation.portStart);
+        }
+        runtime::MirrorTransport link(outer,data.value,ip.s_addr,target.s_addr,invitation.portStart,pinned);
         link.create=[&](std::shared_ptr<mirror::Path> route) -> std::shared_ptr<runtime::ClientSession> {
             auto session = std::make_shared<V2Transport>(invitation,target.s_addr,data.value,
                 ProtocolV2Session::LoginMode::Challenge,std::move(route));

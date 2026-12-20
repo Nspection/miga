@@ -29,6 +29,8 @@ internal fun sshPythonDispatch(script: String, probeRights: Boolean, stdin: Byte
 }
 
 private val adminCommands = mapOf(
+    "access" to setOf("ports", "check_ports", "set_ports", "create", "reserve", "commit", "list", "devices", "status", "router", "reissue",
+        "revoke_device", "update", "revoke", "cancel"),
     "client" to setOf("capabilities", "list", "add", "update", "disconnect", "revoke"),
     "session" to setOf("list", "disconnect"),
     "server" to setOf("status", "version", "network", "time", "sync_time", "pause", "start"),
@@ -57,6 +59,7 @@ internal fun adminCliArguments(id: UUID, command: JSONObject): List<String> {
             add(id.toString().replace("-", ""))
         }
         command.keys().asSequence().sorted().forEach { key ->
+            if (scope == "access" && key == "params") return@forEach
             if (key == "one_time") {
                 require(scope == "client" && operation == "add" && command.getString("role") == "admin" && command.get(key) == true)
                 add("--one-time")
@@ -152,6 +155,9 @@ internal object VpsAccess {
             if (!connected) throw AdministrationPreflightError("admin_connection_unavailable")
             if (identity != null && identity != expected) throw AdministrationPreflightError("identity_changed")
             val arguments = encodedArguments(adminCliArguments(id, command))
+            val params = if (command.optString("scope") == "access")
+                (command.getJSONObject("params").toString() + "\n").encodeToByteArray() else null
+            val input = if (params != null) "input=__import__('sys').stdin.buffer.read()," else ""
             val script = requireIdentity(expected) + """
                 if subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", "miga_server.service"]).returncode != 0:
                     print(json.dumps(dict(preflight="server_not_running")))
@@ -161,13 +167,13 @@ internal object VpsAccess {
                         print(json.dumps(dict(preflight="admin_socket_unavailable")))
                     else:
                         result = subprocess.run(["/usr/local/miga_server"] + json.loads(base64.b64decode("$arguments")),
-                                                stdout=subprocess.PIPE)
+                                                $input stdout=subprocess.PIPE)
                         try:
                             print(json.dumps(dict(result=json.loads(result.stdout))))
                         except ValueError:
                             print(json.dumps(dict(error="admin_response_unavailable")))
             """.trimIndent()
-            val answer = execute(session, script, probeRights = true, timeoutMillis = 35000, maxReplyBytes = 128 * 1024) {
+            val answer = execute(session, script, probeRights = true, timeoutMillis = 35000, maxReplyBytes = 128 * 1024, stdin = params) {
                 requireAdministrationRoute(isCurrent)
             }
             answer.optJSONObject("result")?.let { return@withContext it }

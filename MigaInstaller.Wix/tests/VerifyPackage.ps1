@@ -82,8 +82,8 @@ foreach ($file in $xml.SelectNodes('//*[local-name()="File"]')) {
     $runtime = $relative.StartsWith('Runtime\', [StringComparison]::OrdinalIgnoreCase)
     if ($name -match '(?i)\.(log|pdb|p12|pem|key|dpapi)$' -or $name -in @('MIGA Agent.exe','MIGA Client.exe','MIGA Admin.exe') -or ($name -match '(?i)\.json$' -and (!$runtime -or $name -notin @('Microsoft.NETCore.App.deps.json', 'Microsoft.NETCore.App.runtimeconfig.json', 'Microsoft.WindowsDesktop.App.deps.json', 'Microsoft.WindowsDesktop.App.runtimeconfig.json')))) { throw "Forbidden payload: $relative" }
     $expectedFeature = switch -Regex ($name) {
-        '^(MIGA\.exe|miga_client\.exe|miga_diagnostics\.exe|WinDivert\.dll|WinDivert64\.sys)$' { 'Client'; break }
-        '^(miga-server-linux-x86_64\.tar\.gz|miga_server|install\.sh|install-v2\.sh|update-v2\.py|ServerVersion\.inc|prepare-dependencies\.sh)$' { 'Client'; break }
+        '^(MIGA\.exe|miga_client\.exe|migaawg(20|31)\.exe|miga_diagnostics\.exe|WinDivert\.dll|WinDivert64\.sys)$' { 'Client'; break }
+        '^(miga-server-linux-x86_64\.tar\.gz|miga-server-linux-x86_64\.sha256|miga_server|install\.sh|install-v2\.sh|update-v2\.py|ServerVersion\.inc|prepare-dependencies\.sh)$' { 'Client'; break }
         default { 'Common' }
     }
     if ($componentFeatures[[string]$file.ParentNode.Id] -ne $expectedFeature) { throw "Wrong feature: $name" }
@@ -103,6 +103,7 @@ foreach ($file in $xml.SelectNodes('//*[local-name()="File"]')) {
     $files += [pscustomobject]@{ name=$name; path=$relative; feature=$expectedFeature; sha256=$hash; version=$version }
 }
 $runtimeFiles = @($files | Where-Object path -Like 'Runtime\*')
+if ('migaawg20.exe' -notin $files.name -or 'migaawg31.exe' -notin $files.name) { throw 'Missing packet adapters.' }
 if ($runtimeFiles.Count -ne @(Get-ChildItem -LiteralPath (Join-Path $stage Runtime) -Recurse -File -Force).Count -or 'ZXing-LICENSE.txt' -notin $files.name -or 'WinDivert-LICENSE.txt' -notin $files.name -or 'ServerVersion.inc' -notin $files.name) { throw 'Missing runtime files or package license.' }
 foreach ($required in @('Runtime\LICENSE.txt', 'Runtime\ThirdPartyNotices.txt', "Runtime\host\fxr\$runtimeVersion\hostfxr.dll", "Runtime\shared\Microsoft.NETCore.App\$runtimeVersion\coreclr.dll", "Runtime\shared\Microsoft.WindowsDesktop.App\$runtimeVersion\PresentationFramework.dll")) {
     if (!$targetPaths.ContainsKey($required)) { throw "Missing private runtime file: $required" }
@@ -113,9 +114,11 @@ if ($shortcuts.Count -ne 2 -or @($shortcuts | Where-Object Name -ne 'MIGA').Coun
     @($shortcuts | Where-Object Directory -eq 'DesktopFolder').Count -ne 1) {
     throw 'Expected one MIGA shortcut in the Start menu and one on the desktop.'
 }
-foreach ($required in @('MIGA.exe','miga_client.exe','miga_diagnostics.exe','miga_server','miga-server-linux-x86_64.tar.gz','install.sh','install-v2.sh','update-v2.py','ServerVersion.inc','prepare-dependencies.sh')) {
+foreach ($required in @('MIGA.exe','miga_client.exe','miga_diagnostics.exe','miga_server','miga-server-linux-x86_64.tar.gz','miga-server-linux-x86_64.sha256','install.sh','install-v2.sh','update-v2.py','ServerVersion.inc','prepare-dependencies.sh')) {
     if (!$targetPaths.ContainsKey($required)) { throw "Missing unified payload: $required" }
 }
+& python -B (Join-Path $repo 'miga_server\verify_bundle.py') --require-access (Join-Path $stage 'miga-server-linux-x86_64.tar.gz') (Join-Path $stage 'miga-server-linux-x86_64.sha256') --server (Join-Path $stage 'miga_server')
+if ($LASTEXITCODE -ne 0) { throw 'Linux package access verification failed.' }
 $service = $xml.SelectSingleNode('//*[local-name()="ServiceInstall" and @Name="MigaClient"]')
 $guiAcl = @(Query 'SELECT `SDDLText` FROM `MsiLockPermissionsEx` WHERE `LockObject` = ''ClientGuiExe''' 1)
 if ($guiAcl.Count -ne 1 -or $guiAcl[0][0] -ne 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)') { throw 'GUI must be executable by standard users.' }

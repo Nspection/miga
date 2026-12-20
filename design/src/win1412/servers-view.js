@@ -329,6 +329,23 @@
         <div class="w1412-sv-form-grid"><label class="w1412-sv-field"><span>Первый порт</span><input type="text" inputmode="numeric" data-change="1412-sv-port-input" data-field="first" data-testid="sv-ports-first" value="${esc(p.first)}"><small>От 1024</small></label><label class="w1412-sv-field"><span>Последний порт</span><input type="text" inputmode="numeric" data-change="1412-sv-port-input" data-field="last" data-testid="sv-ports-last" value="${esc(p.last)}"><small>До 65535</small></label></div>
         <div class="w1412-sv-actions-row"><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="check" data-testid="sv-ports-check">Проверить диапазон</button><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="default" data-testid="sv-ports-default">По умолчанию</button><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="update" data-testid="sv-ports-update">Обновить диапазон</button></div>
       </div>
+      <div class="w1412-vps-card" data-awg-ports>
+        <h3>Порты AmneziaWG</h3>
+        <div class="w1412-sv-hint" data-current>Сейчас 2.0 — 49200, 3.1 — 49201</div>
+        <div class="w1412-sv-form-grid">
+          <label class="w1412-sv-field"><span>AmneziaWG 2.0</span><input inputmode="numeric" maxlength="5" value="49200"></label>
+          <label class="w1412-sv-field"><span>AmneziaWG 3.1</span><input inputmode="numeric" maxlength="5" value="49201"></label>
+        </div>
+        <div class="w1412-sv-hint" role="status" data-feedback></div>
+        <div class="w1412-sv-actions-row"><button type="button" class="w1412-btn" data-apply disabled>Применить</button></div>
+        <div data-confirm hidden>
+          <strong>Изменить порты AmneziaWG?</strong>
+          <p data-changes></p>
+          <p>Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.</p>
+          <button type="button" class="w1412-btn" data-yes>Изменить</button>
+          <button type="button" class="w1412-btn" data-no>Отмена</button>
+        </div>
+      </div>
       <div class="w1412-vps-card">
         <h3>Обновление для других устройств</h3><div class="w1412-sv-hint">Передайте подписанный файл .miga-ports на устройства, где сохранён этот сервер.</div>
         <div class="w1412-sv-actions-row"><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="import" data-testid="sv-ports-import">Импорт обновления портов</button>${p.packageAvailable ? '<button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="save" data-testid="sv-ports-save">Сохранить пакет…</button><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="apply" data-testid="sv-ports-apply">Обновить профиль</button>' : ''}</div>
@@ -566,3 +583,42 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
 
   M.win1412serversview = { vpnTab, adminTab, adminSectionView, notice, overlays, routesView };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
+
+// Local interaction only. The mock never connects to a VPS.
+(() => {
+  function handle(event) {
+    const card=event.target.closest?.('[data-awg-ports]');
+    if(!card) return;
+    const get=s=>card.querySelector(s), fields=[...card.querySelectorAll('input')];
+    const values=fields.map(x=>x.value.trim()), changed=fields.map((x,i)=>values[i]!==x.defaultValue);
+    const apply=get('[data-apply]'), confirm=get('[data-confirm]'), feedback=get('[data-feedback]');
+    const action=event.target.dataset;
+    if(event.type==='click' && event.target.tagName!=='BUTTON') return;
+    feedback.textContent='';
+    if('apply' in action) {
+      if(values.some(v=>!/^\d{4,5}$/.test(v)||+v<1024||+v>65535)||+values[0]===+values[1])
+        feedback.textContent='Укажите два разных порта от 1024 до 65535.';
+      else if(values.some(v=>+v>=10000&&+v<=15000))
+        feedback.textContent='Порт занят MIGA. Укажите другой порт.';
+      else {
+        get('[data-changes]').textContent=fields.map((x,i)=>changed[i]?(i?'3.1':'2.0')+' · '+x.defaultValue+' → '+values[i]:'').filter(Boolean).join(', ');
+        confirm.hidden=false;
+        fields.forEach(x=>x.disabled=true);
+        apply.hidden=true;
+        confirm.scrollIntoView({block:'nearest'});
+        return;
+      }
+    }
+    if('yes' in action) {
+      fields.forEach((x,i)=>x.defaultValue=values[i]);
+      get('[data-current]').textContent='Сейчас 2.0 — '+values[0]+', 3.1 — '+values[1];
+      feedback.textContent='Порты изменены.';
+    }
+    fields.forEach(x=>x.disabled=false);
+    apply.hidden=false;
+    confirm.hidden=true;
+    apply.disabled=!fields.some(x=>x.value.trim()!==x.defaultValue);
+  }
+  document.addEventListener('input',handle);
+  document.addEventListener('click',handle);
+})();

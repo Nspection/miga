@@ -23,7 +23,7 @@ internal object ProtocolV3Native {
 
 internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket, private val server: InetAddress,
                               previous: ProtocolV3Path? = null, private val mirror: MirrorLink? = null) {
-    private var handle: Long = ProtocolV3Native.open(profile.invitation, previous?.handle ?: 0L).also { check(it != 0L) }
+    private var handle: Long = ProtocolV3Native.open(profile.invitation.innerInvitation(), previous?.handle ?: 0L).also { check(it != 0L) }
     val port = ProtocolV3Native.port(handle)
     val generation get() = ProtocolV3Native.generation(handle)
     val status get() = ProtocolV3Native.status(handle)

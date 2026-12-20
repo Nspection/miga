@@ -80,7 +80,8 @@ internal class SettingsEditor(private val savedSecrets: SecretStore) : SettingsS
         val ref = java.util.UUID.randomUUID().toString()
         val next = draft.copy(profiles = draft.profiles.map {
             if (it.id != target.id) it else it.copy(address = qr.address, firstPort = qr.firstPort,
-                lastPort = qr.lastPort, secretRef = ref, requiresInvitation = false, vpnMirrorId = mirrorId)
+                lastPort = qr.lastPort, secretRef = ref, requiresInvitation = false, vpnMirrorId = mirrorId,
+                pinned = qr.pinned, awg = qr.awg, adminMirrorId = if (qr.fixedRoute) null else it.adminMirrorId)
         })
         edited.checkWrite(next, edited.routing)
         val document = SettingsCodec.encode(next)

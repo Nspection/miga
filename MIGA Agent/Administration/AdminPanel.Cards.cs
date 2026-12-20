@@ -56,7 +56,7 @@ public partial class AdminPanel
             card.OtherVpnAccess = cardProfiles.Any(row => !row.Profile.HiddenFromRoutes &&
                 string.Equals(row.Fingerprint, card.Fingerprint, StringComparison.OrdinalIgnoreCase));
             card.ProfileLookupFailed = AdminModel is { } model && model.SavedClientProfiles.Any(tab =>
-                !tab.RequiresInvitation && tab.ProfileId is { Length: 32 } &&
+                !tab.RequiresInvitation && tab.AccessProtocol == null && tab.ProfileId is { Length: 32 } &&
                 !cardProfiles.Any(row => ReferenceEquals(row.Profile, tab) && row.Id == tab.ProfileId));
             card.Update(entries.Where(item => ReferenceEquals(item.Card, card)).Select(item => item.Server).ToArray(),
                 AdministrativeProfiles.Where(row => string.Equals(row.Fingerprint, card.Fingerprint, StringComparison.OrdinalIgnoreCase)).ToArray());
@@ -91,7 +91,7 @@ public partial class AdminPanel
         var paired = new HashSet<ServerAdministrationCard>();
         foreach (var row in cards)
         {
-            bool blocked = row.HasNoSsh && row.Profiles.Any(profile => servers.Any(server =>
+            bool blocked = row.HasNoSsh && row.Profiles.Any(profile => !profile.Profile.FixedTransport && servers.Any(server =>
                 ManagedServerEntry.SameHost(profile.Host, server.ServerIp) && server.NeedsSshVerification));
             if (blocked != row.RelatedKeyChanged)
             {
@@ -120,7 +120,7 @@ public partial class AdminPanel
         bool Matches(string host) => ManagedServerEntry.SameHost(host, ssh.ServerIp);
         if (cards.Any(other => other != row && other.SshRecords.Any(record => Matches(record.ServerIp))))
             return null;
-        var matches = cards.Where(card => card.Profiles.Any(profile => Matches(profile.Host))).Take(2).ToArray();
+        var matches = cards.Where(card => card.Profiles.Any(profile => !profile.Profile.FixedTransport && Matches(profile.Host))).Take(2).ToArray();
         return matches is [{ HasNoSsh: true } vpn] && vpn.Profiles.All(profile =>
             Matches(profile.Host) && Matches(profile.Profile.ServerIp)) ? vpn : null;
     }
@@ -146,6 +146,8 @@ public partial class AdminPanel
     {
         if (isCurrent?.Invoke() == false || !card.HasIdentity || AdminModel is not { } model || card.Profiles.Count == 0) return null;
         if (card.DirectSession is not null && !card.IsDirectConnected) card.SetDirectSession(null);
+        if (requiredInitiator == null && card.ChosenGrant is { } chosen)
+            requiredInitiator = "vpn:" + chosen.ClientId;
         long check = card.BeginVpnCheck();
         if (card.IsDirectConnected && card.DirectSession is { } direct && card.DirectProfile is { } target &&
             (requiredInitiator == null || requiredInitiator == "vpn:" + target.ClientId))
@@ -292,6 +294,7 @@ public partial class AdminPanel
                 card.Profiles.Contains(target) && ServerAdministrationCard.NeedsSeparateSession(target) && target.Profile.ProfileId == target.Id &&
                 target.Profile.StoredCredentialId == credential;
             if (!Current()) return;
+            card.SelectGrant(target);
             var session = await (OpenDirectSession ?? model.OpenDirectAdminSessionAsync)(target);
             try
             {
@@ -351,6 +354,8 @@ public partial class AdminPanel
         Func<ServerAdminChannel, bool>? supported = null, string? requiredInitiator = null, bool onlinePorts = false)
     {
         if (card.BlockedByKeyChange) throw new ServerAdminAccessException("Сначала сверьте отпечаток SSH.");
+        if (card.HasPinnedAccess && card.SshActionServer?.IsSshConnected != true && requiredInitiator == null)
+            requiredInitiator = "vpn:" + card.MirrorGrant!.ClientId;
         var ssh = requiredInitiator is null or "ssh" ? await FindSshChannelAsync(card, supported, onlinePorts) : default;
         return ssh.Channel ?? (requiredInitiator != "ssh" ? await FindVpnChannelAsync(card, requiredInitiator, supported) : null)
             ?? throw new ServerAdminAccessException(card.HasNoSsh || requiredInitiator?.StartsWith("vpn:", StringComparison.Ordinal) == true
@@ -1134,7 +1139,7 @@ public partial class AdminPanel
                 _ => true
             }, section == "ports" ? card.Operations.PendingPortInitiator : null);
             bool viaMirror = channel.Ssh != null ? channel.Ssh.AdminMirrorId != null :
-                card.Profiles.Any(p => p.Id == channel.ProfileId && p.Profile.AdminMirrorProfileId != null);
+                card.Profiles.Any(p => p.Id == channel.ProfileId && (p.Profile.PinnedPort > 0 || p.Profile.AdminMirrorProfileId != null));
             if (viaMirror && section == "ports")
             {
                 dialogs.ShowWarning(ServerAdministration.MirrorProbeWarning);
@@ -1165,7 +1170,46 @@ public partial class AdminPanel
             {
                 await ShowAsync(new ServerClientsWindow(request, ImportAsync, server: card.DisplayName,
                     syncLocalInvitations: channel.Ssh?.SyncLocalInvitations, ssh: channel.Ssh?.CardSshManager,
-                    managedByCard: true, invitationDisplayed: card.Operations.AcknowledgeInvitation));
+                    managedByCard: true, invitationDisplayed: card.Operations.AcknowledgeInvitation)
+                {
+                    Mirrors = cards.Where(c => c != card && c.HasIdentity && c.Fingerprint != card.Fingerprint &&
+                        !c.BlockedByKeyChange && c.IsAvailable && !c.HasPinnedAccess &&
+                        !ManagedServerEntry.SameHost(c.ServerIp, card.ServerIp) &&
+                        System.Net.IPAddress.TryParse(c.ServerIp, out _))
+                        .Select(c => new Controls.MirrorOption(c.Fingerprint!, c.DisplayName, c.ServerIp)).ToArray(),
+                    MirrorChannel = async option =>
+                    {
+                        var mirror = cards.SingleOrDefault(c => c.Fingerprint == option.Id && c.ServerIp == option.Host);
+                        if (mirror == null || mirror.BlockedByKeyChange || mirror.HasPinnedAccess)
+                            throw new ServerAdminAccessException("Зеркало недоступно. Проверьте права управления.");
+                        if (mirror.SshActionServer is { CanAutoConnect: true, IsSshConnected: false } saved)
+                            await saved.ToggleSshCommand.ExecuteAsync(null);
+                        var grant = mirror.MirrorGrant;
+                        if (mirror.SshActionServer?.IsSshConnected != true && !mirror.IsDirectConnected &&
+                            grant != null && !grant.Profile.FixedTransport && AdminModel is { } model &&
+                            (!grant.Profile.Enabled || !model.CanReuseAdminVpn(grant)))
+                        {
+                            bool Current() => cards.Contains(mirror) && mirror.Profiles.Contains(grant) &&
+                                !mirror.BlockedByKeyChange && !mirror.HasPinnedAccess && mirror.ServerIp == option.Host;
+                            async Task<ServerAdminChannel> OpenAsync(DirectServerAdminSession session)
+                            {
+                                var channel = await ReadDirectChannelAsync(mirror, session, grant, Current);
+                                if (!channel.Supports("access_v1"))
+                                    throw new ServerAdminAccessException("Обновите MIGA на зеркале.");
+                                return channel;
+                            }
+                            using (var probe = await model.OpenDirectAdminSessionAsync(grant)) await OpenAsync(probe);
+                            return async (id, scope, op, fields) =>
+                            {
+                                if (!Current()) throw new ServerAdminAccessException("Права управления зеркалом изменились.");
+                                using var session = await model.OpenDirectAdminSessionAsync(grant);
+                                return await (await OpenAsync(session)).Request(id, scope, op, fields);
+                            };
+                        }
+                        var verified = await FindChannelAsync(mirror, candidate => candidate.Supports("access_v1"));
+                        return verified.Request;
+                    }
+                });
             }
             else if (section == "ports")
             {
@@ -1189,7 +1233,7 @@ public partial class AdminPanel
                             if (ReferenceEquals(VpsDetails.Content, card) && importButton.IsVisible)
                                 await ChoosePortProfileAsync(importButton, owner!, card);
                         };
-                    }));
+                    }, supportsAwg: channel.Supports("access_v1")));
             }
             else if (section == "diagnostics" && !channel.Supports("management") && channel.Ssh != null)
             {
@@ -1332,6 +1376,11 @@ public partial class AdminPanel
             throw new ServerAdminAccessException("Сеансы этого приглашения можно отключить по SSH или из другого административного VPN-профиля.");
         if (scope == "control_ports" && operation == "begin" && channel.CheckPortTarget is { } checkPortTarget)
             await checkPortTarget();
+        if (scope == "access")
+        {
+            if (!channel.Supports("access_v1")) throw new ServerAdminAccessException("Обновите MIGA на сервере.");
+            return await channel.Request(id, scope, operation, fields);
+        }
         return await card.Operations.ExecuteAsync(channel, id, scope, operation, fields);
     }
 

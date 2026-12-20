@@ -148,6 +148,19 @@ public partial class AdminPanel
             VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
             Visibility = save.IsChecked == true ? Visibility.Visible : Visibility.Collapsed };
         password.PasswordChanged += (_, _) => mask.Visibility = Visibility.Collapsed;
+        TextBox? ownerHost = null;
+        Controls.MirrorPicker? ownerPath = null;
+        if (existing == null && card.HasPinnedAccess)
+        {
+            ownerHost = new TextBox { MinHeight = 35, Margin = new Thickness(0,5,0,10) };
+            body.Children.Add(new TextBlock { Text = "Адрес VPS для независимого SSH" });
+            body.Children.Add(ownerHost);
+            ownerPath = new Controls.MirrorPicker();
+            ((Label)ownerPath.Children[0]).Content = "Через зеркало";
+            ownerPath.Configure(EligibleMirrors("").Select(s => new Controls.MirrorOption(s.ProfileId!, s.DisplayName, s.ServerIp)), null);
+            ownerPath.IsEligible = option => !ManagedServerEntry.SameHost(ownerHost.Text.Trim(), option.Host);
+            body.Children.Add(ownerPath);
+        }
         body.Children.Add(new TextBlock { Text = "Логин SSH" });
         body.Children.Add(user);
         body.Children.Add(new TextBlock { Text = "Пароль SSH" });
@@ -162,7 +175,12 @@ public partial class AdminPanel
             if (!body.IsEnabled) return;
             body.IsEnabled = false;
             bool success;
-            try { success = await SaveOwnerAsync(card, existing, user.Text.Trim(), password.Password, save.IsChecked == true); }
+            try
+            {
+                if (ownerPath?.ValidateChoice() == false) return;
+                success = await SaveOwnerAsync(card, existing, user.Text.Trim(), password.Password, save.IsChecked == true,
+                    ownerHost?.Text.Trim(), ownerPath?.SelectedId);
+            }
             finally { body.IsEnabled = true; }
             if (success) editor.Close();
         };
@@ -175,7 +193,7 @@ public partial class AdminPanel
     }
 
     internal async Task<bool> SaveOwnerAsync(ServerAdministrationCard card, ManagedServerViewModel? existing,
-        string user, string password, bool save)
+        string user, string password, bool save, string? ownerHost = null, string? ownerMirror = null)
     {
         if (!cards.Contains(card) || !card.IsAvailable || existing != (card.SshActionServer ?? RowFor(card).SshActionServer)) return false;
         if (!System.Text.RegularExpressions.Regex.IsMatch(user, @"^[\w-]{1,32}$"))
@@ -188,8 +206,14 @@ public partial class AdminPanel
             dialogs.ShowWarning("Для первого подключения введите пароль SSH.");
             return false;
         }
-        var previous = existing == null ? new ManagedServerEntry(card.DisplayName, card.ServerIp, user)
-            { AdminMirrorId = card.MirrorGrant?.Profile.AdminMirrorProfileId } : savedEntries[existing];
+        if (existing == null && card.HasPinnedAccess && (string.IsNullOrWhiteSpace(ownerHost) ||
+            Uri.CheckHostName(ownerHost) is not (UriHostNameType.IPv4 or UriHostNameType.Dns)))
+        {
+            dialogs.ShowWarning("Укажите адрес VPS для входа по SSH.");
+            return false;
+        }
+        var previous = existing == null ? new ManagedServerEntry(card.DisplayName, card.HasPinnedAccess ? ownerHost! : card.ServerIp, user)
+            { AdminMirrorId = card.HasPinnedAccess ? ownerMirror : card.MirrorGrant?.Profile.AdminMirrorProfileId } : savedEntries[existing];
         if (savedEntries.Any(pair => pair.Key != existing && pair.Value.User == user && ManagedServerEntry.SameHost(pair.Value.Host, previous.Host)))
         {
             dialogs.ShowWarning("Сервер с таким адресом и пользователем SSH уже есть в списке.");

@@ -156,7 +156,7 @@ class V2Server::Impl
         bool bound = false, pendingClaim = false;
         std::atomic<int64_t> received{0};
         std::atomic<uint64_t> accepted{0};
-        std::atomic<bool> enabled{false};
+        std::atomic<bool> enabled{false}, transitPaused{false};
         std::atomic<uint32_t> inFlight{0};
         ~Socket()
         {
@@ -168,6 +168,7 @@ class V2Server::Impl
     {
         Id id{}, client{};
         bool transport3 = false, countedLegacy = false;
+        uint32_t ingress = 0;
         std::optional<Id> recovery3;
         Clock::time_point recoveryUntil3{};
         ControlVersion version = ControlVersion::V20;
@@ -223,6 +224,13 @@ class V2Server::Impl
     int admin = -1, stateLock = -1;
     bool adminBound = false;
     std::atomic<bool> vpnPaused{false};
+    size_t externalSessions = 0;
+    std::map<uint32_t, unsigned> transitCapacity;
+    std::set<uint32_t> transitPaused;
+    bool TransitPaused(uint32_t ingress) const
+    {
+        return ingress && transitPaused.count(ingress);
+    }
     std::atomic<uint64_t> udpSent{0};
     std::string instanceId;
     Bucket receiptRate, updateRate;

@@ -309,11 +309,15 @@ for name in ('/etc/iptables/rules.v4', '/etc/sysconfig/iptables'):
 print(f'legacy_icmp_drop_removed count={removed}')
 ICMP_CLEANUP
 }
+access_installed=0
 restore() {
     result=${1:-$?}
     trap - ERR
     printf 'server_install_error stage=%s\n' "$stage" >&2
     systemctl stop miga_server.service || true
+    if [[ $access_installed == 1 ]]; then
+        bash "$source_dir/install-access.sh" rollback || echo access_rollback_failed >&2
+    fi
     # Clean up only RX files created by this attempt. Existing installations
     # and updates retain their own service and helper.
     if [ "$new_rx_unit" = 1 ] && [ -f /etc/systemd/system/miga-rx-ring.service ]; then
@@ -419,6 +423,11 @@ if [ -z "$update_mode" ]; then
     fi
 fi
 bash "$source_dir/install.sh" --configure-rx-ring
+if [[ -f $source_dir/install-access.sh ]]; then
+    stage=access_install
+    bash "$source_dir/install-access.sh" install
+    access_installed=1
+fi
 stage=start_service
 systemctl daemon-reload
 systemctl enable miga_server.service
@@ -457,6 +466,11 @@ PY
     done
     [ "$ready_samples" -ge 2 ]
 fi
+if [[ $access_installed == 1 ]]; then
+    stage=access_ready
+    systemctl start miga-access.service
+    systemctl is-active --quiet miga-access.service
+fi
 stage=legacy_firewall
 remove_legacy_icmp_drop
 if [ "$install_receipt" -eq 1 ]; then
@@ -485,4 +499,5 @@ print('miga_install_receipt=' + json.dumps(dict(host=host, key=key)))
 PY
 fi
 trap - ERR
+if [[ $access_installed == 1 && -z $update_mode ]]; then bash "$source_dir/install-access.sh" commit; fi
 printf '%s\n' 'installation_complete protocol=2'

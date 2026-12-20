@@ -176,6 +176,8 @@ public partial class MainViewModel
         if (previous is not null)
         {
             string? previousCredential = previous.StoredCredentialId;
+            previous.AccessProtocol = draftRow.AccessProtocol;
+            previous.PinnedPort = draftRow.PinnedPort;
             previous.ProfileId = actual;
             previous.CredentialId = null;
             previous.RequiresInvitation = false;
@@ -190,6 +192,8 @@ public partial class MainViewModel
         if (revoked is not null)
         {
             string? previousCredential = revoked.StoredCredentialId;
+            revoked.PinnedPort = draftRow.PinnedPort;
+            revoked.AccessProtocol = draftRow.AccessProtocol;
             revoked.ProfileId = actual;
             revoked.CredentialId = null;
             revoked.RequiresInvitation = false;
@@ -204,6 +208,8 @@ public partial class MainViewModel
             ServerIp = draftRow.ServerIp,
             ControlPorts = new PortRange { Start = draftRow.ControlPorts.Start, End = draftRow.ControlPorts.End },
             Protocol = draftRow.Protocol,
+            PinnedPort = draftRow.PinnedPort,
+            AccessProtocol = draftRow.AccessProtocol,
             Enabled = false,
             HiddenFromRoutes = false,
             RequiresInvitation = false,
@@ -312,6 +318,9 @@ public partial class MainViewModel
                     var row = candidate.Servers.Single(entry => entry.ProfileId == tab.ProfileId);
                     replacedCredential = row.StoredCredentialId;
                     row.CredentialId = actual;
+                    row.PinnedPort = invitation.PinnedPort;
+                    row.AccessProtocol = invitation.AccessProtocol;
+                    if (invitation.FixedTransport) row.MirrorProfileId = row.AdminMirrorProfileId = null;
                     row.RequiresInvitation = false;
                 }
                 else
@@ -321,6 +330,8 @@ public partial class MainViewModel
                     if (revoked is not null)
                     {
                         replacedCredential = revoked.StoredCredentialId;
+                        revoked.PinnedPort = invitation.PinnedPort;
+                        revoked.AccessProtocol = invitation.AccessProtocol;
                         revoked.ProfileId = actual;
                         revoked.CredentialId = null;
                         revoked.RequiresInvitation = false;
@@ -335,6 +346,8 @@ public partial class MainViewModel
                             ServerIp = invitation.Host,
                             ControlPorts = new PortRange { Start = invitation.FirstPort, End = invitation.LastPort },
                             Protocol = invitation.Protocol,
+                            PinnedPort = invitation.PinnedPort,
+                            AccessProtocol = invitation.AccessProtocol,
                             Enabled = false,
                             HiddenFromRoutes = false,
                             RequiresInvitation = false,

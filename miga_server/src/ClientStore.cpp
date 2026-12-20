@@ -123,6 +123,7 @@ bool ReadClient(sqlite3_stmt *statement, ClientRecord &record)
     record.roleRevision = static_cast<uint64_t>(sqlite3_column_int64(statement, 9));
     record.expiresAt = sqlite3_column_int64(statement, 10);
     record.pendingClaim = sqlite3_column_int(statement, 11) != 0;
+    record.ingress = static_cast<uint32_t>(sqlite3_column_int64(statement, 12));
     return true;
 }
 }
@@ -197,6 +198,14 @@ bool ClientStore::Open(const std::string &path)
                  "boot TEXT NOT NULL,base INTEGER NOT NULL,tick INTEGER NOT NULL);"
                  "CREATE TABLE IF NOT EXISTS addresses(value INTEGER PRIMARY KEY);"
                  "CREATE TABLE IF NOT EXISTS ports(value INTEGER PRIMARY KEY);") ||
+        !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='claimed_from'",
+                      "ALTER TABLE clients ADD COLUMN claimed_from BLOB") ||
+        !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='ingress'",
+                      "ALTER TABLE clients ADD COLUMN ingress INTEGER NOT NULL DEFAULT 0") ||
+        !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='route_secret'",
+                      "ALTER TABLE clients ADD COLUMN route_secret BLOB CHECK(length(route_secret)=32)") ||
+        !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='disabled'",
+                      "ALTER TABLE clients ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0") ||
         !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='pending_claim'",
                       "ALTER TABLE clients ADD COLUMN pending_claim INTEGER NOT NULL DEFAULT 0 CHECK(pending_claim IN (0,1))") ||
         !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='expires_at'",
@@ -310,9 +319,11 @@ bool ClientStore::ClaimInvitation(const ClientId &pending, const ClientId &devic
         return false;
     Transaction transaction(db_);
     // Keep the original issuance tied to the revoked row. Its request ID can never recover device credentials.
-    Statement create(db_, "INSERT INTO clients(id,secret,name,max_connections,role,expires_at) "
-                          "SELECT ?1,?2,name,max_connections,'admin',expires_at FROM clients "
-                          "WHERE id=?3 AND pending_claim=1 AND revoked=0 AND secret<>?2 "
+    // A pre-route binary must never see a usable pinned secret, even after claim.
+    Statement create(db_, "INSERT INTO clients(id,secret,name,max_connections,role,expires_at,ingress,route_secret,claimed_from) "
+                          "SELECT ?1,CASE WHEN ingress=0 THEN ?2 ELSE randomblob(32) END,name,max_connections,"
+                          "'admin',expires_at,ingress,CASE WHEN ingress<>0 THEN ?2 END,id FROM clients "
+                          "WHERE id=?3 AND pending_claim=1 AND revoked=0 AND disabled=0 AND coalesce(route_secret,secret)<>?2 "
                           "AND (expires_at=0 OR expires_at>CAST(strftime('%s','now') AS INTEGER))");
     return create.value && Bind(create.value, 1, device) &&
            sqlite3_bind_blob(create.value, 2, secret.data(), 32, SQLITE_TRANSIENT) == SQLITE_OK &&
@@ -466,17 +477,17 @@ AdminMutationClaim ClientStore::ClaimAdminMutation(const ClientId *initiator, co
 bool ClientStore::Get(const ClientId &id, ClientRecord &record)
 {
     std::lock_guard lock(lookupMutex_);
-    Lookup query(db_, getClient_, "SELECT id,secret,name,max_connections,"
-                                  "revoked OR (expires_at>0 AND expires_at<=CAST(strftime('%s','now') AS INTEGER)),"
+    Lookup query(db_, getClient_, "SELECT id,CASE WHEN ingress=0 THEN secret ELSE route_secret END,name,max_connections,"
+                                  "revoked OR disabled OR (expires_at>0 AND expires_at<=CAST(strftime('%s','now') AS INTEGER)),"
                                   "role,revision,name_revision,limit_revision,"
-                                  "role_revision,expires_at,pending_claim FROM clients WHERE id=?");
+                                  "role_revision,expires_at,pending_claim,ingress FROM clients WHERE id=?");
     return query.value && Bind(query.value, 1, id) && sqlite3_step(query.value) == SQLITE_ROW &&
            ReadClient(query.value, record);
 }
 bool ClientStore::IsRevoked(const ClientId &id, bool &revoked)
 {
     std::lock_guard lock(lookupMutex_);
-    Lookup query(db_, revoked_, "SELECT revoked OR (expires_at>0 AND expires_at<=CAST(strftime('%s','now') AS INTEGER)) FROM clients WHERE id=?");
+    Lookup query(db_, revoked_, "SELECT revoked OR disabled OR (expires_at>0 AND expires_at<=CAST(strftime('%s','now') AS INTEGER)) FROM clients WHERE id=?");
     if (!query.value || !Bind(query.value, 1, id))
         return false;
     const int status = sqlite3_step(query.value);
@@ -498,7 +509,7 @@ bool ClientStore::IsActiveAdmin(const ClientId &id)
 
 std::optional<bool> ClientStore::ReadActiveAdmin(const ClientId &id)
 {
-    Statement query(db_, "SELECT 1 FROM clients WHERE id=? AND revoked=0 AND role='admin' AND pending_claim=0 AND (expires_at=0 OR expires_at>CAST(strftime('%s','now') AS INTEGER))");
+    Statement query(db_, "SELECT 1 FROM clients WHERE id=? AND revoked=0 AND disabled=0 AND role='admin' AND pending_claim=0 AND (expires_at=0 OR expires_at>CAST(strftime('%s','now') AS INTEGER))");
     if (!query.value || !Bind(query.value, 1, id))
         return std::nullopt;
     const int result = sqlite3_step(query.value);
@@ -511,7 +522,7 @@ bool ClientStore::List(std::vector<ClientRecord> &records)
 {
     records.clear();
     Statement query(db_, "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,"
-                         "role_revision,expires_at,pending_claim FROM clients ORDER BY name,id");
+                         "role_revision,expires_at,pending_claim,ingress FROM clients ORDER BY name,id");
     if (!query.value)
         return false;
     int status;
@@ -529,9 +540,9 @@ bool ClientStore::ListActive(const ClientId *after, int limit, std::vector<Clien
 {
     records.clear();
     Statement query(db_, after
-        ? "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,role_revision,expires_at,pending_claim "
+        ? "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,role_revision,expires_at,pending_claim,ingress "
           "FROM clients WHERE revoked=0 AND id>?2 ORDER BY id LIMIT ?1"
-        : "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,role_revision,expires_at,pending_claim "
+        : "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,role_revision,expires_at,pending_claim,ingress "
           "FROM clients WHERE revoked=0 ORDER BY id LIMIT ?1");
     if (!query.value || sqlite3_bind_int(query.value, 1, limit) != SQLITE_OK || (after && !Bind(query.value, 2, *after)))
         return false;

@@ -124,7 +124,7 @@
       <Files Include="$(var.PayloadDir)\*LICENSE*.txt" />
     </ComponentGroup>
     <ComponentGroup Id="ClientPayload" Directory="INSTALLFOLDER">
-      <Files Include="$(var.PayloadDir)\WinDivert.dll;$(var.PayloadDir)\WinDivert64.sys" />
+      <Files Include="$(var.PayloadDir)\WinDivert.dll;$(var.PayloadDir)\WinDivert64.sys;$(var.PayloadDir)\migaawg20.exe;$(var.PayloadDir)\migaawg31.exe" />
       <Component Id="TunnelOperator" Guid="*" Bitness="always64" NeverOverwrite="yes">
         <RegistryKey Root="HKLM" Key="SOFTWARE\MIGA\Tunnel">
           <RegistryValue Name="OperatorSid" Type="string" Value="[UserSID]" KeyPath="yes" />
@@ -201,7 +201,7 @@
       </Component>
     </ComponentGroup>
     <ComponentGroup Id="ServerPayload" Directory="INSTALLFOLDER">
-      <Files Include="$(var.PayloadDir)\miga-server-linux-x86_64.tar.gz;$(var.PayloadDir)\miga_server;$(var.PayloadDir)\install.sh;$(var.PayloadDir)\install-v2.sh;$(var.PayloadDir)\update-v2.py;$(var.PayloadDir)\ServerVersion.inc;$(var.PayloadDir)\prepare-dependencies.sh" />
+      <Files Include="$(var.PayloadDir)\miga-server-linux-x86_64.tar.gz;$(var.PayloadDir)\miga-server-linux-x86_64.sha256;$(var.PayloadDir)\miga_server;$(var.PayloadDir)\install.sh;$(var.PayloadDir)\install-v2.sh;$(var.PayloadDir)\update-v2.py;$(var.PayloadDir)\ServerVersion.inc;$(var.PayloadDir)\prepare-dependencies.sh" />
     </ComponentGroup>
   </Fragment>
 </Wix>

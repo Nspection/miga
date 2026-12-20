@@ -1,0 +1,145 @@
+package org.miga.android
+
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import java.util.UUID
+
+internal suspend fun ProfileAdministration.accessCommand(op: String, params: JSONObject = JSONObject(),
+                                                        mutation: Boolean = true) =
+    request("access", op, JSONObject().put("params", params), mutation)
+
+internal suspend fun ProfileAdministration.accessRows(id: String? = null): List<JSONObject> {
+    val rows = mutableListOf<JSONObject>()
+    val params = JSONObject().put("id", id)
+    val cursors = mutableSetOf<String>()
+    do {
+        val result = accessCommand(if (id == null) "list" else "devices", params, false)
+        val records = result.getJSONArray("rows")
+        repeat(records.length()) { rows.add(records.getJSONObject(it)) }
+        if (result.isNull("next")) break
+        val next = result.getString("next")
+        check(cursors.add(next))
+        params.put("after", next)
+    } while (true)
+    return rows
+}
+
+internal class AccessDraft {
+    var expanded by mutableStateOf(false)
+    var protocol by mutableStateOf("miga")
+    var mirror by mutableStateOf<String?>(null)
+    var timed by mutableStateOf(false)
+    var changed by mutableStateOf(false)
+    var offer by mutableStateOf<JSONObject?>(null)
+    var reservation by mutableStateOf<JSONObject?>(null)
+    var devices by mutableStateOf<List<JSONObject>?>(null)
+    var router by mutableStateOf(false)
+    var deviceName by mutableStateOf("Keenetic")
+}
+
+internal suspend fun issueAccess(context: Context, controller: ProfileAdministration,
+                                model: MigaViewModel, mirror: AdministrationCard?, fields: JSONObject,
+                                form: AccessDraft): JSONObject {
+    fields.remove("one_time")
+    fields.put("protocol", form.protocol)
+    if (mirror == null) {
+        check(form.mirror == null)
+        return controller.accessCommand("create", fields)
+    }
+    val identity = checkNotNull(mirror.identity)
+    fields.put("mirror_ip", identity.host)
+    suspend fun issue(route: AdministrationRoute, valid: () -> Boolean): JSONObject {
+        val caps = route.request(UUID.randomUUID(), JSONObject().put("operation", "capabilities"), valid)
+        if (!caps.optBoolean("access_v1") || caps.optInt("management") != 1)
+            throw AdministrationError("entry_incompatible")
+        val access = AdministrationAccess(route = route)
+        val entry = ProfileAdministration(model.adminOperations(mirror.id), { access }) { valid() }
+        val offer = form.offer ?: controller.accessCommand("create", fields).also { form.offer = it }
+        val reserved = form.reservation ?: entry.accessCommand("reserve", offer).also { form.reservation = it }
+        check(reserved.getString("entry_ip") == identity.host &&
+            reserved.getString("route_id") == offer.getString("route_id"))
+        return controller.accessCommand("commit", reserved)
+    }
+    val grant = mirror.grants.firstOrNull { !it.awg && !it.pinned && !it.requiresInvitation }
+    if (grant != null) return model.withEntryGrant(grant, identity, ::issue)
+    val endpoint = mirror.ssh.firstOrNull { it.confirmedIdentity == identity && it.credentialRef != null }
+        ?: throw AdministrationError("entry_incompatible")
+    val password = withContext(Dispatchers.IO) {
+        ProtectedFiles(context, "vps-ssh", "miga_vps_ssh_v1")
+            .read(checkNotNull(endpoint.credentialRef), endpoint.credentialContext(endpoint.pin))
+    }
+    val connection = VpsAccess.connect(endpoint.host, endpoint.port, endpoint.user, endpoint.pin,
+        password, endpoint.readMirror(context)) {}
+    try {
+        return issue(AdministrationRoute.Ssh(endpoint, connection, identity)) {
+            connection.connected && connection.identity == identity
+        }
+    } finally { connection.close() }
+}
+
+@Composable
+internal fun RouterConfig(config: String, close: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var message by remember { mutableStateOf("") }
+    var qr by remember { mutableStateOf(false) }
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) scope.launch {
+            message = try {
+                withContext(Dispatchers.IO) {
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(config.toByteArray()) }
+                }
+                "Файл сохранён."
+            } catch (_: Exception) { "Не удалось сохранить файл." }
+        }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("Роутер / AmneziaWG") },
+        properties = androidx.compose.ui.window.DialogProperties(securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                VpsWarning("Конфигурация содержит закрытый ключ. Сохраните её сейчас и не передавайте другим. После закрытия потребуется перевыпуск.")
+                VpsButton({ file.launch("miga.conf") }) { Text("Сохранить .conf") }
+                VpsButton({
+                    val clip = android.content.ClipData.newPlainText("AmneziaWG", config)
+                    clip.description.extras = android.os.PersistableBundle().apply {
+                        putBoolean("android.content.extra.IS_SENSITIVE", true)
+                    }
+                    context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+                    message = "Скопировано."
+                }) { Text("Копировать текст") }
+                VpsButton({ qr = !qr }) { Text("QR-код") }
+                if (qr) {
+                    val image = remember(config) { runCatching { invitationQrBitmap(config) }.getOrNull() }
+                    if (image == null) VpsWarning("Конфигурация не помещается в QR. Сохраните файл или скопируйте текст.")
+                    else Image(image.asImageBitmap(), "QR-код", Modifier.fillMaxWidth().aspectRatio(1f))
+                }
+                if (message.isNotEmpty()) VpsHint(message)
+                VpsHint("На Keenetic импортируйте .conf в разделе VPN-подключений и назначьте подключение нужным устройствам в политиках доступа. Правила MIGA не переносятся.")
+            }
+        }, confirmButton = { TextButton(close) { Text("Закрыть") } })
+}
+
+internal data class AwgPorts(val v2: Int, val v31: Int) {
+    init {
+        if (v2 !in 1..65535 || v31 !in 1..65535 || v2 == v31) throw AdministrationError("invalid_port")
+    }
+    fun params(before: AwgPorts? = null): JSONObject = JSONObject().put("awg2", v2).put("awg31", v31).apply {
+        if (before != null) put("expected_awg2", before.v2).put("expected_awg31", before.v31)
+    }
+    companion object {
+        fun read(reply: JSONObject) = AwgPorts(reply.getInt("awg2"), reply.getInt("awg31"))
+    }
+}

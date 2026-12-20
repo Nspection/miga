@@ -5,7 +5,7 @@ internal fun SavedSettings.vpnMirrorOptions(targetId: String?, address: String?,
                                              identities: Map<String, VpnIdentity> = emptyMap(),
                                              key: String? = identities[targetId]?.publicKey): List<MirrorOption> =
     profiles.filter { row ->
-        row.id != targetId && !row.requiresInvitation && !row.hiddenFromRoutes &&
+        !row.pinned && !row.awg && row.id != targetId && !row.requiresInvitation && !row.hiddenFromRoutes &&
             row.address != address && (key == null || identities[row.id]?.publicKey != key) &&
             row.vpnMirrorId == null && (!administration || row.adminMirrorId == null)
     }.map { MirrorOption(it.id, it.name, it.address) }
@@ -80,6 +80,7 @@ internal fun ServerProfile.withMirror(id: String?, administration: Boolean) =
 
 internal fun SavedSettings.withMirror(profileId: String, id: String?, administration: Boolean): SavedSettings {
     val target = profiles.single { it.id == profileId }
+    require(id == null || !target.pinned && !target.awg)
     requireMirrorAssignment(id, profileId, target.address, administration)
     return copy(profiles = profiles.map { if (it == target) it.withMirror(id, administration) else it })
 }
@@ -88,6 +89,7 @@ internal fun SavedSettings.withMirror(profileId: String, id: String?, administra
 // physical route probing, native socket creation or marking a one-time claim as started.
 internal object VpnMirrorTransport {
     fun prepare(mirror: ServerProfile, target: ServerSession, secret: InvitationSecret): ServerSession {
+        require(!parseServerQr(target.invitation).fixedRoute && !mirror.pinned && !mirror.awg)
         require(target.outer == null && mirror.vpnMirrorId == null && !mirror.hiddenFromRoutes)
         val outer = SessionValidator.server(mirror, secret, target.transport)
         val invitation = parseServerQr(outer.invitation)

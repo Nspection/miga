@@ -57,6 +57,13 @@ internal static class Program
             DirectoryInfo? directory = null;
             try
             {
+                if (args is ["--access37"])
+                {
+                    await Access37Tests.RunAsync();
+                    Console.WriteLine("MIGA-37 Windows fixtures passed");
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--composition-frames", var frames])
                 {
                     await CompositionFrames.Run(frames);

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using MIGA_Agent.Models;
 
@@ -51,6 +52,39 @@ internal sealed class ClientProfileAccess : IClientProfileAccess
         new ProfileService().UpdateOnlineControlPortsAsync(profileId, credentialId, host, update);
 
     public async Task<string> ImportNewAsync(string invitation, IReadOnlyList<string> existingProfiles)
+    {
+        if (!invitation.StartsWith("miga37:", StringComparison.Ordinal) || AccessInvitation.Parse(invitation).AccessProtocol == null)
+            return await StoreAsync(invitation, existingProfiles);
+
+        // A dropped response must never cause a second device allocation. Keep the same
+        // request ID and protect a received config until the service confirms storage.
+        var identity = AccessInvitation.Parse(invitation);
+        var purpose = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            $"{identity.ServerKeyFingerprint}/{identity.ClientId}/{identity.CredentialDigest}/{identity.AccessProtocol}/{identity.Host}/{identity.FirstPort}/{identity.PinnedPort}"));
+        var directory = Directory.CreateDirectory(Path.Combine(UserStateDirectory.BaseDirectory, "pending-awg"));
+        var path = Path.Combine(directory.FullName, Convert.ToHexString(purpose));
+        await using var locked = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite,
+            FileShare.None, 1, FileOptions.DeleteOnClose);
+        var id = File.Exists(path) ? File.ReadAllText(path) : Guid.NewGuid().ToString("N");
+        if (!Guid.TryParseExact(id, "N", out _)) throw new InvalidDataException();
+        File.WriteAllText(path, id);
+        string activated;
+        if (File.Exists(path + ".bin"))
+            activated = System.Text.Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(path + ".bin"),
+                purpose, DataProtectionScope.CurrentUser));
+        else
+        {
+            activated = await AccessInvitation.ActivateAsync(invitation, id);
+            File.WriteAllBytes(path + ".bin", ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(activated),
+                purpose, DataProtectionScope.CurrentUser));
+        }
+        var profile = await StoreAsync(activated, existingProfiles);
+        File.Delete(path + ".bin");
+        File.Delete(path);
+        return profile;
+    }
+
+    private static async Task<string> StoreAsync(string invitation, IReadOnlyList<string> existingProfiles)
     {
         using var reply = await ProfileService.RequestAsync(JsonSerializer.Serialize(new
         {

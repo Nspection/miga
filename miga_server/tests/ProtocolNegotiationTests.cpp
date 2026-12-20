@@ -452,7 +452,7 @@ struct V2ServerTests
                   << " delayed 2s: Closed, no v3 allocation, only 2.1 in slot 1/1, UDP roundtrip passed" << std::endl;
     }
 
-    static void CheckMirrorSession(const std::filesystem::path &fixture, Invitation outer, Key key, bool outer3, bool inner3, bool force20 = false)
+    static void CheckMirrorSession(const std::filesystem::path &fixture, Invitation outer, Key key, bool outer3, bool inner3, bool force20 = false, bool pinned = false)
     {
         // Two independent servers. Only this test's virtual NAT maps the public
         // target to the second loopback listener. Run with --network none.
@@ -471,7 +471,7 @@ struct V2ServerTests
         V2Server first, last;
         auto &a = *first.impl_, &b = *last.impl_;
         const auto setup = [&](auto &server, const char *name, const Key &secret, const Invitation &inv) {
-            auto dir = fixture / (std::string(name)+std::to_string(outer3)+std::to_string(inner3)+std::to_string(force20));
+            auto dir = fixture / (std::string(name)+std::to_string(outer3)+std::to_string(inner3)+std::to_string(force20)+std::to_string(pinned));
             std::filesystem::create_directory(dir);
             auto tun = PrepareServer(server, dir.c_str(), secret, inv);
             assert(server.store.Add(ClientRecord{inv.clientId,inv.clientSecret,name,1,false,ClientRole::User}));
@@ -479,13 +479,35 @@ struct V2ServerTests
             return tun;
         };
         const int firstTun = setup(a, "outer", key, outer), lastTun = setup(b, "inner", innerKey, inner);
+        constexpr uint32_t ingress = 0x7f250002; // 127.37.0.2, dedicated egress of the target relay
+        if (pinned)
+        {
+            sqlite3 *db = nullptr;
+            assert(sqlite3_open((b.directory + "/clients.sqlite3").c_str(), &db) == SQLITE_OK);
+            const auto query = "UPDATE clients SET ingress=" + std::to_string(ingress) +
+                               ",route_secret=secret,secret=randomblob(32)";
+            assert(sqlite3_exec(db, query.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+            assert(sqlite3_close(db) == SQLITE_OK);
+            ClientRecord row;
+            assert(b.store.Get(inner.clientId, row) && row.Allows(ingress) && !row.Allows(INADDR_LOOPBACK));
+        }
         if (outer3) a.Start3();
         if (inner3) b.Start3();
 
         std::atomic<bool> run{true};
         std::thread one([&]{ a.Run(run); }), two([&]{ b.Run(run); });
         auto local = [&] { const int fd = BindPort(0, 256*1024, a.listenAddress); assert(fd>=0); return fd; };
-        const int fd = local(), natControl = local(), natData = local(), reserved = local();
+        auto egress = [&] { return pinned ? BindPort(0, 256 * 1024, htonl(ingress)) : local(); };
+        const int fd = local(), natControl = egress(), natData = egress(), reserved = local();
+        assert(natControl >= 0 && natData >= 0);
+        if (pinned)
+        {
+            ProtocolV2Session denied(inner, b.listenAddress, reserved);
+            assert(denied.Start(0xc0a80102));
+            std::this_thread::sleep_for(500ms);
+            assert(!denied.Snapshot());
+            denied.Stop();
+        }
         ProtocolV2Session entry(outer, a.listenAddress, fd);
         v3::Client first3(outer), last3(inner);
         const auto day = uint64_t(std::time(nullptr)) / 86400;
@@ -668,6 +690,9 @@ struct V2ServerTests
             for (bool inner3 : {false,true})
                 CheckMirrorSession(fixture, issued, privateKey, outer3, inner3);
         CheckMirrorSession(fixture, issued, privateKey, false, false, true);
+        for (bool inner3 : {false, true})
+            CheckMirrorSession(fixture, issued, privateKey, false, inner3, false, true);
+        std::cout << "Pinned ingress checks passed for MIGA 2.1 and 3.0" << std::endl;
         Id mutationId{};
         {
             V2Server server;

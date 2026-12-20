@@ -116,7 +116,7 @@ public sealed partial class ProfileService
         string? protocol = reply.RootElement.TryGetProperty("protocol", out var version) ? version.GetString() : null;
         return new(state, action == "try_legacy" ? action : null, reason, retryAfterMs)
         {
-            Protocol = protocol is "3.0" || protocol != null && ProtocolCatalog.Current.Supports(new(protocol)) ? protocol : null,
+            Protocol = protocol is "3.0" or "awg2" or "awg31" or "AmneziaWG 2.0" or "AmneziaWG 3.1" || protocol != null && ProtocolCatalog.Current.Supports(new(protocol)) ? protocol : null,
             MirrorProfileId = reply.RootElement.TryGetProperty("mirror_profile_id", out var mirror)
                 ? mirror.ValueKind == JsonValueKind.String ? mirror.GetString() : throw new IOException("Неизвестный путь подключения.")
                 : null,

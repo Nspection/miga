@@ -1850,7 +1850,7 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
 <span>Тестовые серверы · Finland и Germany</span></div>
     <section class="host-toolbar" id="lab37" aria-label="Макет MIGA-37">
       <strong>MIGA-37 · Приглашения</strong>
-      <select id="view37" aria-label="Экран MIGA-37"><option value="create">Создать приглашение</option><option value="admin">Приглашения NewYork</option><option value="router">Роутер / AmneziaWG</option><option value="devices">Устройства</option><option value="mirror">Зеркало Finland</option><option value="import">Импорт</option><option value="profile">Профиль</option><option value="pinned">Закреплённое зеркало</option><option value="mixed">Совместная работа</option><option value="maintenance">Обслуживание</option></select>
+      <select id="view37" aria-label="Экран MIGA-37"><option value="create">Создать приглашение</option><option value="admin">Приглашения NewYork</option><option value="router">Роутер / AmneziaWG</option><option value="devices">Устройства</option><option value="mirror">Зеркало Finland</option><option value="import">Импорт</option><option value="profile">Профиль</option><option value="pinned">Закреплённое зеркало</option><option value="mixed">Совместная работа</option><option value="awgPorts">Порты AmneziaWG</option><option value="maintenance">Обслуживание</option></select>
       <select id="fault37" aria-label="Условия MIGA-37"><option value="">Без ошибок</option><option value="offline">Finland недоступен</option><option value="denied">Нет прав</option><option value="qr">QR переполнен</option><option value="conflict">Конфликт параметров</option><option value="expired">Срок истёк</option><option value="none">Нет подходящих зеркал</option><option value="old">Несовместимая версия</option><option value="lost">Ответ потерян</option><option value="management">Нет управления</option><option value="stale">Доступ изменён</option><option value="file">Файл недоступен</option><option value="damaged">Данные повреждены</option><option value="dependencies">Зависимые профили</option><option value="capacity">Лимит цели</option><option value="transit">Лимит транзита</option><option value="stats">Нет статистики</option><option value="ports">Порт занят</option><option value="key">Ключ утерян</option><option value="partial">Неполный отзыв</option><option value="long">Много записей</option><option value="pause">Пауза</option></select>
       <select id="theme37" aria-label="Тема макета"><option value="dark">Тёмная</option><option value="light">Светлая</option></select>
       <button type="button" id="open37">Открыть</button>
@@ -5487,7 +5487,8 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
       for(let i=1;i&lt;=15;i++) row.devices.push({name:'Клиент №'+i+' · '+'Длинное имя '.repeat(5),external:true,active:false});
     }
     if (condition==='pause') d.vpn.paused=true;
-    if (view==='maintenance') ACT.maintenance37();
+    if(view==='awgPorts') admin().tab=4;
+    else if (view==='maintenance') ACT.maintenance37();
     else if (view==='create') {
       ACT.adminNewInvite({});
       if (['none','old','offline','denied','lost','partial','management'].includes(condition))
@@ -5520,6 +5521,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
       }
     }
     M.render();
+    if(view==='awgPorts') document.querySelector('[data-awg-ports]')?.scrollIntoView({block:'nearest'});
     if (view==='devices' &amp;&amp; (!condition || ['stats','long'].includes(condition))) {
       const target=document.querySelector('[data-devices37]'), scroll=target?.closest('.scroll');
       if (scroll) scroll.scrollTop=target.getBoundingClientRect().top-scroll.getBoundingClientRect().top-16;
@@ -7712,6 +7714,23 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     } else if (tab === 4) {
       const original = data.control_ports, pd = ad.portsDraft, rng = original.control_ports;
       h += '&lt;div class=&quot;vps-panel&quot;&gt;&lt;div class=&quot;vps-title&quot;&gt;Управляющие порты UDP&lt;/div&gt;&lt;div class=&quot;vps-hint&quot;&gt;Сейчас ' + rng[0] + '–' + rng[1] + ' · для сеансов используются свободные порты вне этого диапазона.&lt;/div&gt;' + C.vpsInput('Первый порт', pd.first, 'ui.admin.' + card.id + '.portsDraft.first', { disabled: busy }) + '&lt;div class=&quot;vps-hint&quot;&gt;От 1024&lt;/div&gt;' + C.vpsInput('Последний порт', pd.last, 'ui.admin.' + card.id + '.portsDraft.last', { disabled: busy }) + '&lt;div class=&quot;vps-hint&quot;&gt;До 65535 · минимум три порта&lt;/div&gt;' + C.vpsButton('Проверить диапазон', 'adminCheckPorts', { cardId: card.id }, { primary: true, disabled: busy }) + C.vpsButton('Сменить диапазон', 'adminChangePorts', { cardId: card.id }, { disabled: busy || !pd.checked || !!original.pending_id }) + (original.pending_id ? C.vpsButton('Проверить исход', 'adminPortsOutcome', { cardId: card.id }, { disabled: busy }) : '') + (original.package_id ? C.vpsButton('Обновить профили', 'adminApplyPortPackage', { cardId: card.id }, { disabled: busy || !cardProfiles(card).length }) + C.vpsButton('Сохранить пакет', 'adminSavePortPackage', { cardId: card.id }, { disabled: busy }) : '') + (pd.details ? '&lt;div class=&quot;fs14&quot;&gt;' + esc(pd.details) + '&lt;/div&gt;' : '') + C.vpsButton('Обновить диапазон', 'adminReloadPorts', { cardId: card.id }, { disabled: busy }) + '&lt;/div&gt;' + C.vpsButton('Импорт обновления портов', 'openFilePicker', { purpose: 'ports', fromCard: card.id }, { disabled: busy });
+      h += `&lt;div class=&quot;vps-panel&quot; data-awg-ports&gt;
+        &lt;div class=&quot;vps-title&quot;&gt;Порты AmneziaWG&lt;/div&gt;
+        &lt;div class=&quot;vps-hint&quot; data-current&gt;Сейчас 2.0 — 49200, 3.1 — 49201&lt;/div&gt;
+        &lt;div class=&quot;awg-fields&quot;&gt;
+          &lt;label class=&quot;vps-input&quot;&gt;&lt;span&gt;AmneziaWG 2.0&lt;/span&gt;&lt;input inputmode=&quot;numeric&quot; maxlength=&quot;5&quot; value=&quot;49200&quot;&gt;&lt;/label&gt;
+          &lt;label class=&quot;vps-input&quot;&gt;&lt;span&gt;AmneziaWG 3.1&lt;/span&gt;&lt;input inputmode=&quot;numeric&quot; maxlength=&quot;5&quot; value=&quot;49201&quot;&gt;&lt;/label&gt;
+        &lt;/div&gt;
+        &lt;div class=&quot;vps-hint&quot; role=&quot;status&quot; data-feedback&gt;&lt;/div&gt;
+        &lt;div class=&quot;awg-actions&quot;&gt;&lt;button type=&quot;button&quot; class=&quot;vps-btn primary&quot; data-apply disabled&gt;Применить&lt;/button&gt;&lt;/div&gt;
+        &lt;div data-confirm hidden&gt;
+          &lt;strong&gt;Изменить порты AmneziaWG?&lt;/strong&gt;
+          &lt;p data-changes&gt;&lt;/p&gt;
+          &lt;p&gt;Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.&lt;/p&gt;
+          &lt;button type=&quot;button&quot; class=&quot;vps-btn primary&quot; data-yes&gt;Изменить&lt;/button&gt;
+          &lt;button type=&quot;button&quot; class=&quot;vps-btn&quot; data-no&gt;Отмена&lt;/button&gt;
+        &lt;/div&gt;
+      &lt;/div&gt;`;
     }
     h += '&lt;/div&gt;&lt;/div&gt;';
     return h;
@@ -8322,6 +8341,45 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   }
   function takeServerError() { const code = String(A.state.flags.serverErrorNext || ''); if (code) { A.state.flags.serverErrorNext = ''; return code; } return ''; }
 })(window);
+
+// Local interaction only. The mock never connects to a VPS.
+(() =&gt; {
+  function handle(event) {
+    const card=event.target.closest?.('[data-awg-ports]');
+    if(!card) return;
+    const get=s=&gt;card.querySelector(s), fields=[...card.querySelectorAll('input')];
+    const values=fields.map(x=&gt;x.value.trim()), changed=fields.map((x,i)=&gt;values[i]!==x.defaultValue);
+    const apply=get('[data-apply]'), confirm=get('[data-confirm]'), feedback=get('[data-feedback]');
+    const action=event.target.dataset;
+    if(event.type==='click' &amp;&amp; event.target.tagName!=='BUTTON') return;
+    feedback.textContent='';
+    if('apply' in action) {
+      if(values.some(v=&gt;!/^\d{4,5}$/.test(v)||+v&lt;1024||+v&gt;65535)||+values[0]===+values[1])
+        feedback.textContent='Укажите два разных порта от 1024 до 65535.';
+      else if(values.some(v=&gt;+v&gt;=10000&amp;&amp;+v&lt;=15000))
+        feedback.textContent='Порт занят MIGA. Укажите другой порт.';
+      else {
+        get('[data-changes]').textContent=fields.map((x,i)=&gt;changed[i]?(i?'3.1':'2.0')+' · '+x.defaultValue+' → '+values[i]:'').filter(Boolean).join(', ');
+        confirm.hidden=false;
+        fields.forEach(x=&gt;x.disabled=true);
+        apply.hidden=true;
+        confirm.scrollIntoView({block:'nearest'});
+        return;
+      }
+    }
+    if('yes' in action) {
+      fields.forEach((x,i)=&gt;x.defaultValue=values[i]);
+      get('[data-current]').textContent='Сейчас 2.0 — '+values[0]+', 3.1 — '+values[1];
+      feedback.textContent='Порты изменены.';
+    }
+    fields.forEach(x=&gt;x.disabled=false);
+    apply.hidden=false;
+    confirm.hidden=true;
+    apply.disabled=!fields.some(x=&gt;x.value.trim()!==x.defaultValue);
+  }
+  document.addEventListener('input',handle);
+  document.addEventListener('click',handle);
+})();
 
 
 /* ===== main.js ===== */
@@ -14096,6 +14154,23 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
         <div class="w1412-sv-form-grid"><label class="w1412-sv-field"><span>Первый порт</span><input type="text" inputmode="numeric" data-change="1412-sv-port-input" data-field="first" data-testid="sv-ports-first" value="${esc(p.first)}"><small>От 1024</small></label><label class="w1412-sv-field"><span>Последний порт</span><input type="text" inputmode="numeric" data-change="1412-sv-port-input" data-field="last" data-testid="sv-ports-last" value="${esc(p.last)}"><small>До 65535</small></label></div>
         <div class="w1412-sv-actions-row"><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="check" data-testid="sv-ports-check">Проверить диапазон</button><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="default" data-testid="sv-ports-default">По умолчанию</button><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="update" data-testid="sv-ports-update">Обновить диапазон</button></div>
       </div>
+      <div class="w1412-vps-card" data-awg-ports>
+        <h3>Порты AmneziaWG</h3>
+        <div class="w1412-sv-hint" data-current>Сейчас 2.0 — 49200, 3.1 — 49201</div>
+        <div class="w1412-sv-form-grid">
+          <label class="w1412-sv-field"><span>AmneziaWG 2.0</span><input inputmode="numeric" maxlength="5" value="49200"></label>
+          <label class="w1412-sv-field"><span>AmneziaWG 3.1</span><input inputmode="numeric" maxlength="5" value="49201"></label>
+        </div>
+        <div class="w1412-sv-hint" role="status" data-feedback></div>
+        <div class="w1412-sv-actions-row"><button type="button" class="w1412-btn" data-apply disabled>Применить</button></div>
+        <div data-confirm hidden>
+          <strong>Изменить порты AmneziaWG?</strong>
+          <p data-changes></p>
+          <p>Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.</p>
+          <button type="button" class="w1412-btn" data-yes>Изменить</button>
+          <button type="button" class="w1412-btn" data-no>Отмена</button>
+        </div>
+      </div>
       <div class="w1412-vps-card">
         <h3>Обновление для других устройств</h3><div class="w1412-sv-hint">Передайте подписанный файл .miga-ports на устройства, где сохранён этот сервер.</div>
         <div class="w1412-sv-actions-row"><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="import" data-testid="sv-ports-import">Импорт обновления портов</button>${p.packageAvailable ? '<button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="save" data-testid="sv-ports-save">Сохранить пакет…</button><button type="button" class="w1412-btn" data-action="1412-sv-ports" data-op="apply" data-testid="sv-ports-apply">Обновить профиль</button>' : ''}</div>
@@ -14333,6 +14408,45 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
 
   M.win1412serversview = { vpnTab, adminTab, adminSectionView, notice, overlays, routesView };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
+
+// Local interaction only. The mock never connects to a VPS.
+(() => {
+  function handle(event) {
+    const card=event.target.closest?.('[data-awg-ports]');
+    if(!card) return;
+    const get=s=>card.querySelector(s), fields=[...card.querySelectorAll('input')];
+    const values=fields.map(x=>x.value.trim()), changed=fields.map((x,i)=>values[i]!==x.defaultValue);
+    const apply=get('[data-apply]'), confirm=get('[data-confirm]'), feedback=get('[data-feedback]');
+    const action=event.target.dataset;
+    if(event.type==='click' && event.target.tagName!=='BUTTON') return;
+    feedback.textContent='';
+    if('apply' in action) {
+      if(values.some(v=>!/^\d{4,5}$/.test(v)||+v<1024||+v>65535)||+values[0]===+values[1])
+        feedback.textContent='Укажите два разных порта от 1024 до 65535.';
+      else if(values.some(v=>+v>=10000&&+v<=15000))
+        feedback.textContent='Порт занят MIGA. Укажите другой порт.';
+      else {
+        get('[data-changes]').textContent=fields.map((x,i)=>changed[i]?(i?'3.1':'2.0')+' · '+x.defaultValue+' → '+values[i]:'').filter(Boolean).join(', ');
+        confirm.hidden=false;
+        fields.forEach(x=>x.disabled=true);
+        apply.hidden=true;
+        confirm.scrollIntoView({block:'nearest'});
+        return;
+      }
+    }
+    if('yes' in action) {
+      fields.forEach((x,i)=>x.defaultValue=values[i]);
+      get('[data-current]').textContent='Сейчас 2.0 — '+values[0]+', 3.1 — '+values[1];
+      feedback.textContent='Порты изменены.';
+    }
+    fields.forEach(x=>x.disabled=false);
+    apply.hidden=false;
+    confirm.hidden=true;
+    apply.disabled=!fields.some(x=>x.value.trim()!==x.defaultValue);
+  }
+  document.addEventListener('input',handle);
+  document.addEventListener('click',handle);
+})();
 
 </script>
 <script>
@@ -19956,8 +20070,10 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     } else if(screen==='create') create();
     else if(screen==='router') router();
     else if(['devices','maintenance'].includes(screen)) a.page=screen;
+    if(screen==='awgPorts') Object.assign(st,{section:'servers',adminView:'section',adminSection:'ports'});
     st.themePreference=theme;
     render();
+    if(screen==='awgPorts') document.querySelector('[data-awg-ports]')?.scrollIntoView({block:'nearest'});
   }
   function render(keep=false) {
     const selector=model().dialog?'.a37-dialog':'.a37-panel';

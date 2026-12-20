@@ -1,0 +1,32 @@
+[Unit]
+Description=MIGA invitation and router access
+After=miga_server.service
+PartOf=miga_server.service
+BindsTo=miga_server.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+RuntimeDirectory=miga-awg
+RuntimeDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/usr/local/libexec/miga-access
+ExecStartPre=/usr/local/libexec/miga-access/miga-awg-net.sh guard
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/miga-access/miga_access.py /var/lib/miga
+ExecStopPost=/usr/local/libexec/miga-access/miga-awg-net.sh cleanup
+Restart=always
+RestartSec=3
+WatchdogSec=10
+TimeoutStartSec=30
+TimeoutStopSec=15
+KillMode=control-group
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+
+[Install]
+WantedBy=miga_server.service
+

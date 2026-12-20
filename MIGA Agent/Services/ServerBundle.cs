@@ -10,12 +10,22 @@ internal static class ServerBundle
 
     private const string Archive = "miga-server-linux-x86_64.tar.gz";
     private static string ArchivePath => Path.Combine(AppContext.BaseDirectory, Archive);
-    internal static bool HasArchive => File.Exists(ArchivePath);
+    private static string Checksum => Path.Combine(AppContext.BaseDirectory, "miga-server-linux-x86_64.sha256");
+    internal static bool HasArchive => File.Exists(ArchivePath) || File.Exists(Checksum);
+
+    private static async Task<string> VerifiedHashAsync(Stream stream)
+    {
+        var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream));
+        // Standalone files in earlier Agent layouts have no archive checksum.
+        if (File.Exists(Checksum) && (await File.ReadAllTextAsync(Checksum)).TrimEnd() != hash + "  " + Archive)
+            throw new InvalidDataException("Контрольная сумма комплекта Linux не совпала. Восстановите установку MIGA.");
+        return hash;
+    }
 
     internal static async Task<string> HashAsync()
     {
         await using var archive = File.OpenRead(ArchivePath);
-        return Convert.ToHexStringLower(await SHA256.HashDataAsync(archive));
+        return await VerifiedHashAsync(archive);
     }
 
     internal static Version? SiteRevision()
@@ -54,7 +64,7 @@ internal static class ServerBundle
         if (!HasArchive) throw new InvalidOperationException("В установке MIGA нет комплекта Linux. Установите полный MSI.");
         using var archive = File.OpenRead(ArchivePath);
         using var binary = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "miga_server"));
-        var hash = Convert.ToHexString(await SHA256.HashDataAsync(archive));
+        var hash = await VerifiedHashAsync(archive);
         var binaryHash = Convert.ToHexString(await SHA256.HashDataAsync(binary));
         archive.Position = 0;
         await ssh.UploadFileAsync(archive, staging + "/" + Archive);

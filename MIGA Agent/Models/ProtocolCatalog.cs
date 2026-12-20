@@ -42,7 +42,7 @@ internal sealed class ProtocolCatalog
         return end < 1 ? null : prefixes.GetValueOrDefault(text[..(end + 1)]);
     }
 
-    internal bool Recognizes(string text) => Find(text) != null;
+    internal bool Recognizes(string text) => text.StartsWith("miga37:", StringComparison.Ordinal) || Find(text) != null;
     internal bool Supports(ServerProtocol version) => versions.ContainsKey(version);
     internal bool SupportsAdministration(string? version) =>
         version != null && versions.TryGetValue(new(version), out var provider) && provider.SupportsAdministration(version);
@@ -54,6 +54,7 @@ internal sealed class ProtocolCatalog
 
     internal ProtocolInvitation Parse(string text)
     {
+        if (text.StartsWith("miga37:", StringComparison.Ordinal)) return AccessInvitation.Parse(text);
         var provider = Find(text) ?? throw new InvalidDataException("Неизвестный формат приглашения MIGA.");
         var result = provider.Parse(text);
         if (!ReferenceEquals(provider, versions.GetValueOrDefault(result.Protocol)))
@@ -86,6 +87,10 @@ internal sealed class ServerProtocolConverter : JsonConverter<ServerProtocol>
 
 public sealed record ProtocolInvitation(string Host, int FirstPort, int LastPort)
 {
+    internal string? CredentialDigest { get; init; }
+    public int PinnedPort { get; init; }
+    public string? AccessProtocol { get; init; }
+    public bool FixedTransport => PinnedPort != 0 || AccessProtocol != null;
     public string? ServerKeyFingerprint { get; init; }
     internal string? ClientId { get; init; }
     internal bool RequiresClaim => ClientId?.StartsWith("4D4947413136", StringComparison.Ordinal) == true;

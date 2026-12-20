@@ -507,8 +507,23 @@ std::shared_ptr<Configuration> NetworkRuntime::Impl::Prepare(const std::vector<S
         result->servers.push_back({rules, std::move(transport)});
     }
     if (previous && !newSessions->empty()) preparingSessions.store(newSessions);
-    for (const auto& transport : newTransports)
+    for (const auto& transport : newTransports) {
+        const std::weak_ptr<Transport> source=transport;
+        transport->session->onPacket=[this,source](Buffer packet){
+            networkCommands.TryPush([this,source,packet=std::move(packet)]() mutable {
+                const auto current=source.lock();
+                if(!current||!config)return;
+                const auto* remote=config->ById(current->id);
+                if(!remote||remote->transport!=current)return;
+                WINDIVERT_ADDRESS address{};
+                LARGE_INTEGER timestamp{};
+                QueryPerformanceCounter(&timestamp);
+                address.Timestamp=timestamp.QuadPart;
+                Deliver(remote,{packet.data(),packet.size()}, {},address,Clock::now());
+            });
+        };
         if (!transport->session->Start(ntohl(ready.at(transport->id).path.source))) return {};
+    }
     result->Index();
     return result;
 }
@@ -1264,6 +1279,13 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRES
     std::string context;
     auto payload = remote->transport->session->Decode(bytes + view.header + 8, length, view.tuple.localPort,
         adminOnly, decodedPayload, context);
+    Deliver(remote,payload,std::move(context),address,capturedAt);
+}
+void NetworkRuntime::Impl::Deliver(const Server* remote,DecodedPacket payload,std::string context,
+                                   WINDIVERT_ADDRESS address,Clock::time_point capturedAt) {
+    const auto serverId=remote->transport->id;
+    const bool secondaryInFullRouting=config->fullRoutingServerId && serverId!=config->fullRoutingServerId;
+    const bool adminOnly=secondaryInFullRouting && !diagnostics.enabled.load(std::memory_order_relaxed);
     if (payload.error) {Drop(payload.error); return;}
     if (!payload.bytes) return;
     if (adminOnly) {Drop("full_routing_wrong_server"); return;}

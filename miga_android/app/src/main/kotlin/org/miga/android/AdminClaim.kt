@@ -13,12 +13,12 @@ import javax.crypto.SecretKey
 private val pendingPrefix = "MIGA16".encodeToByteArray()
 private val boundPrefix = "MIGA17".encodeToByteArray()
 
-private fun ServerQr.hasPrefix(prefix: ByteArray) = invitation.startsWith("miga2:") &&
+private fun ServerQr.hasPrefix(prefix: ByteArray) = !awg &&
     Base64.getUrlDecoder().decode(clientId).copyOf(prefix.size).contentEquals(prefix)
 
 internal val ServerQr.needsClaim get() = hasPrefix(pendingPrefix)
 internal fun isBoundClientId(id: String) = id.startsWith(Base64.getUrlEncoder().withoutPadding().encodeToString(boundPrefix))
-internal val ServerQr.deviceBound get() = invitation.startsWith("miga2:") && isBoundClientId(clientId)
+internal val ServerQr.deviceBound get() = !awg && isBoundClientId(clientId)
 
 internal class BoundInvitation : IllegalArgumentException(
     "Доступ привязан к этому устройству. Создайте новое приглашение для передачи."
@@ -38,6 +38,8 @@ internal fun ServerQr.sameBoundAccess(other: ServerQr): Boolean {
 }
 
 internal fun ServerQr.sameInvitationSecrets(other: ServerQr): Boolean {
+    if (awg || other.awg) return invitation == other.invitation
+    if (entryPort != other.entryPort) return false
     val left = invitationFields(invitation)
     val right = invitationFields(other.invitation)
     return listOf("server_secret", "client_secret").all { left.getString(it) == right.getString(it) }
@@ -82,7 +84,7 @@ internal fun boundAdminInvitation(source: ServerQr, key: SecretKey): ServerQr {
     fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     fields.put("client_id", encode(boundPrefix + derive("id").copyOf(10)))
     fields.put("client_secret", encode(derive("secret")))
-    return parseServerQr("miga2:" + encode(fields.toString().encodeToByteArray()))
+    return source.withInner("miga2:" + encode(fields.toString().encodeToByteArray()))
 }
 
 internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey,
@@ -101,7 +103,7 @@ internal suspend fun claimAdminInvitation(source: ServerQr, key: SecretKey, canC
         return mac.doFinal()
     }
     fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-    fun invitation() = parseServerQr("miga2:" + encode(fields.toString().encodeToByteArray()))
+    fun invitation() = source.withInner("miga2:" + encode(fields.toString().encodeToByteArray()))
     fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
     val original = invitation()
     val id = boundPrefix + derive("id").copyOf(10)

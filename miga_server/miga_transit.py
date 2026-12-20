@@ -1,0 +1,535 @@
+"""MIGA-37: one authenticated inter-server link per pinned route.
+
+The provisioning daemon owns authorization, admission and persistence. UDP input
+never specifies an address. See TRANSIT.md for the two wire formats.
+"""
+import asyncio
+import ipaddress
+import os
+import re
+import socket
+import ssl
+import struct
+import subprocess
+import tempfile
+import time
+import json
+from pathlib import Path
+
+ROOT = "/var/lib/miga/transit"
+FRAME = struct.Struct("!IHH")  # flow, port, payload length
+CHANGE = struct.Struct("!I?HQ")
+RECEIPT = struct.Struct("!I?")
+HEALTH = struct.Struct("!BiHQ?H")  # ready, accepted sessions (-1 if unknown)
+MAX_PACKET = 65505
+TIMEOUT = 5
+IDLE = 180
+
+
+def _directory(route_id, root):
+    if not isinstance(route_id, str) or not re.fullmatch("[0-9a-f]{32}", route_id):
+        raise ValueError("invalid_route_id")
+    return Path(root) / route_id
+
+
+def generate(route_id, root=ROOT):
+    """Prepare a route identity once, without sending the private key."""
+    path = _directory(route_id, root)
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_symlink():
+        raise ValueError("invalid_identity_directory")
+    cert, key = path / "cert.pem", path / "key.pem"
+    if not cert.exists() and not key.exists():
+        with tempfile.TemporaryDirectory(dir=path) as tmp:
+            temp = Path(tmp)
+            subprocess.run(["openssl", "req", "-new", "-x509", "-nodes",
+                            "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                            "-days", "3650", "-subj", "/CN=" + route_id,
+                            "-addext", "basicConstraints=critical,CA:FALSE",
+                            "-addext", "keyUsage=critical,digitalSignature",
+                            "-addext", "extendedKeyUsage=clientAuth,serverAuth",
+                            "-keyout", str(temp / "key"), "-out", str(temp / "cert")],
+                           check=True, timeout=15, capture_output=True)
+            os.chmod(temp / "key", 0o600)
+            # Exclusive links prevent replacing an identity on a concurrent retry.
+            os.link(temp / "key", key)
+            os.link(temp / "cert", cert)
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(cert), str(key))
+    return cert.read_text("ascii")
+
+
+def remove(route_id, root=ROOT):
+    """Call only after stopping the route. Never recursively remove paths."""
+    path = _directory(route_id, root)
+    if path.is_symlink():
+        raise ValueError("invalid_identity_directory")
+    for name in ("key.pem", "cert.pem", "peer.pem"):
+        (path / name).unlink(missing_ok=True)
+    if path.exists():
+        path.rmdir()
+
+
+def _int(n, low, high):
+    if type(n) is not int or not low <= n <= high:
+        raise ValueError("invalid_transit_number")
+    return n
+
+
+def _address(value):
+    ip = ipaddress.IPv4Address(value)
+    if str(ip) != value or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+        raise ValueError("invalid_transit_address")
+    return ip
+
+
+def _validate(c, mode):
+    if mode not in ("mirror", "target") or c["protocol"] not in ("miga", "awg2", "awg31"):
+        raise ValueError("invalid_route")
+    _directory(c["route_id"], ROOT)
+    _int(c["target_port"], 1024, 65535)
+    _int(c["limit"], 1, 512)
+    _int(c["expires_at"], 0, 2**63-1)
+    _address(c["target_ip"])
+    if not Path(c["runtime"]).is_absolute():
+        raise ValueError("invalid_runtime")
+    if mode == "target":
+        if _address(c["source_ip"]) not in ipaddress.ip_network("127.37.0.0/16"):
+            raise ValueError("invalid_source")
+        if c["protocol"] != "miga":
+            (lo, hi), = c["ports"]
+            if _int(lo, 1024, 65535) != _int(hi, 1024, 65535):
+                raise ValueError("invalid_awg_port")
+    else:
+        _address(c["entry_ip"])
+        _int(c["entry_port"], 1024, 65535)
+
+
+def install(mode, config, peer_pem, root=ROOT):
+    """Bind the authenticated remote identity; a changed pin needs a new route."""
+    c = dict(config)
+    _validate(c, mode)
+    path = _directory(c["route_id"], root)
+    if not isinstance(peer_pem, str) or len(peer_pem) > 8192 or peer_pem.count("BEGIN CERTIFICATE") != 1:
+        raise ValueError("invalid_peer")
+    pin = ssl.PEM_cert_to_DER_cert(peer_pem)
+    if pin == ssl.PEM_cert_to_DER_cert(generate(c["route_id"], root)):
+        raise ValueError("self_route")
+    ssl.create_default_context(cadata=peer_pem)
+    peer = path / "peer.pem"
+    if not peer.exists():
+        with peer.open("x", encoding="ascii") as out:
+            out.write(peer_pem)
+    if pin != ssl.PEM_cert_to_DER_cert(peer.read_text("ascii")):
+        raise ValueError("changed_peer")
+    return dict(c, cert=str(path / "cert.pem"), key=str(path / "key.pem"), peer_cert=str(peer))
+
+
+def _tls(c, target):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if target else ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.check_hostname = False  # exact, individually provisioned DER pin checked as well
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.load_cert_chain(c["cert"], c["key"])
+    ctx.load_verify_locations(cafile=c["peer_cert"])
+    return ctx
+
+
+class _UDP(asyncio.DatagramProtocol):
+    def __init__(self, receive):
+        self.datagram_received = receive
+
+
+class Transit:
+    def __init__(self, config, mode):
+        _validate(config, mode)
+        self.config = dict(config)
+        self.target = mode == "target"
+        self.miga = config["protocol"] == "miga"
+        self.context = _tls(config, self.target)
+        self.pin = ssl.PEM_cert_to_DER_cert(Path(config["peer_cert"]).read_text("ascii"))
+        self.ident = bytes.fromhex(config["route_id"]) + config["protocol"].encode("ascii").ljust(8)
+        self.host = config["target_ip"] if self.miga else "127.0.0.1"
+        self.ports = set()
+        self.closed = False
+        self.writer = self.listener = self.entry = self.worker = self.timer = None
+        self.flows, self.clients = {}, {}
+        self.sequence = 0
+        # A single authenticated MIGA session may use many data sockets.
+        # This is an independent resource bound, not the server admission limit.
+        self.capacity = min(4096, max(32, config["limit"] * (24 if self.miga else 4)))
+        self.remote_ready = self.local_ready = False
+        self.local_paused = self.remote_paused = False
+        self.local_capacity = self.remote_capacity = 512
+        self.revoked = False
+        self.pending = None
+        self.serial = 0
+        self.beats = 0
+        self.last = 0
+        self.active = None
+        self.tx = self.rx = self.drops = 0
+        self.tasks = set()
+        self.activations = set()
+
+    def _allowed(self):
+        end = self.config["expires_at"]
+        return not self.closed and not self.revoked and (not end or end > time.time())
+
+    def _ready(self):
+        return bool(self._allowed() and not self.pending and self.writer and self.local_ready and self.remote_ready
+                    and time.monotonic() - self.last < TIMEOUT)
+
+    def stats(self):
+        ready = self._ready()
+        return dict(ready=ready, active=self.active if ready else None,
+                    paused=self.local_paused or self.remote_paused, capacity=self.remote_capacity if ready else 0,
+                    tx_bytes=self.tx, rx_bytes=self.rx, drops=self.drops, flows=len(self.flows))
+
+    async def check(self):
+        goal = self.beats + 2
+        for _ in range(100):
+            if (self._ready() and self.beats >= goal) or not self._allowed():
+                break
+            await asyncio.sleep(.05)
+        return self._ready() and self.beats >= goal
+
+    def _refresh(self):
+        c = self.config
+        self.local_ready = False
+        try:
+            if 'authorize' in c and c['authorize']() is not True:
+                return
+        except Exception:
+            return
+        try:
+            with open(c["runtime"], "rb") as source:
+                doc = json.loads(source.read(1048576))
+            self.local_paused = doc["paused"] is not False
+            if self.local_paused and not (self.miga and c.get("management")):
+                return
+            if "capacity" in c:
+                self.local_capacity = _int(c["capacity"](), 0, 512)
+            if not -1 <= time.time()-doc["time"] < TIMEOUT:
+                return
+            if self.target:
+                if self.miga:
+                    self.ports = {_int(p, 1024, 65535) for p in doc["ports"]}
+                    if not self.ports:
+                        return
+                else:
+                    self.ports = {c["ports"][0][0]}
+                count = doc["active"].get(c["source_ip"], 0)
+                self.active = None
+                if not self.miga and "active" in c:
+                    try:
+                        count = c["active"]()
+                    except Exception:
+                        count = None
+                elif not self.miga:
+                    count = None
+                if count is not None:
+                    self.active = _int(count, 0, 2**31-1)
+            self.local_ready = self._allowed()
+        except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
+            return
+
+    def _send(self, flow, port, data):
+        if not self.writer or self.writer.transport.get_write_buffer_size() > 262144:
+            self.drops += 1
+            return
+        self.writer.write(FRAME.pack(flow, port, len(data)) + data)
+        if flow:
+            self.tx += len(data)
+
+    def _forget(self, flow):
+        endpoint, _ = self.flows.pop(flow)
+        if self.target:
+            endpoint.close()
+        else:
+            del self.clients[endpoint]
+
+    def _clear(self):
+        for task in self.activations:
+            task.cancel()
+        for flow in list(self.flows):
+            self._forget(flow)
+
+    def _policy(self):
+        return self.config["limit"], self.config["expires_at"]
+
+    def _report(self):
+        count = self.active if self.target and self.active is not None else -1
+        self._send(0, 0, HEALTH.pack(self.local_ready and not self.revoked, count, *self._policy(),
+                                     self.local_paused, self.local_capacity))
+
+    def _apply(self, limit, expires, revoked):
+        self.revoked = revoked
+        self.config.update(limit=limit, expires_at=expires)
+        self.capacity = min(4096, max(32, limit * (24 if self.miga else 4)))
+        self.remote_ready = False
+        self._clear()
+
+    async def update(self, limit, expires_at, revoked):
+        """Target initiates policy changes. No traffic until matching heartbeats."""
+        _int(limit, 1, 512)
+        _int(expires_at, 0, 2**63-1)
+        if not self.target or type(revoked) is not bool or self.pending or self.revoked:
+            return False
+        self._apply(limit, expires_at, revoked)
+        if not self.writer:
+            return False
+        self.serial += 1
+        self.pending = asyncio.get_running_loop().create_future()
+        try:
+            self._send(0, 1, CHANGE.pack(self.serial, revoked, limit, expires_at))
+            return await asyncio.wait_for(self.pending, TIMEOUT)
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self.pending = None
+
+    def _change(self, data):
+        serial, revoked, limit, expires = CHANGE.unpack(data)
+        accepted = False
+        try:
+            _int(limit, 1, 512)
+            _int(expires, 0, 2**63-1)
+            if not self.revoked and self.config["update"](limit, expires, revoked) is True:
+                self._apply(limit, expires, revoked)
+                accepted = True
+        except Exception:
+            pass
+        self._send(0, 2, RECEIPT.pack(serial, accepted))
+
+    async def _tick(self):
+        while not self.closed:
+            self._refresh()
+            now = time.monotonic()
+            if self.writer:
+                if now-self.last >= TIMEOUT or (not self._allowed() and not self.pending):
+                    self.writer.transport.abort()
+                else:
+                    self._report()
+            if not self._ready():
+                self._clear()
+            for flow, (_, seen) in list(self.flows.items()):
+                if now - seen >= IDLE:
+                    self._forget(flow)
+            await asyncio.sleep(.5)
+
+    def _receive(self, data, addr):
+        if not self._ready() or not data:
+            return
+        port = 0
+        if self.miga:
+            port, data = int.from_bytes(data[:2], "big"), data[2:]
+            if port < 1024 or not data:
+                return
+        if len(data) > MAX_PACKET:
+            return
+        flow = self.clients.get(addr)
+        if flow is None:
+            if len(self.flows) >= self.capacity:
+                self.drops += 1
+                return
+            self.sequence = self.sequence % 0xffffffff + 1
+            flow = self.clients[addr] = self.sequence
+        self.flows[flow] = (addr, time.monotonic())
+        self._send(flow, port, data)
+
+    async def _route(self, flow, port, data):
+        if not self._ready():
+            return
+        if not self.target:
+            if flow in self.flows and (port >= 1024 if self.miga else port == 0):
+                prefix = port.to_bytes(2, "big") if self.miga else b""
+                self.entry.sendto(prefix + data, self.flows[flow][0])
+                self.rx += len(data)
+            return
+        if not self.miga:
+            if port:
+                return
+            port = self.config["ports"][0][0]
+        if port not in self.ports:
+            self.drops += 1
+            return
+        if flow not in self.flows:
+            if len(self.flows) >= self.capacity:
+                self.drops += 1
+                return
+
+            def reply(packet, addr):
+                if (self._ready() and self.flows.get(flow, (None,))[0] is sock
+                        and addr[0] == self.host and addr[1] in self.ports
+                        and 0 < len(packet) <= MAX_PACKET):
+                    self._send(flow, addr[1] if self.miga else 0, packet)
+
+            sock, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                lambda: _UDP(reply), local_addr=(self.config["source_ip"], 0), family=socket.AF_INET)
+            if not self._ready() or port not in self.ports:
+                sock.close()
+                return
+        else:
+            sock = self.flows[flow][0]
+        self.flows[flow] = (sock, time.monotonic())
+        sock.sendto(data, (self.host, port))
+        self.rx += len(data)
+
+    async def _activation(self, reader, writer):
+        """Bounded, opaque AWG activation stream, separate from UDP traffic."""
+        task = asyncio.current_task()
+        self.tasks.add(task)
+        try:
+            if self.miga or not self._ready() or len(self.activations) >= 8:
+                return
+            self.activations.add(task)
+            timer = asyncio.get_running_loop().call_later(30, task.cancel)
+            try:
+                c = self.config
+                if self.target:
+                    pair = asyncio.open_connection("127.0.0.1", c["ports"][0][0])
+                else:
+                    pair = asyncio.open_connection(c["target_ip"], c["target_port"], ssl=self.context)
+                remote, out = await asyncio.wait_for(pair, TIMEOUT)
+                try:
+                    if not self.target:
+                        if out.get_extra_info("ssl_object").getpeercert(True) != self.pin:
+                            return
+                        out.write(b"A" + self.ident)
+                        if await asyncio.wait_for(remote.readexactly(len(self.ident)), TIMEOUT) != self.ident:
+                            return
+
+                    async def pump(src, dst):
+                        total = 0
+                        while self._ready():
+                            data = await src.read(16384)
+                            total += len(data)
+                            if not data or total > 65536 or not self._ready():
+                                return
+                            dst.write(data)
+                            await dst.drain()
+
+                    streams = [asyncio.create_task(pump(reader, out)), asyncio.create_task(pump(remote, writer))]
+                    try:
+                        await asyncio.wait(streams, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for stream in streams:
+                            stream.cancel()
+                        await asyncio.gather(*streams, return_exceptions=True)
+                finally:
+                    out.close()
+            finally:
+                timer.cancel()
+        except (asyncio.TimeoutError, OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+            self.activations.discard(task)
+            self.tasks.discard(task)
+
+    async def _link(self, reader, writer):
+        task = asyncio.current_task()
+        self.tasks.add(task)
+        try:
+            if self.closed or writer.get_extra_info("ssl_object").getpeercert(True) != self.pin:
+                return
+            if self.target:
+                hello = await asyncio.wait_for(reader.readexactly(len(self.ident)+1), TIMEOUT)
+                if hello[1:] != self.ident or hello[:1] not in (b"A", b"D"):
+                    return
+                writer.write(self.ident)
+                if hello[:1] == b"A":
+                    await self._activation(reader, writer)
+                    return
+            else:
+                writer.write(b"D" + self.ident)
+                if await asyncio.wait_for(reader.readexactly(len(self.ident)), TIMEOUT) != self.ident:
+                    return
+            if self.closed or self.writer:
+                return
+            self.writer = writer
+            self.last = time.monotonic()
+            self._report()
+            while not self.closed:
+                flow, port, size = FRAME.unpack(await reader.readexactly(FRAME.size))
+                if not 0 < size <= MAX_PACKET:
+                    break
+                data = await reader.readexactly(size)
+                if flow:
+                    await self._route(flow, port, data)
+                elif port == 1 and size == CHANGE.size and not self.target:
+                    self._change(data)
+                elif port == 2 and size == RECEIPT.size and self.target:
+                    serial, accepted = RECEIPT.unpack(data)
+                    if serial == self.serial and self.pending and not self.pending.done():
+                        self.pending.set_result(accepted)
+                elif port == 0 and size == HEALTH.size:
+                    ready, count, limit, expires, self.remote_paused, self.remote_capacity = HEALTH.unpack(data)
+                    self.remote_ready = ready == 1 and (limit, expires) == self._policy()
+                    if not self.target:
+                        self.active = count if count >= 0 else None
+                    self.beats += 1
+                    self.last = time.monotonic()
+                    if not self.remote_ready:
+                        self._clear()
+                else:
+                    break
+        except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+            pass
+        finally:
+            if self.writer is writer:
+                if self.pending and not self.pending.done():
+                    self.pending.set_result(False)
+                self.writer = None
+                self.remote_ready = False
+                self._clear()
+            writer.close()
+            self.tasks.discard(task)
+
+    async def _connect(self):
+        while self._allowed():
+            try:
+                pair = await asyncio.wait_for(asyncio.open_connection(
+                    self.config["target_ip"], self.config["target_port"], ssl=self.context), TIMEOUT)
+                await self._link(*pair)
+            except (OSError, asyncio.TimeoutError):
+                pass
+            await asyncio.sleep(1)
+
+    async def close(self):
+        self.closed = True
+        if self.listener:
+            self.listener.close()
+            await self.listener.wait_closed()
+        if self.entry:
+            self.entry.close()
+        tasks = self.tasks.union(x for x in (self.worker, self.timer) if x)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._clear()
+
+
+async def serve(config, mode):
+    service = Transit(config, mode)
+    try:
+        if not service._allowed():
+            raise ValueError("expired")
+        service._refresh()
+        if service.target:
+            service.listener = await asyncio.start_server(
+                service._link, config["target_ip"], config["target_port"],
+                ssl=service.context, ssl_handshake_timeout=TIMEOUT, backlog=16)
+        else:
+            service.entry, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                lambda: _UDP(service._receive), local_addr=(config["entry_ip"], config["entry_port"]),
+                family=socket.AF_INET)
+            if not service.miga:
+                service.listener = await asyncio.start_server(
+                    service._activation, config["entry_ip"], config["entry_port"], backlog=8)
+            service.worker = asyncio.create_task(service._connect())
+        service.timer = asyncio.create_task(service._tick())
+        return service
+    except BaseException:
+        await service.close()
+        raise
+

@@ -167,7 +167,10 @@ internal fun administrationCards(rows: List<Vps>, profiles: List<ServerProfile>,
                                  identities: Map<String, VpnIdentity>,
                                  removedProfileIds: Set<String> = emptySet(), grantIds: Set<String> = emptySet()): List<AdministrationCard> {
     val ssh = rows.groupBy { it.confirmedIdentity?.cardId ?: it.id }
-    val vpn = profiles.mapNotNull { profile -> identities[profile.id]?.let { it to profile } }.groupBy { it.first.cardId }
+    val vpn = profiles.mapNotNull { profile -> identities[profile.id]?.let { it to profile } }.groupBy { (identity, profile) ->
+        if (!profile.pinned) identity.cardId else rows.mapNotNull { it.confirmedIdentity }
+            .filter { it.publicKey == identity.publicKey }.distinct().singleOrNull()?.cardId ?: identity.cardId
+    }
     val confirmed = (ssh.keys + vpn.keys).map { id ->
         val endpoints = ssh[id].orEmpty()
         val matches = vpn[id].orEmpty()
@@ -275,6 +278,7 @@ internal data class AdministrationAccess(
     val ports: Boolean = false,
     val udpPort: Boolean = false,
     val udpReport: Boolean = false,
+    val accessV1: Boolean = false,
     val adminClaim: Boolean = false,
     val expiry: Boolean = false,
     val vpnControl: Boolean = false,
@@ -328,7 +332,7 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
     val service = MigaVpnService.current
     // A failed mirrored SSH connection must not trigger an implicit capabilities request over another route.
     val vpn = if (identity == null || service == null || endpoint?.adminMirrorId != null) emptyList() else card.grants.mapNotNull {
-        service.adminTarget(it, identity)?.let { target -> AdministrationRoute.Vpn(service, target) }
+        service.adminTarget(it, if (it.pinned) identity.copy(host = it.address) else identity)?.let { target -> AdministrationRoute.Vpn(service, target) }
     }
     var rejected: AdministrationAccess? = null
     for (route in administrationCandidates(ssh, listOfNotNull(direct) + vpn)) {
@@ -343,7 +347,7 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
                 ports = reply.optInt("control_ports") == 1,
                 udpPort = reply.optBoolean("udp_probe_port"),
                 udpReport = reply.optBoolean("udp_probe_report"),
-                adminClaim = reply.optBoolean("admin_claim"),
+                accessV1 = reply.optBoolean("access_v1"), adminClaim = reply.optBoolean("admin_claim"),
                 expiry = reply.optBoolean("client_expiry"),
                 vpnControl = reply.optBoolean("vpn_control"),
                 vpnUpdate = reply.optBoolean("vpn_update"),

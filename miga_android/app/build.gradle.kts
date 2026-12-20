@@ -87,6 +87,10 @@ android {
         clear()
         add(protocolJniDir.asFile.absolutePath)
     }
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols += "**/libmigaawg*.so"
+    }
     buildFeatures { compose = true; buildConfig = true }
     val releaseSigningConfig = if (releaseSigningEnabled) {
         signingConfigs.create("release") {
@@ -171,6 +175,28 @@ fun nativeDigest(file: File): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
+// The helper is an executable PIE shipped through nativeLibraryDir for each ABI.
+val prepareAwgLibraries = tasks.register("prepareAwgLibraries") {
+    val ndk = providers.gradleProperty("migaNdk").orElse(providers.environmentVariable("ANDROID_NDK_HOME"))
+        .orElse(providers.environmentVariable("ANDROID_NDK_ROOT"))
+    val script = repositoryDir.resolve("tools/build-awg-client.py")
+    val arches = mapOf("arm64-v8a" to "arm64", "armeabi-v7a" to "arm", "x86" to "386", "x86_64" to "amd64")
+    val output = protocolJniDir.asFile
+    inputs.file(script)
+    outputs.files(arches.keys.flatMap { abi -> listOf("20", "31").map { output.resolve("$abi/libmigaawg$it.so") } })
+    doLast {
+        arches.forEach { (abi, arch) ->
+            val directory = output.resolve(abi)
+            val helpers = listOf("20", "31").map { directory.resolve("libmigaawg$it.so") }
+            if (helpers.any { !it.isFile || it.length() == 0L }) {
+                val path = checkNotNull(ndk.orNull) { "Set ANDROID_NDK_HOME or -PmigaNdk to build AmneziaWG" }
+                val result = ProcessBuilder("python", script.absolutePath, "--platform", "android",
+                    "--arch", arch, "--ndk", path, "--out", directory.absolutePath).inheritIO().start().waitFor()
+                check(result == 0 && helpers.all { it.isFile && it.length() > 0L }) { "Cannot build AmneziaWG for $abi" }
+            }
+        }
+    }
+}
 val verifyProtocolV2Libraries = tasks.register("verifyProtocolV2Libraries") {
     inputs.files(protocolNativeInputs)
     inputs.files(protocolAbis.flatMap { abi ->
@@ -194,7 +220,7 @@ val verifyProtocolV2Libraries = tasks.register("verifyProtocolV2Libraries") {
         }
     }
 }
-tasks.named("preBuild") { dependsOn(verifyProtocolV2Libraries, prepareLifecycle) }
+tasks.named("preBuild") { dependsOn(verifyProtocolV2Libraries, prepareAwgLibraries, prepareLifecycle) }
 
 abstract class GenerateServerAssets : Exec() {
     @get:OutputDirectory
@@ -203,11 +229,14 @@ abstract class GenerateServerAssets : Exec() {
 
 if (!serverAssets.isPresent) {
     val serverBinary = repositoryDir.resolve("Build/miga_server/bin/x64/Release/miga_server")
+        .takeIf { it.isFile } ?: repositoryDir.resolve("Build/miga_server-linux")
     val bundleBuilder = repositoryDir.resolve("miga_server/build-vpn-install-bundle.py")
     val bundleInputs = rootProject.fileTree("..") {
         include("MIGA Agent/Administration/control-ports.py", "MIGA Agent/Administration/server-lifecycle.py")
         include("miga_server/ServerVersion.inc", "miga_server/install-v2.sh", "miga_server/install.sh")
         include("miga_server/prepare-dependencies.sh", "miga_server/update-v2.py")
+        include("miga_server/install-access.sh", "miga_server/miga-access.service", "miga_server/miga-awg-net.sh")
+        include("miga_server/build-awg.py", "Build/awg-linux/miga-awg20*", "Build/awg-linux/miga-awg31*")
         include("miga_server/vpn-update.py", "miga_server/site-transfer.py")
         include("miga_server/ADMIN_GRANT_PROTOCOL.md", "miga_server/admin_*.py", "miga_server/install-admin.sh")
         include("miga_server/miga-mirror.py", "miga_server/miga-site.*", "miga_server/miga_site_page.py")
@@ -251,7 +280,7 @@ val verifyServerReleaseAssets = tasks.register<Exec>("verifyServerReleaseAssets"
         check(expected != null && Regex("[0-9a-f]{64}").matches(expected) && nativeDigest(bundle) == expected) {
             "Linux VPN installation archive checksum mismatch."
         }
-        commandLine("python", "-B", verifier.absolutePath, bundle.absolutePath, checksum.absolutePath)
+        commandLine("python", "-B", verifier.absolutePath, bundle.absolutePath, checksum.absolutePath, "--require-access")
     }
 }
 tasks.matching {

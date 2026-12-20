@@ -69,10 +69,27 @@ def verify_elf(data):
         raise ValueError("Expected static C++ runtime")
 
 
-def verify_archive(blob, expected, binary_hash=None):
+def verify_access(files, modes):
+    required = {"install-access.sh", "miga-access.service", "miga-awg-net.sh",
+                "miga_access.py", "miga_awg.py", "miga_transit.py", "install-v2.sh",
+                "install.sh", "update-v2.py", "prepare-dependencies.sh"}
+    if not required.issubset(files) or b"access_v1" not in files["miga_server"]:
+        raise ValueError("Missing MIGA access v1 service")
+    for name in required:
+        if not files[name] or name.endswith(".sh") and not modes[name] & 0o100:
+            raise ValueError("Incomplete access service: " + name)
+    for engine in ("miga-awg20", "miga-awg31"):
+        image = files.get(engine, b"")
+        if (len(image) < 64 or image[:7] != b"\x7fELF\x02\x01\x01" or image[18:20] != b"\x3e\x00"
+                or b"/run/miga-awg" not in image or b"MIGA_AWG_LOOPBACK" not in image
+                or not modes[engine] & 0o100 or not files.get(engine + "-LICENSE.txt")):
+            raise ValueError("Incomplete Linux AmneziaWG engine: " + engine)
+
+
+def verify_archive(blob, expected, binary_hash=None, require_access=False):
     if len(blob) > 16_000_000 or digest(blob) != expected:
         raise ValueError("Invalid archive size or SHA-256")
-    files = {}
+    files, modes = {}, {}
     remaining = 64_000_000
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
         for entry in archive:
@@ -81,6 +98,7 @@ def verify_archive(blob, expected, binary_hash=None):
                 raise ValueError("Invalid archive entry")
             remaining -= entry.size
             files[entry.name] = archive.extractfile(entry).read()
+            modes[entry.name] = entry.mode
     manifest = files.pop("SHA256SUMS")
     if manifest != "".join(f"{digest(content)}  {name}\n" for name, content in sorted(files.items())).encode():
         raise ValueError("Invalid archive member SHA-256")
@@ -90,6 +108,8 @@ def verify_archive(blob, expected, binary_hash=None):
     if binary_hash and digest(binary) != binary_hash:
         raise ValueError("Bundled server does not match MSI executable")
     verify_elf(binary)
+    if require_access:
+        verify_access(files, modes)
     print(f"Verified archive SHA-256 {expected}, ELF SHA-256 {digest(binary)}")
 
 
@@ -98,8 +118,9 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("checksum", type=Path)
     parser.add_argument("--server", type=Path)
+    parser.add_argument("--require-access", action="store_true")
     args = parser.parse_args()
     checksum = args.checksum.read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[a-f0-9]{64}  miga-server-linux-x86_64\.tar\.gz", checksum):
         parser.error("Invalid SHA256SUMS")
-    verify_archive(args.archive.read_bytes(), checksum[:64], digest(args.server.read_bytes()) if args.server else None)
+    verify_archive(args.archive.read_bytes(), checksum[:64], digest(args.server.read_bytes()) if args.server else None, args.require_access)

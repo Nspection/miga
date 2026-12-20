@@ -630,9 +630,9 @@ internal static class UnifiedServersTests
             var list = Descendants(dialog).OfType<ListBox>().Single();
             var empty = Descendants(dialog).OfType<TextBlock>().Single(block => block.Text == "Приглашений пока нет");
             var buttons = Descendants(dialog).OfType<Button>().ToArray();
-            bool CanIssue() => Descendants(dialog).OfType<Button>().Any(b => Equals(b.Content, "Выдать доступ") && b.IsVisible);
+            bool CanIssue() => Descendants(dialog).OfType<Button>().Any(b => Equals(b.Content, "Создать") && b.IsVisible);
             var refresh = buttons.Single(button => System.Windows.Automation.AutomationProperties.GetName(button) == "Обновить список");
-            var begin = buttons.Single(button => Equals(button.Content, "Новое приглашение"));
+            var begin = buttons.Single(button => Equals(button.Content, "Создать приглашение"));
             Check(begin.IsVisible && refresh.IsVisible && !CanIssue(), "show only the list before editing");
             Check(dialog.Title == "Приглашения — Test" && list.Items.Count == 0 && empty.IsVisible &&
                 Descendants(dialog).OfType<TextBlock>().All(block => block.Text != "Готово"),
@@ -711,7 +711,7 @@ internal static class UnifiedServersTests
                 list.SelectedIndex = 0;
                 await LayoutAsync(dialog);
                 var limit = (TextBox)Descendants(dialog).OfType<Label>()
-                    .Single(label => Equals(label.Content, "Лимит подключений (0 — общий)")).Target;
+                    .Single(label => Equals(label.Content, "Количество")).Target;
                 var update = Descendants(dialog).OfType<Button>().Single(button => Equals(button.Content, "Сохранить изменения"));
                 Check(list.Items.Count == 2, "an invitation with UInt32.MaxValue hid the list");
                 list.SelectedIndex = 0;

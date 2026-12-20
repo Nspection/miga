@@ -455,6 +455,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             outcomes.remove(id)
         }
         var directConnecting by remember(card.id) { mutableStateOf(false) }
+        var lastGrant by rememberSaveable(card.id) { mutableStateOf<String?>(null) }
         var chooseDirect by remember(card.id) { mutableStateOf(false) }
         fun connectDirect(profile: ServerProfile) {
             if (!mirrorChoice.canConnect) return
@@ -462,6 +463,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 card.ssh.any { SshSessionService.isRequested(it.id) } ||
                 opening != null || verifying != null || directConnecting || migaConnected) return
             val identity = card.identity ?: return
+            lastGrant = profile.id
             chooseDirect = false
             detached = false
             directConnecting = true
@@ -488,12 +490,18 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             initial = false
             if (!mirrorChoice.canConnect) return@LaunchedEffect
             if (!sshHasConnection && changedHost == null && opening == null && verifying == null && !detached) {
-                if (row != null && row.pin.isNotBlank()) {
+                if (row != null && row.pin.isNotBlank() && card.grants.none { it.pinned }) {
                     authenticating[row.id] = row
                     checkService(row, if (row.adminMirrorId == null) ::useInvitation else null)
                 } else useInvitation()
             }
         }
+        val grantOwner = when (val active = access.route) {
+            is AdministrationRoute.Direct -> active.target.profileId
+            is AdministrationRoute.Vpn -> active.target.profileId
+            else -> direct?.target?.profileId ?: lastGrant
+        }
+        val pinnedGrant = (card.grants.firstOrNull { it.id == grantOwner } ?: card.grants.firstOrNull())?.takeIf { it.pinned }
         if (!editingCredentials) {
         if (chooseDirect) QuickDialog("Выберите приглашение для управления", card.name, { chooseDirect = false }) {
             card.grants.forEach { profile ->
@@ -556,7 +564,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 VpsWarning(access.reason.ifBlank { "Нет подключения к серверу" })
             }
         } else if (administration) {
-            ServerAdministrationScreen(card, access, model, saved, ::isCurrent) {
+            ServerAdministrationScreen(card, access, model, saved, ::isCurrent, cards) {
                 setAdministration(false)
                 model.closeAdministration(card.id)
                 onNavigate()
@@ -568,6 +576,46 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             ProfileAdministration(model.adminOperations(card.id), { latest }) { current(it) }
         }
         val vpn = remember(access.route) { VpsStatus(controller) }
+        val sshPicker: @Composable () -> Unit = {
+                if (row != null) key(row.id) {
+                    MirrorPicker(saved.sshMirrorOptions(row, directoryProfiles.identities), row.adminMirrorId, administration = true,
+                        choosing = mirrorChoice.owner == row.id, onChoosing = { mirrorChoice.set(row.id, it) },
+                        enabled = !directConnecting && opening == null && verifying == null && !vpn.busy && !working &&
+                            pendingAction == null && !removingBusy && !savingCredentials,
+                        error = rowOutcome?.takeIf { row.adminMirrorId != null && it.startsWith("SSH недоступен") },
+                        retry = { id -> if (row.adminMirrorId == id) checkService(row) }) { id ->
+                        if (row.adminMirrorId != id) {
+                            val next = row.copy(adminMirrorId = id)
+                            try {
+                                next.resolveMirror(saved, directoryProfiles.identities)
+                                val shared = card.grants.filterNot { it.pinned }.filter { it.adminMirrorId != id }
+                                working = true
+                                scope.launch {
+                                    val changed = mutableListOf<ServerProfile>()
+                                    try {
+                                        for (grant in shared) {
+                                            model.saveProfileMirror(grant, id, true)
+                                            changed.add(grant)
+                                        }
+                                        save(rows.map { if (it.id == row.id) next else it })
+                                mirrorChoice.set(row.id, false)
+                                SshSessionService.disconnect(row.id)
+                                outcomes.remove(row.id)
+                                if (direct != null) model.disconnectHiddenAdministration(card.id)
+                                detached = false
+                                checkService(next)
+                                    } catch (failure: Exception) {
+                                        for (previous in changed.asReversed()) runCatching {
+                                            model.saveProfileMirror(previous.copy(adminMirrorId = id), previous.adminMirrorId, true)
+                                        }
+                                        model.report(failure)
+                                    } finally { working = false }
+                                }
+                            } catch (error: IllegalStateException) { model.report(error) }
+                        }
+                    }
+                }
+        }
         var serviceAction by remember(row, connection) { mutableStateOf<String?>(null) }
         if (serviceDetails) {
             BackHandler { back() }
@@ -625,7 +673,14 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 if (statusLine.isNotBlank() && (access.route != null || sshConnected || changedHost != null || card.grants.isNotEmpty())) {
                     if (changedHost != null || mismatch) VpsWarning(statusLine) else VpsHint(statusLine)
                 }
-                if (row == null) card.grants.forEach { profile -> key(profile.id) {
+                if (pinnedGrant != null) {
+                    VpsHint("Через зеркало · " + pinnedGrant.address)
+                    if (!migaConnected && !sshConnected && !directConnecting && !detached) {
+                        VpsWarning("Нет соединения через зеркало.")
+                        VpsButton({ connectDirect(pinnedGrant) }) { Text("Повторить") }
+                    }
+                }
+                if (row == null && pinnedGrant == null) card.grants.filterNot { it.pinned }.forEach { profile -> key(profile.id) {
                     var failure by remember { mutableStateOf<String?>(null) }
                     fun reconnect(id: String?) {
                         if (!mirrorChoice.canChoose(profile.id) || directConnecting || working) return
@@ -649,28 +704,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         enabled = mirrorChoice.canChoose(profile.id) && !working && !directConnecting && !vpn.busy && pendingAction == null,
                         error = failure, retry = ::reconnect, onChange = ::reconnect)
                 } }
-                if (row != null) key(row.id) {
-                    MirrorPicker(saved.sshMirrorOptions(row, directoryProfiles.identities), row.adminMirrorId, administration = true,
-                        choosing = mirrorChoice.owner == row.id, onChoosing = { mirrorChoice.set(row.id, it) },
-                        enabled = !directConnecting && opening == null && verifying == null && !vpn.busy && !working &&
-                            pendingAction == null && !removingBusy && !savingCredentials,
-                        error = rowOutcome?.takeIf { row.adminMirrorId != null && it.startsWith("SSH недоступен") },
-                        retry = { id -> if (row.adminMirrorId == id) checkService(row) }) { id ->
-                        if (row.adminMirrorId != id) {
-                            val next = row.copy(adminMirrorId = id)
-                            try {
-                                next.resolveMirror(saved, directoryProfiles.identities)
-                                save(rows.map { if (it.id == row.id) next else it })
-                                mirrorChoice.set(row.id, false)
-                                SshSessionService.disconnect(row.id)
-                                outcomes.remove(row.id)
-                                if (direct != null) model.disconnectHiddenAdministration(card.id)
-                                detached = false
-                                checkService(next)
-                            } catch (error: IllegalStateException) { model.report(error) }
-                        }
-                    }
-                }
+                if (pinnedGrant == null) sshPicker()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (changedHost == null && !sshHasConnection && card.grants.isNotEmpty()) {
                             if (migaConnected) VpsButton({
@@ -1001,6 +1035,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             }
             VpsPanel {
                     VpsTitle("SSH владельца")
+                    if (pinnedGrant != null) sshPicker()
                     VpsHint("${row.user}@${row.host}:${row.port} · " + if (connection?.connected == true) "ключ проверен" else "нет сеанса")
                     if (card.ssh.size > 1) card.ssh.forEach { endpoint ->
                         VariantRow(endpoint.name, "${endpoint.user}@${endpoint.host}:${endpoint.port}",
@@ -1178,7 +1213,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     if (selected != null) invitationLogin?.let { form ->
         val draft = remember(selected.id, form, loginGrantId) { selected.newOwnerLogin(loginGrantId) }
         SshLogin(draft, false, model, passwords, saved, adding = true, dismiss = { invitationLogin = null },
-            invitation = form, saving = { savingCredentials = it }, validate = { candidate, identity ->
+            invitation = form, separateMirror = selected.grants.any { it.pinned }, saving = { savingCredentials = it }, validate = { candidate, identity ->
                 check(selected.identity == draft.identity) { "Сервер изменился" }
                 selected.validateOwnerLogin(candidate, identity, rows)
             }) { row, session, pin, change ->
@@ -1334,7 +1369,7 @@ internal fun AdministrationCard.newOwnerLogin(grantId: String? = null): Vps {
 }
 
 internal fun AdministrationCard.validateOwnerLogin(row: Vps, observed: VpnIdentity?, rows: List<Vps>) {
-    check(identity != null && observed == identity && row.host == address) {
+    check(identity != null && (observed == identity && row.host == address || grants.any { it.pinned } && observed?.publicKey == identity.publicKey && observed.host == row.host)) {
         "Не удалось подтвердить, что это сервер из приглашения. Проверьте порт SSH и права пользователя."
     }
     check(rows.none { it.uri() == row.uri() }) { "Такое подключение уже есть" }
@@ -1405,14 +1440,15 @@ internal fun validFullRemovalPlan(plan: JSONObject) =
 
 @Composable
 private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewModel, passwords: ProtectedFiles, saved: SavedSettings, adding: Boolean,
-                     dismiss: () -> Unit, invitation: InvitationSshForm? = null, saving: (Boolean) -> Unit = {},
+                     dismiss: () -> Unit, invitation: InvitationSshForm? = null, separateMirror: Boolean = false, saving: (Boolean) -> Unit = {},
                      validate: (Vps, VpnIdentity?) -> Unit = { _, _ -> },
                      connected: suspend (Vps, VpsAccess.Connection, String, SshPasswordChange) -> Unit) {
     var login by remember(initial) { mutableStateOf(initial.user) }
     var port by remember(initial) { mutableStateOf(initial.port.toString()) }
     val sshPort = port.toIntOrNull()?.takeIf { it in 1..65535 }
     var mirrorId by remember(initial) { mutableStateOf(initial.adminMirrorId) }
-    val row = initial.copy(user = login, port = sshPort ?: initial.port, adminMirrorId = mirrorId)
+    var serverHost by remember(initial) { mutableStateOf(if (separateMirror) "" else initial.host) }
+    val row = initial.copy(host = serverHost.trim(), user = login, port = sshPort ?: initial.port, adminMirrorId = mirrorId)
     val directoryProfiles by model.vpnDirectoryProfiles.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1433,7 +1469,7 @@ private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewMode
     val useStored = hasPassword == true && !changingPassword
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    val canSubmit = !busy && hasPassword != null && (useStored || password.isNotBlank()) &&
+    val canSubmit = serverHost.isNotBlank() && !busy && hasPassword != null && (useStored || password.isNotBlank()) &&
         mirrorId != "" &&
         (invitation == null || sshPort != null && login.matches(Regex("[a-zA-Z0-9._-]{1,64}")))
     fun submit() {
@@ -1505,7 +1541,7 @@ private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewMode
         }
     }
     val mirrorFields: @Composable () -> Unit = {
-        if (adding && (invitation != null || initial.adminMirrorId != null || mirrorId != null || error.isNotEmpty()))
+        if (adding && (separateMirror || invitation == null && (initial.adminMirrorId != null || mirrorId != null || error.isNotEmpty())))
             MirrorPicker(saved.sshMirrorOptions(row, directoryProfiles.identities), mirrorId, enabled = !busy) {
                 mirrorId = it
                 firstFingerprint = null
@@ -1516,7 +1552,7 @@ private fun SshLogin(initial: Vps, replacePassword: Boolean, model: MigaViewMode
         VpsPanel {
             invitation.fields.forEach { field ->
                 when (field) {
-                    InvitationSshField.SERVER -> VpsHint("${initial.name} · ${initial.host}")
+                    InvitationSshField.SERVER -> if (separateMirror) VpsInput("Имя хоста или IP", serverHost, !busy) { serverHost = it; firstFingerprint = null } else VpsHint("${initial.name} · ${initial.host}")
                     InvitationSshField.LOGIN -> VpsInput("Логин SSH", login, !busy) { login = it }
                     InvitationSshField.PORT -> VpsInput("Порт SSH", port, !busy) { port = it }
                     InvitationSshField.MASKED_PASSWORD ->

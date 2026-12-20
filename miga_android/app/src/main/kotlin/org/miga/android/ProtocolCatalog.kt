@@ -52,5 +52,11 @@ internal class ProtocolCatalog(vararg providers: ProtocolProvider) {
 }
 
 internal val protocols = ProtocolCatalog(
+    ProtocolProvider("miga37:", ::parseAccess37, { parseAccess37(it).clientId },
+        { context, network, profile, path ->
+            require(profile.outer == null)
+            if (parseAccess37(profile.invitation).awg) AwgTransport(context, network, profile)
+            else ProtocolV2Transport(context, network, profile, path)
+        }, { parseAccess37(it).requireShareable() }),
     ProtocolProvider("miga2:", ::parseV2Invitation, ::v2ClientId, ::ProtocolV2Transport, ::validateV2Package, ::replaceV2Ports),
 )

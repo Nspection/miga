@@ -6,6 +6,7 @@
 #include <shlobj.h>
 #include <array>
 #include "ProtocolProfiles.h"
+#include "AccessProfile.h"
 #include "TunnelControl.h"
 #include "ProtocolCatalog.h"
 #include "nlohmann/json.hpp"
@@ -333,10 +334,15 @@ const miga::runtime::ProtocolProvider* miga::runtime::LoadProfile(const std::str
     return provider;
 }
 
-bool ProtocolProfiles::Load(const std::string &id, miga::v2::Invitation &invitation) {
+bool ProtocolProfiles::AccessText(const std::string& id, std::string& text) {
+    return ReadProfile(id,".dpapi",text);
+}
+bool ProtocolProfiles::Load(const std::string &id, miga::v2::Invitation &invitation, uint16_t* entry) {
     std::string plaintext;
     if (!ReadProfile(id, ".dpapi", plaintext)) return false;
-    const auto success = miga::v2::ParseInvitation(plaintext, invitation);
+    uint16_t port{};
+    const auto success = miga::access::Miga(plaintext, invitation,port);
+    if(entry) *entry=port;
     SecureZeroMemory(plaintext.data(), plaintext.size());
     return success;
 }

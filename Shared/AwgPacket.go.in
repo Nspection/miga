@@ -1,0 +1,114 @@
+// MIGA packet adapter. No listener, route changes, files or command line credentials.
+package main
+
+import (
+ "encoding/base64"
+ "encoding/binary"
+ "encoding/hex"
+ "io"
+ "net"
+ "net/netip"
+ "os"
+ "strings"
+ "sync"
+ "MOD/conn"
+ "MOD/device"
+ "MOD/tun/tuntest"
+)
+
+var writes sync.Mutex
+
+func frame(kind byte, p []byte) {
+ if len(p)>65535 { os.Exit(2) }
+ data:=make([]byte,len(p)+3)
+ data[0]=kind
+ binary.BigEndian.PutUint16(data[1:],uint16(len(p)))
+ copy(data[3:],p)
+ writes.Lock()
+ defer writes.Unlock()
+ if _,e:=os.Stdout.Write(data);e!=nil {os.Exit(1)}
+}
+func read()(byte,[]byte){
+ var h [3]byte
+ if _,err:=io.ReadFull(os.Stdin,h[:]);err!=nil {os.Exit(0)}
+ b:=make([]byte,int(binary.BigEndian.Uint16(h[1:])))
+ if _,err:=io.ReadFull(os.Stdin,b);err!=nil {os.Exit(2)}
+ return h[0],b
+}
+type adapter struct{
+ conn.Bind
+ in chan []byte
+ done chan struct{}
+ peer conn.Endpoint
+}
+func (a *adapter) BatchSize()int{return 1}
+func (a *adapter) SetMark(uint32)error{return nil}
+func (a *adapter) Close()error{
+ if a.done!=nil{close(a.done);a.done=nil}
+ return nil
+}
+func (a *adapter) Open(uint16)([]conn.ReceiveFunc,uint16,error){
+ done:=make(chan struct{})
+ a.done=done
+ return []conn.ReceiveFunc{func(p [][]byte,s []int,ep []conn.Endpoint)(int,error){
+ select {
+ case <-done:return 0,net.ErrClosed
+ case data:=<-a.in:
+   if len(data)>len(p[0]){return 0,nil}
+   s[0]=copy(p[0],data)
+   ep[0],_=a.ParseEndpoint(a.peer.DstToString())
+   return 1,nil
+ }
+ }},1,nil
+}
+func(a *adapter)Send(batch [][]byte,_ conn.Endpoint)error{
+ for _,p:=range batch{frame(2,p)}
+ return nil
+}
+func main(){
+ k,raw:=read()
+ if k!=0||len(raw)>8192{os.Exit(2)}
+ b:=&adapter{Bind:conn.NewDefaultBind(),in:make(chan []byte,128)}
+ var conf strings.Builder
+ seen:=map[string]bool{}
+ for _,row:=range strings.Split(string(raw),"\n"){
+  row=strings.TrimSpace(row)
+  if row==""||row=="[Interface]"||row=="[Peer]"{continue}
+  key,val,ok:=strings.Cut(row,"=")
+  key=strings.ToLower(strings.TrimSpace(key))
+  val=strings.TrimSpace(val)
+  if !ok||seen[key]||strings.ContainsAny(val,"\r\x00"){os.Exit(2)}
+  seen[key]=true
+  switch key {
+  case "privatekey","publickey","headerprotectionkey":
+   key=map[string]string{"privatekey":"private_key","publickey":"public_key","headerprotectionkey":"header_protection_key"}[key]
+   data,e:=base64.StdEncoding.DecodeString(val);if e!=nil||len(data)!=32{os.Exit(2)}
+   val=hex.EncodeToString(data)
+  case "jc","jmin","jmax","s1","s2","s3","s4","h1","h2","h3","h4":
+   if len(val)>10 || val=="" || strings.Trim(val,"0123456789")!=""{os.Exit(2)}
+  case "address","dns","mtu":continue
+  case "endpoint":
+   ap,e:=netip.ParseAddrPort(val);if e!=nil||!ap.Addr().Is4()||ap.Port()==0{os.Exit(2)}
+   b.peer,e=b.ParseEndpoint(val);if e!=nil{os.Exit(2)}
+  case "allowedips":key="allowed_ip";if val!="0.0.0.0/0"{os.Exit(2)}
+  case "persistentkeepalive":key="persistent_keepalive_interval"
+  default:os.Exit(2)
+  }
+  conf.WriteString(key+"="+val+"\n")
+ }
+ if b.peer==nil||!seen["privatekey"]||!seen["publickey"]||!seen["allowedips"]||seen["headerprotectionkey"]!=(VERSION==31){os.Exit(2)}
+ tun:=tuntest.NewChannelTUN()
+ dev:=device.NewDevice(tun.TUN(),b,device.NewLogger(device.LogLevelSilent,""))
+ if dev.IpcSet(conf.String())!=nil{os.Exit(2)}
+ frame(0,nil)
+ if dev.Up()!=nil{os.Exit(2)}
+ go func(){for p:=range tun.Inbound{frame(1,p)}}()
+ for{
+  kind,p:=read()
+  switch kind{
+  case 1:if len(p)>=20&&len(p)<=1280&&p[0]>>4==4{tun.Outbound<-p}
+  case 2:if len(p)>0&&len(p)<=4096{b.in<-p}
+  default:os.Exit(2)
+  }
+ }
+}

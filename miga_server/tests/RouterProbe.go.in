@@ -1,0 +1,61 @@
+package device
+
+import (
+	"MOD/conn"
+	"MOD/tun/tuntest"
+	"bytes"
+	"encoding/binary"
+	"io"
+	"net/netip"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestRouter37(t *testing.T) {
+	cfg, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		t.Fatal("stdin")
+	}
+	tun := tuntest.NewChannelTUN()
+	dev := NewDevice(tun.TUN(), conn.NewDefaultBind(), NewLogger(LogLevelSilent, ""))
+	t.Cleanup(dev.Close)
+	if dev.IpcSet(string(cfg)) != nil {
+		t.Fatal("bad config")
+	}
+	if dev.Up() != nil {
+		t.Fatal("up")
+	}
+	c := netip.MustParseAddr(os.Getenv("ROUTER"))
+	s := netip.MustParseAddr(os.Getenv("SERVER"))
+	ping := tuntest.Ping(s, c)
+	// ChannelTUN fixtures are normally compared as opaque bytes. Linux verifies both checksums.
+	checksum := func(p []byte, offset int) {
+		p[offset] = 0
+		p[offset+1] = 0
+		var sum uint32
+		for i := 0; i < len(p); i += 2 {
+			sum += uint32(binary.BigEndian.Uint16(p[i:]))
+		}
+		for sum > 65535 {
+			sum = (sum >> 16) + (sum & 65535)
+		}
+		binary.BigEndian.PutUint16(p[offset:], ^uint16(sum))
+	}
+	checksum(ping[:20], 10)
+	checksum(ping[20:], 2)
+	tun.Outbound <- ping
+	select {
+	case msg := <-tun.Inbound:
+		if os.Getenv("BLOCKED") == "yes" {
+			t.Fatal("revoked peer passed")
+		}
+		if len(msg) < 28 || msg[20] != 0 || !bytes.Equal(msg[28:], ping[28:]) {
+			t.Fatal("invalid reply")
+		}
+	case <-time.After(2200 * time.Millisecond):
+		if os.Getenv("BLOCKED") != "yes" {
+			t.Fatal("reply timeout")
+		}
+	}
+}

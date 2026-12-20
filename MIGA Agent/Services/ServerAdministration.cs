@@ -41,6 +41,7 @@ internal static class ServerAdministration
     internal static ServerAdminRequest ViaVpn(Func<Guid, JsonElement, Task<JsonElement>> request) => async (requestId, scope, operation, fields) =>
     {
         var command = fields is null ? new Dictionary<string, object?>() : new(fields);
+        if (scope == "access") command = new() { ["params"] = command };
         command["operation"] = operation;
         if (scope != "client") command["scope"] = scope;
         return EnsureSuccess(await request(requestId == Guid.Empty ? Guid.NewGuid() : requestId,
@@ -49,6 +50,20 @@ internal static class ServerAdministration
 
     internal static ServerAdminRequest ViaSsh(ISshManager ssh, Func<bool>? verifyBinding = null) => async (requestId, scope, operation, fields) =>
     {
+        if (scope == "access")
+        {
+            if (operation is not ("receipt" or "confirm" or "ports" or "check_ports" or "set_ports" or "create" or "reserve" or "commit" or "list" or "devices" or "status" or
+                "update" or "cancel" or "revoke" or "revoke_device" or "router" or "reissue"))
+                throw new InvalidDataException();
+            if (verifyBinding?.Invoke() == false) throw new ServerAdminAccessException("Изменился ключ службы MIGA.");
+            var id = requestId == Guid.Empty ? Guid.NewGuid() : requestId;
+            var data = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(fields ?? new Dictionary<string, object?>()) + "\n");
+            var response = await ssh.ExecuteWithInputAsync($"miga-server access {operation} --json --request-id {id:N}",
+                data, TimeSpan.FromSeconds(20), CancellationToken.None);
+            if (response.Length > 128 * 1024) throw new InvalidDataException();
+            using var reply = JsonDocument.Parse(response);
+            return EnsureSuccess(reply.RootElement.Clone());
+        }
         if (!Commands.Contains((scope, operation))) throw new InvalidDataException();
         bool paged = scope == "client" && operation == "list";
         string command = $"miga-server {scope} {operation}" + (paged ? " --page" : "") + " --json";

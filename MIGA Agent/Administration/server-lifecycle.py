@@ -247,8 +247,74 @@ def firewall_plan(config):
     return planned
 
 
+ACCESS = "miga-access.service"
+ACCESS_ROOT = "/usr/local/libexec/miga-access"
+ACCESS_MARKER = ".miga-access-v1"
+ACCESS_FILES = {ACCESS_MARKER, "miga_access.py", "miga_transit.py", "miga_awg.py",
+                "miga-awg-net.sh", "miga-awg20", "miga-awg31"}
+ACCESS_SHA256 = "7f28badcd9ad3766edd4a1854c6d1177ce4a1ca52f744ae70f9c9aed3c7a4f00"
+AWG_STATE = "/var/lib/miga-awg"
+ACCESS_RUNTIME = {"access.sock", "access-status.json", "access-status.json.new"}
+
+
+def private_entries(directory, allowed):
+    safe_directory(str(directory))
+    if directory.lstat().st_mode & 0o077:
+        raise Rejected("foreign_files")
+    entries = checked_entries(directory, allowed)
+    if any(path(name).lstat().st_nlink != 1 for name in entries):
+        raise Rejected("foreign_files")
+    return entries
+
+
+def transit_entries(directory, nested):
+    safe_directory(str(directory))
+    entries = []
+    for route in sorted(directory.iterdir()):
+        if not re.fullmatch("[a-f0-9]{32}", route.name):
+            raise Rejected("foreign_files")
+        entries.extend(private_entries(route, {"cert.pem", "key.pem", "peer.pem"}))
+        nested.append(str(route))
+    nested.append(str(directory))
+    return entries
+
+
+def awg_entries(directory):
+    allowed = {"engines.sqlite3" + suffix for suffix in ("", "-journal", "-wal", "-shm")}
+    entries = private_entries(directory, allowed)
+    db = regular(str(directory / "engines.sqlite3"), private=True)
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+            tables = list(conn.execute("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(engines)")]
+            if tables != [("engines",)] or columns != ["version", "route", "slot", "secret", "protection"]:
+                raise Rejected("foreign_files")
+    except sqlite3.Error:
+        raise Rejected("foreign_files") from None
+    return entries
+
+
+def access_unit(full):
+    location = f"{SYSTEMD}/{ACCESS}"
+    if not any(present(name) for name in (ACCESS_ROOT, location, AWG_STATE, f"{STATE}/transit",
+                                          f"{STATE}/activation", f"{STATE}/access.sock")):
+        return None
+    if not full:
+        raise Rejected("full_removal_required")
+    if any(present(ACCESS_ROOT + suffix) for suffix in (".previous", ".fresh")):
+        raise Rejected("service_transition")
+    safe_directory(ACCESS_ROOT)
+    marker = regular(f"{ACCESS_ROOT}/{ACCESS_MARKER}", private=True)
+    if (hashlib.sha256(marker.read_text().strip().encode()).hexdigest() != ACCESS_SHA256
+            or marker.read_bytes() != regular(location).read_bytes() or marker.stat().st_nlink != 1
+            or path(location).lstat().st_nlink != 1):
+        raise Rejected("foreign_unit")
+    require_unit(ACCESS, marker.read_text().strip())
+    return location
+
+
 def full_removal_directories():
-    names = ["/etc/miga", STATE, *TOOL_ROOTS]
+    names = ["/etc/miga", STATE, ACCESS_ROOT, AWG_STATE, *TOOL_ROOTS]
     if present("/var/backups"):
         safe_directory("/var/backups")
         names.extend(str(item) for item in path("/var/backups").iterdir()
@@ -284,10 +350,13 @@ def checked_entries(directory, allowed, nested=None):
                 entries.append(str(record))
             nested.append(str(entry))
             continue
-        if entry.name not in allowed:
+        if nested is not None and entry.name in ("transit", "activation"):
+            entries.extend(transit_entries(entry, nested))
+            continue
+        if entry.name not in allowed and not (nested is not None and entry.name in ACCESS_RUNTIME):
             raise Rejected("foreign_files")
         info = entry.lstat()
-        if entry.name == "admin.sock":
+        if entry.name in ("admin.sock", "access.sock"):
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0:
                 raise Rejected("foreign_files")
         else:
@@ -396,6 +465,10 @@ def checked_directories(directories):
             files, children = tool_entries(path(name))
             entries.extend(files)
             nested.extend(children)
+        elif name == ACCESS_ROOT:
+            entries.extend(private_entries(path(name), ACCESS_FILES))
+        elif name == AWG_STATE:
+            entries.extend(awg_entries(path(name)))
         elif name == STATE:
             entries.extend(checked_entries(path(name), STATE_NAMES, nested))
         elif name == str(path(CONFIG).parent):
@@ -558,6 +631,11 @@ def removal_plan(reply, config, full=False, site=None):
         hashed_files.append(f"{STATE}/ipv4-before")
         files.append(f"{STATE}/ipv4-before")
     units = [UNIT]
+    access = access_unit(full)
+    if access:
+        units.insert(0, ACCESS)
+        files.append(access)
+        hashed_files.extend([access, *private_entries(path(ACCESS_ROOT), ACCESS_FILES)])
     if present(RX_HELPER) or present(f"{SYSTEMD}/{RX}"):
         require_unit(RX, RX_UNIT)
         helper = regular(RX_HELPER)
@@ -601,7 +679,9 @@ def removal_plan(reply, config, full=False, site=None):
             for chunk in iter(lambda: file.read(65536), b""):
                 digest.update(chunk)
         digest.update(b"\0")
-    stable_files = [name for name in files if not name.startswith(f"{STATE}/clients.sqlite3-") and name != socket]
+    stable_files = [name for name in files if not name.startswith(f"{STATE}/clients.sqlite3-") and name != socket
+                    and name not in {f"{STATE}/{leaf}" for leaf in ACCESS_RUNTIME}
+                    and not name.startswith(f"{AWG_STATE}/engines.sqlite3-")]
     chains = [f"{table}: {chain}" for table, _, _, names in plan for chain in names]
     hooks = sorted({f"{table}: {' '.join(normalized(rule))}" for table, before, _, _ in plan for rule in before})
     digest.update(json.dumps([stable_files, units, sorted(chains), hooks]).encode())
@@ -637,6 +717,8 @@ def remove_locked(reply, config, expected, full):
         for unit in units:
             if unit_details(unit)["ActiveState"] not in ("inactive", "failed"):
                 raise Rejected("service_transition")
+        if ACCESS in units and present("/run/miga-awg"):
+            raise Rejected("service_transition")
         if f"{STATE}/rx-before.json" in files:
             stage = "rx_ring"
             command("bash", RX_HELPER, "--restore")

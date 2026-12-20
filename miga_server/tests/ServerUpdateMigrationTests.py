@@ -146,7 +146,9 @@ class Environment:
         elif args[0] == 'bash' and args[1].endswith('prepare-dependencies.sh'):
             if self.failure == 'dependencies':
                 return subprocess.CompletedProcess(args, 1, '', 'server_dependency_error manager=apt-get stage=install reason=package_command_failed code=1\nsecret_should_not_leak')
-        elif args[0] == 'bash':
+        elif args[0] == 'bash' and args[1].endswith('install-access.sh'):
+            assert args[2] in ('preflight', 'commit', 'rollback')
+        elif args[0] == 'bash' and args[1].endswith('install-v2.sh'):
             for name in module.FILES:
                 if name in module.PERSISTENCE:
                     continue

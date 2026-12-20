@@ -320,7 +320,7 @@ public partial class AdminPanel : UserControl, IDisposable
         try
         {
             var server = card.SshActionServer;
-            if (trySsh && server?.CanAutoConnect == true)
+            if (trySsh && !card.HasPinnedAccess && server?.CanAutoConnect == true)
             {
                 card.SetDirectSession(null);
                 await server.ToggleSshCommand.ExecuteAsync(null);
@@ -346,9 +346,11 @@ public partial class AdminPanel : UserControl, IDisposable
                 if (Current()) await RefreshCardStatusAsync(card);
             }
             if (Current() && card.ShowDashboard) await ReadServiceStatusAsync(card);
-            if (server?.AdminMirrorId != null || !Current() || card.ShowOperations || !card.CanStartDirectSession || AdminModel is not { } model) return;
+            if (!card.HasPinnedAccess && server?.AdminMirrorId != null || !Current() || card.ShowOperations || !card.CanStartDirectSession || AdminModel is not { } model) return;
             var candidates = card.Profiles.Where(ServerAdministrationCard.NeedsSeparateSession).ToArray();
-            if (candidates.Length == 1)
+            if (card.ChosenGrant is { } chosen && candidates.Contains(chosen))
+                await ConnectInvitationAsync(card, model, chosen, selection);
+            else if (candidates.Length == 1)
                 await ConnectInvitationAsync(card, model, candidates[0], selection);
             else card.AccessNotice = "Выберите приглашение через «Подключиться по MIGA».";
         }
@@ -492,7 +494,7 @@ public partial class AdminPanel : UserControl, IDisposable
         if (VpsDetails.Content is ServerAdministrationCard { Ssh: { IsDraft: true } draft })
         {
             draft.ConnectionName = card.DisplayName;
-            draft.ServerIp = card.ServerIp;
+            draft.ServerIp = card.HasPinnedAccess ? "" : card.ServerIp;
         }
     }
 

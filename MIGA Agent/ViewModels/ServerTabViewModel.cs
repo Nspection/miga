@@ -95,6 +95,9 @@ namespace MIGA_Agent.ViewModels
             ProfileId = id;
             LocalAdminOnly = invitation.DeviceBound;
             _protocol = invitation.Protocol;
+            PinnedPort = invitation.PinnedPort;
+            AccessProtocol = invitation.AccessProtocol;
+            if (FixedTransport) AdminMirrorProfileId = MirrorProfileId = null;
             RequiresInvitation = false;
             ConnectionStatus = "Приглашение сохранено. Изменения подключения ожидают применения.";
             ServerIp = invitation.Host;
@@ -303,8 +306,12 @@ namespace MIGA_Agent.ViewModels
 
         public string InvitationMenuTitle => RequiresInvitation || string.IsNullOrWhiteSpace(ProfileId) ? "Добавить приглашение" : "Изменить приглашение";
         public bool CanShareProfile => RequiresInvitation || !string.IsNullOrWhiteSpace(ProfileId);
-        internal bool CanUseAsMirror => !HiddenFromRoutes && !RequiresInvitation && !string.IsNullOrWhiteSpace(ProfileId);
-        public bool CanUseForFullRouting => Enabled && CanUseAsMirror;
+        internal string? AccessProtocol { get; set; }
+        internal int PinnedPort { get; set; }
+        internal bool FixedTransport => PinnedPort != 0 || AccessProtocol != null;
+        internal bool CanUseAsMirror => !FixedTransport && CanRoute;
+        private bool CanRoute => !HiddenFromRoutes && !RequiresInvitation && !string.IsNullOrWhiteSpace(ProfileId);
+        public bool CanUseForFullRouting => Enabled && CanRoute;
 
         partial void OnProfileIdChanged(string? value)
         {
@@ -398,6 +405,8 @@ namespace MIGA_Agent.ViewModels
                 HiddenFromRoutes = entry.HiddenFromRoutes;
                 Enabled = entry.Enabled && !HiddenFromRoutes;
                 ProfileId = entry.ProfileId;
+                PinnedPort = entry.PinnedPort;
+                AccessProtocol = entry.AccessProtocol;
                 MirrorProfileId = entry.MirrorProfileId;
                 AdminMirrorProfileId = entry.AdminMirrorProfileId;
                 CredentialId = entry.CredentialId;
@@ -437,6 +446,8 @@ namespace MIGA_Agent.ViewModels
             HiddenFromRoutes = HiddenFromRoutes,
             LocalAdminOnly = LocalAdminOnly,
             ProfileId = ProfileId,
+            PinnedPort = PinnedPort,
+            AccessProtocol = AccessProtocol,
             MirrorProfileId = MirrorProfileId,
             AdminMirrorProfileId = AdminMirrorProfileId,
             CredentialId = CredentialId,

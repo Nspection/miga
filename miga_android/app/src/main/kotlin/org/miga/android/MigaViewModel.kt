@@ -113,7 +113,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun connectHiddenAdministration(id: String, identity: VpnIdentity) {
         check(allowsAdministration(id)) { "Профиль управления изменился" }
         val target = checkNotNull(persistent.administrationTarget(id)) { "VPN-профиль изменился" }
-        check(target.identity == identity) { "VPN-профиль изменился" }
+        check(target.identity == identity || target.identity.publicKey == identity.publicKey &&
+            mutableSettings.value?.profiles?.any { it.id == id && it.pinned } == true) { "VPN-профиль изменился" }
         val profile = persistent.hiddenAdministrationSession(id)
         check(profile.transport != "2.0") { "Для управления сервером через MIGA нужна версия протокола не ниже 2.1." }
         openAdministration(target, profile) { route, reader ->
@@ -128,6 +129,21 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             } == true && reader.isActive) { "Профиль управления изменился" }
             directAdministration.put(identity.cardId, route)?.transport?.close()
         }
+    }
+
+    internal suspend fun withEntryGrant(grant: ServerProfile, identity: VpnIdentity,
+        block: suspend (AdministrationRoute, () -> Boolean) -> JSONObject): JSONObject {
+        val target = checkNotNull(persistent.administrationTarget(grant.id))
+        check(target.identity == identity && allowsAdministration(grant.id))
+        val session = persistent.hiddenAdministrationSession(grant.id)
+        var result: JSONObject? = null
+        openAdministration(target, session) { route, reader ->
+            try {
+                result = block(route) { reader.isActive && allowsAdministration(grant.id) &&
+                    mutableSettings.value?.profiles?.any { it == grant } == true }
+            } finally { route.transport.close() }
+        }
+        return checkNotNull(result)
     }
 
     private suspend fun openAdministration(target: VpnAdminTarget, profile: ServerSession,
@@ -165,8 +181,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 transport.close()
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    if (directAdministration[identity.cardId] === route) {
-                        directAdministration.remove(identity.cardId)
+                    directAdministration.keys.firstOrNull { directAdministration[it] === route }?.let { key ->
+                        directAdministration.remove(key)
                         readState.refusal?.let(::report)
                     }
                 }
@@ -547,6 +563,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     if (draft != current.before) current.validateMirrors(draft, identities)
                     current.validateMirrors(current.before, identities, legacyAdministration::sshMirrorUsers)
                 }
+                if (source.awg) withContext(Dispatchers.IO) { activateAwg(getApplication(), source) }
                 if (current.deferredVpnReplacement) {
                     publish(editor.stageVpnReplacement(checkNotNull(current.target), input.qr, current.mirrorFor(false)))
                     invitationImports.complete(input.id)
@@ -604,7 +621,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     address = if (current.replace || profile.requiresInvitation) base.address else profile.address,
                     firstPort = if (current.replace || profile.requiresInvitation) base.firstPort else profile.firstPort,
                     lastPort = if (current.replace || profile.requiresInvitation) base.lastPort else profile.lastPort,
-                    secretRef = base.secretRef, requiresInvitation = false,
+                    secretRef = base.secretRef, requiresInvitation = false, pinned = base.pinned, awg = base.awg,
                     vpnMirrorId = if (current.vpn) base.vpnMirrorId else profile.vpnMirrorId,
                     adminMirrorId = if (current.admin) base.adminMirrorId else profile.adminMirrorId,
                     enabled = profile.enabled && !profile.requiresInvitation && !profile.hiddenFromRoutes,

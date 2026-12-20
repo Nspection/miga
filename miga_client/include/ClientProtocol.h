@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <memory>
+#include <functional>
 #include <string>
 #include <vector>
 #include "TunnelDatagram.h"
@@ -51,6 +52,7 @@ struct DecodedPacket {
 
 class ClientSession {
 public:
+    std::function<void(Buffer)> onPacket;
     virtual ~ClientSession() = default;
     virtual bool Start(uint32_t localAddress) = 0;
     virtual void Stop() = 0;

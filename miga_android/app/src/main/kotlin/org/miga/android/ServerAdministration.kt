@@ -60,6 +60,8 @@ internal class AdminOperationIds(
     private val write: (suspend (String, String?) -> Unit)? = null,
 ) {
     private val firstAttemptRejections = setOf(
+        "invalid_port", "port_in_use", "port_change_failed", "port_rollback_failed", "mirror_limit",
+        "invitation_limit", "server_limit", "already_issued_reissue_required", "device_revoked",
         "invalid_request", "invalid_request_id", "invalid_role", "invalid_expiry", "invalid_limit", "invalid_id",
         "unknown_operation", "unknown_scope", "permission_denied", "server_not_running",
         "client_not_found", "client_revoked", "client_add_failed", "client_update_failed", "client_revoke_failed",
@@ -134,7 +136,7 @@ internal class ProfileAdministration(private val pending: AdminOperationIds, pri
     }
 
     private fun JSONObject.adminError(): String = optString("error").ifEmpty {
-        if (optBoolean("ok") || optBoolean("accepted") || opt("vpn_paused") is Boolean || has("versioned_invitation") || has("revision") ||
+        if (has("awg2") && has("awg31") || has("route_id") || has("config") || optBoolean("ok") || optBoolean("accepted") || opt("vpn_paused") is Boolean || has("versioned_invitation") || has("revision") ||
             (has("id") && (has("port") || has("state")))) "" else "unrecognized_result"
     }
 
@@ -243,6 +245,16 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "control_ports_entry_unavailable", "control_ports_check_failed" -> "Сервер не смог подготовить проверку нового входа."
     "control_ports_operation_not_found", "control_ports_update_unavailable" -> "Обновите состояние. Пакет операции пока недоступен."
     "response_too_large" -> "Текущий маршрут не позволяет получить ответ управления. Выберите сеть с большим MTU."
+    "port_in_use" -> "Порт уже занят. Выберите другой."
+    "invalid_port" -> "Укажите разные порты от 1 до 65535."
+    "port_change_failed" -> "Не удалось изменить порты. Проверьте состояние сервера."
+    "port_rollback_failed" -> "Не удалось восстановить прежние порты. Проверьте оба подключения."
+    "entry_incompatible" -> "Проверьте права администратора и обновите MIGA на зеркале."
+    "mirror_unavailable", "mirror_limit" -> "Зеркало недоступно или превышен лимит. Проверьте зеркало и повторите."
+    "awg_unavailable" -> "AmneziaWG недоступен. Обновите MIGA на сервере."
+    "already_issued_reissue_required" -> "Ключ уже выдан. Обновите список устройств и выберите перевыпуск."
+    "invitation_limit", "server_limit" -> "Достигнут лимит подключений."
+    "mirror_cleanup_pending" -> "Изменение ещё не подтверждено на зеркале. Повторите проверку."
     else -> "Команда управления не выполнена."
 }
 
@@ -272,6 +284,9 @@ private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, ope
                 fontSize = 18.sp, color = if (green) Color(0xFF11694A) else colors.onSecondaryContainer)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (row.has("protocol")) VpsHint(protocolTitle(row.getString("protocol")) +
+                (if (!row.isNull("mirror_ip")) " · Через зеркало · " + row.getString("mirror_ip") else " · Напрямую") +
+                (if (row.optInt("disabled") == 1) " · Отключено" else ""))
             Text(label, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 22.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.background(colors.surfaceContainer, RoundedCornerShape(6.dp))
@@ -298,6 +313,7 @@ internal class AdministrationScreenState {
     val sessions = mutableStateOf(emptyList<JSONObject>())
     val selected = mutableStateOf<JSONObject?>(null)
     val name = mutableStateOf("")
+    var draft by mutableStateOf(AccessDraft())
     val clientLimit = mutableStateOf("1")
     val days = mutableStateOf("7")
     var expiryBase = Instant.now().epochSecond
@@ -309,6 +325,7 @@ internal class AdministrationScreenState {
     val issued = mutableStateOf<String?>(null)
     val issuedForAdmin = mutableStateOf(false)
     val controlPorts = mutableStateOf<JSONObject?>(null)
+    var awgPorts by mutableStateOf<AwgPorts?>(null)
     val firstPort = mutableStateOf("")
     val lastPort = mutableStateOf("")
     val pendingPorts = mutableStateOf<String?>(null)
@@ -318,7 +335,7 @@ internal class AdministrationScreenState {
 
 @Composable
 internal fun ServerAdministrationScreen(card: AdministrationCard, access: AdministrationAccess,
-                                        model: MigaViewModel, saved: SavedSettings, isCurrent: (AdministrationRoute) -> Boolean, onClose: () -> Unit) {
+                                        model: MigaViewModel, saved: SavedSettings, isCurrent: (AdministrationRoute) -> Boolean, cards: List<AdministrationCard>, onClose: () -> Unit) {
     val context = LocalContext.current
     val latestAccess by rememberUpdatedState(access)
     val latestProfiles by rememberUpdatedState(card.profiles)
@@ -328,6 +345,12 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     val state = remember(card.id) { model.administrationScreen(card.id) }
     val scope = rememberCoroutineScope()
+    val form = state.draft
+    var config by remember { mutableStateOf<String?>(null) }
+    val entries = cards.filter { c ->
+        c.identity != null && c.identity.publicKey != card.identity?.publicKey && c.address != card.address &&
+            (c.ssh.any { it.confirmedIdentity != null } || c.grants.any { !it.pinned && !it.awg && !it.requiresInvitation })
+    }
     var busy by state.busy
     var error by state.error
     var details by state.details
@@ -373,7 +396,13 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         name = row?.let(::clientName) ?: ""
         clientLimit = row?.optLong("limit")?.toString() ?: "1"
         admin = row?.optString("role") == "admin"
-        days = if (row == null) "7" else ""
+        val remaining = (row?.optLong("expires_at") ?: 0L) - Instant.now().epochSecond
+        state.draft = AccessDraft().apply {
+            timed = (row?.optLong("expires_at") ?: 0L) > 0
+            expanded = row != null
+            protocol = row?.optString("protocol", "miga") ?: "miga"
+        }
+        days = if (remaining > 0) ((remaining + 86399) / 86400).toString() else "7"
         state.expiryBase = Instant.now().epochSecond
     }
     fun applySettings(value: JSONObject) {
@@ -383,7 +412,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         maxSessions = value.getInt("max_sessions").toString()
     }
     suspend fun loadClients() {
-        clients = controller.rows("client", "clients")
+        val original = controller.rows("client", "clients")
+        clients = if (access.accessV1) original + controller.accessRows() else original
         val id = selected?.optString("id")
         if (id != null) edit(clients.orEmpty().firstOrNull { it.optString("id") == id })
     }
@@ -406,6 +436,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     suspend fun readPorts() {
         val result = controller.request("control_ports", "get")
+        if (access.accessV1) state.awgPorts = AwgPorts.read(controller.accessCommand("ports", mutation = false))
         controlPorts = result
         val range = result.getJSONArray("control_ports")
         firstPort = range.getInt(0).toString()
@@ -542,17 +573,56 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 } else VpsPanel {
                     VpsTitle(if (selected == null) "Новое приглашение" else "Изменить приглашение")
                     selected?.let { VpsHint("ID " + it.optString("id")) }
-                    VpsInput("Имя", name, !busy) { name = it }
-                    VpsHint("Устройство или получатель")
-                    VpsInput("Лимит сеансов", clientLimit, !busy) { clientLimit = it }
-                    VpsHint("0 — общий лимит сервера")
-                    if (access.expiry) VpsInput(if (selected == null) "Срок в днях" else "Новый срок в днях (пусто — без изменений)",
-                        days, !busy) {
-                        days = it
-                        state.expiryBase = Instant.now().epochSecond
-                    }
+                    val locked = busy || form.offer != null
+                    VpsInput("Имя", name, !locked) { name = it }
+                    VpsInput("Количество", clientLimit, !locked && !admin) { clientLimit = it }
+                    VpsHint("Одновременные подключения по приглашению. 0 — общий лимит сервера.")
                     val pendingClaim = selected?.optBoolean("one_time") == true
                     val ordinary = selected?.optString("role") == "user"
+                    val extended = selected?.has("protocol") == true
+                    if (selected == null) VpsButton({ form.expanded = !form.expanded }) {
+                        Text("Дополнительные настройки " + if (form.expanded) "⌃" else "⌄")
+                    }
+                    if (selected != null) {
+                        val ip = selected?.opt("mirror_ip") as? String
+                        VpsHint(protocolTitle(form.protocol) + if (ip == null) " · Напрямую" else
+                            " · Через зеркало · " + (cards.firstOrNull { it.address == ip }?.name ?: ip))
+                        VpsHint("Для смены протокола выдайте другое приглашение. При замене в профиле правила сохранятся.")
+                    }
+                    if (form.expanded && access.expiry) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(form.timed, { form.timed = it; form.changed = true }, enabled = !locked)
+                            Text("Ограничить срок приглашения")
+                        }
+                        if (form.timed) VpsInput("Срок в днях", days, !locked) {
+                            days = it
+                            form.changed = true
+                            state.expiryBase = Instant.now().epochSecond
+                        }
+                    }
+                    if (selected == null && form.expanded) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(admin, { admin = it; if (it) clientLimit = "1" },
+                                enabled = !locked && access.adminClaim && form.protocol == "miga")
+                            Text("Администратор")
+                        }
+                        if (form.protocol != "miga") VpsHint("AmneziaWG · только VPN-доступ.")
+                        if (admin) VpsHint("Одноразовый доступ для одного устройства. Управление только через MIGA.")
+                        VpsHint("Протокол")
+                        var choosing by remember { mutableStateOf(false) }
+                        Box {
+                            VpsButton({ choosing = true }, enabled = !locked) { Text(protocolTitle(form.protocol) + " ▾") }
+                            DropdownMenu(choosing, { choosing = false }) {
+                                listOf("miga", "awg2", "awg31").forEach { type ->
+                                    DropdownMenuItem(text = { Text(protocolTitle(type)) }, enabled = access.accessV1 || type == "miga",
+                                        onClick = { form.protocol = type; choosing = false; if (type != "miga") admin = false })
+                                }
+                            }
+                        }
+                        MirrorPicker(entries.map { MirrorOption(it.id, it.name, it.address) }, form.mirror,
+                            enabled = !locked && access.accessV1) { form.mirror = it }
+                        if (!access.accessV1) VpsHint("Обновите сервер MIGA для AmneziaWG и закрепления зеркала.")
+                    } else if (selected != null && !extended) {
                     if (ordinary) {
                         Text("Права этого VPN-приглашения не изменятся. Для управления выдайте отдельное приглашение на одно устройство.")
                         VpsButton({
@@ -575,6 +645,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         else -> "Доступ только к VPN."
                     },
                         style = MaterialTheme.typography.bodySmall)
+                    }
                     VpsButton(onClick = { run {
                         val row = selected
                         val count = clientLimit.toLongOrNull()?.takeIf { it in 0..4294967295L }
@@ -583,8 +654,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             throw AdministrationError("invalid_invitation_name")
                         val fields = JSONObject()
                         applyInvitationRole(row, admin, access.adminClaim, fields)
-                        if (access.expiry && (row == null || days.isNotEmpty()))
-                            fields.put("expires_at", invitationExpiry(days, state.expiryBase))
+                        if (access.expiry && (row == null || form.changed))
+                            fields.put("expires_at", if (form.timed) invitationExpiry(days, state.expiryBase) else 0L)
                         if (row == null || name != clientName(row)) fields.put("name", name)
                         if (row == null || count != row.getLong("limit")) fields.put("limit", count)
                         if (fields.length() == 0) return@run
@@ -592,7 +663,12 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             fields.put("id", row.getString("id"))
                             if (row.has("revision")) fields.put("revision", row.getLong("revision"))
                         }
-                        val reply = controller.request("client", if (row == null) "add" else "update", fields, true)
+                        val reply = when {
+                            extended -> controller.accessCommand("update", fields)
+                            row == null && (form.protocol != "miga" || form.mirror != null) ->
+                                issueAccess(context, controller, model, entries.singleOrNull { it.id == form.mirror }, fields, form)
+                            else -> controller.request("client", if (row == null) "add" else "update", fields, true)
+                        }
                         if (row == null) {
                             val invitation = reply.getString("versioned_invitation")
                             val qr = parseServerQr(invitation)
@@ -606,11 +682,53 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         selected = null
                         loadClients()
                     } }, primary = true, modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy && (!admin || selected != null || access.adminClaim)) { Text(if (selected == null) "Выдать приглашение" else "Сохранить") }
+                        enabled = !busy && name.isNotBlank() && (form.mirror == null || entries.any { it.id == form.mirror }) &&
+                            (!admin || selected != null || access.adminClaim)) {
+                        Text(if (selected != null) "Сохранить" else if (form.offer != null) "Повторить" else "Создать")
+                    }
                     val row = selected
                     if (row != null && row.optString("id") != access.clientId) {
+                        if (extended) {
+                            val id = row.getString("id")
+                            val disabled = row.optInt("disabled") == 1
+                            VpsButton({ run {
+                                controller.accessCommand("update", JSONObject().put("id", id)
+                                    .put("revision", row.getLong("revision")).put("enabled", disabled))
+                                loadClients()
+                            } }, enabled = !busy) { Text(if (disabled) "Включить" else "Отключить") }
+                            if (form.protocol != "miga") {
+                                VpsButton({ run { form.devices = controller.accessRows(id); form.router = true } },
+                                    enabled = !busy) { Text("Роутер / AmneziaWG") }
+                                if (form.router) {
+                                    VpsInput("Имя устройства", form.deviceName, !busy) { form.deviceName = it }
+                                    VpsButton({ run {
+                                        config = controller.accessCommand("router", JSONObject().put("id", id)
+                                            .put("name", form.deviceName)).getString("config")
+                                        form.devices = controller.accessRows(id)
+                                    } }, enabled = !busy && form.deviceName.isNotBlank()) { Text("Выдать конфигурацию") }
+                                    form.devices.orEmpty().filter { it.optInt("revoked") == 0 }.forEach { device ->
+                                        VpsTitle(device.getString("name"))
+                                        VpsHint(device.getString("address") + " · Получено " + device.metric("rx") +
+                                            " Б · Отправлено " + device.metric("tx") + " Б")
+                                        val params = JSONObject().put("id", id).put("device_id", device.getString("id"))
+                                        if (device.optString("kind") == "router") VpsButton({
+                                            confirmation = "Перевыпустить ключ? Все прежние копии перестанут работать." to suspend {
+                                                config = controller.accessCommand("reissue", params).getString("config")
+                                                form.devices = controller.accessRows(id)
+                                            }
+                                        }, enabled = !busy) { Text("Перевыпустить") }
+                                        VpsButton({
+                                            confirmation = "Отозвать доступ устройства?" to suspend {
+                                                controller.accessCommand("revoke_device", params)
+                                                form.devices = controller.accessRows(id)
+                                            }
+                                        }, enabled = !busy) { Text("Отозвать устройство") }
+                                    }
+                                }
+                            }
+                        }
                         VpsButton({ edit(null) }, enabled = !busy) { Text("Новое приглашение") }
-                        VpsButton({
+                        if (!extended) VpsButton({
                             confirmation = "Отключить сеансы для выбранного приглашения?" to suspend {
                                 controller.request("client", "disconnect", JSONObject().put("id", row.getString("id")), true)
                                 loadClients()
@@ -621,7 +739,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             else "Отозвать выбранное приглашение?") to suspend {
                                 val fields = JSONObject().put("id", row.getString("id"))
                                 if (row.has("revision")) fields.put("revision", row.getLong("revision"))
-                                controller.request("client", "revoke", fields, true)
+                                if (extended) controller.accessCommand(if (row.optBoolean("issued")) "revoke" else "cancel", fields)
+                                else controller.request("client", "revoke", fields, true)
                                 edit(null)
                                 invitationEditor = false
                                 loadClients()
@@ -778,6 +897,35 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     VpsButton({ run { readPorts() } }, enabled = !busy) { Text("Обновить диапазон") }
                 }
                 PortUpdateImport(model, card = card)
+                if (access.accessV1) state.awgPorts?.let { current ->
+                    var v2 by remember(current) { mutableStateOf(current.v2.toString()) }
+                    var v31 by remember(current) { mutableStateOf(current.v31.toString()) }
+                    var proposal by remember(current, v2, v31, access.route) { mutableStateOf<Pair<AwgPorts, Int>?>(null) }
+                    VpsPanel {
+                        VpsTitle("Порты AmneziaWG")
+                        VpsHint("Сейчас 2.0 — ${current.v2}, 3.1 — ${current.v31}")
+                        VpsInput("AmneziaWG 2.0", v2, !busy) { v2 = it.take(5) }
+                        VpsInput("AmneziaWG 3.1", v31, !busy) { v31 = it.take(5) }
+                        VpsButton({ run {
+                            val desired = AwgPorts(v2.toIntOrNull() ?: 0, v31.toIntOrNull() ?: 0)
+                            val result = controller.accessCommand("check_ports", desired.params(), false)
+                            check(AwgPorts.read(result) == desired)
+                            proposal = desired to result.getInt("affected")
+                        } }, enabled = !busy && (v2.toIntOrNull() != current.v2 || v31.toIntOrNull() != current.v31)) {
+                            Text("Применить")
+                        }
+                    }
+                    proposal?.let { (next, affected) ->
+                        AlertDialog(onDismissRequest = { proposal = null }, title = { Text("Изменить порты AmneziaWG?") },
+                            text = { Text("2.0 — ${current.v2} → ${next.v2}\n3.1 — ${current.v31} → ${next.v31}\n" +
+                                "Затронуто подключений — $affected. Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.") },
+                            confirmButton = { TextButton({
+                                proposal = null
+                                run { state.awgPorts = AwgPorts.read(controller.accessCommand("set_ports", next.params(current))) }
+                            }) { Text("Изменить") } },
+                            dismissButton = { TextButton({ proposal = null }) { Text("Отмена") } })
+                    }
+                }
             }
             3 -> {
                 VpsPanel {
@@ -828,6 +976,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
             confirmButton = { TextButton({ confirmation = null; run(action) }) { Text("Подтвердить") } },
             dismissButton = { TextButton({ confirmation = null }) { Text("Отмена") } })
     }
+    config?.let { RouterConfig(it) { config = null } }
     issued?.let { invitation ->
         PackageActions(saved, false, model, issuedInvitation = invitation, issuedForAdmin = issuedForAdmin,
             onFinish = { issued = null })
@@ -1111,6 +1260,9 @@ internal suspend fun serverBundleHash(context: Context) = withContext(Dispatcher
             if (size < 0) break
             digest.update(buffer, 0, size)
         }
-        digest.digest().joinToString("") { "%02x".format(it) }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        val expected = context.assets.open("vpn-server/SHA256SUMS").bufferedReader().use { it.readText().trimEnd() }
+        check(expected == "$actual  miga-server-linux-x86_64.tar.gz") { "Хеш комплекта MIGA не совпал" }
+        actual
     }
 }

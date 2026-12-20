@@ -98,7 +98,9 @@ internal sealed class MigaAddServerWindow : Window
         };
         body.Children.Add(editor);
         var picker = CreatePicker(owner, replacement, administration);
-        body.Children.Add(picker);
+        if (replacement?.FixedTransport == true)
+            body.Children.Add(new TextBlock { Text = replacement.PinnedPort > 0 ? "Через зеркало · " + replacement.ServerIp : "Напрямую" });
+        else body.Children.Add(picker);
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var notifications = NotificationHost.Attach(this);
         KeyDown += (_, e) =>
@@ -110,8 +112,9 @@ internal sealed class MigaAddServerWindow : Window
 
         void Finish(Method method, string? value = null)
         {
-            if (!picker.ValidateChoice()) return;
-            MirrorId = picker.SelectedId;
+            bool fixedPath = value?.TrimStart().StartsWith("miga37:", StringComparison.Ordinal) == true;
+            if (!fixedPath && !picker.ValidateChoice()) return;
+            MirrorId = fixedPath ? null : picker.SelectedId;
             selection = (method, value);
             DialogResult = true;
         }
@@ -148,7 +151,6 @@ internal sealed class MigaAddServerWindow : Window
         if (vps != null) vps.Click += (_, _) => Finish(Method.Ssh);
         file.Click += async (_, _) =>
         {
-            if (!picker.ValidateChoice()) return;
             string? path = (pickFile ?? PickMigaFile)(this);
             if (path == null) return;
             actions.IsEnabled = false;
@@ -166,7 +168,6 @@ internal sealed class MigaAddServerWindow : Window
         };
         qr.Click += (_, _) =>
         {
-            if (!picker.ValidateChoice()) return;
             if (new MigaQrScanWindow(this).Read() is { } data) Finish(Method.Import, data);
         };
     }

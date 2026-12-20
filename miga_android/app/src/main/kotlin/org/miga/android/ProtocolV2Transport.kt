@@ -394,12 +394,14 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
 
     init {
         try {
-            val endpoint = initialProfile.outer
+            val pinned = parseServerQr(initialProfile.invitation).entryPort
+            val endpoint = initialProfile.outer ?: initialProfile.takeIf { pinned != null }
             if (endpoint != null) {
-                require(endpoint.outer == null && endpoint.serverIp != serverIp)
+                require(initialProfile.outer == null || pinned == null && endpoint.outer == null && endpoint.serverIp != serverIp)
                 // The inner native API requires FDs. They never bind to a physical network.
                 for (socket in listOf(data, control)) socket.bind(InetSocketAddress("127.0.0.1", 0))
-                val outer = ProtocolV2Transport(context, initialNetwork, endpoint, initialPath)
+                val outer = if (pinned == null) ProtocolV2Transport(context, initialNetwork, endpoint, initialPath)
+                    else PinnedTransport(context, initialNetwork, endpoint, pinned)
                 mirror = try { MirrorLink(endpoint, outer, initialProfile) }
                     catch (error: Throwable) { outer.close(); throw error }
                 checkNotNull(mirror).start()
@@ -454,7 +456,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     private fun openInner(link: MirrorLink) {
         ParcelFileDescriptor.fromDatagramSocket(data).use { dataFd ->
             ParcelFileDescriptor.fromDatagramSocket(control).use { controlFd ->
-                handle = ProtocolV2Native.openMirror(profile.invitation, serverIp, dataFd.fd, controlFd.fd,
+                handle = ProtocolV2Native.openMirror(profile.invitation.innerInvitation(), serverIp, dataFd.fd, controlFd.fd,
                     legacy, false, 0, 0, 0, 0, 0, profile.transport == "auto", limitToV20, profile.transport == "3.0", link.id)
             }
         }

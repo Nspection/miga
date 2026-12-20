@@ -134,6 +134,10 @@ internal sealed class ServerAdministrationCard : ObservableObject
     private void NotifyFeatures()
     {
         OnPropertyChanged(nameof(MirrorTarget));
+        OnPropertyChanged(nameof(HasPinnedAccess));
+        OnPropertyChanged(nameof(PinnedStatus));
+        OnPropertyChanged(nameof(ShowMirrorChoice));
+        OnPropertyChanged(nameof(ShowOwnerMirror));
         OnPropertyChanged(nameof(ShowDashboard));
         OnPropertyChanged(nameof(ShowHeader));
         OnPropertyChanged(nameof(Situation));
@@ -237,9 +241,21 @@ internal sealed class ServerAdministrationCard : ObservableObject
     private bool HasConfirmedVpn => confirmedVpn is { } profile && profiles.Contains(profile) &&
         profile.Profile.Enabled && profile.Profile.ProfileId == profile.Id;
     public ManagedServerViewModel? SshActionServer => OrderedSshRecords.FirstOrDefault(record => record.IsSshConnected) ?? Ssh;
-    internal AdminCardProfile? MirrorGrant => DirectProfile ?? confirmedVpn ?? profiles.FirstOrDefault();
+    private string? chosenGrantId;
+    internal AdminCardProfile? ChosenGrant => profiles.FirstOrDefault(p => p.Id == chosenGrantId);
+    internal AdminCardProfile? MirrorGrant => DirectProfile ?? ChosenGrant ?? confirmedVpn ?? profiles.FirstOrDefault();
+    internal void SelectGrant(AdminCardProfile grant)
+    {
+        if (!profiles.Contains(grant)) return;
+        chosenGrantId = grant.Id;
+        Notify();
+    }
+    public bool HasPinnedAccess => MirrorGrant?.Profile.PinnedPort > 0;
+    public string PinnedStatus => HasPinnedAccess ? "Через зеркало · " + MirrorGrant!.Host : "";
+    public bool ShowMirrorChoice => !HasPinnedAccess;
+    public bool ShowOwnerMirror => HasPinnedAccess && SshActionServer != null;
     public object? MirrorTarget => (object?)SshActionServer ?? MirrorGrant;
-    internal static bool NeedsSeparateSession(AdminCardProfile grant) => grant.Profile.HiddenFromRoutes ||
+    internal static bool NeedsSeparateSession(AdminCardProfile grant) => grant.Profile.HiddenFromRoutes || grant.Profile.PinnedPort > 0 ||
         grant.Profile.AdminMirrorProfileId != null || grant.Profile.MirrorProfileId != null;
     public bool ShowSshSession => SshActionServer is { } server &&
         (EditingOwner || BlockedByKeyChange || server.IsSshConnected || !IsDirectConnected && !HasConfirmedVpn);
@@ -249,7 +265,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
     internal bool CanStartDirectSession => !BlockedByKeyChange && HasIdentity && profiles.Any(NeedsSeparateSession) &&
         SshActionServer?.IsSshConnected != true && !HasConfirmedVpn && !IsDirectConnected;
     public bool ShowDirectSession => IsDirectConnected || CanStartDirectSession;
-    public string DirectSessionAction => IsDirectConnected ? "Отключить MIGA" : "Подключиться по MIGA";
+    public string DirectSessionAction => IsDirectConnected ? "Отключить MIGA" : HasPinnedAccess ? "Повторить" : "Подключиться по MIGA";
 
     internal void SetDirectSession(DirectServerAdminSession? session, AdminCardProfile? profile = null, ServerAdminChannel? features = null)
     {
@@ -343,6 +359,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
             };
         }
         profiles = matchingProfiles;
+        if (ChosenGrant == null) chosenGrantId = null;
         if (DirectSession is not null && !IsDirectConnected) SetDirectSession(null);
         if (ssh is null || !records.Contains(ssh)) ssh = records.FirstOrDefault();
         OnPropertyChanged(nameof(Ssh));

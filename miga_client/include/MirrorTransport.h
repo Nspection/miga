@@ -18,7 +18,51 @@ class MirrorTransport final : public ClientSession {
     std::thread startup_;
     Buffer outerPacket_;
     static constexpr uint16_t Control = 30001, Data = 30002;
+    uint16_t pinned_ = 0;
+    SOCKET controlSocket_ = INVALID_SOCKET;
+    uint16_t controlLocal_ = 0;
+    std::thread receiver_;
+    bool Available() const { return pinned_ || outer_->HasAddress(local_); }
+    bool StartPinned() {
+        controlSocket_=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+        if(controlSocket_==INVALID_SOCKET) return false;
+        sockaddr_in addr{};
+        addr.sin_family=AF_INET;
+        addr.sin_addr.s_addr=htonl(local_);
+        int len=sizeof(addr);
+        DWORD timeout=150;
+        if(bind(controlSocket_,reinterpret_cast<sockaddr*>(&addr),len) ||
+           getsockname(controlSocket_,reinterpret_cast<sockaddr*>(&addr),&len) ||
+           setsockopt(controlSocket_,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&timeout),sizeof(timeout))) return false;
+        controlLocal_=ntohs(addr.sin_port);
+        receiver_=std::thread([this] {
+            Buffer packet(65536);
+            while(!stop_) {
+                sockaddr_in peer{};
+                int length=sizeof(peer);
+                int n=recvfrom(controlSocket_,reinterpret_cast<char*>(packet.data()+26),65510,0,
+                               reinterpret_cast<sockaddr*>(&peer),&length);
+                if(n<=2 || peer.sin_addr.s_addr!=endpoint_ || ntohs(peer.sin_port)!=pinned_) continue;
+                const auto logical=mirror::Read16(packet.data()+26);
+                mirror::Datagram(packet.data(),size_t(n)+26,ntohl(endpoint_),logical,local_,Control);
+                path_->Accept(packet.data(),size_t(n)+26);
+            }
+        });
+        return true;
+    }
     bool Write(const Buffer& packet) {
+        if(pinned_) {
+            if(packet.size()<=28) return false;
+            Buffer wire(packet.begin()+26,packet.end());
+            wire[0]=packet[22]; wire[1]=packet[23];
+            sockaddr_in peer{};
+            peer.sin_family=AF_INET;
+            peer.sin_addr.s_addr=endpoint_;
+            peer.sin_port=htons(pinned_);
+            const auto fd=mirror::Read16(packet.data()+20)==Data ? socket_ : controlSocket_;
+            return sendto(fd,reinterpret_cast<const char*>(wire.data()),int(wire.size()),0,
+                          reinterpret_cast<sockaddr*>(&peer),sizeof(peer))==int(wire.size());
+        }
         // Keep the path usable until inner_->Stop() has sent its close packet.
         if (!outer_->HasAddress(local_)) return false;
         TunnelDatagram builder;
@@ -40,8 +84,8 @@ class MirrorTransport final : public ClientSession {
     }
 public:
     MirrorTransport(std::shared_ptr<ClientSession> outer, SOCKET socket, uint32_t endpoint,
-                    uint32_t target, uint16_t port)
-        : outer_(std::move(outer)), socket_(socket), endpoint_(endpoint), target_(target), probePort_(port) {}
+                    uint32_t target, uint16_t port, uint16_t pinned=0)
+        : outer_(std::move(outer)), socket_(socket), endpoint_(endpoint), target_(target), probePort_(port), pinned_(pinned) {}
     ~MirrorTransport() override { Stop(); }
     using Factory = std::function<std::shared_ptr<ClientSession>(std::shared_ptr<mirror::Path>)>;
     Factory create;
@@ -51,12 +95,12 @@ public:
         path_ = std::make_shared<mirror::Path>(local,ntohl(target_),Control,Data,
             [this](const Buffer& packet){ return Write(packet); });
         inner_ = create(path_);
-        if (!probePort_ || !path_->Ready() || !inner_ || !outer_->Start(local)) return false;
+        if (!probePort_ || !path_->Ready() || !inner_ || !(pinned_ ? StartPinned() : outer_ && outer_->Start(local))) return false;
         inner_->SetMaximumPayload(maximum_);
         startup_ = std::thread([this] {
             using namespace std::chrono_literals;
             try {
-                while (!stop_ && !outer_->HasAddress(local_)) std::this_thread::sleep_for(50ms);
+                while (!stop_ && !Available()) std::this_thread::sleep_for(50ms);
                 if (!stop_) {
                     started_=inner_->Start(local_);
                     failed_=!started_;
@@ -70,29 +114,31 @@ public:
         if (startup_.joinable()) startup_.join();
         if (inner_) inner_->Stop();
         if (path_) path_->Close();
-        outer_->Stop();
+        if(receiver_.joinable()) receiver_.join();
+        if(controlSocket_!=INVALID_SOCKET) closesocket(controlSocket_);
+        if(outer_) outer_->Stop();
     }
     void RequestResume() override {
-        outer_->RequestResume();
+        if(outer_) outer_->RequestResume();
         if (started_) inner_->RequestResume();
     }
     void SetMaximumPayload(size_t n) override {
-        outer_->SetMaximumPayload(n);
-        const size_t cost = outer_->Overhead() + mirror::Header;
+        if(outer_) outer_->SetMaximumPayload(n);
+        const size_t cost = pinned_ ? 2 : outer_->Overhead() + mirror::Header;
         maximum_ = n > cost ? n - cost : 0;
         if (inner_) inner_->SetMaximumPayload(maximum_);
     }
     uint32_t Overhead() const override {
-        return outer_->Overhead() + uint32_t(mirror::Header - 28) + (inner_ ? inner_->Overhead() : 64u);
+        return (pinned_ ? 2u : outer_->Overhead() + uint32_t(mirror::Header - 28)) + (inner_ ? inner_->Overhead() : 64u);
     }
     bool HasAddress(uint32_t ip) const override { return started_ && inner_->HasAddress(ip); }
     bool HasAddress6(const std::array<uint8_t,16>& ip) const override { return started_ && inner_->HasAddress6(ip); }
-    bool AcceptsPort(uint16_t port) const override { return outer_->AcceptsPort(port); }
+    bool AcceptsPort(uint16_t port) const override { return pinned_ ? port==pinned_ : outer_->AcceptsPort(port); }
     bool IsControlTuple(uint32_t ip,uint16_t remote,uint16_t local,bool outbound) const override {
-        return outer_->IsControlTuple(ip,remote,local,outbound);
+        return pinned_ ? ip==ntohl(endpoint_) && remote==pinned_ && local==controlLocal_ : outer_->IsControlTuple(ip,remote,local,outbound);
     }
     const char* Send(uint8_t* p,size_t n,uint32_t ip,DatagramOutput& out,Buffer& icmp,bool& pending) override {
-        if (!started_ || !outer_->HasAddress(local_)) { pending=true; return nullptr; }
+        if (!started_ || !Available()) { pending=true; return nullptr; }
         TunnelDatagram builder;
         struct Context { MirrorTransport* self; DatagramOutput& original; } ctx{this,out};
         DatagramOutput wrapped{builder,out.source,target_,Data,out.packetId,65535,true,&ctx,
@@ -105,6 +151,10 @@ public:
         return inner_->Send(p,n,ip,wrapped,icmp,pending);
     }
     DecodedPacket Decode(const uint8_t* p,size_t n,uint16_t port,bool adminOnly,Buffer& decoded,std::string& context) override {
+        if(pinned_) {
+            if(port!=pinned_ || n<=2 || !inner_) return {};
+            return inner_->Decode(p+2,n-2,mirror::Read16(p),adminOnly,decoded,context);
+        }
         auto packet=outer_->Decode(p,n,port,false,outerPacket_,context);
         if (!packet.bytes) return packet;
         auto* b=packet.bytes;
@@ -117,8 +167,9 @@ public:
         return inner_->Decode(b+28,packet.length-28,mirror::Read16(b+20),adminOnly,decoded,context);
     }
     SessionStatus Details() const override {
-        if (started_ && outer_->HasAddress(local_)) return inner_->Details();
-        auto status=outer_->Details();
+        if (started_ && Available()) return inner_->Details();
+        auto status=outer_ ? outer_->Details() : SessionStatus{};
+        if(pinned_) status.state="ready";
         if (status.state=="ready") {
             status.state=failed_ ? "error" : "connecting";
             status.reason=failed_ ? "mirror_unavailable" : "mirror_connecting";

@@ -107,14 +107,15 @@ public partial class AdminPanel
         if ((card.SshActionServer is { } ssh ? ssh.AdminMirrorId : grant?.Profile.AdminMirrorProfileId) is { } mirrorId && mirrors.Any(m => m.Id == mirrorId))
             suggested = mirrorId;
         var picker = new Controls.MirrorPicker();
-        picker.Configure(mirrors, suggested);
+        bool fixedPath = grant?.Profile.PinnedPort > 0;
+        picker.Configure(mirrors, fixedPath ? null : suggested);
         var notice = (target == null ? "" : $"Сохраним имя «{UserPackageExchange.DisplayName(target)}» и правила. ") +
             (grant != null ? "Используем сохранённое приглашение. Права, срок и лимит останутся прежними." :
              key != null ? "Продолжим добавление без повторной выдачи приглашения." :
              "Создадим обычное приглашение на 5 одновременных подключений без прав администратора.") +
-            " VPN не запустится автоматически.";
+            " VPN не запустится автоматически." + (fixedPath ? "\nЧерез зеркало · " + grant!.Host : "");
         if (!CurrentCard() || !MessageDialog.ConfirmAction(Window.GetWindow(this), notice, $"Добавить «{name}» в «Мои серверы»?",
-            "Добавить", "Отмена", picker)) return null;
+            "Добавить", "Отмена", fixedPath ? null : picker)) return null;
         var choice = (Explicit: true, Id: picker.SelectedId);
         async Task<bool> Current()
         {

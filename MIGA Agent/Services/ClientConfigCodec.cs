@@ -213,6 +213,8 @@ public static class ClientConfigCodec
         var result = new ServerEntry
         {
             Protocol = transport,
+            PinnedPort = element.TryGetProperty("pinned_port", out var pinned) ? pinned.GetInt32() : 0,
+            AccessProtocol = element.TryGetProperty("access_protocol", out _) ? ReadString(element, "access_protocol", "") : null,
             Enabled = ReadBoolean(element, "enabled", true),
             HiddenFromRoutes = !legacy && ReadBoolean(element, "hidden_from_routes", false),
             LocalAdminOnly = !legacy && ReadBoolean(element, "local_admin_only", false),
@@ -268,13 +270,15 @@ public static class ClientConfigCodec
                 server.ControlPorts.Start is < 1 or > 65535 || server.ControlPorts.End < server.ControlPorts.Start ||
                 server.ControlPorts.End > 65535) throw Invalid();
             if (server.HiddenFromRoutes && server.Enabled) throw Invalid();
+            if (server.PinnedPort is < 0 or > 65535 || server.AccessProtocol is not (null or "awg2" or "awg31") ||
+                server.FixedTransport && (server.MirrorProfileId != null || server.AdminMirrorProfileId != null)) throw Invalid();
             foreach (var mirror in new[] { server.MirrorProfileId, server.AdminMirrorProfileId }.OfType<string>())
             {
                 if (mirror.Length is 0 or > 128 || mirror.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_') ||
                     mirror == server.ProfileId || server.RequiresInvitation) throw Invalid();
                 // Keep an orphan reference visible so the owner can repair it, never revert to direct.
                 var matches = config.Servers.Where(s => s?.ProfileId == mirror).Take(2).ToArray();
-                if (matches.Length > 1 || matches.Length == 1 && (matches[0].MirrorProfileId != null ||
+                if (matches.Length > 1 || matches.Length == 1 && (matches[0].FixedTransport || matches[0].MirrorProfileId != null ||
                     string.Equals(matches[0].ServerIp, server.ServerIp, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidDataException("Нельзя выбрать сам сервер или цепочку зеркал.");
             }

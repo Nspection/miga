@@ -77,6 +77,8 @@ esac""")
         for name in (
                 "admin_grants.py", "admin_proof.py", "admin_rpc.py", "admin_https.py",
                 "admin_vpn_ops.py", "admin_host_ops.py", "server-lifecycle.py", "control-ports.py",
+                "miga_access.py", "miga_awg.py", "miga_transit.py", "miga-awg-net.sh", "install-access.sh",
+                "miga-access.service", "miga-awg20", "miga-awg31", "miga-awg20-LICENSE.txt", "miga-awg31-LICENSE.txt",
                 "install.sh", "install-v2.sh", "update-v2.py", "prepare-dependencies.sh", "vpn-update.py", "site-transfer.py",
                 "ServerVersion.inc", "miga_server", "ADMIN_GRANT_PROTOCOL.md",
                 "miga-mirror.py", "miga-site.py", "miga_site_page.py", "miga-site.service", "miga_manifest_verify.py",

@@ -109,8 +109,10 @@
     } else if(screen==='create') create();
     else if(screen==='router') router();
     else if(['devices','maintenance'].includes(screen)) a.page=screen;
+    if(screen==='awgPorts') Object.assign(st,{section:'servers',adminView:'section',adminSection:'ports'});
     st.themePreference=theme;
     render();
+    if(screen==='awgPorts') document.querySelector('[data-awg-ports]')?.scrollIntoView({block:'nearest'});
   }
   function render(keep=false) {
     const selector=model().dialog?'.a37-dialog':'.a37-panel';

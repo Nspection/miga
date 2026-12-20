@@ -20,7 +20,9 @@ internal sealed record InvitationImportPlan(
     internal string Effects => $"{AddVpn}:{AddAdministration}:{Replace}:{ReplaceAdministrationId}:" +
         (RowIndex is { } index && Snapshot.Config.Servers[index] is { } row
             ? $"{UserPackageExchange.ExchangeId(row)}:{row.StoredCredentialId}:{row.ConnectionName}" : "");
-    internal string ServerLabel => $"{Name}\n{Invitation.Host}:{Invitation.FirstPort}–{Invitation.LastPort}";
+    internal string ServerLabel => $"{Name}\n{Invitation.Host}:{Invitation.FirstPort}–{Invitation.LastPort}" +
+        (Invitation.AccessProtocol is string protocol ? protocol == "awg2" ? " · AmneziaWG 2.0" : " · AmneziaWG 3.1" : "") +
+        (Invitation.PinnedPort > 0 ? "\nЧерез зеркало · " + Invitation.Host : "");
     internal string Notice => $"{ServerLabel}\n\n{Consequences}";
     internal string Consequences =>
         (AddVpn ? Replace ? "Подготовить замену VPN-доступа. Новый доступ вступит в силу после команды «Применить изменения».\n" : "Добавить VPN-доступ в «Мои серверы».\n" : "") +

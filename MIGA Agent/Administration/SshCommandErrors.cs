@@ -132,6 +132,16 @@ public sealed class SshCommandFailure : IOException
         string? message = code switch
         {
             "client_revoked" => "Приглашение отозвано.",
+            "mirror_unavailable" or "mirror_limit" => "Зеркало недоступно или не хватает свободных мест. Проверьте зеркало и повторите.",
+            "access_unavailable" or "access_update_required" => "Служба выдачи недоступна. Проверьте установку и версию MIGA на обоих VPS.",
+            "mirror_cleanup_pending" or "access_update_pending" => "Синхронизация с зеркалом не завершена. Проверьте связь и обновите список.",
+            "already_issued_reissue_required" => "Ключ уже выдан. Проверьте список устройств и при необходимости перевыпустите ключ.",
+            "active_limit_conflict" or "invitation_limit" => "Достигнут лимит приглашения. Освободите место или увеличьте количество.",
+            "awg_unavailable" or "unsupported_protocol" => "Выбранный протокол недоступен. Проверьте версию и состояние сервера.",
+            "port_in_use" => "Один из портов уже занят. Выберите другой.",
+            "invalid_port" => "Укажите два разных номера портов от 1024 до 65535.",
+            "port_change_failed" => "Не удалось изменить порты AmneziaWG. Проверьте состояние службы.",
+            "port_rollback_failed" => "Не удалось восстановить прежние порты. Проверьте порты и службу AmneziaWG на VPS.",
             "invalid_limit" => "Проверьте допустимые значения лимитов.",
             "invalid_id" or "client_not_found" => "Клиент не найден. Обновите список клиентов и выберите клиента повторно.",
             "client_add_failed" or "client_update_failed" or "client_revoke_failed" or "database_unavailable" => "Сервер не смог записать данные клиентов. Проверьте доступность базы и свободное место на сервере.",

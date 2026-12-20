@@ -1,0 +1,264 @@
+import asyncio
+import base64
+import hashlib
+import json
+import ssl
+from pathlib import Path
+import secrets
+import socket
+import sqlite3
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import miga_access as api
+
+
+def request(op, params, actor="owner", key=None):
+    return dict(operation=op, request_id=key or secrets.token_hex(16), params=params,
+                actor=actor, maximum=1133)
+
+
+def node(root, ip):
+    root.mkdir()
+    (root / "identity").write_bytes(secrets.token_bytes(96))
+    db = sqlite3.connect(str(root / "clients.sqlite3"))
+    with db:
+        db.execute("""CREATE TABLE clients(id BLOB PRIMARY KEY, secret BLOB, name TEXT, max_connections INTEGER,
+            role TEXT, expires_at INTEGER, pending_claim INTEGER, revoked INTEGER DEFAULT 0,
+            revision INTEGER DEFAULT 0, claimed_from BLOB, ingress INTEGER, route_secret BLOB, disabled INTEGER DEFAULT 0)""")
+    db.close()
+    service = api.Access(root)
+    service.runtime.write_text(json.dumps(dict(paused=False, active={}, devices={}, sessions=0, max_sessions=5,
+                                              time=time.time(), ip=ip, ports=[16000], control_ports=[16000, 16100])))
+    return service
+
+
+class Engine:
+    network = "10.212.3.0/24"
+    port = 49203
+
+    def __init__(self):
+        self.peers = set()
+
+    def ready(self):
+        return True
+
+    def add(self, peer):
+        self.peers.add(peer["public_key"])
+
+    restore = add
+
+    def remove(self, public):
+        self.peers.discard(public)
+
+    def stop(self):
+        self.peers.clear()
+
+    def config(self, peer, host, port):
+        return "PrivateKey = " + peer["private_key"] + "\nEndpoint = %s:%s" % (host, port)
+
+    def stats(self):
+        return {key: dict(last_handshake=0, rx_bytes=0, tx_bytes=0) for key in self.peers}
+
+
+class AccessTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.target = node(Path(self.tmp.name) / "target", "127.0.0.2")
+        self.mirror = node(Path(self.tmp.name) / "mirror", "127.0.0.3")
+        self.engine = Engine()
+        self.fake = patch.object(api.awg, "engine_for", return_value=self.engine)
+        self.fake.start()
+        async def heartbeat():
+            while True:
+                await asyncio.sleep(.5)
+                for service in (self.target, self.mirror):
+                    doc = json.loads(service.runtime.read_bytes())
+                    service.runtime.write_text(json.dumps(dict(doc, time=time.time())))
+        self.heartbeat = asyncio.create_task(heartbeat())
+
+    async def asyncTearDown(self):
+        self.heartbeat.cancel()
+        await asyncio.gather(self.heartbeat, return_exceptions=True)
+        await self.target.close()
+        await self.mirror.close()
+        self.fake.stop()
+        self.tmp.cleanup()
+
+    async def route(self, protocol, role="user"):
+        add = request("create", dict(name="test", protocol=protocol, role=role, mirror_ip="127.0.0.3"))
+        offer = await self.target.execute(add)
+        self.assertNotIn("name", offer)
+        self.assertEqual(offer, await self.target.execute(add))
+        self.assertLess(len(api.dump(offer)), 1000)
+        response = await self.mirror.execute(request("reserve", offer))
+        self.assertLess(len(api.dump(response)), 1000)
+        commit = request("commit", response)
+        result = await self.target.execute(commit)
+        self.assertEqual(result, await self.target.execute(commit))
+        self.assertEqual(result["invitation"], result["versioned_invitation"])
+        self.assertLess(len(result["invitation"]), 1000)
+        self.assertEqual(0, self.mirror.sql("SELECT count(*) FROM clients").fetchone()[0])
+        return result
+
+    async def test_miga_mirror(self):
+        result = await self.route("miga", "admin")
+        outer = json.loads(base64.urlsafe_b64decode(result["invitation"].split(":")[1] + "==="))
+        inner = json.loads(base64.urlsafe_b64decode(outer["invitation"].split(":")[1] + "==="))
+        self.assertEqual(inner["host"], "127.0.0.3")
+        row = self.target.sql("SELECT * FROM clients").fetchone()
+        self.assertNotEqual(row["secret"], row["route_secret"])
+        self.assertEqual(api.encode(row["route_secret"]), inner["client_secret"])
+        self.assertEqual(row["pending_claim"], 1)
+        self.assertEqual(row["ingress"] >> 16, 0x7f25)
+        rid = result["id"]
+        await self.target.execute(request("update", dict(id=rid, limit=2, revision=0)))
+        self.assertEqual(self.mirror.route(rid, "mirror")["limit"], 2)
+        await self.target.execute(request("revoke", dict(id=rid, revision=1)))
+        self.assertTrue(self.mirror.route(rid, "mirror")["revoked"])
+        self.assertTrue(self.target.sql("SELECT revoked FROM clients").fetchone()[0])
+
+    async def test_mirror_avoids_both_transports_and_control_ports(self):
+        doc = self.mirror.status()
+        doc["control_ports"] = [24002, 24004]
+        self.mirror.runtime.write_text(json.dumps(doc))
+        with socket.socket() as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            tcp.bind(("127.0.0.1", 24000))
+            udp.bind(("127.0.0.1", 24001))
+            with patch.object(api.secrets, "randbelow", return_value=0):
+                self.assertGreaterEqual(self.mirror.port(), 24005)
+                with patch.object(api, "PORTS", range(24000, 24005)):
+                    with self.assertRaisesRegex(api.Error, "port_in_use"):
+                        self.mirror.port()
+
+    async def test_management_pause_and_lost_receipt(self):
+        rid = (await self.route("miga", "admin"))["id"]
+        self.mirror.runtime.write_text(json.dumps(dict(self.mirror.status(), paused=True)))
+        link = self.target.links[rid]
+        self.assertTrue(await link.check())
+        self.assertTrue(link.stats()["paused"])
+        await self.target.reconcile()
+        policy = json.loads((self.target.directory / "access-policy.json").read_bytes())
+        self.assertTrue(policy["routes"][link.config["source_ip"]]["paused"])
+        original = link.update
+        async def lost(*args):
+            self.assertTrue(await original(*args))
+            return False
+        with patch.object(link, "update", lost):
+            with self.assertRaisesRegex(api.Error, "mirror_cleanup_pending"):
+                await self.target.execute(request("revoke", dict(id=rid, revision=0)))
+        proof = await self.mirror.execute(request("receipt", dict(id=rid)))
+        with self.assertRaisesRegex(api.Error, "receipt_mismatch"):
+            await self.target.execute(request("confirm", dict(id=rid, receipt="a" * 64)))
+        self.assertTrue((await self.target.execute(request("confirm", proof)))["ok"])
+        self.assertEqual(self.target.route(rid)["pending"], 0)
+
+    async def test_conflict_and_authorization(self):
+        req = request("create", dict(name="fixture", protocol="awg2"))
+        await self.target.execute(req)
+        req["params"]["protocol"] = "awg31"
+        with self.assertRaisesRegex(api.Error, "request_conflict"):
+            await self.target.execute(req)
+        with self.assertRaisesRegex(api.Error, "permission_denied"):
+            await self.target.execute(request("list", {}, "f"*32))
+        with self.assertRaisesRegex(api.Error, "invalid_role"):
+            await self.target.execute(request("create", dict(req["params"], role="admin")))
+
+    async def test_router(self):
+        result = await self.route("awg31")
+        rid = result["id"]
+        req = request("router", dict(id=rid, name="test"))
+        peer = await self.target.execute(req)
+        self.assertIn("Endpoint = 127.0.0.3:", peer["config"])
+        self.assertNotIn("127.0.0.2", peer["config"])
+        self.assertNotIn(peer["config"].splitlines()[0].split()[-1], "".join(self.target.db.iterdump()))
+        with self.assertRaisesRegex(api.Error, "already_issued"):
+            await self.target.execute(req)
+        with self.assertRaisesRegex(api.Error, "invitation_limit"):
+            await self.target.execute(request("router", req["params"]))
+        await self.target.execute(request("revoke_device", dict(id=rid, device_id=peer["device_id"])))
+        self.assertEqual(len(self.engine.peers), 0)
+
+    async def test_port_api(self):
+        self.fake.stop()
+        with patch.object(api.awg, "STATE", Path(self.tmp.name) / "engines"), patch.object(api.awg, "_engines", {}), \
+                patch.object(api.awg, "_private_dir", lambda path: path.mkdir(exist_ok=True)):
+            ports = await self.target.execute(request("ports", {}))
+            self.assertEqual(ports, dict(awg2=49200, awg31=49201, affected=0))
+            with self.assertRaisesRegex(api.Error, "permission_denied"):
+                await self.target.execute(request("ports", {}, actor="1"*32))
+            with self.assertRaisesRegex(api.Error, "invalid_port"):
+                await self.target.execute(request("check_ports", dict(awg2=49200, awg31=49200)))
+            with self.assertRaisesRegex(api.Error, "port_in_use"):
+                await self.target.execute(request("check_ports", dict(awg2=16003, awg31=0)))
+            reset = await self.target.execute(request("check_ports", dict(awg2=0, awg31=0)))
+            self.assertEqual(reset, ports)
+            args = dict(awg2=49461, awg31=49462, expected_awg2=49200, expected_awg31=49201)
+            req = request("set_ports", args)
+            old = {k: e._secret for k, e in self.target.direct().items()}
+            with patch.object(api.awg, "save_direct_ports", side_effect=RuntimeError("failure")):
+                with self.assertRaisesRegex(api.Error, "port_change_failed"):
+                    await self.target.execute(req)
+            self.assertEqual(await self.target.execute(request("ports", {})), ports)
+            result = await self.target.execute(req)
+            self.assertEqual(result, dict(awg2=49461, awg31=49462, affected=0))
+            self.assertEqual(result, await self.target.execute(req))
+            with self.assertRaisesRegex(api.Error, "revision_conflict"):
+                await self.target.execute(request("set_ports", args))
+            self.target.engines.clear()
+            api.awg._engines.clear()
+            self.assertEqual(result, await self.target.execute(request("ports", {})))
+            self.assertEqual(old, {k: e._secret for k, e in self.target.direct().items()})
+
+    async def test_pinned_activation(self):
+        result = await self.route("awg2")
+        inv = json.loads(base64.urlsafe_b64decode(result["invitation"].split(":")[1] + "==="))
+        self.assertTrue(inv["pinned"])
+        self.assertEqual(inv["host"], "127.0.0.3")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        for correct in (False, True):
+            for service in (self.mirror, self.target):
+                doc = json.loads(service.runtime.read_bytes())
+                service.runtime.write_text(json.dumps(dict(doc, time=time.time())))
+            reader, writer = await asyncio.open_connection(inv["host"], inv["port"], ssl=ctx)
+            try:
+                cert = writer.get_extra_info("ssl_object").getpeercert(True)
+                self.assertEqual(inv["certificate_sha256"], hashlib.sha256(cert).hexdigest())
+                message = dict(id=inv["id"], activation=inv["activation"] if correct else "wrong",
+                               request_id=secrets.token_hex(16), name="app")
+                writer.write(json.dumps(message).encode() + b"\n")
+                reply = json.loads(await asyncio.wait_for(reader.readline(), 5))
+                if correct:
+                    self.assertEqual(set(reply), {"device_id", "config"})
+                    self.assertIn("127.0.0.3:", reply["config"])
+                else:
+                    self.assertEqual(reply, {"error": "activation_unavailable"})
+            finally:
+                writer.close()
+
+    async def test_pause_expiry_and_reissue(self):
+        rid = (await self.target.execute(request("create", dict(name="test", protocol="awg2"))))["id"]
+        old = await self.target.execute(request("router", dict(id=rid, name="first")))
+        before = self.engine.peers.copy()
+        await self.target.execute(request("reissue", dict(id=rid, device_id=old["device_id"])))
+        self.assertFalse(before & self.engine.peers)
+        for paused in (True, False):
+            doc = self.target.status()
+            self.target.runtime.write_text(json.dumps(dict(doc, paused=paused)))
+            await self.target.reconcile()
+            self.assertEqual(len(self.engine.peers), int(not paused))
+            self.assertFalse(before & self.engine.peers)
+        with self.target.db:
+            self.target.sql("UPDATE access_routes SET expires_at=1")
+        await self.target.reconcile()
+        self.assertFalse(self.engine.peers)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

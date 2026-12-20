@@ -1005,9 +1005,18 @@ internal static class AdministrationCardTests
                 Click(Buttons(editor).Single(b => Equals(b.Content, "‹ К приглашениям")));
                 await RenderAsync(window);
             }
-            Click(Walk(editor).OfType<Button>().Single(button => Equals(button.Content, "Новое приглашение")));
+            Click(Walk(editor).OfType<Button>().Single(button => Equals(button.Content, "Создать приглашение")));
             await RenderAsync(window);
-            Require(Walk(editor).OfType<TextBox>().Any(t => t.IsVisible && t.Text == "7"), "new invitation must default to seven days");
+            var extra = Walk(editor).OfType<Expander>().Single(x => Equals(x.Header, "Дополнительно"));
+            Require(!extra.IsExpanded, "advanced options must be collapsed");
+            extra.IsExpanded = true;
+            await RenderAsync(window);
+            var duration = (System.Windows.Controls.Primitives.ToggleButton)Walk(editor).OfType<Label>()
+                .Single(l => Equals(l.Content, "Ограничить срок приглашения")).Target;
+            Require(duration.IsChecked == false, "invitation must default to unlimited duration");
+            duration.IsChecked = true;
+            await RenderAsync(window);
+            Require(Walk(editor).OfType<TextBox>().Any(t => t.IsVisible && t.Text == "7"), "limited invitation must default to seven days");
             UnifiedServersTests.Capture(window, $"miga16-create-{theme}.png");
             var clients = (ServerClientsWindow)typeof(AdminPanel).GetField("sectionEditor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panel)!;
             var fields = Walk(editor).OfType<TextBox>().Where(t => t.IsVisible).ToArray();
@@ -1025,6 +1034,7 @@ internal static class AdministrationCardTests
             var saved = (Dictionary<string, object?>)options.Invoke(clients, [null])!;
             Require(Math.Abs((long)saved["expires_at"]! - DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds()) <= 2, "incorrect expiry");
             title.Clear();
+            duration.IsChecked = false;
             foreach (string tab in new[] { "sessions", "diagnostics", "settings", "ports" })
             {
                 var choice = Walk(editor).OfType<RadioButton>().Single(b => Equals(b.Tag, tab));
@@ -1629,7 +1639,9 @@ internal static class AdministrationCardTests
         try
         {
             await RenderAsync(window);
-            Click(Walk(window).OfType<Button>().Single(button => Equals(button.Content, "Новое приглашение")));
+            Click(Walk(window).OfType<Button>().Single(button => Equals(button.Content, "Создать приглашение")));
+            await RenderAsync(window);
+            Walk(window).OfType<Expander>().Single(x => Equals(x.Header, "Дополнительно")).IsExpanded = true;
             await RenderAsync(window);
             Require(!Walk(window).OfType<CheckBox>().Single().IsEnabled &&
                 Walk(window).OfType<TextBlock>().Any(text => text.IsVisible && text.Text.Contains("запущенной службе")),
@@ -1739,8 +1751,8 @@ internal static class AdministrationCardTests
             clients.SelectedIndex = 0;
             await RenderAsync(window);
             controls = Walk(window).OfType<FrameworkElement>().ToArray();
-            var name = (TextBox)controls.OfType<Label>().Single(label => Equals(label.Content, "Имя устройства или получателя")).Target;
-            var limit = (TextBox)controls.OfType<Label>().Single(label => Equals(label.Content, "Лимит подключений (0 — общий)")).Target;
+            var name = (TextBox)controls.OfType<Label>().Single(label => Equals(label.Content, "Имя")).Target;
+            var limit = (TextBox)controls.OfType<Label>().Single(label => Equals(label.Content, "Количество")).Target;
             var role = controls.OfType<CheckBox>().Single();
             var save = controls.OfType<Button>().Single(button => Equals(button.Content, "Сохранить изменения"));
             Require(!name.IsEnabled && !limit.IsEnabled && !role.IsEnabled && !save.IsEnabled &&
@@ -1784,11 +1796,11 @@ internal static class AdministrationCardTests
         try
         {
             await RenderAsync(window);
-            Click(Walk(window).OfType<Button>().Single(button => Equals(button.Content, "Новое приглашение")));
+            Click(Walk(window).OfType<Button>().Single(button => Equals(button.Content, "Создать приглашение")));
             await RenderAsync(window);
-            var name = (TextBox)Walk(window).OfType<Label>().Single(label => Equals(label.Content, "Имя устройства или получателя")).Target;
+            var name = (TextBox)Walk(window).OfType<Label>().Single(label => Equals(label.Content, "Имя")).Target;
             name.Text = "Ноутбук";
-            Click(Walk(window).OfType<Button>().Single(button => Equals(button.Content, "Выдать доступ")));
+            Click(Walk(window).OfType<Button>().Single(button => Equals(button.Content, "Создать")));
             window.Close();
             Require(window.IsVisible && journal.HasPending, "the owner closed during an in-flight issuance");
             journal.Changed += OnJournalChanged;

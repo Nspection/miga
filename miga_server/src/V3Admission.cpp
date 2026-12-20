@@ -97,7 +97,18 @@ bool V2Server::Impl::Full(const ClientRecord &client, BusyReason &reason) const
         reason = BusyReason::InvitationLimit;
         return true;
     }
-    if (occupiedSlots < maxSessions) return false;
+    if (client.ingress)
+    {
+        const auto capacity = transitCapacity.find(client.ingress);
+        const size_t used = it == slotsByClient.end() ? 0 : it->second;
+        if (capacity != transitCapacity.end() && used >= capacity->second &&
+            !(TransitPaused(client.ingress) && (client.pendingClaim || client.role == ClientRole::Admin)))
+        {
+            reason = BusyReason::ServerLimit;
+            return true;
+        }
+    }
+    if (occupiedSlots + externalSessions < maxSessions) return false;
     reason = BusyReason::ServerLimit;
     return true;
 }
@@ -114,6 +125,8 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
     if (!exists && (!allocate || !Daily3(ep.listener, day))) return {};
     const auto elapsed = uint64_t(std::chrono::duration_cast<seconds>(now - started3).count());
     const v3::Address source{ep.ip, ep.port};
+    const bool transit = (ep.ip >> 16) == 0x7f25;
+    const std::string realm = transit ? "miga.invalid" : realm3;
     v3::Stun response;
     response.method = request.method;
     response.transaction = request.transaction;
@@ -123,7 +136,7 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         Random(iv.data(), iv.size());
         response.error = error;
         response.result = v3::Result::Error;
-        response.realm = realm3;
+        response.realm = realm;
         response.nonce = v3::Nonce(boot3, iv, elapsed, source, ep.listener);
         return v3::EncodeStun(response, key);
     };
@@ -132,7 +145,7 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         if (!allocate || !Daily3(ep.listener, day) || !challenges3.Take(100, 200, now)) return {};
         return challenge(401, nullptr);
     }
-    if (request.realm != realm3) return {};
+    if (request.realm != realm) return {};
     v3::Identity identity;
     if (allocate)
     {
@@ -144,7 +157,7 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         identity.client = it->second.client;
     }
     ClientRecord client;
-    if (!store.Get(identity.client, client) || client.revoked || client.pendingClaim || (vpnPaused && client.role != ClientRole::Admin))
+    if (!store.Get(identity.client, client) || client.revoked || !client.Allows(ep.ip) || client.pendingClaim || ((vpnPaused || TransitPaused(client.ingress)) && client.role != ClientRole::Admin))
         return {};
     struct SigningKey
     {
@@ -200,7 +213,7 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
             if (relay == UINT16_MAX) return failure(508);
             ++relay;
         }
-        response.relayed = {ntohl(listenAddress), relay};
+        response.relayed = {transit ? ep.ip : ntohl(listenAddress), relay};
         response.mapped = source;
         const auto reply = v3::EncodeStun(response, &key);
         Allocation3 slot;

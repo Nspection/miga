@@ -58,12 +58,12 @@ public partial class MainViewModel
                 : string.Equals(row.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase);
             bool selectedRow = replacementId != null && (row.ProfileId == replacementId || row.SharedId == replacementId);
             if (selectedRow && row.RequiresInvitation) vacantSelection = index;
-            if (selectedRow && sameServer)
+            if (selectedRow && (sameServer || !admin && (identity.FixedTransport || row.FixedTransport)))
             {
                 replacementMatches = true;
                 if (saved == null || administratorRows.Contains(index)) replacementIndex = index;
             }
-            if ((sameServer || string.Equals(row.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase)) &&
+            if ((sameServer || selectedRow && !admin || !identity.FixedTransport && !row.FixedTransport && string.Equals(row.ServerIp, identity.Host, StringComparison.OrdinalIgnoreCase)) &&
                 (selectedRow || wantsVpn && !row.HiddenFromRoutes))
                 related.Add(index);
         }
@@ -158,6 +158,7 @@ public partial class MainViewModel
         (bool Explicit, string? Id) mirror = default)
     {
         var invitation = ProtocolInvitation.Parse(value);
+        if (invitation.FixedTransport) mirror = (true, null);
         if (invitation.RequiresClaim || grant == null && invitation.DeviceBound ||
             target != null && (!snapshot.Config.Servers.Contains(target) || !target.RequiresInvitation ||
                 !ManagedServerEntry.SameHost(target.ServerIp, invitation.Host))) throw new InvalidDataException();
@@ -269,6 +270,9 @@ public partial class MainViewModel
                 row.ServerIp = invitation.Host;
                 row.ControlPorts = new() { Start = invitation.FirstPort, End = invitation.LastPort };
                 row.Protocol = invitation.Protocol;
+                row.PinnedPort = invitation.PinnedPort;
+                row.AccessProtocol = invitation.AccessProtocol;
+                if (invitation.FixedTransport) row.AdminMirrorProfileId = row.MirrorProfileId = null;
             }
             if (operation.SetMirror && plan.AddVpn) row.MirrorProfileId = operation.MirrorId;
             if (operation.SetMirror && plan.AddAdministration) row.AdminMirrorProfileId = operation.MirrorId;
@@ -300,6 +304,9 @@ public partial class MainViewModel
                         edited.ServerIp = invitation.Host;
                         edited.ControlPorts = new() { Start = invitation.FirstPort, End = invitation.LastPort };
                         edited.Protocol = invitation.Protocol;
+                        edited.PinnedPort = row.PinnedPort;
+                        edited.AccessProtocol = row.AccessProtocol;
+                        if (invitation.FixedTransport) edited.AdminMirrorProfileId = edited.MirrorProfileId = null;
                     }
                 }
             }

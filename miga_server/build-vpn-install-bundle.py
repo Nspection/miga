@@ -17,6 +17,8 @@ SERVER = ROOT / "miga_server"
 DEPENDENCIES = ROOT / "dependencies"
 DISTRIBUTION_NAME = "miga-server-linux-x86_64.tar.gz"
 SERVER_FILES = (
+    "miga_access.py", "miga_awg.py", "miga_transit.py", "miga-awg-net.sh",
+    "install-access.sh", "miga-access.service",
     "ADMIN_GRANT_PROTOCOL.md", "ServerVersion.inc", "admin_grants.py",
     "admin_host_ops.py", "admin_https.py", "admin_proof.py", "admin_rpc.py",
     "admin_vpn_ops.py", "install-admin.sh", "install-v2.sh", "install.sh",
@@ -79,6 +81,15 @@ def build(server):
     manifest = json.loads((DEPENDENCIES / "manifest.json").read_text(encoding="utf-8-sig"))
     files["Noise-C-LICENSE.txt"] = dependency_license(manifest["noise_c"], "COPYING")
     files["libsodium-LICENSE.txt"] = dependency_license(manifest["libsodium"], "LICENSE")
+    for name in ("miga-awg20", "miga-awg31"):
+        binary = ROOT / "Build" / "awg-linux" / name
+        if not binary.is_file():
+            raise ValueError("Run python miga_server/build-awg.py before packaging")
+        data = binary.read_bytes()
+        if data[:7] != b"\x7fELF\x02\x01\x01" or data[18:20] != b"\x3e\x00" or b"/run/miga-awg" not in data:
+            raise ValueError(f"Unexpected MIGA engine {name}")
+        files[name] = data
+        files[name + "-LICENSE.txt"] = binary.with_name(name + "-LICENSE.txt").read_bytes()
     files["miga_server"] = server
     files["miga_rules.zip"] = portal_bundle()
     files["SHA256SUMS"] = "".join(
@@ -91,7 +102,7 @@ def build(server):
             for name, data in sorted(files.items()):
                 entry = tarfile.TarInfo(name)
                 entry.size = len(data)
-                entry.mode = 0o755 if name == "miga_server" or name.endswith(".sh") else 0o644
+                entry.mode = 0o755 if name in ("miga_server", "miga-awg20", "miga-awg31") or name.endswith(".sh") else 0o644
                 archive.addfile(entry, io.BytesIO(data))
     return output.getvalue()
 
@@ -106,8 +117,13 @@ def main():
     server = args.server.read_bytes()
     if digest(server) != args.server_sha256.lower():
         parser.error("Server ELF SHA-256 mismatch")
+    if any(not (ROOT / "Build/awg-linux" / (engine + ext)).is_file()
+           for engine in ("miga-awg20", "miga-awg31") for ext in ("", "-LICENSE.txt")):
+        import subprocess
+        import sys
+        subprocess.run([sys.executable, str(SERVER / "build-awg.py")], check=True)
     bundle = build(server)
-    verify_archive(bundle, digest(bundle), args.server_sha256.lower())
+    verify_archive(bundle, digest(bundle), args.server_sha256.lower(), require_access=True)
     output = args.assets_dir / "vpn-server"
     output.mkdir(parents=True, exist_ok=True)
     (output / "server-bundle.dat").write_bytes(bundle)

@@ -32,6 +32,8 @@ data class ServerProfile(
     val hiddenFromRoutes: Boolean = false,
     val vpnMirrorId: String? = null,
     val adminMirrorId: String? = null,
+    val pinned: Boolean = false,
+    val awg: Boolean = false,
 )
 
 enum class ProtocolLimit(val value: String, val transport: String) {
@@ -239,8 +241,9 @@ object SettingsCodec {
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
             // Keep the exact v11 wire format for direct-only installations.
-            val mirrors = settings.profiles.any { it.vpnMirrorId != null || it.adminMirrorId != null }
-            out.writeInt(if (mirrors) 12 else settings.schemaVersion)
+            val extended = settings.profiles.any { it.pinned || it.awg }
+            val mirrors = extended || settings.profiles.any { it.vpnMirrorId != null || it.adminMirrorId != null }
+            out.writeInt(if (extended) 13 else if (mirrors) 12 else settings.schemaVersion)
             out.writeInt(settings.profiles.size)
             settings.profiles.forEach { profile ->
                 out.writeUTF(profile.id)
@@ -255,6 +258,10 @@ object SettingsCodec {
                 if (mirrors) {
                     out.writeUTF(profile.vpnMirrorId.orEmpty())
                     out.writeUTF(profile.adminMirrorId.orEmpty())
+                    if (extended) {
+                        out.writeBoolean(profile.pinned)
+                        out.writeBoolean(profile.awg)
+                    }
                 }
             }
             out.writeBoolean(settings.activeProfileId != null)
@@ -288,7 +295,7 @@ object SettingsCodec {
             if (bytes.size > MAX_SETTINGS_BYTES) throw SettingsCorrupt("Settings are too large")
             val input = DataInputStream(ByteArrayInputStream(bytes))
             val version = input.readInt()
-            if (version !in 1..12) throw SettingsCorrupt("Unsupported settings version $version; settings were kept")
+            if (version !in 1..13) throw SettingsCorrupt("Unsupported settings version $version; settings were kept")
             val count = input.readInt()
             if (count !in 0..100) throw SettingsCorrupt("Invalid profile count")
             var limit = ProtocolLimit.Automatic
@@ -297,7 +304,8 @@ object SettingsCodec {
                     if (version >= 6) input.readBoolean() else version < 5, if (version >= 7) input.readBoolean() else true,
                     if (version >= 8) input.readBoolean() else false,
                     if (version >= 12) input.readUTF().ifEmpty { null } else null,
-                    if (version >= 12) input.readUTF().ifEmpty { null } else null).also {
+                    if (version >= 12) input.readUTF().ifEmpty { null } else null,
+                    version >= 13 && input.readBoolean(), version >= 13 && input.readBoolean()).also {
                     if (version == 10) when (input.readUTF()) {
                         "v2" -> limit = ProtocolLimit.V21
                         "auto", "3.0" -> Unit
@@ -546,8 +554,9 @@ class SettingsRepository(
         )
         plan.validateMirrors(before)
         val next = imported.copy(
-            vpnMirrorId = if (plan.vpn) plan.mirrorFor(false) else imported.vpnMirrorId,
-            adminMirrorId = if (plan.admin) plan.mirrorFor(true) else imported.adminMirrorId,
+            pinned = qr.pinned, awg = qr.awg,
+            vpnMirrorId = if (qr.fixedRoute) null else if (plan.vpn) plan.mirrorFor(false) else imported.vpnMirrorId,
+            adminMirrorId = if (qr.fixedRoute) null else if (plan.admin) plan.mirrorFor(true) else imported.adminMirrorId,
         )
         val updated = before.copy(profiles = if (target == null) before.profiles + next else
             before.profiles.map { if (it.id == next.id) next else it })

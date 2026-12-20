@@ -1,4 +1,5 @@
 #include "V2Transport.h"
+#include "AwgSession.h"
 #include "V3Transport.h"
 #include "MirrorTransport.h"
 #include "ProtocolProfiles.h"
@@ -10,7 +11,8 @@ namespace {
 bool UpdatePorts(const std::string& profile, const nlohmann::json& update, bool bound,
                  runtime::ProfileEndpoint& endpoint, std::string& text) {
     Invitation invitation;
-    if (!ProtocolProfiles::Load(profile, invitation) || !ApplyControlPortUpdate(update, invitation, bound)) return false;
+    uint16_t pinned{};
+    if (!ProtocolProfiles::Load(profile, invitation,&pinned) || pinned || !ApplyControlPortUpdate(update, invitation, bound)) return false;
     endpoint = {invitation.host, invitation.portStart, invitation.portEnd};
     text = FormatInvitation(invitation);
     return true;
@@ -60,13 +62,33 @@ std::shared_ptr<runtime::ClientSession> CreateSession(const ServerConfig& rules,
     return session;
 }
 std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32_t destination, uintptr_t reservation) {
+    uint16_t pinned{};
+    std::string text;
+    if(!ProtocolProfiles::AccessText(rules.credentialId,text))return {};
+    if(text.starts_with("miga37:")){
+        access::Json profile;
+        if(!access::Read(text,profile))return {};
+        if(profile["protocol"]!="miga"){
+            if(rules.mirror || !rules.mirrorId.empty() || !access::Awg(profile))return {};
+            return std::make_shared<runtime::AwgSession>(reservation,destination,profile);
+        }
+    }
+    Invitation access;
+    if(ProtocolProfiles::Load(rules.credentialId,access,&pinned) && pinned) {
+        if(rules.mirror || !rules.mirrorId.empty()) return {};
+        auto link=std::make_shared<runtime::MirrorTransport>(nullptr,reservation,destination,destination,access.portStart,pinned);
+        link->create=[rules,destination,reservation](std::shared_ptr<mirror::Path> route) {
+            return CreateSession(rules,destination,reservation,std::move(route));
+        };
+        return link;
+    }
     if (!rules.mirror) return rules.mirrorId.empty() ? CreateSession(rules, destination, reservation) : nullptr;
     in_addr target{};
     if (inet_pton(AF_INET, rules.serverIP.c_str(), &target)!=1 || target.s_addr==destination ||
         !mirror::PublicTarget(ntohl(target.s_addr))) return {};
     Invitation targetIdentity, mirrorIdentity;
     if (!ProtocolProfiles::Load(rules.credentialId, targetIdentity) ||
-        !ProtocolProfiles::Load(rules.mirror->credentialId, mirrorIdentity) ||
+        !ProtocolProfiles::Load(rules.mirror->credentialId, mirrorIdentity,&pinned) || pinned ||
         targetIdentity.serverKey == mirrorIdentity.serverKey) return {};
     auto outer=CreateSession(*rules.mirror,destination,reservation);
     if (!outer) return {};

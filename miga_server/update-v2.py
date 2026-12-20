@@ -447,6 +447,8 @@ def update(source, host):
     (directory / 'network.json').write_text(json.dumps(network))
     (directory / 'service.json').write_text(json.dumps({'server': state, 'rx': rx_state, 'rings': ring_state, 'forwarding': forwarding,
                                                      'config_directory': [config_directory.st_uid, config_directory.st_gid, stat.S_IMODE(config_directory.st_mode)]}))
+    if (source / 'install-access.sh').exists():
+        run('bash', str(source / 'install-access.sh'), 'preflight')
     stopped = False
     try:
         stopped = True
@@ -459,6 +461,8 @@ def update(source, host):
         if not state[0]:
             run('systemctl', 'stop', SERVICE)
         run('systemctl', 'enable' if state[1] == 'enabled' else 'disable', SERVICE)
+        if (source / 'install-access.sh').exists():
+            run('bash', str(source / 'install-access.sh'), 'commit')
         print('server_update_complete protocol=2 migration=' + str(int(legacy)) + ' backup=' + str(directory))
     except BaseException:
         failures = []
@@ -480,6 +484,8 @@ def update(source, host):
                 restore_rx, foreign_rx = rollback_rings(ring_state)
             except Exception:
                 failures.append(True)
+            if (source / 'install-access.sh').exists():
+                attempt(lambda: run('bash', str(source / 'install-access.sh'), 'rollback'))
             restored = attempt(backup.restore)
             def restore_forwarding():
                 if run('sysctl', '-n', 'net.ipv4.ip_forward').stdout.strip() != forwarding:

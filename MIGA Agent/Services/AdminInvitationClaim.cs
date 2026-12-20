@@ -15,6 +15,12 @@ internal static class AdminInvitationClaim
 {
     internal static bool SameCredentials(string incoming, string installed)
     {
+        var a = ProtocolInvitation.Parse(incoming);
+        var b = ProtocolInvitation.Parse(installed);
+        if (a.PinnedPort != b.PinnedPort || a.AccessProtocol != b.AccessProtocol) return false;
+        if (a.AccessProtocol != null) return JsonNode.DeepEquals(AccessInvitation.Body(incoming), AccessInvitation.Body(installed));
+        incoming = AccessInvitation.Inner(incoming);
+        installed = AccessInvitation.Inner(installed);
         using var first = JsonDocument.Parse(ProtocolInvitation.Decode(incoming[6..]));
         using var second = JsonDocument.Parse(ProtocolInvitation.Decode(installed[6..]));
         return new[] { "server_key", "server_secret", "client_id", "client_secret" }.All(key =>
@@ -71,7 +77,7 @@ internal static class AdminInvitationClaim
         if (startClaim != null && await HasManagementAsync(bound, send)) return bound;
         if (startClaim?.Invoke() != false)
         {
-            var document = JsonNode.Parse(ProtocolInvitation.Decode(bound[6..]))!.AsObject();
+            var document = JsonNode.Parse(ProtocolInvitation.Decode(AccessInvitation.Inner(bound)[6..]))!.AsObject();
             var command = JsonSerializer.SerializeToElement(new
             {
                 scope = "client", operation = "claim",
@@ -108,7 +114,7 @@ internal static class AdminInvitationClaim
     {
         var identity = ProtocolInvitation.Parse(invitation);
         if (!identity.RequiresClaim || key.Length != 32) throw new InvalidDataException();
-        var document = JsonNode.Parse(ProtocolInvitation.Decode(invitation[6..]))!.AsObject();
+        var document = JsonNode.Parse(ProtocolInvitation.Decode(AccessInvitation.Inner(invitation)[6..]))!.AsObject();
         document["protocol"] = "2.1";
         var input = Encode(document);
         // The two credentials are reproducible only on this device, including after an interrupted save.
@@ -134,7 +140,14 @@ internal static class AdminInvitationClaim
             try { return HMACSHA256.HashData(key, data); }
             finally { CryptographicOperations.ZeroMemory(data); }
         }
-        static string Encode(JsonObject document) => "miga2:" + Base64(JsonSerializer.SerializeToUtf8Bytes(document));
+        string Encode(JsonObject document)
+        {
+            var nested = "miga2:" + Base64(JsonSerializer.SerializeToUtf8Bytes(document));
+            if (!identity.FixedTransport) return nested;
+            var body = AccessInvitation.Body(invitation);
+            body["invitation"] = nested;
+            return AccessInvitation.Encode(body);
+        }
         static string Base64(ReadOnlySpan<byte> bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 

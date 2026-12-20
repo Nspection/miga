@@ -80,6 +80,9 @@ try {
     if (!$ServerBinary) {
         $ServerBinary = Join-Path $repoRoot 'Build/miga_server/bin/x64/Release/miga_server'
         if (!(Test-Path -LiteralPath $ServerBinary -PathType Leaf)) {
+            $ServerBinary = Join-Path $repoRoot 'Build/miga_server-linux'
+        }
+        if (!(Test-Path -LiteralPath $ServerBinary -PathType Leaf)) {
             throw 'Build the Linux server first or supply a Linux x86-64 ELF and its SHA-256.'
         }
         if (!$ServerSha256) { $ServerSha256 = (Get-FileHash -LiteralPath $ServerBinary -Algorithm SHA256).Hash }

@@ -33,7 +33,7 @@ internal sealed class OnlineControlPortsWindow : Window
 
     internal OnlineControlPortsWindow(ServerAdminRequest request, string host, Func<JsonElement, Task>? applyProfile,
         string? profileId = null, Func<Guid?>? readPendingOperation = null,
-        Func<(string Host, string? ProfileId)>? readControlEntryTarget = null, Func<bool>? directSession = null, Action<Button>? configureImport = null)
+        Func<(string Host, string? ProfileId)>? readControlEntryTarget = null, Func<bool>? directSession = null, Action<Button>? configureImport = null, bool supportsAwg = false)
     {
         this.request = request;
         this.readPendingOperation = readPendingOperation;
@@ -101,6 +101,7 @@ internal sealed class OnlineControlPortsWindow : Window
             await WaitForResult(id.ToString("N"), await ReadStatus(id.ToString("N")));
         });
         outcome.Visibility = Visibility.Collapsed;
+        if (supportsAwg) AddAwgPorts();
         var packages = new StackPanel();
         body.Children.Add(AdminLayout.Card(packages));
         packages.Children.Add(AdminLayout.Caption("Обновление для других устройств", true));
@@ -138,8 +139,94 @@ internal sealed class OnlineControlPortsWindow : Window
         {
             content.Loaded -= initialize;
             await Run(Refresh);
+            if (supportsAwg) await Run(ReadAwgAsync);
         };
         content.Loaded += initialize;
+    }
+
+    private readonly TextBox awg2 = new() { MaxLength = 5 };
+    private readonly TextBox awg31 = new() { MaxLength = 5 };
+    private readonly TextBlock currentAwg = new() { Text = "Загрузка портов…" };
+    private Button applyAwg = null!;
+    private (int Two, int Three) activeAwg;
+    internal Func<string, bool>? ConfirmAwg { get; set; }
+
+    private void AddAwgPorts()
+    {
+        var panel = new StackPanel();
+        body.Children.Add(AdminLayout.Card(panel));
+        panel.Children.Add(AdminLayout.Caption("Порты AmneziaWG", true));
+        panel.Children.Add(currentAwg);
+        panel.Children.Add(AdminLayout.Pair(AdminLayout.Field("AmneziaWG 2.0", awg2, ""),
+            AdminLayout.Field("AmneziaWG 3.1", awg31, "")));
+        applyAwg = Add(panel, "Применить", ChangeAwgAsync);
+        applyAwg.HorizontalAlignment = HorizontalAlignment.Left;
+        applyAwg.IsEnabled = false;
+        awg2.TextChanged += Changed;
+        awg31.TextChanged += Changed;
+        void Changed(object sender, TextChangedEventArgs args) =>
+            applyAwg.IsEnabled = activeAwg.Two > 0 && TryReadAwg(out var ports) && ports != activeAwg;
+    }
+
+    private bool TryReadAwg(out (int Two, int Three) ports)
+    {
+        ports = default;
+        if (!ushort.TryParse(awg2.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var two) ||
+            !ushort.TryParse(awg31.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var three) ||
+            two < 1024 || three < 1024 || two == three) return false;
+        ports = (two, three);
+        return true;
+    }
+
+    private static (int Two, int Three) ReadAwg(JsonElement result)
+    {
+        var two = result.GetProperty("awg2").GetInt32();
+        var three = result.GetProperty("awg31").GetInt32();
+        if (two is < 1024 or > 65535 || three is < 1024 or > 65535 || two == three) throw new InvalidDataException();
+        return (two, three);
+    }
+
+    private void DisplayAwg((int Two, int Three) ports)
+    {
+        activeAwg = ports;
+        currentAwg.Text = $"Сейчас 2.0 — {ports.Two}, 3.1 — {ports.Three}";
+        awg2.Text = ports.Two.ToString(CultureInfo.InvariantCulture);
+        awg31.Text = ports.Three.ToString(CultureInfo.InvariantCulture);
+        applyAwg.IsEnabled = false;
+    }
+
+    internal async Task ReadAwgAsync()
+    {
+        currentAwg.Text = "Не удалось прочитать порты. Откройте раздел повторно.";
+        DisplayAwg(ReadAwg(await request(Guid.NewGuid(), "access", "ports", new Dictionary<string,object?>())));
+    }
+
+    internal async Task ChangeAwgAsync()
+    {
+        if (activeAwg.Two == 0 || !TryReadAwg(out var ports) || ports == activeAwg) return;
+        var fields = new Dictionary<string,object?> { ["awg2"] = ports.Two, ["awg31"] = ports.Three };
+        try
+        {
+            var check = await request(Guid.NewGuid(), "access", "check_ports", fields);
+            if (ReadAwg(check) != ports) throw new InvalidDataException();
+            string text = $"AmneziaWG 2.0 — {activeAwg.Two} → {ports.Two}\nAmneziaWG 3.1 — {activeAwg.Three} → {ports.Three}\n" +
+                $"Затронуто устройств — {check.GetProperty("affected").GetInt32()}.\n\n" +
+                "Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.";
+            if (!(ConfirmAwg?.Invoke(text) ?? MessageDialog.ConfirmAction(DialogOwner, text, "Изменить порты AmneziaWG?", "Изменить", "Отмена"))) return;
+            fields["expected_awg2"] = activeAwg.Two;
+            fields["expected_awg31"] = activeAwg.Three;
+            var result = ReadAwg(await request(Guid.NewGuid(), "access", "set_ports", fields));
+            if (result != ports) throw new InvalidDataException();
+            DisplayAwg(result);
+            Notify("Порты AmneziaWG изменены.");
+        }
+        catch (SshCommandFailure e) when (e.ServerErrorCode is "revision_conflict" or "port_rollback_failed")
+        {
+            activeAwg = default;
+            applyAwg.IsEnabled = false;
+            await ReadAwgAsync();
+            throw;
+        }
     }
 
     private async Task<JsonElement> ReadPackage() => await request(Guid.Empty, Scope, "package",

@@ -32,6 +32,7 @@ internal data class InvitationPlan(
 ) {
     // Origin controls the picker, but only the accepted plan determines which roles are added.
     fun mirrorFor(administration: Boolean): String? {
+        if (input.qr.fixedRoute) return null
         val previous = target?.mirrorId(administration) ?: if (administration)
             before.profiles.firstOrNull { it.id == replaceAdministrationId }?.adminMirrorId else null
         if (!input.configureMirror || !(if (administration) admin else vpn)) return previous
@@ -41,6 +42,16 @@ internal data class InvitationPlan(
 
     fun validateMirrors(settings: SavedSettings, identities: Map<String, VpnIdentity> = emptyMap(),
                         ssh: () -> List<Vps> = { emptyList() }): ServerProfile? {
+        if (input.qr.fixedRoute && target != null && (replace || target.requiresInvitation)) {
+            val uses = buildList {
+                for (p in settings.profiles) {
+                    if (p.vpnMirrorId == target.id) add("VPN «"+p.name+"»")
+                    if (p.adminMirrorId == target.id) add("управление «"+p.name+"»")
+                }
+                ssh().filter { it.adminMirrorId == target.id }.forEach { add("SSH «"+it.name+"»") }
+            }
+            check(uses.isEmpty()) { "Профиль используется как зеркало для " + uses.joinToString() + ". Добавьте приглашение отдельно." }
+        }
         fun validate(management: Boolean) = settings.requireMirrorAssignment(mirrorFor(management), target?.id,
             input.qr.address, management, identities, input.qr.publicKey, ssh)
         val vpnMirror = if (vpn) validate(false) else null
@@ -52,6 +63,8 @@ internal data class InvitationPlan(
     val effects get() = "$vpn:$admin:$replace:${replaceAdministrationId.orEmpty()}:${target?.id.orEmpty()}:${target?.secretRef.orEmpty()}:${target?.name.orEmpty()}"
     val description get() = buildString {
         appendLine(input.name)
+        appendLine("Протокол — " + input.qr.protocolLabel)
+        if (input.qr.pinned) appendLine("Через зеркало · " + input.qr.address)
         appendLine("${input.qr.address}:${input.qr.firstPort}–${input.qr.lastPort}")
         if (vpn) {
             appendLine()
@@ -185,7 +198,7 @@ internal fun planInvitation(
         return InvitationPlan(input, settings, target, addVpn, addAdmin, false, emptyList())
     val related = settings.profiles.filter {
         (!it.hiddenFromRoutes || it.id == input.replacement) &&
-            (it.address.equals(identity.address, ignoreCase = true) || targets[it.id]?.identity?.publicKey == identity.publicKey)
+            (!identity.fixedRoute && !it.pinned && !it.awg && it.address.equals(identity.address, ignoreCase = true) || targets[it.id]?.identity?.publicKey == identity.publicKey)
     }
     if (related.isEmpty())
         return InvitationPlan(input, settings, null, addVpn, addAdmin, false, emptyList())

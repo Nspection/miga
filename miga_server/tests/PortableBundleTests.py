@@ -57,6 +57,8 @@ class BundleTests(unittest.TestCase):
         binary = elf()
         blob = bundle(binary)
         verify_archive(blob, digest(blob), digest(binary))
+        with self.assertRaisesRegex(ValueError, "Missing MIGA access"):
+            verify_archive(blob, digest(blob), digest(binary), require_access=True)
         with self.assertRaisesRegex(ValueError, "archive size or SHA"):
             verify_archive(blob, "0" * 64)
         with self.assertRaisesRegex(ValueError, "MSI executable"):

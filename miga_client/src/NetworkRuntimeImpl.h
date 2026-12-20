@@ -188,6 +188,7 @@ struct NetworkRuntime::Impl {
         bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing);
     void SendCaptured(uint8_t* bytes, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
         AsyncTunnelSender::Timing timing);
+    void Deliver(const Server*,DecodedPacket,std::string,WINDIVERT_ADDRESS,Clock::time_point);
     void Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRESS address, PacketView view, Clock::time_point capturedAt);
     void PacketReceived(uint8_t* bytes, size_t size, WINDIVERT_ADDRESS address, Clock::time_point capturedAt = Clock::now());
     void Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, const PacketView& view, bool allowSyntheticDns,

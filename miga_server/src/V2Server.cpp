@@ -112,6 +112,9 @@ bool ValidSessionAdminRequest(const Json &command)
         return false;
     const auto &operation = command["operation"].get_ref<const std::string &>();
     const auto scope = command.value("scope", std::string("client"));
+    if (scope == "access")
+        return command.size() == 3 && command.contains("params") && command["params"].is_object() &&
+               operation.size() <= 32;
     if (scope == "vpn")
     {
         if (!LowerHexField(command, "id", 32)) return false;
@@ -1709,6 +1712,63 @@ void V2Server::Impl::Maintain()
                    " prior_maintenance_ms=" + std::to_string(maintenanceDurationMs);
         });
     controlReadyDelayMs = 0;
+    // The transit daemon may forward only to currently owned MIGA sockets.
+    // A stale snapshot closes forwarding even if the daemon outlives the VPN.
+    if (!directory.empty() && ::access((directory + "/access.sock").c_str(), F_OK) == 0)
+    {
+        // The access supervisor receives authenticated mirror state. Pausing
+        // forwarding leaves encrypted management records available to admins.
+        std::ifstream input(directory + "/access-policy.json");
+        if (input)
+        {
+            const auto policy = Json::parse(input, nullptr, false);
+            if (policy.is_object() && policy.value("time", uint64_t{0}) + 5 >= utc &&
+                policy.contains("routes") && policy.at("routes").is_object())
+            {
+                externalSessions = std::min(policy.value("external", 0u), maxSessions);
+                transitCapacity.clear();
+                transitPaused.clear();
+                for (const auto &item : policy.at("routes").items())
+                {
+                    in_addr parsed{};
+                    if (inet_pton(AF_INET, item.key().c_str(), &parsed) != 1 || !item.value().is_object()) continue;
+                    const auto ip = ntohl(parsed.s_addr);
+                    if (item.value().value("paused", true)) transitPaused.insert(ip);
+                    transitCapacity[ip] = item.value().value("capacity", 0u);
+                }
+            }
+        }
+        Json active = Json::object(), devices = Json::object();
+        std::set<uint16_t> ports;
+        for (const auto &control : controls) ports.insert(control.first);
+        size_t count = 0;
+        for (const auto &entry : sessions)
+        {
+            const auto &s = *entry.second;
+            if (s.ingress && s.pending) ports.insert(s.pending->port);
+            if (s.ingress && s.active) s.active->transitPaused = TransitPaused(s.ingress);
+            if (!s.active || !s.active->bound || s.active->pendingClaim) continue;
+            ++count;
+            const auto device = AdminOperationKey(s.client);
+            devices[device] = devices.value(device, 0u) + 1;
+            if (s.ingress)
+            {
+                ports.insert(s.active->port);
+                const auto address = TextIp(s.ingress);
+                if (!s.active->transitPaused && !vpnPaused) active[address] = active.value(address, 0u) + 1;
+            }
+        }
+        Json status{{"time", utc}, {"paused", vpnPaused.load()}, {"ip", TextIp(ntohl(listenAddress))},
+                    {"max_sessions", maxSessions}, {"sessions", count}, {"devices", devices},
+                    {"active", active}, {"ports", ports}, {"control_ports", {portStart, portEnd}}};
+        const auto path = directory + "/access-status.json", temporary = path + ".new";
+        const int out = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (out >= 0)
+        {
+            const bool written = WriteAll(out, status.dump());
+            if (close(out) == 0 && written) rename(temporary.c_str(), path.c_str());
+        }
+    }
     nextMaintenance = now + std::chrono::seconds(1);
     Publish();
 }
@@ -1754,7 +1814,7 @@ void V2Server::Impl::Bootstrap(int fd, const sockaddr_in &peer, const Message &m
     Id id{};
     std::copy_n(message.body.begin(), id.size(), id.begin());
     ClientRecord client;
-    if (!store.Get(id, client) || client.revoked) return;
+    if (!store.Get(id, client) || client.revoked || !client.Allows(ntohl(peer.sin_addr.s_addr))) return;
     const auto proof = BootstrapProof(client.secret, message.operation, publicKey, id, message.request, {});
     if (!VerifyBootstrapProof(proof, message.body.data() + id.size() + sizeof(ChallengeCapability))) return;
     auto found = challenges.find({id, message.request});
@@ -1793,9 +1853,9 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
         return;
     const auto now = Clock::now();
     ClientRecord client;
-    if (!store.Get(hello.client, client) || client.revoked ||
+    if (!store.Get(hello.client, client) || client.revoked || !client.Allows(ntohl(peer.sin_addr.s_addr)) ||
         (client.pendingClaim && message.version != ControlVersion::V21) ||
-        (vpnPaused && !client.pendingClaim && client.role != ClientRole::Admin))
+        ((vpnPaused || TransitPaused(client.ingress)) && !client.pendingClaim && client.role != ClientRole::Admin))
         return;
     const auto utc = static_cast<int64_t>(std::time(nullptr));
     if (fresh)
@@ -1897,6 +1957,7 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
     if (sessions.count(session->id))
         return;
     session->client = hello.client;
+    session->ingress = client.ingress;
     session->version = message.version;
     session->bindReplyPort = bootstrapPort;
     session->controlPeer = peer;
@@ -1926,6 +1987,7 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
         return;
     }
     session->pending->pendingClaim = client.pendingClaim;
+    session->pending->transitPaused = TransitPaused(client.ingress);
     session->pending->keys = DeriveSession(parameters.secret, session->handshake, session->client, session->id);
     auto supported = uint32_t(portStart) + 2 <= portEnd
         ? std::vector<uint16_t>{Revision20, Revision21} : std::vector<uint16_t>{Revision20};
@@ -2032,7 +2094,7 @@ bool V2Server::Impl::TrySessionControl(int fd, const sockaddr_in &peer, const By
     if (found == sessions.end())
         return false;
     auto &session = *found->second;
-    if (session.transport3) return false;
+    if (session.transport3 || (session.ingress && session.ingress != ntohl(peer.sin_addr.s_addr))) return false;
     Message message;
     uint64_t counter = 0;
     Id verified{};
@@ -2096,6 +2158,7 @@ bool V2Server::Impl::TrySessionControl(int fd, const sockaddr_in &peer, const By
         if (daily == controls.end())
             return true;
         socket->peer = peer;
+        socket->transitPaused = TransitPaused(session.ingress);
         socket->bound = true;
         Retire(session.active);
         session.active = session.pending;
@@ -2563,6 +2626,47 @@ Json V2Server::Impl::AdminCommand(const Json &command, uid_t peerUid)
     return ExecuteAdminCommand(canonical, nullptr, request, AdminResponseLimit);
 }
 
+namespace
+{
+Json AccessRequest(const std::string &directory, const Json &request, size_t maximum)
+{
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    const auto path = directory + "/access.sock";
+    const Json unavailable{{"error", "access_unavailable"}};
+    if (path.size() >= sizeof(address.sun_path)) return unavailable;
+    std::strcpy(address.sun_path, path.c_str());
+    struct Connection
+    {
+        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        ~Connection() { if (fd >= 0) close(fd); }
+    } stream;
+    timeval timeout{8, 0};
+    if (stream.fd < 0 ||
+        setsockopt(stream.fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
+        setsockopt(stream.fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) ||
+        connect(stream.fd, reinterpret_cast<sockaddr *>(&address), sizeof(address))) return unavailable;
+    ucred credentials{};
+    socklen_t size = sizeof(credentials);
+    if (getsockopt(stream.fd, SOL_SOCKET, SO_PEERCRED, &credentials, &size) || credentials.uid != geteuid())
+        return unavailable;
+    const auto text = request.dump() + "\n";
+    if (send(stream.fd, text.data(), text.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(text.size()))
+        return unavailable;
+    std::string result;
+    char buffer[4096];
+    while (result.empty() || result.back() != '\n')
+    {
+        const auto n = recv(stream.fd, buffer, sizeof(buffer), 0);
+        if (n <= 0) return unavailable;
+        result.append(buffer, static_cast<size_t>(n));
+        if (result.size() > maximum + 1) return Json{{"error", "response_too_large"}};
+    }
+    auto value = Json::parse(result, nullptr, false);
+    return value.is_object() ? value : unavailable;
+}
+}
+
 Json V2Server::Impl::ExecuteAdminCommand(const Json &command, const ClientId *initiator, const Id &operationId,
                                          size_t maximumPayload, const std::shared_ptr<Socket> &socket)
 {
@@ -2592,6 +2696,17 @@ Json V2Server::Impl::ExecuteAdminCommand(const Json &command, const ClientId *in
     }
     if (socket && socket->pendingClaim)
         return Json{{"error", "permission_denied"}};
+    if (scope == "access")
+    {
+        if (!ValidSessionAdminRequest(dispatched) ||
+            (initiator && (!socket || !database.IsActiveAdmin(*initiator) ||
+                           !OnControlOwner([&] { return ActiveAdminSocket(*socket); }))))
+            return Json{{"error", "permission_denied"}};
+        dispatched["request_id"] = AdminOperationKey(operationId);
+        dispatched["actor"] = initiator ? AdminOperationKey(*initiator) : "owner";
+        dispatched["maximum"] = maximumPayload;
+        return AccessRequest(directory, dispatched, maximumPayload);
+    }
     if (scope == "control_ports")
     {
         if (initiator)
@@ -3275,6 +3390,7 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
                     {"site_status", inspection}, {"removal_preview", inspection},
                     {"removal_receipt", inspection && static_cast<bool>(receiptCapture)},
                     {"vpn_update", static_cast<bool>(updateCapture) && ::access("/usr/local/libexec/miga-vpn-update.py", R_OK) == 0},
+                    {"access_v1", ::access((directory + "/access.sock").c_str(), F_OK) == 0},
                     {"add_request_id", true}, {"client_roles", true}, {"management", 1},
                     {"udp_probe_port", initiator != nullptr}, {"udp_probe_report", initiator != nullptr}, {"admin_claim", true}, {"client_expiry", true}, {"vpn_control", true}, {"session_self", true}, {"server_restart", !instanceId.empty()},
                     {"current_session_id", socket ? Json(Base64(socket->adminSession.data(), socket->adminSession.size())) : Json(nullptr)},
@@ -3395,6 +3511,8 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
     };
     if (operation == "update")
     {
+        if (existing.ingress && (limit || expiresAt))
+            return Json{{"error", "access_update_required"}};
         if (existing.pendingClaim && role)
         {
             if (*role != ClientRole::Admin)

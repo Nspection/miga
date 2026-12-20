@@ -65,6 +65,7 @@ public partial class AdminPanel
 
     private void ConfigureMirror(MirrorPicker picker)
     {
+        ((Label)picker.Children[0]).Content = "Через зеркало";
         picker.Visibility = picker.DataContext is ManagedServerViewModel or AdminCardProfile ? Visibility.Visible : Visibility.Collapsed;
         if (!picker.IsVisible) return;
         picker.ConfirmChange = text => MessageDialog.ConfirmAction(Window.GetWindow(this), text,
@@ -129,13 +130,40 @@ public partial class AdminPanel
             return;
         }
         if (server.AdminMirrorId == id) return;
-        if (!savedEntries.TryGetValue(server, out var row) ||
-            !await SaveLocalRecordAsync(server, row with { AdminMirrorId = id }, null))
+        var grants = card.HasPinnedAccess ? Array.Empty<AdminCardProfile>() :
+            card.Profiles.Where(p => !p.Profile.FixedTransport && p.Profile.AdminMirrorProfileId != id).ToArray();
+        var changed = new List<(AdminCardProfile Profile, string? Previous)>();
+        async Task<bool> SaveChoiceAsync()
+        {
+            if (!savedEntries.TryGetValue(server, out var row)) return false;
+            try
+            {
+                foreach (var grant in grants)
+                {
+                    var old = grant.Profile.AdminMirrorProfileId;
+                    await AdminModel!.SaveAdministrativeMirrorAsync(grant, id);
+                    changed.Add((grant, old));
+                }
+                if (await SaveLocalRecordAsync(server, row with { AdminMirrorId = id }, null)) return true;
+            }
+            catch (Exception error) when (error is System.IO.IOException or System.IO.InvalidDataException or UnauthorizedAccessException)
+            {
+                dialogs.ShowWarning("Не удалось сохранить зеркало для управления VPS.");
+            }
+            foreach (var (grant, previous) in changed)
+            {
+                try { await AdminModel!.SaveAdministrativeMirrorAsync(grant, previous); }
+                catch (Exception) { dialogs.ShowWarning("Не удалось восстановить зеркало приглашения. Проверьте настройки управления."); }
+            }
+            return false;
+        }
+        if (!await SaveChoiceAsync())
         {
             ConfigureMirror(picker);
             return;
         }
         server.LastMirrorError = null;
+        if (changed.Count != 0) card.SetDirectSession(null);
         if (server.IsSshConnected) server.DisconnectSsh();
         await ReconnectMirrorAsync(card, server);
     }

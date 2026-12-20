@@ -16,6 +16,16 @@ missing=()
 for tool in python3 ip iptables conntrack sysctl ethtool awk; do
     command -v "$tool" >/dev/null || missing+=("$tool")
 done
+available() {
+    if [[ $1 == python3-cryptography ]]; then
+        python3 -B -c 'from cryptography.hazmat.primitives.asymmetric import x25519' 2>/dev/null
+    else
+        command -v "$1" >/dev/null
+    fi
+}
+if [[ -f $(dirname -- "$0")/install-access.sh ]]; then
+    for dep in python3-cryptography openssl; do available "$dep" || missing+=("$dep"); done
+fi
 if [ "${#missing[@]}" -eq 0 ]; then
     printf '%s\n' 'server_dependencies_ready installed=0'
     exit 0
@@ -50,6 +60,6 @@ else
     execute install 180s "$manager" --setopt=install_weak_deps=False --assumeyes install "${packages[@]}"
 fi
 for tool in "${missing[@]}"; do
-    command -v "$tool" >/dev/null || fail verify "missing_dependency_$tool"
+    available "$tool" || fail verify "missing_dependency_$tool"
 done
 printf 'server_dependencies_ready installed=%s\n' "${#packages[@]}"

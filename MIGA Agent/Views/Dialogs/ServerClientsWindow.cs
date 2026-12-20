@@ -10,7 +10,7 @@ using MIGA_Agent.Services;
 
 namespace MIGA_Agent.Views.Dialogs;
 
-public sealed class ServerClientsWindow : Window
+public sealed partial class ServerClientsWindow : Window
 {
     private Window DialogOwner => Window.GetWindow(root) ?? this;
 
@@ -26,7 +26,7 @@ public sealed class ServerClientsWindow : Window
     private bool HasDraft => editing && (clients.SelectedItem is ClientRow row
         ? row.HasDetails && (name.Text != row.Name || limit.Text != row.Limit.ToString(CultureInfo.InvariantCulture) ||
             days.Text.Length > 0 || (role.IsChecked == true) != (row.Role == "admin"))
-        : name.Text.Length > 0 || days.Text != (expiryField.Visibility == Visibility.Visible ? "7" : "") || limit.Text != "1" || role.IsChecked == true);
+        : name.Text.Length > 0 || timed.IsChecked == true || protocol.SelectedIndex > 0 || via.MirrorEnabled || limit.Text != "1" || role.IsChecked == true);
 
     private bool CanLeaveEditor() => !HasDraft || MessageBox.Show(DialogOwner,
         "Отказаться от несохранённых изменений приглашения?", "Параметры доступа",
@@ -67,14 +67,14 @@ public sealed class ServerClientsWindow : Window
     private readonly WrapPanel actions = new() { Margin = new Thickness(0, 8, 0, 4) };
     private readonly List<Button> selectedActions = [];
     private Button create = null!;
-    private readonly TextBlock editorTitle = new() {Text = "Новое приглашение", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 6)};
-    private sealed record ClientRow(string Id, string Name, uint Limit, int Sessions, string Role, ulong? Revision, bool HasDetails = true, long ExpiresAt = 0, bool Pending = false)
+    private readonly TextBlock editorTitle = new() {Text = "Создать приглашение", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 6)};
+    private sealed record ClientRow(string Id, string Name, uint Limit, int Sessions, string Role, ulong? Revision, bool HasDetails = true, long ExpiresAt = 0, bool Pending = false, Route? Route = null)
     {
         public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : StringInfo.GetNextTextElement(Name);
         public string Access => !HasDetails ? "Сведения недоступны" :
-            (Pending ? "Администратор · ожидает активации" : Role == "admin" ? "Администратор" : "VPN") +
+            (Route?.Description ?? "MIGA · Напрямую") + " · " + (Pending ? "Администратор · ожидает активации" : Role == "admin" ? "Администратор" : "VPN") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "") + $" · ID {Id}";
-        public string Count => HasDetails ? $"Сеансов {Sessions} / {(Limit == 0 ? "общий" : Limit.ToString(CultureInfo.InvariantCulture))}  ›" : "›";
+        public string Count => Route?.Awg == true ? $"Количество {(Limit == 0 ? "общее" : Limit)}  ›" : HasDetails ? $"Сеансов {Sessions} / {(Limit == 0 ? "общий" : Limit.ToString(CultureInfo.InvariantCulture))}  ›" : "›";
         public string Display => !HasDetails ? $"ID {Id} — сведения недоступны" : $"{Name} — подключений: {Sessions}, лимит: {(Limit == 0 ? "общий лимит сервера" : Limit.ToString(CultureInfo.InvariantCulture))}" +
             (Role == "admin" ? " · Администратор сервера" : " · Пользователь") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "");
@@ -144,7 +144,7 @@ public sealed class ServerClientsWindow : Window
         var listHeader = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
         DockPanel.SetDock(listHeader, Dock.Top);
         list.Children.Add(listHeader);
-        var begin = new Button { Content = "Новое приглашение", Margin = new Thickness(0, 0, 8, 4), Padding = new Thickness(12, 7, 12, 7) };
+        var begin = new Button { Content = "Создать приглашение", Margin = new Thickness(0, 0, 8, 4), Padding = new Thickness(12, 7, 12, 7) };
         AdminLayout.Action(begin, true);
         listHeader.Children.Add(begin);
         var refresh = new Button { Content = "Обновить приглашения", Padding = new Thickness(12, 7, 12, 7) };
@@ -189,7 +189,7 @@ public sealed class ServerClientsWindow : Window
             }
             else
             {
-                editorTitle.Text = "Новое приглашение";
+                editorTitle.Text = "Создать приглашение";
                 clientIdentity.Text = "";
                 name.Clear();
                 limit.Text = "1";
@@ -199,7 +199,8 @@ public sealed class ServerClientsWindow : Window
             UpdateRoleEditor();
             bool editable = clients.SelectedItem is not ClientRow { HasDetails: false };
             name.IsEnabled = limit.IsEnabled = days.IsEnabled = editable;
-            foreach (var button in selectedActions) button.IsEnabled = clients.SelectedItem is ClientRow { HasDetails: true };
+            foreach (var button in selectedActions) button.IsEnabled = clients.SelectedItem is ClientRow { HasDetails: true }
+                and not ClientRow { Route: { Issued:false } or { Revoked:true } or { Pending:true } };
             if (clients.SelectedItem != null) ShowEditor();
         };
         Grid.SetRow(scroll, 1);
@@ -211,7 +212,7 @@ public sealed class ServerClientsWindow : Window
         {
             editing = true;
             expiryLabel.Content = clients.SelectedItem == null ? "Срок в днях (от 1)" : "Срок в днях (0 — бессрочно, пусто — без изменения)";
-            if (clients.SelectedItem == null && expiryField.Visibility == Visibility.Visible) days.Text = "7";
+            ConfigureRouteEditor(clients.SelectedItem as ClientRow);
             list.Visibility = settingsGroup.Visibility = Visibility.Collapsed;
             scroll.Visibility = Visibility.Visible;
             scroll.ScrollToTop();
@@ -246,11 +247,11 @@ public sealed class ServerClientsWindow : Window
         limit.Width = days.Width = double.NaN;
         limit.HorizontalAlignment = days.HorizontalAlignment = HorizontalAlignment.Stretch;
         var nameField = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
-        nameField.Children.Add(new Label { Content = "Имя устройства или получателя", Target = name, Padding = new Thickness(0, 0, 0, 4) });
+        nameField.Children.Add(new Label { Content = "Имя", Target = name, Padding = new Thickness(0, 0, 0, 4) });
         nameField.Children.Add(name);
         identity.Children.Add(nameField);
         var limitField = new StackPanel();
-        limitField.Children.Add(new Label { Content = "Лимит подключений (0 — общий)", Target = limit, Padding = new Thickness(0, 0, 0, 4) });
+        limitField.Children.Add(new Label { Content = "Количество", Target = limit, Padding = new Thickness(0, 0, 0, 4) });
         limit.ToolTip = "Если указан 0, действует только общий лимит сервера.";
         limitField.Children.Add(limit);
         Grid.SetColumn(limitField, 1);
@@ -270,12 +271,17 @@ public sealed class ServerClientsWindow : Window
         role.Unchecked += (_, _) => UpdateRoleEditor();
         Grid.SetColumn(roleField, 1);
         access.Children.Add(roleField);
-        fields.Children.Add(access);
+        AddRouteFields(fields, access);
         fields.Children.Add(actions);
-        create = new Button { Content = "Выдать доступ", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 36 };
+        create = new Button { Content = "Создать", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 36 };
         create.Click += async (_, _) => await RunAsync(AddAsync);
         Accent(create);
-        fields.Children.Insert(fields.Children.Count - 1, create);
+        identity.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(create, 2);
+        create.VerticalAlignment = VerticalAlignment.Bottom;
+        create.Margin = new Thickness(12, 0, 0, 0);
+        identity.Children.Add(create);
+        listHeader.Children.Add(accessSummary);
         var save = AddButton("Сохранить изменения", UpdateAsync);
         saveChanges = save;
         Accent(save);
@@ -284,6 +290,7 @@ public sealed class ServerClientsWindow : Window
         selectedActions.Add(AddButton("Отозвать доступ…", () => SelectedAsync("revoke")));
         foreach (var button in selectedActions) button.IsEnabled = false;
 
+        AddRouteActions(fields);
         if (sharing) ShowEditor();
         notifications = NotificationHost.Attach(this);
         var content = (FrameworkElement)Content;
@@ -302,7 +309,7 @@ public sealed class ServerClientsWindow : Window
                 {
                     expiryField.Visibility = features.TryGetProperty("client_expiry", out var expiry) &&
                         expiry.ValueKind == JsonValueKind.True ? Visibility.Visible : Visibility.Collapsed;
-                    if (editing && clients.SelectedItem == null && expiryField.Visibility == Visibility.Visible) days.Text = "7";
+                    supportsAccess = features.TryGetProperty("access_v1", out var accessFeature) && accessFeature.ValueKind == JsonValueKind.True;
                     supportsAdminClaim = features.TryGetProperty("admin_claim", out var claim) && claim.ValueKind == JsonValueKind.True;
                     supportsClientRoles = features.TryGetProperty("client_roles", out var roles) && roles.ValueKind == JsonValueKind.True;
                     if (supportsClientRoles && ssh != null)
@@ -382,8 +389,7 @@ public sealed class ServerClientsWindow : Window
     internal void ObserveChannel(ServerAdminChannel channel)
     {
         observedChannel = channel;
-        if (editing && clients.SelectedItem == null && expiryField.Visibility != Visibility.Visible && channel.Supports("client_expiry"))
-            days.Text = "7";
+        supportsAccess = channel.Supports("access_v1");
         expiryField.Visibility = channel.Supports("client_expiry") ? Visibility.Visible : Visibility.Collapsed;
         supportsAdminClaim = channel.Supports("admin_claim");
         supportsClientRoles = channel.Supports("client_roles");
@@ -394,24 +400,29 @@ public sealed class ServerClientsWindow : Window
     private void UpdateRoleEditor()
     {
         bool canClearDraft = (role.IsChecked == true) != (clients.SelectedItem is ClientRow { Role: "admin" });
-        roleField.Visibility = supportsClientRoles || canClearDraft ? Visibility.Visible : Visibility.Collapsed;
+        roleField.Visibility = Visibility.Visible;
         bool promote = clients.SelectedItem is ClientRow { Role: "user" } && role.IsChecked == true;
         bool cancelClaim = clients.SelectedItem is ClientRow { Pending: true } && role.IsChecked != true;
         if (saveChanges != null) saveChanges.Content = promote ? "Новое приглашение администратора…" :
             cancelClaim ? "Отозвать приглашение…" : "Сохранить изменения";
         if (clients.SelectedItem is ClientRow selected)
             foreach (var action in selectedActions.Where(b => b != saveChanges))
-                action.Visibility = cancelClaim || selected.Pending && Equals(action.Content, "Отключить текущие сеансы…")
+                action.Visibility = cancelClaim || (selected.Pending || selected.Route?.Awg == true) && Equals(action.Content, "Отключить текущие сеансы…")
                     ? Visibility.Collapsed : Visibility.Visible;
         var restriction = roleRestriction ?? (clients.SelectedItem is not ClientRow { Role: "admin" } && !supportsAdminClaim
             ? "Для одноразовых приглашений администратора обновите MIGA на сервере." : null);
-        role.IsEnabled = clients.SelectedItem is not ClientRow { HasDetails: false } && (restriction == null || canClearDraft);
+        role.IsEnabled = supportsClientRoles && clients.SelectedItem is not ClientRow { HasDetails: false } && (restriction == null || canClearDraft);
         roleHint.Text = restriction ?? (promote
             ? "Администратор получит отдельное одноразовое приглашение. У остальных сохранится обычный VPN."
             : cancelClaim ? "Отзовите это приглашение до активации. Для обычного VPN выдайте новое."
             : role.IsChecked == true
             ? "Один администратор на одном устройстве. Может управлять и удалять MIGA с подтверждением."
             : "Только подключение к VPN.");
+        if (protocol.SelectedIndex > 0 || clients.SelectedItem is ClientRow { Route: not null })
+        {
+            role.IsEnabled = false;
+            roleHint.Text = protocol.SelectedIndex > 0 ? "AmneziaWG · только VPN-доступ." : "Для изменения роли создайте новое приглашение.";
+        }
         roleHint.Visibility = Visibility.Visible;
     }
 
@@ -484,6 +495,14 @@ public sealed class ServerClientsWindow : Window
             if (cursor is not null && !cursors.Add(cursor)) throw new InvalidDataException();
         }
         while (cursor is not null);
+        if (supportsAccess)
+        {
+            try { await MergeRoutesAsync(rows); }
+            catch (SshCommandFailure error) when (error.ServerErrorCode is "access_unavailable" or "access_update_required")
+            {
+                accessSummary.Text = "Не удалось загрузить маршруты и устройства AmneziaWG. Проверьте службу MIGA.";
+            }
+        }
         rows = rows.OrderBy(row => row.Name, StringComparer.Ordinal).ToList();
         string? selectedId = (clients.SelectedItem as ClientRow)?.Id;
         clients.ItemsSource = rows;
@@ -510,7 +529,7 @@ public sealed class ServerClientsWindow : Window
         var fields = new Dictionary<string, object?>();
         if (row is null || row.Name != name.Text) fields["name"] = name.Text;
         if (row is null || row.Limit != count) fields["limit"] = count;
-        if (days.Text.Length > 0 || row == null && expiryField.Visibility == Visibility.Visible)
+        if (row != null ? days.Text.Length > 0 : timed.IsChecked == true)
         {
             if (expiryField.Visibility != Visibility.Visible ||
                 !int.TryParse(days.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var duration) || row == null && duration < 1)
@@ -536,7 +555,15 @@ public sealed class ServerClientsWindow : Window
         if (administrative) options["one_time"] = true;
         JsonElement result;
         issuanceInFlight = true;
-        try { result = await request(id, "client", "add", options); }
+        try
+        {
+            if (supportsAccess || protocol.SelectedIndex > 0 || via.MirrorEnabled)
+            {
+                if (!via.ValidateChoice()) return;
+                result = await CreateRouteAsync(options);
+            }
+            else result = await request(id, "client", "add", options);
+        }
         finally { issuanceInFlight = false; }
         string value = ProtocolInvitation.ReadIssuedInvitation(result);
         if (!ProtocolInvitation.Parse(value).RequiresClaim && options.ContainsKey("one_time"))
@@ -607,7 +634,12 @@ public sealed class ServerClientsWindow : Window
     {
         try
         {
-            await request(modern || ssh == null ? Guid.NewGuid() : Guid.Empty, "client", operation, fields);
+            if (clients.SelectedItem is ClientRow { Route: { } route } && operation != "disconnect")
+            {
+                fields["id"] = route.Id;
+                await request(Guid.NewGuid(), "access", operation, fields);
+            }
+            else await request(modern || ssh == null ? Guid.NewGuid() : Guid.Empty, "client", operation, fields);
         }
         catch (SshCommandFailure error) when (error.ServerErrorCode == "revision_conflict")
         {

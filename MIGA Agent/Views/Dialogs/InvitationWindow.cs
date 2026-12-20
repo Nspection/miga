@@ -128,6 +128,11 @@ public sealed class InvitationWindow : Window
     internal static BitmapImage CreateQrBitmap(string value)
     {
         ProtocolInvitation.Parse(value);
+        return CreateTextQr(value);
+    }
+
+    internal static BitmapImage CreateTextQr(string value)
+    {
         using var generator = new QRCodeGenerator();
         using var data = generator.CreateQrCode(value, QRCodeGenerator.ECCLevel.M);
         using var qr = new PngByteQRCode(data);

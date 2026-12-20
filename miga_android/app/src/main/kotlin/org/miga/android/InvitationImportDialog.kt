@@ -82,7 +82,7 @@ internal fun InvitationImportDialog(
                                 }
                             }
                         }
-                        if (error != null || input.mirrorId != null || input.origin == InvitationOrigin.EXTERNAL || recovery != null)
+                        if (!input.qr.fixedRoute && (error != null || input.mirrorId != null || input.origin == InvitationOrigin.EXTERNAL || recovery != null))
                             MirrorPicker(current.before.vpnMirrorOptions(current.target?.id, input.qr.address,
                                 current.admin, directory.identities, input.qr.publicKey),
                                 input.mirrorId, enabled = !working && !uncertain) { id ->
@@ -127,7 +127,7 @@ internal fun InvitationImportDialog(
                         finally { working = false }
                     }
                 }, Modifier.heightIn(min = 48.dp), enabled = !working) { Text("Закрыть") }
-            } else TextButton(enabled = current != null && hasChoice && !working && !locked && input.mirrorId != "",
+            } else TextButton(enabled = current != null && hasChoice && !working && !locked && (input.qr.fixedRoute || input.mirrorId != ""),
                 modifier = Modifier.heightIn(min = 48.dp), onClick = {
                     val confirmed = current ?: return@TextButton
                     agreed = confirmed.effects

@@ -31,7 +31,7 @@ public partial class MainViewModel
             try
             {
                 var invitation = ProtocolInvitation.Parse(await _profileAccess.ExportAccessAsync(profile.Credential));
-                return invitation.ServerKeyFingerprint is { } fingerprint && invitation.ClientId is { } clientId
+                return invitation.AccessProtocol == null && invitation.ServerKeyFingerprint is { } fingerprint && invitation.ClientId is { } clientId
                     ? new(profile.Tab, profile.Id, fingerprint, clientId, invitation.Host)
                     : null;
             }

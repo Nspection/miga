@@ -42,7 +42,7 @@ void V2Server::Impl::DataLoop()
         auto &socket = sending->socket;
         auto &channel = *socket.channel3;
         unsigned first = 0;
-        while (first < queued && !vpnPaused && socket.enabled.load() &&
+        while (first < queued && !vpnPaused && !socket.transitPaused && socket.enabled.load() &&
                Clock::now().time_since_epoch().count() < channel.until.load())
         {
             const auto n = sendmmsg(socket.fd, messages.data() + first, queued - first, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -85,7 +85,7 @@ void V2Server::Impl::DataLoop()
             const auto destination = Virtual6(id);
             if (!std::equal(destination.begin(), destination.end(), buffer.data() + 24)) return;
             const auto route = snapshot.routes.find(id);
-            if (route == snapshot.routes.end() || route->second.socket->pendingClaim) return;
+            if (route == snapshot.routes.end() || route->second.socket->pendingClaim || route->second.socket->transitPaused) return;
             auto &socket = *route->second.socket;
             if (socket.channel3)
             {
@@ -101,7 +101,7 @@ void V2Server::Impl::DataLoop()
         }
         if ((buffer[0] >> 4) != 4 || length < 20) return;
         const auto route = snapshot.routes.find(Get32(buffer.data() + 16));
-        if (route == snapshot.routes.end() || route->second.socket->pendingClaim) return;
+        if (route == snapshot.routes.end() || route->second.socket->pendingClaim || route->second.socket->transitPaused) return;
         auto &socket = *route->second.socket;
         const size_t limit = socket.channel3 ? v3::MaxInner : MaxInner;
         if (length > limit)
@@ -178,7 +178,7 @@ void V2Server::Impl::DataLoop()
                 SendDataToClient(socket, encrypted);
             return;
         }
-        if (vpnPaused || socket.pendingClaim) return;
+        if (vpnPaused || socket.transitPaused || socket.pendingClaim) return;
         const bool v6 = kind == DataRecordKind::IPv6;
         const auto id = Get32(plaintext.data() + (v6 ? 20 : 12));
         if (v6)

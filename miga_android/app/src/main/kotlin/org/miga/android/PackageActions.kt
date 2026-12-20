@@ -264,7 +264,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         if (onNewServer != null) VpsButton({
             if (mirrorId == "") message = "Выберите зеркало." else onNewServer(mirrorId)
         }, enabled, action) { Text("Новый сервер") }
-        MirrorPicker(saved.vpnMirrorOptions(replacing?.id, replacing?.address, importingAdmin, directory.identities),
+        if (replacing?.pinned != true && replacing?.awg != true) MirrorPicker(saved.vpnMirrorOptions(replacing?.id, replacing?.address, importingAdmin, directory.identities),
             mirrorId, enabled = enabled) {
             mirrorId = it
             message = ""
@@ -587,7 +587,7 @@ private fun themeLabel(theme: ThemeChoice) = when (theme) {
     }
 }
 
-private fun invitationQrBitmap(value: String): Bitmap {
+internal fun invitationQrBitmap(value: String): Bitmap {
     val size = 600
     val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, size, size)
     val pixels = IntArray(size * size) { index ->

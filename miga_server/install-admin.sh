@@ -367,7 +367,9 @@ target="$root/versions/$version"
 [[ ! -L "$target" ]] || { echo unsafe_admin_package_path >&2; exit 1; }
 if [[ ! -d "$target" ]]; then
     staged=$(mktemp -d "$root/versions/.new.XXXXXX")
-    for file in admin_grants.py admin_proof.py admin_rpc.py admin_https.py admin_vpn_ops.py admin_host_ops.py \
+    for file in miga_access.py miga_awg.py miga_transit.py miga-awg-net.sh install-access.sh miga-access.service \
+        miga-awg20 miga-awg31 miga-awg20-LICENSE.txt miga-awg31-LICENSE.txt \
+        admin_grants.py admin_proof.py admin_rpc.py admin_https.py admin_vpn_ops.py admin_host_ops.py \
         server-lifecycle.py control-ports.py site-transfer.py vpn-update.py install.sh install-v2.sh update-v2.py prepare-dependencies.sh \
         ServerVersion.inc miga_server SHA256SUMS ADMIN_GRANT_PROTOCOL.md install-admin.sh OpenSSL-LICENSE.txt Noise-C-LICENSE.txt libsodium-LICENSE.txt LICENSE.txt \
         miga-mirror.py miga-site.py miga_site_page.py miga-site.service miga_manifest_verify.py miga_portal.py miga_runtime.py miga_acme.py miga_nginx.py miga_fastcgi.py miga_rules.zip; do

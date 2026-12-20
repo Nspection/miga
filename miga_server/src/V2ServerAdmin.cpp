@@ -131,6 +131,14 @@ int V2Server::Admin(int argc, char **argv, const std::string &path)
             else
                 return 1;
         }
+        if (command["scope"] == "access")
+        {
+            // Secrets and certificates must not appear in process arguments.
+            if (!command.contains("request_id") || command.size() != 3) return 1;
+            std::string params;
+            if (!std::getline(std::cin, params) || params.size() > 4096) return 1;
+            command["params"] = Json::parse(params);
+        }
         const bool explicitRole = command.contains("role");
         const bool explicitExpiry = command.contains("expires_at");
         if (command.contains("one_time"))
@@ -185,7 +193,7 @@ int V2Server::Admin(int argc, char **argv, const std::string &path)
                 }
                 const int connectionError = errno;
                 close(connection);
-                if (online)
+                if (online || command["scope"] == "access")
                     return Json{{"error", "admin_connection_lost"}};
                 if (explicitRole || explicitExpiry || (connectionError != ENOENT && connectionError != ECONNREFUSED))
                     return Json{{"error", "admin_connection_unavailable"}};

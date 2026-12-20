@@ -39,6 +39,12 @@ struct ClientRecord
     uint64_t nameRevision = 0, limitRevision = 0, roleRevision = 0;
     int64_t expiresAt = 0;
     bool pendingClaim = false;
+    // Host order. Only the per-route local egress can use a pinned credential.
+    uint32_t ingress = 0;
+    bool Allows(uint32_t address) const
+    {
+        return ingress ? ingress == address : (address >> 16) != 0x7f25;
+    }
 };
 
 enum class AdminMutationClaim

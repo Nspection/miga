@@ -88,10 +88,12 @@ public partial class MainWindow
         bool unknown = error is UnconfirmedInvitationClaimException;
         string reason = error is IOException or InvalidDataException or InvalidOperationException
             ? error.Message : "Не удалось сохранить доступ.";
+        if (plan.Invitation.FixedTransport) picker.Visibility = Visibility.Collapsed;
         if (!MessageDialog.ConfirmAction(owner, $"Импорт не завершён.\n\n{reason}",
             unknown ? "Исход активации неизвестен" : "Незавершённый импорт",
             unknown ? "Проверить доступ" : "Повторить", unknown ? "Другие действия" : "Позже", picker))
             return null;
+        if (plan.Invitation.FixedTransport) return (true, null);
         return (pending.SetMirror || picker.SelectedId != pending.MirrorId, picker.SelectedId);
     }
     internal async Task<bool> OpenInvitationImportAsync(string value, string name, InvitationImportSource source,
@@ -106,6 +108,7 @@ public partial class MainWindow
         {
             if (continuing != null) mirror = (continuing.SetMirror, continuing.MirrorId);
             var identity = ProtocolInvitation.Parse(value);
+            if (identity.FixedTransport) mirror = (true, null);
             string importId = InvitationImportJournal.Id(identity);
             var old = model.InvitationImports.Read(importId);
             var adminConfig = _adminConfig ?? new AdminConfigService();
@@ -164,7 +167,15 @@ public partial class MainWindow
                 try
                 {
                     model.InvitationImports.Save(pending);
-                    var sshWarning = mirror.Id == null ? null : await SshMirrorWarningAsync(plan);
+                    var sshWarning = mirror.Id == null && !identity.FixedTransport ? null : await SshMirrorWarningAsync(plan);
+                    if (identity.FixedTransport && plan.RowIndex is int target && plan.Snapshot.Config.Servers[target].ProfileId is string profileId)
+                    {
+                        var rows = plan.Snapshot.Config.Servers;
+                        if (rows.Any(s => s.MirrorProfileId == profileId || s.AdminMirrorProfileId == profileId) ||
+                            model.Servers.Any(s => s.MirrorProfileId == profileId || s.AdminMirrorProfileId == profileId))
+                            throw new InvalidDataException("Профиль используется как зеркало VPN или управления VPS. Добавьте приглашение отдельно.");
+                        if (sshWarning != null) sshWarning += " Добавьте приглашение отдельно.";
+                    }
                     if (sshWarning != null) throw new InvalidDataException(sshWarning);
                     string? mirrorCredential = mirror.Id == null ? null : InvitationMirrors(plan, model.Servers, sshWarning)
                         .SingleOrDefault(s => s.ProfileId == mirror.Id)?.StoredCredentialId

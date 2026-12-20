@@ -67,7 +67,8 @@ internal static class UserPackageExchange
                 ? indices.Where(i => SameHost(config.Servers[i], row)).ToArray() : [];
             bool Compatible(int i) => incoming == null || string.IsNullOrEmpty(config.Servers[i].ProfileId) ||
                 locals[i] is { } local && ProtocolCatalog.Current.SameFamily(local.Protocol, incoming.Protocol) &&
-                local.ServerKeyFingerprint == incoming.ServerKeyFingerprint;
+                local.ServerKeyFingerprint == incoming.ServerKeyFingerprint &&
+                (!(local.FixedTransport || incoming.FixedTransport) || SameAccess(local, incoming));
 
             int? remembered = indices.Where(i => config.Servers[i].PackageImportSources?.Contains(derivedId) == true)
                 .Select(i => (int?)i).SingleOrDefault();
@@ -173,6 +174,9 @@ internal static class UserPackageExchange
             var identity = ProtocolInvitation.Parse(value);
             if (!stagedAccess.Add((ProtocolCatalog.Current.Family(identity.Protocol), identity.ServerKeyFingerprint, identity.ClientId)))
                 throw new InvalidDataException("Один VPN-доступ назначен нескольким новым серверам. Выберите одну цель для этих строк.");
+            server.AccessProtocol = identity.AccessProtocol;
+            server.PinnedPort = identity.PinnedPort;
+            if (identity.FixedTransport) server.MirrorProfileId = server.AdminMirrorProfileId = null;
             string? previousProfileId = server.ProfileId;
             if (identity.Protocol != ServerProtocol.Auto || !ProtocolCatalog.Current.SameFamily(server.Protocol, identity.Protocol))
                 server.Protocol = identity.Protocol;
@@ -483,6 +487,9 @@ internal static class UserPackageExchange
 
     private static bool SameAccess(ProtocolInvitation? first, ProtocolInvitation? second) =>
         first != null && second != null && ProtocolCatalog.Current.SameFamily(first.Protocol, second.Protocol) &&
+        first.AccessProtocol == second.AccessProtocol && first.PinnedPort == second.PinnedPort &&
+        (!first.FixedTransport || first.Host == second.Host && first.FirstPort == second.FirstPort && first.LastPort == second.LastPort &&
+            first.CredentialDigest == second.CredentialDigest) &&
         first.ServerKeyFingerprint == second.ServerKeyFingerprint && first.ClientId == second.ClientId;
 
     private static string ImportedId(SharedServer source, ProtocolInvitation? access) =>

@@ -684,7 +684,8 @@
       for(let i=1;i<=15;i++) row.devices.push({name:'Клиент №'+i+' · '+'Длинное имя '.repeat(5),external:true,active:false});
     }
     if (condition==='pause') d.vpn.paused=true;
-    if (view==='maintenance') ACT.maintenance37();
+    if(view==='awgPorts') admin().tab=4;
+    else if (view==='maintenance') ACT.maintenance37();
     else if (view==='create') {
       ACT.adminNewInvite({});
       if (['none','old','offline','denied','lost','partial','management'].includes(condition))
@@ -717,6 +718,7 @@
       }
     }
     M.render();
+    if(view==='awgPorts') document.querySelector('[data-awg-ports]')?.scrollIntoView({block:'nearest'});
     if (view==='devices' && (!condition || ['stats','long'].includes(condition))) {
       const target=document.querySelector('[data-devices37]'), scroll=target?.closest('.scroll');
       if (scroll) scroll.scrollTop=target.getBoundingClientRect().top-scroll.getBoundingClientRect().top-16;

@@ -23,7 +23,7 @@ int main(int argc, char* argv[]) {
     if (argc > 1) {
         const std::string scope = argv[1];
         if (scope == "client" || scope == "settings" || scope == "server" || scope == "session" ||
-            scope == "udp_probe" || scope == "control_ports")
+            scope == "udp_probe" || scope == "control_ports" || scope == "access")
         {
             const auto* provider = miga::server::ConfiguredProtocol(configPath);
             return provider && provider->admin ? provider->admin(argc, argv, configPath) : 1;

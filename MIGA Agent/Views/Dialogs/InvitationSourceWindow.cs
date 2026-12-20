@@ -46,7 +46,9 @@ internal sealed class InvitationSourceWindow : Window
             };
             sources.Children.Add(button);
         }
-        sources.Children.Add(picker);
+        if (server.FixedTransport)
+            sources.Children.Add(new TextBlock { Text = server.PinnedPort != 0 ? "Через зеркало · " + server.ServerIp : "Напрямую" });
+        else sources.Children.Add(picker);
         var save = new Button { Content = "Сохранить", HorizontalAlignment = HorizontalAlignment.Right,
             Padding = new Thickness(12, 5, 12, 5), Visibility = Visibility.Collapsed };
         picker.SelectionApplied += (_, _) => save.Visibility =
