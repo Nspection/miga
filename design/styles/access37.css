@@ -14,7 +14,7 @@
 .a37 fieldset:disabled { opacity:.65 }
 .a37 .a37-field { display:flex; flex-direction:column; gap:4px; max-width:100%; min-width:0; font-weight:600; font-size:13px }
 .a37-field:has([data-field37=name]),.a37-field:has([data-field37=deviceName]) { flex:1 1 180px }
-.a37-field :is(input,select) { height:35px; border-radius:4px; padding:5px 9px; font:14px "Segoe UI",sans-serif; color:var(--w-text); background:var(--w-input-bg); border:1px solid var(--w-input-border); min-width:0 }
+.a37-field :is(input,select),.a37 [data-field37=days] { height:35px; border-radius:4px; padding:5px 9px; font:14px "Segoe UI",sans-serif; color:var(--w-text); background:var(--w-input-bg); border:1px solid var(--w-input-border); min-width:0 }
 .a37-field [type=number] { width:128px }
 .a37-field [type=search] { width:min(100%,360px) }
 .a37 .a37-row:has(.a37-field) { align-items:end; gap:12px }
@@ -52,3 +52,22 @@
 .a37 .a37-disclosure:hover { border-color:var(--w-outline); background:var(--w-hover) }
 .a37 .a37-disclosure:focus-visible { outline:none; border-color:var(--w-accent) }
 .a37 .a37-disclosure:focus-visible::before { border-color:var(--w-accent) }
+.a37 .a37-connection { display:flex; flex-wrap:wrap; align-items:start; gap:8px 24px; margin:8px 0 }
+.a37 .a37-connection>.a37-field { gap:7px }
+.a37 .a37-mirror { flex:1 1 270px; min-width:0; max-width:420px }
+.a37 .a37-mirror>label { display:block; height:20px; font-weight:600; font-size:13px }
+.a37 .a37-mirror>label { cursor:pointer }
+.a37-mirror-row { display:flex; height:44px; align-items:center; gap:10px }
+.a37 :is(#a37-toggle,#a37-term) { flex:none; display:flex; align-items:center; height:44px; cursor:pointer; padding:0; border:0; color:inherit; background:none }
+.a37 :is(#a37-toggle,#a37-term)::after { content:""; width:40px; height:22px; border-radius:14px; background:radial-gradient(circle at 11px,currentColor 6px,transparent 7px),color-mix(in srgb,currentColor 16%,transparent); box-shadow:inset 0 0 0 1px currentColor }
+.a37 :is(#a37-toggle,#a37-term)[aria-checked=true]::after { background:radial-gradient(circle at 29px,white 7px,transparent 8px),var(--w-accent); box-shadow:none }
+.a37 .a37-search { flex:1; position:relative }
+.a37 .a37-search::after { content:"⌄"; position:absolute; right:10px; top:6px; pointer-events:none }
+.a37 #a37-query { width:100%; height:38px; font-size:13px; padding:6px 26px 6px 10px; border-radius:7px }
+.a37 #a37-query::placeholder { color:var(--w-text-secondary) }
+.a37 #a37-options { position:fixed; inset:auto; margin:0; padding:4px; overflow:auto; background:var(--w-bg); border:1px solid var(--w-outline); border-radius:7px; box-shadow:0 5px 15px #0003; color:inherit }
+.a37 #a37-options .a37-choice { display:block; width:100%; border:0; font-size:13px; font-weight:400; text-align:left; padding:9px 6px }
+.a37 #a37-options .a37-choice:hover { background:var(--w-hover) }
+
+.w1412-sv-dialog:has([data-change="1412-sv-confirm-option"]) :is(.w1412-sv-confirm-message,.w1412-sv-confirm-options) { color:inherit }
+.w1412-sv-dialog:has([data-change="1412-sv-confirm-option"]) .w1412-sv-confirm-card { background:var(--w-input-bg); border-color:var(--w-input-border); color:inherit }

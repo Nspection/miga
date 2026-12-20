@@ -1589,11 +1589,17 @@
       const r = findRecord(state, m.cardId);
       const chosen = (m.options || []).filter((o) => o.checked).map((o) => o.id);
       if (!r || !chosen.length) return;
-      if (chosen.includes('ssh') || chosen.includes('record')) {
+      if ((state.access37?.backupId===r.id || r.invitationOnly37) && chosen.includes('ssh') && r.profileInternalId && !chosen.includes('profile')) {
+        Object.assign(r,{hasSsh:false,sshConnected:false,sshOwners:[],sshUser:'',kind:'invitation',invitationOnly37:true});
+        state.access37.sshRoute='';
+      } else if (chosen.includes('ssh') || chosen.includes('record') || !r.hasSsh) {
         a.records = a.records.filter((x) => x.id !== r.id);
         if (a.selectedId === r.id) a.selectedId = a.records[0] ? a.records[0].id : null;
         if (state.adminView === 'card' && !selectedRecord(state)) state.adminView = 'list';
       } else {
+        if(r.invitationOnly37) {
+          r.invitationOnly37=false; r.fixedEntry37=false; r.hasConfirmedVpn=false; r.channelLabelOverride='SSH владельца';
+        }
         r.profileInternalId = null;
         r.kind = 'ssh';
       }
@@ -2127,6 +2133,11 @@
         if (act === 'removal-plan') {
           if (M.win1412adminremoval && !M.win1412adminremoval.showRemovalPlan(r)) return true;
           openModal(state, { type: 'removal-plan', cardId: r.id, title: 'План полного удаления…', notice: null, cancelLabel: 'Закрыть' });
+          return true;
+        }
+        if ((act === 'ssh-toggle'||act === 'ssh-credentials') && r.invitationOnly37 && !r.hasSsh) {
+          M.win1412adminowners.beginAdd(r);
+          r.ownerEditor.user='root';
           return true;
         }
         if (act === 'ssh-toggle') { if (M.win1412adminowners) { M.win1412adminowners.ownerSession(r); return true; } if (r.hasSsh) { r.sshConnected = !r.sshConnected; r.situationOverride = ''; } return true; }

@@ -31,40 +31,123 @@ try {
     assert.deepEqual(result,[true,0,['profile','import'].includes(screen)],screen+' '+theme);
     await shot(screen+'-'+theme);
   }
-  assert.deepEqual(await run(`start('create');type('name','Тест');click('issue');const r=a().current;click('create');return [r.limit,r.via,r.allow,a().draft.name,a().draft.limit]`),[1,'',[0],'','1']);
+  assert.deepEqual(await run(`start('create');type('name','Тест');click('issue');const r=a().current;click('create');return [r.limit,r.via,r.protocol,a().draft.name,a().draft.limit]`),[1,'',0,'','1']);
   assert.equal(await run(`let count=0;
-    for(const via of [false,true])for(let mask=1;mask<=7;mask++)for(let main=0;main<3;main++){
-      if(!(mask & (1<<main))) continue;
+    const labels=['MIGA','AmneziaWG 2.0','AmneziaWG 3.1'];
+    for(const via of [false,true])for(let protocol=0;protocol<3;protocol++){
       start('create');type('name','Проверка');type('limit','0');click('expand');
-      for(let n=0;n<3;n++) if(!!(mask&(1<<n))!==(n===0)) check('protocol'+n);
-      if(q('[data-field37=main]')) type('main',main);
-      if(via){check('mirror');type('query','192.0');click('via:1');}
+      const menu=q('[data-field37=protocol]');
+      if(menu.value!=='0'||[...menu.options].map(o=>o.text).join()!==labels.join()||q('[data-field37=main],input[data-field37^=protocol]')) throw Error('Protocol picker');
+      type('protocol',protocol);
+      if(via){click('mirror');q('#a37-query').click();click('via:1');}
       click('issue');const r=a().current;
-      if(a().page!=='export'||r.limit!==0||r.main!==main||r.allow.reduce((v,n)=>v+(1<<n),0)!==mask||r.via!==(via?'Finland':''))throw Error(mask+' / '+main);
+      if(a().page!=='export'||r.limit!==0||r.protocol!==protocol||r.via!==(via?'Finland':''))throw Error(protocol+' / '+via);
+      if(!!q('[data-do37=router]')!==!!protocol)throw Error('Router visibility');
+      if(protocol){
+        click('router');
+        if(q('.a37 select')||!q('.a37').innerText.includes(labels[protocol]))throw Error('Fixed version');
+        click('issueRouter');click('text');
+        if(!q('.a37 pre').innerText.includes(labels[protocol]))throw Error('Export version');
+      }
       count++;
-    }return count`),24);
+    }return count`),6);
+  assert.deepEqual(await run(`start('create');click('expand');
+    const size=()=>q('.a37-mirror').getBoundingClientRect().height;
+    const typeServer=value=>{let i=q('#a37-query');i.value=value;i.dispatchEvent(new Event('input',{bubbles:true}))};
+    const off=size(),hidden=!q('#a37-query');
+    click('mirror');let blank=!q('#a37-query').value&&a().draft.via==='',on=size();
+    typeServer('192.0');const open=q('#a37-options').matches(':popover-open')&&q('#a37-options').childElementCount===1;
+    let listed=size();click('via:1');const first=q('#a37-query').value;
+    typeServer('ger');click('via:2');const second=q('#a37-query').value;
+    click('mirror'); const reset=!q('#a37-query')&&!a().draft.via;
+    click('mirror');return [hidden,blank,open,off===on&&on===listed&&listed===size(),first,second,reset,q('#a37-query').value]`),
+    [true,true,true,true,'Finland · 192.0.2.12','Germany · 198.51.100.7',true,'']);
   assert.deepEqual(await run(`start('router','qr');click('issueRouter');let id=a().external.id;click('qr');let error=a().message;click('file');click('cancelSave');click('text');click('copy');return [error.includes('не помещаются'),a().external.id===id,a().current.devices.length]`),[true,true,4]);
-  assert.deepEqual(await run(`start('create','offline');type('name','Имя');click('expand');check('mirror');click('via:1');click('issue');let pending=a().pending;click('reconcile');return [pending,a().current.name,a().current.via,a().page]`),['issue','Имя','Finland','export']);
-  assert.deepEqual(await run(`start('import','offline');let p=q('.a37 mirror-picker');p.shadowRoot.querySelector('#toggle').click();click('read:camera');click('accept');let hidden=!q('.a37 mirror-picker');click('accept');type('protocol',2);access37.restart();return [hidden,!q('.a37 mirror-picker'),a().profile.protocol37]`),[true,true,2]);
+  assert.deepEqual(await run(`start('create','offline');type('name','Имя');click('expand');click('mirror');q('#a37-query').click();click('via:1');click('issue');let pending=a().pending;click('reconcile');return [pending,a().current.name,a().current.via,a().page]`),['issue','Имя','Finland','export']);
+  assert.deepEqual(await run(`start('import','offline');let p=q('.a37 mirror-picker');p.shadowRoot.querySelector('#toggle').click();click('read:camera');click('accept');let hidden=!q('.a37 mirror-picker');click('accept');access37.restart();return [hidden,!q('.a37 mirror-picker'),!q('.a37 select'),a().profile.access37.protocol]`),[true,true,true,2]);
   assert.deepEqual(await run(`start('devices','partial');click('more');click('revoke');click('yes');let partial=a().current.cleanup;click('finish');return [partial,a().current.cleanup,a().current.revoked]`),[true,false,true]);
   assert.deepEqual(await run(`start('mirror');let sums=[];for(let i=0;i<4;i++){sums.push(q('.a37-stats span:nth-child(3) strong')?.innerText);click('activity')}return sums`),['5','6','8','5']);
   assert.deepEqual(await run(`start("create","denied");type("name","Дом");click("issue");const old=a().draft.name;access37.setFault("");click("issue");return [old,a().current.name,a().page]`),['Дом','Дом','export']);
-  assert.deepEqual(await run(`start("router");type("version",2);click("issueRouter");const v=a().external.n;access37.restart();click("reissue:"+a().external.id);click("yes");return [v,a().external.revision]`),[2,2]);
-  assert.deepEqual(await run(`start("devices","expired");click("edit");check("forever");type("days",20);click("save");return [a().current.days,a().current.expired]`),[20,false]);
+  assert.deepEqual(await run(`start("router");click("issueRouter");const v=a().current.protocol;access37.restart();click("reissue:"+a().external.id);click("yes");return [v,a().external.revision]`),[2,2]);
+  assert.deepEqual(await run(`start("devices","expired");click("edit");if(!q("[data-field37=days]"))click("timed");type("days",20);click("save");return [a().current.days,a().current.expired]`),[20,false]);
   assert.deepEqual(await run(`start("admin","long");click("next");click("next");click("next");click("open:19");return [a().current.unknown,!!q("[data-do37=edit]")]`),[true,false]);
   assert.deepEqual(await run(`start("pinned");click("shareProfile");click("text");access37.setFault("stale");return [a().invalid,!!q(".a37 pre")]`),[true,false]);
   assert.deepEqual(await run(`start("import","dependencies");click("read:package");const before=MigaDesign.win1412.getState().tunnel.profiles.length;click("separate");return [MigaDesign.win1412.getState().tunnel.profiles.length-before,!!q(".a37 mirror-picker")]`),[1,false]);
-  assert.deepEqual(await run(`start("profile");click("replace");click("read:file");click("accept");const hidden=!q(".a37 mirror-picker");click("replace");click("read:text");click("accept");return [hidden,!!q(".a37 mirror-picker")]`),[true,true]);
+  assert.deepEqual(await run(`start("profile");const rules=a().profile.manualRules;click("replace");click("read:file");click("accept");const hidden=!q(".a37 mirror-picker")&&a().profile.access37.protocol===2&&!q(".a37 select");click("replace");click("read:text");click("accept");return [hidden,!!q(".a37 mirror-picker"),a().profile.access37.protocol,a().profile.manualRules===rules]`),[true,true,0,true]);
   assert.deepEqual(await run(`start("devices");click("drop:2");click("yes");click("toggle");click("yes");click("toggle");click("yes");return [a().current.devices[1].revoked,a().current.enabled]`),[true,true]);
   assert.deepEqual(await run(`start("router","file");click("issueRouter");click("file");click("write");return [a().error,a().external.revision]`),[true,1]);
-  await run(`start("create");type("name","Семья");type("limit",3);click("expand");check("protocol1");check("protocol2");check("mirror");click("via:1")`);
+  assert.deepEqual(await run(`start("create");type("name","Алексей");click("expand");check("role");return [a().draft.role,a().draft.days,!!q("[data-field37=forever]"),!!q("[data-field37=activation]")]`),[true,"7",false,false]);
+  await shot('create-admin');
+  assert.equal(await run(`return !!q('[data-field37=days]')`),false);
+  await run(`click("timed");type("days",14)`);
+  await shot('create-timed');
+  assert.equal(await run(`click("timed");click("issue");return a().current.days`),0);
+  assert.equal(await run(`start("create");type("name","QA");click("expand");click("timed");click("issue");return a().current.days`),7);
+  await run(`start("create");type("name","Семья");type("limit",3);click("expand");type("protocol",2)`);
+  await shot('create-off');
+  await run(`click("mirror");q("#a37-query").click();click("via:1")`);
   await shot('create-expanded');
-  await run(`click("issue");click("router");type("version",2);click("issueRouter")`);
+  await run(`click("issue");click("router");click("issueRouter")`);
   await shot('router-issued');
-  await run(`start("create","offline","light");type("name","Семья");click("expand");check("mirror");click("via:1");click("issue")`);
+  await run(`start("create","offline","light");type("name","Семья");click("expand");click("mirror");q("#a37-query").click();click("via:1");click("issue")`);
   await shot('create-offline');
+  assert.equal(await run(`start('backupOwner');return q('.w1412-sv-channel').textContent.endsWith('Через зеркало Finland')`),true);
+  await shot('ssh-owner');
+  await run(`start('backup')`);
+  assert.equal(await run(`return !!q('[data-testid=full-removal]')`),false);
+  await shot('ssh-off');
+  assert.equal(await run(`q('[data-testid=admin-remove]').click();return !!q('[data-option=ssh]')&&!!q('[data-option=profile]')`),true);
+  await shot('ssh-remove');
+  await run(`q('[data-testid=sv-modal-cancel]').click()`);
+  assert.equal(await run(`const p=q('[data-ssh37] mirror-picker').shadowRoot;
+    p.querySelector('#toggle').click();p.querySelector('input').click();
+    [...p.querySelectorAll('#list button')].find(b=>b.textContent.includes('Germany')).click();
+    return q('.w1412-sv-card-main mirror-picker')===null`),true);
+  await shot('ssh-germany');
+  assert.equal(await run(`click('backupSsh');return a().sshRoute`),'Germany');
+  assert.equal(await run(`return !!q('[data-testid=admin-remove-miga]')`),true);
+  await shot('ssh-connected');
+  assert.deepEqual(await run(`q('[data-ssh37] mirror-picker').shadowRoot.querySelector('#toggle').click();
+    return [a().sshRoute,q('.w1412-sv-channel').textContent.endsWith('Через зеркало 192.0.2.12')]`),['',true]);
+  assert.equal(await run(`q('[data-testid=admin-remove]').click();q('[data-option=ssh]').click();
+    q('[data-testid=sv-modal-confirm]').click();
+    return !!q('.w1412-sv-card-main [data-ssh37]')&&!q('.w1412-sv-owner-card mirror-picker')`),true);
+  assert.deepEqual(await run(`start('backup');q('[data-testid=admin-remove]').click();q('[data-option=profile]').click();
+    q('[data-testid=sv-modal-confirm]').click();return [!!q('[data-ssh37]'),!!q('[data-do37=retryGrant]')]`),[false,true]);
+  assert.equal(await run(`q('[data-testid=admin-ssh-toggle]').click();return !!q('[data-testid=owner-editor] [data-ssh37]')`),true);
+  assert.deepEqual(await run(`start('common');return [q('.w1412-sv-card-main mirror-picker')!==null,q('.w1412-sv-owner-card mirror-picker')===null,!!q('[data-testid=admin-ssh-toggle]')]`),[true,true,true]);
+  for(const screen of ['sshOnly','inviteOnly','fixedOnly']) {
+    assert.deepEqual(await run(`start('${screen}');return [!!q('[data-testid=admin-remove]'),!!q('.w1412-sv-owner-card'),!!q('.w1412-sv-card-main mirror-picker')]`),[true,true,screen!=='fixedOnly']);
+    if(screen==='sshOnly')await run(`const p=q('.w1412-sv-card-main mirror-picker').shadowRoot;
+      p.querySelector('#toggle').click();p.querySelector('input').click();p.querySelector('#list button').click()`);
+    await shot(screen);
+    if(screen!=='sshOnly'){
+      for(const button of ['admin-ssh-toggle','admin-ssh-credentials']){
+        assert.deepEqual(await run(`q('[data-testid=${button}]').click();return [!!q('[data-testid=owner-editor]'),!!q('[data-testid=owner-editor] [data-ssh37]'),!!q('.w1412-sv-card-main mirror-picker')]`),[true,screen==='fixedOnly',screen==='inviteOnly']);
+        if(button==='admin-ssh-toggle')await run(`q('[data-testid=owner-editor-cancel]').click()`);
+      }
+      if(screen==='fixedOnly')await run(`const p=q('[data-ssh37] mirror-picker').shadowRoot;
+        p.querySelector('#toggle').click();p.querySelector('input').click();
+        [...p.querySelectorAll('#list button')].find(b=>b.textContent.includes('Germany')).click()`);
+      assert.deepEqual(await run(`q('[data-testid=owner-editor-save]').click();return [!!q('[data-ssh37]'),!!q('.w1412-sv-card-main mirror-picker'),q('.w1412-sv-channel').textContent.includes('По приглашению')]`),[screen==='fixedOnly',screen==='inviteOnly',true]);
+      if(screen==='fixedOnly')assert.equal(await run(`return q('[data-ssh37] mirror-picker').choice`),'vps-de');
+      if(screen==='inviteOnly')await run(`const p=q('.w1412-sv-card-main mirror-picker').shadowRoot;
+        p.querySelector('#toggle').click();p.querySelector('input').click();p.querySelector('#list button').click()`);
+      await run(`q('[data-testid=sv-notice-close]')?.click()`);
+      await shot(screen+'-added');
+      assert.deepEqual(await run(`q('[data-testid=admin-remove]').click();q('[data-option=ssh]').click();q('[data-testid=sv-modal-confirm]').click();
+        return [q('.w1412-sv-card-main mirror-picker')?.choice,!!q('.w1412-sv-owner-card mirror-picker')]`),[screen==='fixedOnly'?'vps-de':'vps-fi',false]);
+    }
+  }
+  for(const screen of ['sshOnly','common','fixedOnly','inviteOnly']){
+    const control=screen==='sshOnly'||screen==='common'?'admin-remove-miga':'admin-remove-by-invitation';
+    assert.equal(await run(`start('${screen}');q('[data-testid=admin-extras] summary').click();q('[data-testid=full-removal]')?.scrollIntoView({block:'end'});return !!q('[data-testid=${control}]')&&!!q('[data-testid=admin-remove]')`),true,screen);
+    await delay(160);
+    await shot('removal-'+screen);
+  }
+  assert.deepEqual(await run(`const st=MigaDesign.win1412.getState();st.serversAdmin.records[0].access.capabilities.removal_receipt=false;MigaDesign.win1412.render();return [!!q('[data-testid=admin-removal-plan]'),!!q('[data-testid=admin-remove-by-invitation]')]`),[true,false]);
   assert.deepEqual(page.errors,[]);
-  console.log('PASS Windows MIGA-37, 20 screen/theme combinations, 24 issuance variants, recovery, export and revocation');
+  console.log('PASS Windows MIGA-37, 20 screen/theme combinations, 6 issuance variants, recovery, export and revocation');
 } finally {
   await page.close();
   for(let i=0;i<50&&child.exitCode===null;i++) await delay(100);

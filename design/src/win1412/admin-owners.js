@@ -181,7 +181,7 @@
     return 'подключён · привязка не подтверждена';
   }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-  function view(state, record) {
+  function view(state, record, sshPicker='') {
     attach(record);
     const oo = orderedOwners(record), active = activeOwner(record), act = actionOwner(record);
     const legacy = !!(record.ownerUsers && !record.sshOwnerSeeds);
@@ -194,6 +194,7 @@
         <label class="w1412-sv-field"><span>Адрес сервера</span><input type="text" data-change="1412-sv-own-host" data-testid="owner-editor-host" value="${esc(d.host)}" autocomplete="off"></label>
         <label class="w1412-sv-field"><span>Логин SSH</span><input type="text" data-change="1412-sv-own-user" data-testid="owner-editor-user" value="${esc(d.user)}" autocomplete="off"></label>
         <label class="w1412-sv-field"><span>Пароль SSH</span><input type="password" data-change="1412-sv-own-password" data-testid="owner-editor-password" value="${esc(d.password || '')}" autocomplete="off"></label>
+        ${sshPicker}
         <div class="w1412-sv-hint">Меняются данные на устройстве, пароль на сервере останется прежним.</div>
         <div class="w1412-sv-error" role="alert" data-testid="owner-editor-error">${esc(d.error || '')}</div>
         <div class="w1412-sv-actions-row"><button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-own-save" data-id="${esc(record.id)}" data-testid="owner-editor-save">Сохранить сервер</button><button type="button" class="w1412-btn" data-action="1412-sv-own-cancel" data-id="${esc(record.id)}" data-testid="owner-editor-cancel">Отмена</button></div>

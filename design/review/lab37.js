@@ -3,7 +3,16 @@
   const get = name => document.getElementById(name + '37');
   const started = new Set();
   const platform = () => document.getElementById('platformAndroid').getAttribute('aria-selected') === 'true' ? 'android' : 'windows';
+  const desktopViews = [
+    ['Общее зеркало · приглашение и SSH','common'],['Закреплённое зеркало и SSH','backup'],['Зеркало владельца','backupOwner'],
+    ['Только SSH','sshOnly'],['Только приглашение','inviteOnly'],['Закреплённое зеркало · админ','fixedOnly']
+  ].map(([title,id])=>new Option(title+' · Windows',id));
+  desktopViews.forEach(option=>get('view').add(option));
   function refresh() {
+    for (const option of desktopViews) {
+      option.hidden=platform()!=='windows';
+      if(option.hidden&&option.selected) get('view').value='admin';
+    }
     get('restart').hidden = platform() !== 'windows' || !started.has('windows');
     get('exit').hidden = !started.size;
     get('status').textContent = started.has(platform()) ? 'Тестовые данные · без подключения к VPS' : '';

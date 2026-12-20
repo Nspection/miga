@@ -164,18 +164,19 @@
       r.canRemoveByInvitation ? `<button type="button" class="w1412-btn w1412-sv-danger" data-action="1412-sv-admin-action" data-act="remove-miga" data-id="${esc(r.id)}" data-testid="admin-remove-by-invitation">Полностью удалить MIGA с VPS</button>` : '',
       r.showRemovalPlan ? `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="removal-plan" data-id="${esc(r.id)}" data-testid="admin-removal-plan">План полного удаления…</button>` : ''
     ].join('');
+    const removeButton = `<button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="remove" data-id="${esc(r.id)}" data-testid="admin-remove">Удалить из администрирования</button>`;
     const stateButtons = r.showDashboard
       ? `<div class="w1412-sv-actions-row">
           <button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="check-status" data-id="${esc(r.id)}" data-testid="admin-check-status">Проверить состояние</button>
-          <button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="remove" data-id="${esc(r.id)}" data-testid="admin-remove">Удалить из администрирования</button>
+          ${removeButton}
         </div>`
       : r.showInstallation
         ? `<div class="w1412-sv-actions-row">
             <button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-admin-action" data-act="install-miga" data-id="${esc(r.id)}" data-testid="admin-install-miga"${mntBusy ? ' disabled' : ''}>Установить MIGA</button>
             <button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="check-status" data-id="${esc(r.id)}" data-testid="admin-check-status">Проверить состояние</button>
-            <button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="remove" data-id="${esc(r.id)}" data-testid="admin-remove">Удалить из администрирования</button>
+            ${removeButton}
           </div>`
-        : `<div class="w1412-sv-actions-row"><button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="remove" data-id="${esc(r.id)}" data-testid="admin-remove">Удалить из администрирования</button></div>`;
+        : `<div class="w1412-sv-actions-row">${removeButton}</div>`;
     const quickList = r.showDashboard
       ? `<div class="w1412-sv-quick-list">
             <button type="button" class="w1412-btn w1412-sv-quick" data-action="1412-sv-open-section" data-section="clients" data-testid="open-server-management"><span aria-hidden="true">☷</span> Управление сервером</button>
@@ -186,29 +187,46 @@
     const ownerSelect = r.ownerUsers && r.ownerUsers.length > 1
       ? `<label class="w1412-sv-field"><span>Запись SSH</span><select data-change="1412-sv-owner" data-testid="admin-owner-select">${r.ownerUsers.map((u) => `<option value="${esc(u)}" ${u === r.sshUser ? 'selected' : ''}>${esc(u)}@${esc(r.host)}:22</option>`).join('')}</select></label>`
       : '';
+    const backup=state.access37?.backupId===record.id ? state.access37 : null;
+    const sshReady=backup?.sshRoute;
+    const combined=!!(record.profileInternalId && (record.invitationOnly37||backup));
+    const sshPicker=combined && (record.fixedEntry37||backup) && (record.hasSsh||record.ownerEditor)
+      ? `<div data-ssh37><mirror-picker mode="admin" target="${backup?'backup-ssh37':'ssh-'+esc(record.id)}"></mirror-picker></div>` : '';
     return `<div class="w1412-admin-card-page w1412-sv-admin-card" data-testid="admin-card" data-card-id="${esc(r.id)}">
       <div class="w1412-sv-card-top"><button type="button" class="w1412-back-btn" data-action="1412-admin-back" data-testid="admin-card-back">‹ Назад</button><h2>Управление VPS</h2></div>
       <div class="w1412-vps-card w1412-sv-card-main">
           <div class="w1412-sv-card-line"><h3 data-testid="admin-card-title">${esc(r.displayName)}</h3><span class="w1412-sv-ip">${esc(r.host)}</span></div>
-          <div class="w1412-sv-channel" data-testid="admin-card-channel">${esc(r.channelLabel)}</div>
+          ${backup&&record.profileInternalId?`<div class="w1412-sv-channel">По приглашению · Администратор · Через зеркало ${esc(backup.entryLabel)}</div>
+          <div class="w1412-sv-actions-row">
+            <span role="status" class="w1412-sv-danger">${backup.retried?'Зеркало по-прежнему недоступно':'Зеркало недоступно'}</span>
+            <button type="button" class="w1412-btn" data-do37="retryGrant">Повторить</button>
+            ${removeButton}
+          </div>`:`          <div class="w1412-sv-channel" data-testid="admin-card-channel">${esc(r.channelLabel)}</div>
           <div class="w1412-sv-situation" data-testid="admin-card-situation">${esc(r.situation)}</div>
           ${stateButtons}
-          <mirror-picker mode="admin" target="${esc(record.id)}"></mirror-picker>
+          ${record.fixedEntry37?'':backup?'<div data-ssh37><mirror-picker mode="admin" target="backup-ssh37"></mirror-picker></div>':`<mirror-picker mode="admin" target="${esc(record.localMirrorKey37||record.id)}"></mirror-picker>`}
+`}
           ${M.win1412admindirect ? M.win1412admindirect.view(state, record) : ''}
           ${M.win1412adminoperations ? M.win1412adminoperations.view(state, record) : ''}
           ${M.win1412adminmaintenance ? M.win1412adminmaintenance.view(state, record) : ''}
           ${M.win1412adminremoval ? M.win1412adminremoval.view(state, record) : ''}
         </div>
       <div class="w1412-sv-card-grid">
-        ${quickList ? '<div class="w1412-vps-card">' + quickList + '</div>' : ''}
+        ${backup&&record.hasSsh&&!sshReady?`<div class="w1412-vps-card w1412-sv-owner-card">
+          <h3>Управление не подключено</h3>
+          <div class="w1412-sv-owner-summary">Подключитесь по SSH напрямую или через другое зеркало.${record.profileInternalId?' Приглашение сохранится.':''}</div>
+        </div>`:backup&&!record.hasSsh?`<div class="w1412-vps-card">Управление по приглашению недоступно.</div>`:backup?`<div class="w1412-vps-card">${quickList||'<button class="w1412-btn" data-action="1412-sv-open-section" data-section="clients">Управление сервером</button>'}</div>`:''}
+        ${!backup&&quickList ? '<div class="w1412-vps-card">' + quickList + '</div>' : ''}
         <div class="w1412-vps-card w1412-sv-owner-card">
           <h3>SSH владельца</h3>
-          ${M.win1412adminowners ? (record.sshOwners?.length > 1 || record.ownerEditor ? M.win1412adminowners.view(state, record) : "") : ownerSelect}
-          <div class="w1412-sv-owner-summary" data-testid="admin-owner-summary">${esc(r.ownerSummary)}</div>
+          ${M.win1412adminowners ? (record.sshOwners?.length > 1 || record.ownerEditor ? M.win1412adminowners.view(state, record, sshPicker) : "") : ownerSelect}
+          ${record.ownerEditor&&combined?'':`
+          <div class="w1412-sv-owner-summary" data-testid="admin-owner-summary">${backup&&record.hasSsh&&!record.invitationOnly37?`root@${esc(r.host)}:22 · ${sshReady?'подключён '+(sshReady==='напрямую'?'напрямую':'через '+esc(sshReady)):'нет сеанса'}`:esc(r.ownerSummary)}</div>
+          ${sshPicker}
           <div class="w1412-sv-actions-row">
-            <button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="ssh-toggle" data-id="${esc(r.id)}" data-testid="admin-ssh-toggle" ${(M.win1412adminowners || r.hasSsh) ? '' : 'disabled'}>${esc(r.ownerAction)}</button>
-            <button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="ssh-credentials" data-id="${esc(r.id)}" data-testid="admin-ssh-credentials" ${r.hasSsh ? '' : 'disabled'}>Реквизиты SSH</button>
-          </div>
+            ${backup&&record.hasSsh&&!record.invitationOnly37?`<button type="button" class="w1412-btn" data-do37="backupSsh">${sshReady?'Отключить SSH':'Подключиться по SSH'}</button>`:`            <button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="ssh-toggle" data-id="${esc(r.id)}" data-testid="admin-ssh-toggle" ${(M.win1412adminowners || r.hasSsh) ? '' : 'disabled'}>${esc(r.ownerAction)}</button>`}
+            <button type="button" class="w1412-btn" data-action="1412-sv-admin-action" data-act="ssh-credentials" data-id="${esc(r.id)}" data-testid="admin-ssh-credentials" ${r.hasSsh||combined ? '' : 'disabled'}>Реквизиты SSH</button>
+          </div>`}
         </div>
       </div>
       <details class="w1412-sv-extras ${device ? "d30" : ""}" data-testid="admin-extras" ${device?.open || ""}>

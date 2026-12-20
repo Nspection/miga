@@ -122,6 +122,8 @@
     rootEl.innerHTML = renderHost();
     const current = rootEl.querySelector('[data-scroll37]');
     if (current && previous && current.dataset.scroll37 === previous.dataset.scroll37) current.scrollTop = scroll;
+    const issuePicker = rootEl.querySelector('mirror-picker[mode=issue]');
+    if (issuePicker) global.miga37.bindIssuePicker(issuePicker);
     const next = rootEl.querySelector('mirror-picker[defer-check]');
     if (next) {
       next.draft = A.ui.invite;

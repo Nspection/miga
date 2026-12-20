@@ -29,6 +29,48 @@ try {
         const {data}=await page.send('Page.captureScreenshot',{format:'png',clip,captureBeyondViewport:true});
         await writeFile(new URL(platform+'-'+view+'-'+theme+'.png',out),Buffer.from(data,'base64'));
       }
+      if (view==='create') {
+        const states=await page.eval(`(()=>{
+          const phone='${platform}'==='Android';
+          const doc=phone?document.querySelector('iframe').contentDocument:document;
+          doc.querySelector(phone?'[data-act=toggle37]':'[data-do37=expand]').click();
+          const read=()=>{
+            const panel=doc.querySelector(phone?'mirror-picker[mode=issue]':'.a37-mirror');
+            const root=panel.shadowRoot||panel;
+            const toggle=root.querySelector('[role=switch]');
+            const input=root.querySelector('input');
+            const field=doc.querySelector(phone?'[data-focus=access37-protocol]':'[data-field37=protocol]');
+            const t=toggle.getBoundingClientRect(), i=input?.getBoundingClientRect();
+            return {
+              options:Array.from(field.options,o=>o.textContent), selected:field.selectedOptions[0].textContent,
+              checked:toggle.getAttribute('aria-checked'), height:panel.offsetHeight,
+              fieldVisible:!!i?.width, inline:!!i?.width && i.left>=t.right && i.top<t.bottom && t.top<i.bottom
+            };
+          };
+          const toggle=()=>{const panel=doc.querySelector(phone?'mirror-picker[mode=issue]':'.a37-mirror');(panel.shadowRoot||panel).querySelector('[role=switch]').click()};
+          const off=read();toggle();const on=read();
+          if(!phone) {
+            const row=doc.querySelector('.a37-connection');
+            const bounds=selector=>row.querySelector(selector).getBoundingClientRect();
+            const protocol=bounds('select'), mirror=bounds('#a37-toggle');
+            if(protocol.right>mirror.left || Math.abs(protocol.top+protocol.height/2-mirror.top-mirror.height/2)>4) throw Error('Protocol alignment');
+            row.style.width='360px';
+            if(bounds('#a37-toggle').top<bounds('select').bottom || row.scrollWidth>row.clientWidth) throw Error('Narrow row overflow');
+            row.style.width='';
+          }
+          toggle();return [off,on,read()];
+        })()`);
+        const [off,on,reset]=states;
+        assert.deepEqual(off.options,['MIGA','AmneziaWG 2.0','AmneziaWG 3.1']);
+        assert.equal(off.selected,'MIGA');
+        assert.equal(off.checked,'false');
+        assert.equal(off.fieldVisible,false);
+        assert.equal(on.checked,'true');
+        assert.equal(on.inline,true);
+        assert.equal(off.height,on.height);
+        assert.deepEqual(off,reset);
+        console.log(platform,theme,'mirror selector height',off.height,on.height);
+      }
     }
   }
   assert.deepEqual(page.errors,[]);
