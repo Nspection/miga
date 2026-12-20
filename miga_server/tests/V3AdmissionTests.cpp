@@ -81,6 +81,24 @@ struct V2ServerTests
         const V2Server::Impl::Endpoint3 first{0xc6336402, 50000, port}, other{0xc6336402, 50001, port};
         ClientRecord client;
         client.name = "synthetic";
+        assert(!s.AllowManagementOnly(client));
+        client.role = ClientRole::Admin;
+        assert(s.AllowManagementOnly(client));
+        client.revoked = true;
+        assert(!s.AllowManagementOnly(client));
+        client.revoked = false;
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            auto session = std::make_unique<V2Server::Impl::Session>();
+            session->id[0] = uint8_t(i + 1);
+            session->client = client.id;
+            session->managementOnly = true;
+            s.RegisterLegacy(std::move(session));
+        }
+        assert(!s.AllowManagementOnly(client) && s.occupiedSlots == 0 && s.slotsByClient.empty());
+        for (auto &entry : s.sessions) s.Close(*entry.second);
+        s.sessions.clear();
+        client.role = ClientRole::User;
         client.id[0] = 1;
         Random(client.secret.data(), client.secret.size());
         Invitation inv;

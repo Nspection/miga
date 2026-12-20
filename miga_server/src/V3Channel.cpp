@@ -53,7 +53,7 @@ bool V2Server::Impl::Resume3(Allocation3 &slot, Session &s, int fd, const sockad
     if (pending->fd < 0) return false;
     pending->port = AdmissionPort(fd);
     pending->peer = peer;
-    pending->transitPaused = TransitPaused(client.ingress);
+    pending->transitPaused = s.managementOnly || TransitPaused(client.ingress);
     pending->channel3 = std::make_unique<Channel3>();
     auto &candidate = *pending->channel3;
     candidate.hello = input;
@@ -190,6 +190,7 @@ bool V2Server::Impl::Hello3(Allocation3 &slot, int fd, const sockaddr_in &peer, 
     Random(s.id.data(), s.id.size());
     if (sessions.count(s.id) || s.id == Id{}) return false;
     s.transport3 = true;
+    s.managementOnly = slot.managementOnly;
     s.client = slot.client;
     s.ingress = client.ingress;
     s.pending = std::make_shared<Socket>();
@@ -197,7 +198,7 @@ bool V2Server::Impl::Hello3(Allocation3 &slot, int fd, const sockaddr_in &peer, 
     socket.fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     if (socket.fd < 0) return false;
     socket.peer = peer;
-    socket.transitPaused = TransitPaused(client.ingress);
+    socket.transitPaused = s.managementOnly || TransitPaused(client.ingress);
     socket.port = AdmissionPort(fd);
     socket.channel3 = std::make_unique<Channel3>();
     auto &channel = *socket.channel3;

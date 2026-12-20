@@ -1766,8 +1766,8 @@ bool V2Server::Impl::PublishAccessStatus(std::optional<uint32_t> changingLimit)
         {
             const auto &s = *entry.second;
             if (s.ingress && s.pending) ports.insert(s.pending->port);
-            if (s.ingress && s.active) s.active->transitPaused = TransitPaused(s.ingress);
-            if (!s.active || !s.active->bound || s.active->pendingClaim) continue;
+            if (s.ingress && s.active) s.active->transitPaused = s.managementOnly || TransitPaused(s.ingress);
+            if (s.managementOnly || !s.active || !s.active->bound || s.active->pendingClaim) continue;
             ++count;
             const auto device = AdminOperationKey(s.client);
             devices[device] = devices.value(device, 0u) + 1;
@@ -1904,12 +1904,15 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
         return;
     }
     std::unique_ptr<SessionLease> lease;
+    const auto managementFallback = [&]() {
+        return message.version == ControlVersion::V21 && AllowManagementOnly(client);
+    };
     const auto limitReached = [&](BusyReason &reason) {
         if (enable3) Expire3(now);
-        if (Full(client, reason)) return true;
+        if (Full(client, reason)) return !managementFallback();
         if (!lease) lease = AcquireLease(client.ingress);
         if (!lease) reason = BusyReason::ServerLimit;
-        return !lease;
+        return !lease && !managementFallback();
     };
     auto refused = busyReplies.find({hello.client, message.request});
     if (refused != busyReplies.end() && refused->second.until <= now)
@@ -1981,6 +1984,7 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
     if (sessions.count(session->id))
         return;
     session->client = hello.client;
+    session->managementOnly = !lease;
     session->lease = std::move(lease);
     session->ingress = client.ingress;
     session->version = message.version;
@@ -2012,7 +2016,7 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
         return;
     }
     session->pending->pendingClaim = client.pendingClaim;
-    session->pending->transitPaused = TransitPaused(client.ingress);
+    session->pending->transitPaused = session->managementOnly || TransitPaused(client.ingress);
     session->pending->keys = DeriveSession(parameters.secret, session->handshake, session->client, session->id);
     auto supported = uint32_t(portStart) + 2 <= portEnd
         ? std::vector<uint16_t>{Revision20, Revision21} : std::vector<uint16_t>{Revision20};
@@ -2183,7 +2187,7 @@ bool V2Server::Impl::TrySessionControl(int fd, const sockaddr_in &peer, const By
         if (daily == controls.end())
             return true;
         socket->peer = peer;
-        socket->transitPaused = TransitPaused(session.ingress);
+        socket->transitPaused = session.managementOnly || TransitPaused(session.ingress);
         socket->bound = true;
         Retire(session.active);
         session.active = session.pending;
@@ -3072,7 +3076,8 @@ Json V2Server::Impl::ServerCommand(const std::string &operation)
     if (operation == "status")
         return OnControlOwner([&] {
             return Json{{"running", adminBound}, {"instance_id", instanceId},
-                        {"vpn_paused", vpnPaused.load()}, {"version", ServerVersion}, {"sessions", sessions.size()},
+                        {"vpn_paused", vpnPaused.load()}, {"version", ServerVersion}, {"sessions", std::count_if(
+                            sessions.begin(), sessions.end(), [](const auto &it) { return !it.second->managementOnly; })},
                         {"max_sessions", maxSessions}, {"dns_reconcile_pending", dnsReconcilePending.load()}};
         });
     if (operation == "restart")
@@ -3139,6 +3144,7 @@ Json V2Server::Impl::SessionsCommand(const Json &command, const std::string &ope
         for (auto it = command.contains("after") ? sessions.upper_bound(after) : sessions.begin(); it != sessions.end(); ++it)
         {
             const auto &session = *it->second;
+            if (session.managementOnly) continue;
             const auto id = Base64(session.id.data(), session.id.size());
             rows.push_back({{"id", id}, {"client_id", Base64(session.client.data(), session.client.size())},
                             {"state", session.active ? "active" : "pending"}, {"self", owner && session.active == owner},
@@ -3391,7 +3397,7 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
         const auto counts = OnControlOwner([this] {
             std::map<Id, size_t> active;
             for (const auto &session : sessions)
-                ++active[session.second->client];
+                if (!session.second->managementOnly) ++active[session.second->client];
             return active;
         });
         Json rows = Json::array();

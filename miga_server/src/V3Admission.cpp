@@ -56,7 +56,7 @@ void V2Server::Impl::Erase3(const Endpoint3 &endpoint)
     if (it == allocations3.end()) return;
     expiry3.erase({it->second.Deadline(), endpoint});
     relays3.erase(it->second.relay);
-    if (!it->second.recovering) ReleaseSlot(it->second.client);
+    if (!it->second.recovering && !it->second.managementOnly) ReleaseSlot(it->second.client);
     allocations3.erase(it);
 }
 
@@ -243,7 +243,9 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
             recover = &s;
         }
         BusyReason reason{};
-        if (!recover && Full(client, reason)) return failure(reason == BusyReason::InvitationLimit ? 486 : 508);
+        const bool full = !recover && Full(client, reason);
+        if (full && !AllowManagementOnly(client))
+            return failure(reason == BusyReason::InvitationLimit ? 486 : 508);
         if (!globalBucket.Take(std::min(maxSessions, 100u), std::min(maxSessions, 100u), now) ||
             (!clientBuckets.count(client.id) && clientBuckets.size() >= 65536) ||
             !clientBuckets[client.id].Take(1, 4, now)) return {};
@@ -262,11 +264,16 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         if (recover)
         {
             slot.recovering = true;
+            slot.managementOnly = recover->managementOnly;
             slot.path.session = recover->id;
             slot.path.generation = recover->generation;
             slot.path.attempt = identity.attempt;
         }
-        else if (!(slot.lease = AcquireLease(client.ingress))) return failure(508);
+        else if (full || !(slot.lease = AcquireLease(client.ingress)))
+        {
+            if (!AllowManagementOnly(client)) return failure(508);
+            slot.managementOnly = true;
+        }
         slot.client = client.id;
         slot.username = request.username;
         slot.relay = relay;
@@ -280,7 +287,7 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
             recover->recovery3 = identity.attempt;
             recover->recoveryUntil3 = created.reservedUntil;
         }
-        else AddSlot(created.client);
+        else if (!created.managementOnly) AddSlot(created.client);
         relays3.insert(relay);
         expiry3.emplace(created.Deadline(), ep);
         return save(reply, &created.path.allocation);

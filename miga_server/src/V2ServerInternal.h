@@ -182,7 +182,7 @@ class V2Server::Impl
     {
         std::unique_ptr<SessionLease> lease;
         Id id{}, client{};
-        bool transport3 = false, countedLegacy = false;
+        bool transport3 = false, countedLegacy = false, managementOnly = false;
         uint32_t ingress = 0;
         std::optional<Id> recovery3;
         Clock::time_point recoveryUntil3{};
@@ -315,7 +315,7 @@ class V2Server::Impl
         v3::Address peer;
         uint16_t relay = 0;
         Clock::time_point reservedUntil{}, expires{}, boundUntil{};
-        bool active = false, recovering = false;
+        bool active = false, recovering = false, managementOnly = false;
         Clock::time_point Deadline() const { return active ? expires : std::min(reservedUntil, expires); }
     };
     using Transaction3 = std::pair<Endpoint3, v3::Transaction>;
@@ -357,12 +357,35 @@ class V2Server::Impl
         if (!--it->second) slotsByClient.erase(it);
         --occupiedSlots;
     }
+    // Only authenticated administrators can receive this bounded fallback.
+    // No lease is held and no socket of this session may ever forward IP.
+    bool AllowManagementOnly(const ClientRecord &client) const
+    {
+        if (client.revoked || (client.role != ClientRole::Admin && !client.pendingClaim)) return false;
+        size_t total = 0, own = 0;
+        for (const auto &entry : sessions)
+            if (!entry.second->transport3 && entry.second->managementOnly)
+            {
+                ++total;
+                if (entry.second->client == client.id) ++own;
+            }
+        for (const auto &entry : allocations3)
+            if (entry.second.managementOnly && !entry.second.recovering)
+            {
+                ++total;
+                if (entry.second.client == client.id) ++own;
+            }
+        return total < 16 && own < 2;
+    }
     void RegisterLegacy(std::unique_ptr<Session> session)
     {
         auto [entry, inserted] = sessions.try_emplace(session->id, std::move(session));
         if (!inserted) throw std::logic_error("duplicate_session");
-        AddSlot(entry->second->client);
-        entry->second->countedLegacy = true;
+        if (!entry->second->managementOnly)
+        {
+            AddSlot(entry->second->client);
+            entry->second->countedLegacy = true;
+        }
         pendingChanged = true;
     }
     std::set<uint16_t> relays3;

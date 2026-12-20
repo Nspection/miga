@@ -27,7 +27,7 @@ struct V2ServerTests
         return result;
     }
 
-    static void ChannelTest(const std::string &directory, bool ipv6)
+    static void ChannelTest(const std::string &directory, bool ipv6, bool full = false)
     {
         V2Server server;
         auto &s = *server.impl_;
@@ -45,7 +45,16 @@ struct V2ServerTests
         client.id[0] = 11;
         client.name = "channel";
         Random(client.secret.data(), client.secret.size());
-        assert(s.store.Open(directory + (ipv6 ? "/v6.sqlite3" : "/v4.sqlite3")) && s.store.Add(client));
+        std::unique_ptr<V2Server::Impl::SessionLease> firstLease, secondLease;
+        if (full)
+        {
+            client.role = ClientRole::Admin;
+            firstLease = s.AcquireLease(0);
+            secondLease = s.AcquireLease(0);
+            assert(firstLease && secondLease && !s.AcquireLease(0));
+        }
+        const auto database = full ? "/admin.sqlite3" : (ipv6 ? "/v6.sqlite3" : "/v4.sqlite3");
+        assert(s.store.Open(directory + database) && s.store.Add(client));
         Invitation inv;
         inv.serverKey = s.publicKey;
         inv.serverSecret = s.shared;
@@ -175,6 +184,31 @@ struct V2ServerTests
         auto status = control(v3::Type::Status);
         status.insert(status.begin() + 1, token.begin(), token.end());
         assert(open(exchange(seal(status))).at(41) == 2);
+        if (full)
+        {
+            auto &session = *s.sessions.begin()->second;
+            assert(session.managementOnly && session.active->transitPaused && !s.occupiedSlots);
+            assert(!s.allocations3.begin()->second.lease && !s.AcquireLease(0));
+            Bytes admin{uint8_t(v3::Type::AdminRequest)};
+            Add(admin, token);
+            Put16(admin, 512);
+            Put16(admin, 2);
+            admin.push_back('{');
+            admin.push_back('}');
+            exchange(seal(admin), false);
+            assert(s.adminQueue.size() == 1);
+            for (bool v6 : {false, true}) exchange(seal(datagram(v6, address)), false);
+            assert(Read(pair[1], 100).empty());
+            firstLease.reset();
+            assert(s.AcquireLease(0));
+            s.PublishAccessStatus();
+            assert(session.active->transitPaused);
+            exchange(seal(datagram(false, address)), false);
+            assert(Read(pair[1], 100).empty());
+            close(remote);
+            close(pair[1]);
+            return;
+        }
         auto legacy = std::make_unique<V2Server::Impl::Session>();
         legacy->client[0] = 12;
         legacy->id[0] = 12;
@@ -539,6 +573,7 @@ int main()
     assert(mkdtemp(directory));
     miga::v2::V2ServerTests::ChannelTest(directory, false);
     miga::v2::V2ServerTests::ChannelTest(directory, true);
+    miga::v2::V2ServerTests::ChannelTest(directory, true, true);
     std::filesystem::remove_all(directory);
     std::cout << "3.0 UDP admission, Noise, Commit, dual stack, isolated v2 routes and teardown passed\n";
 }
