@@ -65,20 +65,41 @@ internal sealed class ClientProfileAccess : IClientProfileAccess
         var path = Path.Combine(directory.FullName, Convert.ToHexString(purpose));
         await using var locked = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite,
             FileShare.None, 1, FileOptions.DeleteOnClose);
+        static void SavePending(string file, byte[] bytes)
+        {
+            string temp = file + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(bytes);
+                    stream.Flush(true);
+                }
+                File.Move(temp, file);
+            }
+            finally { File.Delete(temp); }
+        }
         var id = File.Exists(path) ? File.ReadAllText(path) : Guid.NewGuid().ToString("N");
         if (!Guid.TryParseExact(id, "N", out _)) throw new InvalidDataException();
-        File.WriteAllText(path, id);
+        if (!File.Exists(path)) SavePending(path, System.Text.Encoding.ASCII.GetBytes(id));
+        var recoveryPath = path + ".recovery";
+        if (!File.Exists(recoveryPath))
+            SavePending(recoveryPath, ProtectedData.Protect(RandomNumberGenerator.GetBytes(32), purpose,
+                DataProtectionScope.CurrentUser));
+        var recoveryKey = Convert.ToHexStringLower(ProtectedData.Unprotect(File.ReadAllBytes(recoveryPath), purpose,
+            DataProtectionScope.CurrentUser));
         string activated;
         if (File.Exists(path + ".bin"))
             activated = System.Text.Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(path + ".bin"),
                 purpose, DataProtectionScope.CurrentUser));
         else
         {
-            activated = await AccessInvitation.ActivateAsync(invitation, id);
-            File.WriteAllBytes(path + ".bin", ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(activated),
+            activated = await AccessInvitation.ActivateAsync(invitation, id, recoveryKey);
+            SavePending(path + ".bin", ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(activated),
                 purpose, DataProtectionScope.CurrentUser));
         }
         var profile = await StoreAsync(activated, existingProfiles);
+        File.Delete(recoveryPath);
         File.Delete(path + ".bin");
         File.Delete(path);
         return profile;

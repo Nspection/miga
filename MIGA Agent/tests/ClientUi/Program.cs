@@ -25,6 +25,18 @@ internal static class Program
         // F1: sidecars live in the user-writable state directory; tests isolate it from the
         // real LocalApplicationData and may still override it explicitly.
         UserStateDirectory.BaseOverride ??= Path.Combine(Path.GetTempPath(), "miga-clientui-state");
+        if (args is ["--activate-tls13"])
+        {
+            using var frame = System.Text.Json.JsonDocument.Parse(Console.ReadLine()!);
+            var fields = frame.RootElement;
+            if (fields.GetProperty("host").GetString() != "192.0.2.12" || fields.GetProperty("port").GetInt32() != 24123 ||
+                fields.GetProperty("pin").GetString() != new string('B',64)) return 1;
+            var check = fields.GetProperty("request").GetProperty("check").GetString();
+            if (check == "oversize") Console.WriteLine(new string('x',16384));
+            if (check == "wait") System.Threading.Thread.Sleep(10000);
+            Console.WriteLine("""{"config":"fixture"}""");
+            return check == "fail" ? 1 : 0;
+        }
         if (args is ["--direct-card-fixture"])
         {
             while (Console.ReadLine() is { } request)

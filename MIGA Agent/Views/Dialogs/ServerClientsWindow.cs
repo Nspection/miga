@@ -46,6 +46,7 @@ public sealed partial class ServerClientsWindow : Window
         Text = "Приглашений пока нет", HorizontalAlignment = HorizontalAlignment.Center,
         VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Visibility = Visibility.Collapsed
     };
+    private readonly StackPanel settingsGroup = new() { Margin = new Thickness(0, 12, 0, 0) };
     private readonly TextBox maxSessions = new() { Text = "64", Width = 80 };
     private readonly TextBox name = new();
     private readonly TextBox limit = new() { Text = "1", Width = 96, HorizontalAlignment = HorizontalAlignment.Left };
@@ -78,7 +79,7 @@ public sealed partial class ServerClientsWindow : Window
         public string Access => !Editable ? TransitStatus + " · " + Route!.ProtocolLabel : !HasDetails ? "Сведения недоступны" :
             (Route?.Description ?? "MIGA · Напрямую") + " · " + (Pending ? "Администратор · ожидает активации" : Role == "admin" ? "Администратор" : "VPN") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "") + $" · ID {Id}";
-        public string Count => !Editable ? (Sessions < 0 ? "Нет данных" : $"Подключения {Sessions} / {Limit}") : Route?.Awg == true ? $"Количество {(Limit == 0 ? "общее" : Limit)}  ›" : HasDetails ? $"Сеансов {Sessions} / {(Limit == 0 ? "общий" : Limit.ToString(CultureInfo.InvariantCulture))}  ›" : "›";
+        public string Count => Sessions < 0 ? "Нет данных" : !Editable ? $"Подключения {Sessions} / {Limit}" : Route?.Awg == true ? $"Количество {(Limit == 0 ? "общее" : Limit)}  ›" : HasDetails ? $"Сеансов {Sessions} / {(Limit == 0 ? "общий" : Limit.ToString(CultureInfo.InvariantCulture))}  ›" : "›";
         public string Display => !Editable ? $"{Name} · {Access} · {Count}" : !HasDetails ? $"ID {Id} — сведения недоступны" : $"{Name} — подключений: {Sessions}, лимит: {(Limit == 0 ? "общий лимит сервера" : Limit.ToString(CultureInfo.InvariantCulture))}" +
             (Role == "admin" ? " · Администратор сервера" : " · Пользователь") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "");
@@ -121,7 +122,6 @@ public sealed partial class ServerClientsWindow : Window
         var saveSettings = new Button { Content = "Сохранить лимит сервера", Padding = new Thickness(12, 5, 12, 5) };
         saveSettings.Click += async (_, _) => await RunAsync(SaveSettingsAsync);
         settings.Children.Add(saveSettings);
-        var settingsGroup = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
         var summary = new DockPanel();
         var configure = new Button { Content = "Настроить" };
         AdminLayout.Action(configure);
@@ -148,21 +148,23 @@ public sealed partial class ServerClientsWindow : Window
         var listHeader = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
         DockPanel.SetDock(listHeader, Dock.Top);
         list.Children.Add(listHeader);
+        var commands = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,16,0) };
+        listHeader.Children.Add(commands);
         var begin = new Button { Content = "Создать приглашение", Margin = new Thickness(0, 0, 8, 4), Padding = new Thickness(12, 7, 12, 7) };
         AdminLayout.Action(begin, true);
-        listHeader.Children.Add(begin);
+        commands.Children.Add(begin);
         var refresh = new Button { Content = "Обновить приглашения", Padding = new Thickness(12, 7, 12, 7) };
         AutomationProperties.SetName(refresh, "Обновить список");
         refresh.Click += async (_, _) => await RunAsync(RefreshAsync);
         AdminLayout.Action(refresh);
-        listHeader.Children.Add(refresh);
+        refresh.Margin = new Thickness(0,0,0,4);
+        commands.Children.Add(refresh);
         clients.SetResourceReference(BackgroundProperty, "VpsSurfaceBrush");
         clients.BorderThickness = new Thickness(0);
         clients.ItemTemplate = InvitationTemplate();
         var clientStyle = new Style(typeof(ListBoxItem), TryFindResource(typeof(ListBoxItem)) as Style);
         clientStyle.Setters.Add(new Setter(HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
         clientStyle.Setters.Add(new Setter(AutomationProperties.NameProperty, new Binding(nameof(ClientRow.Display))));
-        clientStyle.Setters.Add(new Setter(IsEnabledProperty, new Binding(nameof(ClientRow.Editable))));
         clients.ItemContainerStyle = clientStyle;
         ScrollViewer.SetHorizontalScrollBarVisibility(clients, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(clients, ScrollBarVisibility.Auto);
@@ -184,7 +186,6 @@ public sealed partial class ServerClientsWindow : Window
         var scroll = new ScrollViewer { Content = fields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         clients.SelectionChanged += (_, _) =>
         {
-            if (clients.SelectedItem is ClientRow { Editable: false }) { clients.SelectedItem = null; return; }
             if (clients.SelectedItem is ClientRow row)
             {
                 editorTitle.Text = row.HasDetails ? "Изменить приглашение" : "Сведения недоступны";
@@ -203,10 +204,10 @@ public sealed partial class ServerClientsWindow : Window
             }
             days.Clear();
             UpdateRoleEditor();
-            bool editable = clients.SelectedItem is not ClientRow { HasDetails: false };
+            bool editable = clients.SelectedItem is null or ClientRow { HasDetails: true, Editable: true, Route: null or { Issued: true, Revoked: false } };
             name.IsEnabled = limit.IsEnabled = days.IsEnabled = editable;
             foreach (var button in selectedActions) button.IsEnabled = clients.SelectedItem is ClientRow { HasDetails: true }
-                and not ClientRow { Route: { Issued:false } or { Revoked:true } or { Pending:true } };
+                and not ClientRow { Route: { Issued:false } or { Revoked:true } };
             if (clients.SelectedItem != null) ShowEditor();
         };
         Grid.SetRow(scroll, 1);
@@ -224,7 +225,7 @@ public sealed partial class ServerClientsWindow : Window
             scroll.ScrollToTop();
             create.Visibility = clients.SelectedItem == null ? Visibility.Visible : Visibility.Collapsed;
             foreach (var button in selectedActions)
-                button.Visibility = clients.SelectedItem == null ? Visibility.Collapsed : Visibility.Visible;
+                button.Visibility = clients.SelectedItem is null or ClientRow { Editable: false } or ClientRow { Route: { Revoked:true } or { Issued:false } } ? Visibility.Collapsed : Visibility.Visible;
             UpdateRoleEditor();
         }
         void ShowList()
@@ -242,7 +243,12 @@ public sealed partial class ServerClientsWindow : Window
         }
         showList = ShowList;
         showNew = () => { ShowList(); ShowEditor(); name.Focus(); };
-        cancel.Click += (_, _) => { if (CanLeaveEditor()) ShowList(); };
+        cancel.Click += async (_, _) =>
+        {
+            if (!CanLeaveEditor()) return;
+            ShowList();
+            if (attempt != null) await RunAsync(RefreshClientsOnlyAsync);
+        };
         begin.Click += (_, _) => { ShowEditor(); name.Focus(); };
         editorTitle.FontSize = 18;
         fields.Children.Add(editorTitle);
@@ -337,6 +343,7 @@ public sealed partial class ServerClientsWindow : Window
             catch (SshCommandFailure) when (ssh != null) { }
             settingsGroup.Visibility = !editing && (modern || ssh != null) ? Visibility.Visible : Visibility.Collapsed;
             await RefreshAsync();
+            await RestoreAttemptAsync();
         });
         };
         content.Loaded += initialize;
@@ -413,7 +420,7 @@ public sealed partial class ServerClientsWindow : Window
             cancelClaim ? "Отозвать приглашение…" : "Сохранить изменения";
         if (clients.SelectedItem is ClientRow selected)
             foreach (var action in selectedActions.Where(b => b != saveChanges))
-                action.Visibility = cancelClaim || (selected.Pending || selected.Route?.Awg == true) && Equals(action.Content, "Отключить текущие сеансы…")
+                action.Visibility = selected is { Editable: false } or { Route: { Revoked: true } or { Issued: false } } || cancelClaim || (selected.Pending || selected.Route?.Awg == true) && Equals(action.Content, "Отключить текущие сеансы…")
                     ? Visibility.Collapsed : Visibility.Visible;
         var restriction = roleRestriction ?? (clients.SelectedItem is not ClientRow { Role: "admin" } && !supportsAdminClaim
             ? "Для одноразовых приглашений администратора обновите MIGA на сервере." : null);
@@ -447,7 +454,17 @@ public sealed partial class ServerClientsWindow : Window
         root.IsEnabled = false;
         var progress = notifications.ShowProgress("Приглашения");
         try { await action(); }
-        catch (Exception error) { notifications.Show("Приглашения", SshCommandErrors.UserMessage(error), NotificationKind.Error); }
+        catch (Exception error)
+        {
+            var message = SshCommandErrors.UserMessage(error);
+            if (editing && clients.SelectedItem == null)
+            {
+                clientIdentity.Text = message + (attempt == null ? "" :
+                    "\nПараметры сохранены. Продолжите эту выдачу или вернитесь к списку для отмены незавершённой настройки.");
+                create.Content = attempt == null ? "Создать" : "Продолжить";
+            }
+            notifications.Show("Приглашения", message, NotificationKind.Error);
+        }
         finally
         {
             notifications.Dismiss(progress);
@@ -461,9 +478,19 @@ public sealed partial class ServerClientsWindow : Window
         await RefreshClientsAsync();
         if (modern || ssh != null)
         {
-            var configuration = await request(Guid.Empty, "settings", "get", null);
-            settingsRevision = configuration.TryGetProperty("revision", out var currentRevision) ? currentRevision.GetUInt64() : null;
-            maxSessions.Text = configuration.GetProperty("max_sessions").GetInt32().ToString(CultureInfo.InvariantCulture);
+            try
+            {
+                var configuration = await request(Guid.Empty, "settings", "get", null);
+                settingsRevision = configuration.TryGetProperty("revision", out var currentRevision) ? currentRevision.GetUInt64() : null;
+                maxSessions.Text = configuration.GetProperty("max_sessions").GetInt32().ToString(CultureInfo.InvariantCulture);
+                settingsGroup.IsEnabled = true;
+            }
+            catch (Exception ex) when (Recoverable(ex))
+            {
+                settingsGroup.IsEnabled = false;
+                maxSessions.Text = "Нет данных";
+                notifications.Show("Приглашения", "Не удалось загрузить настройки сервера.", NotificationKind.Warning);
+            }
         }
     }
 
@@ -473,47 +500,68 @@ public sealed partial class ServerClientsWindow : Window
         var activeIds = syncInvitations && syncLocalInvitations != null ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
         var cursors = new HashSet<string>(StringComparer.Ordinal);
         string? cursor = null;
-        do
+        bool complete = true;
+        try
         {
-            var response = await request(Guid.Empty, "client", "list",
-                cursor is null ? null : new Dictionary<string, object?> { ["after"] = cursor });
-            bool legacy = cursor is null && response.ValueKind == JsonValueKind.Array;
-            var page = legacy ? response : response.GetProperty("clients");
-            foreach (var item in page.EnumerateArray())
+            do
             {
-                string id = item.GetProperty("id").GetString() ?? "";
-                activeIds?.Add(ProtocolInvitation.ParseClientId(id));
-                if (item.TryGetProperty("name_unavailable", out _))
+                var response = await request(Guid.Empty, "client", "list",
+                    cursor is null ? null : new Dictionary<string, object?> { ["after"] = cursor });
+                bool legacy = cursor is null && response.ValueKind == JsonValueKind.Array;
+                var page = legacy ? response : response.GetProperty("clients");
+                foreach (var item in page.EnumerateArray())
                 {
-                    rows.Add(new(id, "", 0, 0, "", null, HasDetails: false));
-                    continue;
+                    string id = item.GetProperty("id").GetString() ?? "";
+                    activeIds?.Add(ProtocolInvitation.ParseClientId(id));
+                    if (item.TryGetProperty("name_unavailable", out _))
+                    {
+                        rows.Add(new(id, "", 0, 0, "", null, HasDetails: false));
+                        continue;
+                    }
+                    string label = item.TryGetProperty("name", out var clientName) ? clientName.GetString() ?? "" :
+                        System.Text.Encoding.UTF8.GetString(ServerAdministration.DecodeBase64Url(item.GetProperty("name_b64").GetString() ?? ""));
+                    rows.Add(new(id, label, item.GetProperty("limit").GetUInt32(),
+                        item.GetProperty("sessions").GetInt32(),
+                        item.TryGetProperty("role", out var clientRole) ? clientRole.GetString() ?? "user" : "user",
+                        item.TryGetProperty("revision", out var revision) ? revision.GetUInt64() : null,
+                        ExpiresAt: item.TryGetProperty("expires_at", out var expiry) ? expiry.GetInt64() : 0,
+                        Pending: item.TryGetProperty("one_time", out var pending) && pending.ValueKind == JsonValueKind.True));
                 }
-                string label = item.TryGetProperty("name", out var clientName) ? clientName.GetString() ?? "" :
-                    System.Text.Encoding.UTF8.GetString(ServerAdministration.DecodeBase64Url(item.GetProperty("name_b64").GetString() ?? ""));
-                rows.Add(new(id, label, item.GetProperty("limit").GetUInt32(),
-                    item.GetProperty("sessions").GetInt32(),
-                    item.TryGetProperty("role", out var clientRole) ? clientRole.GetString() ?? "user" : "user",
-                    item.TryGetProperty("revision", out var revision) ? revision.GetUInt64() : null,
-                    ExpiresAt: item.TryGetProperty("expires_at", out var expiry) ? expiry.GetInt64() : 0,
-                    Pending: item.TryGetProperty("one_time", out var pending) && pending.ValueKind == JsonValueKind.True));
+                cursor = legacy ? null : response.GetProperty("next").GetString();
+                if (cursor is not null && !cursors.Add(cursor)) throw new InvalidDataException();
             }
-            cursor = legacy ? null : response.GetProperty("next").GetString();
-            if (cursor is not null && !cursors.Add(cursor)) throw new InvalidDataException();
+            while (cursor is not null);
         }
-        while (cursor is not null);
+        catch (Exception ex) when (Recoverable(ex))
+        {
+            complete = false;
+            activeIds = null;
+        }
         if (supportsAccess)
         {
             try { await MergeRoutesAsync(rows); }
-            catch (SshCommandFailure error) when (error.ServerErrorCode is "access_unavailable" or "access_update_required")
+            catch (Exception ex) when (Recoverable(ex))
             {
-                accessSummary.Text = "Не удалось загрузить маршруты и устройства AmneziaWG. Проверьте службу MIGA.";
+                complete = false;
+                // Never let an unclassified route fall through to legacy client mutations.
+                rows.RemoveAll(row => row.Route == null);
             }
         }
+        if (!complete)
+        {
+            notifications.Show("Приглашения", "Список загружен не полностью. Обновим автоматически.", NotificationKind.Warning);
+            ScheduleRefresh();
+        }
+        emptyList.Text = complete ? "Приглашений пока нет" : "Не удалось загрузить список";
         rows = rows.OrderBy(row => row.Name, StringComparer.Ordinal).ToList();
         string? selectedId = (clients.SelectedItem as ClientRow)?.Id;
         clients.ItemsSource = rows;
         emptyList.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (selectedId != null) clients.SelectedItem = rows.FirstOrDefault(row => row.Id == selectedId);
+        if (selectedId != null)
+        {
+            clients.SelectedItem = rows.FirstOrDefault(row => row.Id == selectedId);
+            if (clients.SelectedItem == null) showList?.Invoke();
+        }
         if (syncLocalInvitations is { } sync && activeIds != null) await sync(activeIds);
     }
 
@@ -529,6 +577,7 @@ public sealed partial class ServerClientsWindow : Window
 
     private Dictionary<string, object?> Options(ClientRow? row = null)
     {
+        if (supportsAccess && (row == null || row.Name != name.Text)) ValidateRouteName(name.Text);
         if (string.IsNullOrWhiteSpace(name.Text) || name.Text.Length > 256 || name.Text.Contains('\0') ||
             !uint.TryParse(limit.Text, NumberStyles.None, CultureInfo.InvariantCulture, out uint count))
             throw new InvalidDataException();
@@ -568,6 +617,8 @@ public sealed partial class ServerClientsWindow : Window
                 if (!via.ValidateChoice()) return;
                 result = await CreateRouteAsync(options);
             }
+            else if (attempt != null)
+                throw new ServerAdminAccessException("Не удалось проверить предыдущую выдачу. Восстановите управление сервером.");
             else result = await request(id, "client", "add", options);
         }
         finally { issuanceInFlight = false; }
@@ -580,7 +631,12 @@ public sealed partial class ServerClientsWindow : Window
         days.Clear();
         role.IsChecked = false;
         var invitation = new InvitationWindow(applyInvitation, true, value, true, administrative) { Owner = DialogOwner };
-        invitation.ContentRendered += (_, _) => invitationDisplayed?.Invoke(id);
+        invitation.ContentRendered += (_, _) =>
+        {
+            invitationDisplayed?.Invoke(id);
+            try { ForgetAttempt(); }
+            catch (IOException) { notifications.Show("Приглашения", "Не удалось удалить сохранённую попытку.", NotificationKind.Warning); }
+        };
         invitation.ShowDialog();
         showList?.Invoke();
         await RefreshAsync();
@@ -605,16 +661,24 @@ public sealed partial class ServerClientsWindow : Window
             await SelectedAsync("revoke");
             return;
         }
+        GuardOwnRoute(row);
         var patch = Options(row);
         if (patch.Count == 0) return;
         patch["id"] = row.Id;
         if (row.Revision.HasValue) patch["revision"] = row.Revision.Value;
+        if (row.Route != null && patch.ContainsKey("expires_at") && days.Text != "0")
+            patch["expires_at"] = (await ServerTimeAsync(request, Title)).AddDays(int.Parse(days.Text, CultureInfo.InvariantCulture)).ToUnixTimeSeconds();
         await MutateSelectionAsync("update", patch, OptionsForDraft(row));
     }
 
     private async Task SelectedAsync(string operation)
     {
         if (clients.SelectedItem is not ClientRow { HasDetails: true } row) return;
+        if (operation == "revoke" && row.Route != null)
+        {
+            await RemoveRouteAsync(row);
+            return;
+        }
         if (!MessageDialog.Confirm(DialogOwner, operation == "revoke"
             ? row.Pending ? "Отозвать одноразовое приглашение? Активировать его больше не получится. При необходимости выдайте новое приглашение VPN."
                 : "Отозвать доступ и закрыть все его подключения? Повторный вход по этому приглашению станет невозможен."

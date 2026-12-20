@@ -11,7 +11,7 @@ namespace MIGA_Agent.Views.Dialogs;
 
 public sealed partial class ServerClientsWindow
 {
-    private sealed record Route(string Id, string Protocol, string? Mirror, bool Disabled, bool Issued, bool Pending, bool Revoked, string? EntryIp, bool Failed, string? Target = null)
+    private sealed record Route(string Id, string Protocol, string? Mirror, bool Disabled, bool Issued, bool Pending, bool Revoked, string? EntryIp, bool Failed, string? Target = null, string? Binding = null, string? Actor = null)
     {
         public bool Awg => Protocol is "awg2" or "awg31";
         public string ProtocolLabel => Protocol switch { "awg2" => "AmneziaWG 2.0", "awg31" => "AmneziaWG 3.1", _ => "MIGA" };
@@ -31,7 +31,6 @@ public sealed partial class ServerClientsWindow
     private readonly StackPanel devices = new();
     private Button issueRouter = null!, toggleAccess = null!, showDevices = null!;
     private bool supportsAccess;
-    private (string Draft, Guid Create, Guid Reserve, Guid Commit, Dictionary<string, object?> Options)? attempt;
 
     private void AddRouteFields(StackPanel fields, Grid access)
     {
@@ -71,22 +70,15 @@ public sealed partial class ServerClientsWindow
         toggleAccess = AddButton("Отключить", async () =>
         {
             if (clients.SelectedItem is not ClientRow { Route: { } route } row) return;
-            if (route.Revoked)
+            if (route.Revoked) return;
+            if (!route.Issued || route.Target != null)
             {
-                var option = Mirrors.FirstOrDefault(item => item.Host == route.EntryIp)
-                    ?? throw new ServerAdminAccessException("Добавьте управление закреплённым зеркалом, чтобы подтвердить очистку.");
-                var relay = await MirrorChannel!(option);
-                var receipt = await relay(Guid.NewGuid(), "access", "receipt", new Dictionary<string,object?> { ["id"] = route.Id });
-                if (receipt.GetProperty("id").GetString() != route.Id) throw new InvalidDataException();
-                await request(Guid.NewGuid(), "access", "confirm", receipt.Deserialize<Dictionary<string,object?>>());
-                showList?.Invoke();
-                await RefreshAsync();
+                await RemoveRouteAsync(row);
                 return;
             }
-            if (!route.Issued && !MessageDialog.Confirm(DialogOwner, "Отменить незавершённую настройку?", Title)) return;
-            var data = new Dictionary<string, object?> { ["id"] = route.Id, ["revision"] = row.Revision };
-            if (route.Issued) data["enabled"] = route.Disabled;
-            await request(Guid.NewGuid(), "access", route.Issued ? "update" : "cancel", data);
+            GuardOwnRoute(row);
+            var data = new Dictionary<string, object?> { ["id"] = route.Id, ["revision"] = row.Revision, ["enabled"] = route.Disabled };
+            await request(Guid.NewGuid(), "access", "update", data);
             showList?.Invoke();
             await RefreshAsync();
         });
@@ -95,7 +87,6 @@ public sealed partial class ServerClientsWindow
 
     private void ConfigureRouteEditor(ClientRow? row)
     {
-        attempt = null;
         var route = row?.Route;
         devices.Children.Clear();
         transport.Visibility = row == null ? Visibility.Visible : Visibility.Collapsed;
@@ -106,11 +97,19 @@ public sealed partial class ServerClientsWindow
         via.Configure(Mirrors, null);
         if (row == null) limit.IsEnabled = role.IsChecked != true;
         protocol.SelectedIndex = route?.Protocol switch { "awg2" => 1, "awg31" => 2, _ => 0 };
-        issueRouter.Visibility = showDevices.Visibility = route?.Awg == true ? Visibility.Visible : Visibility.Collapsed;
+        bool readOnly = route is { Revoked:true } or { Issued:false } or { Target:not null };
+        issueRouter.Visibility = showDevices.Visibility = route?.Awg == true && !readOnly ? Visibility.Visible : Visibility.Collapsed;
         issueRouter.IsEnabled = route is { Issued:true, Disabled:false, Pending:false };
-        toggleAccess.Visibility = route == null ? Visibility.Collapsed : Visibility.Visible;
-        toggleAccess.Content = route?.Revoked == true ? "Подтвердить очистку" : route is { Issued:false } ? "Отменить настройку" : route?.Disabled == true ? "Включить" : "Отключить";
-        if (route != null) clientIdentity.Text = route.Description + "\nДля смены маршрута или протокола создайте новое приглашение.";
+        toggleAccess.Visibility = route == null || route.Revoked ? Visibility.Collapsed : Visibility.Visible;
+        toggleAccess.Content = route is { Issued:false } ? "Отменить настройку" : route?.Target != null ? "Удалить с зеркала" : route?.Disabled == true ? "Включить" : "Отключить";
+        extra.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
+        if (saveChanges != null) saveChanges.IsEnabled = !readOnly && row?.HasDetails == true && route?.Pending != true;
+        if (row == null)
+        {
+            create.Content = attempt == null ? "Создать" : "Продолжить";
+            if (attempt != null) FillDraft(attempt.Draft);
+        }
+        if (route != null) clientIdentity.Text = RouteDetail(row!) + (readOnly ? "" : "\nДля смены маршрута или протокола создайте новое приглашение.");
     }
 
     private async Task<JsonElement> CreateRouteAsync(Dictionary<string, object?> options)
@@ -123,7 +122,8 @@ public sealed partial class ServerClientsWindow
         options["protocol"] = selected;
         if (mirror != null) options["mirror_ip"] = mirror.Host;
         if (via.MirrorEnabled && mirror == null) throw new ServerAdminAccessException("Выберите доступное зеркало.");
-        var draft = JsonSerializer.Serialize(new { name.Text, limit = limit.Text, days = days.Text, role.IsChecked, selected, via.SelectedId });
+        var draft = new RouteDraft(name.Text, limit.Text, days.Text, role.IsChecked == true, selected, via.SelectedId, mirror?.Host);
+        clientIdentity.Text = mirror == null ? "Проверяем настройки сервера…" : $"Проверяем сервер и зеркало {mirror.Name}…";
         ServerAdminRequest? relay = null;
         if (mirror != null)
         {
@@ -133,21 +133,42 @@ public sealed partial class ServerClientsWindow
                 throw new ServerAdminAccessException($"Зеркало «{mirror.Name}» недоступно. Проверьте подключение, права и версию MIGA.");
             }
         }
-        if (attempt?.Draft != draft)
+        if (relay != null && mirror!.Host == observedChannel?.Host)
+            throw new ServerAdminAccessException("Зеркало и целевой сервер должны отличаться.");
+        var now = await ServerTimeAsync(request, Title, mirror != null);
+        if (relay != null)
+        {
+            var peerTime = await ServerTimeAsync(relay, mirror!.Name, true);
+            if (Math.Abs((now - peerTime).TotalSeconds) > 300)
+                throw new ServerAdminAccessException("Время серверов расходится. Проверьте синхронизацию времени.");
+        }
+        if (attempt != null && attempt.Draft != draft)
+            throw new ServerAdminAccessException("Сначала проверьте предыдущую выдачу в списке приглашений. Отмените незавершённую настройку перед изменением параметров.");
+        if (attempt == null)
         {
             // Start the term after the mirror preflight. A retry must carry the identical timestamp.
             if (timed.IsChecked == true)
-                options["expires_at"] = DateTimeOffset.UtcNow.AddDays(int.Parse(days.Text, System.Globalization.CultureInfo.InvariantCulture)).ToUnixTimeSeconds();
-            attempt = (draft, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), options);
+                options["expires_at"] = now.AddDays(int.Parse(days.Text, System.Globalization.CultureInfo.InvariantCulture)).ToUnixTimeSeconds();
+            Remember(new Attempt(draft, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), options));
         }
-        var action = attempt.Value;
-        var reply = await request(action.Create, "access", "create", action.Options);
+        var action = attempt!;
+        JsonElement reply;
+        try { reply = await IssueStepAsync(request, action.Create, "create", action.Options); }
+        catch (SshCommandFailure ex) when (ex.ServerErrorCode is "invalid_expiry" or "invalid_role" or "invalid_limit" or
+            "invalid_name" or "route_limit" or "client_revoked" or "route_cycle")
+        {
+            ForgetAttempt();
+            clientIdentity.Text = SshCommandErrors.UserMessage(ex);
+            throw;
+        }
         if (relay != null)
         {
-            var reserved = await relay(action.Reserve, "access", "reserve", reply.Deserialize<Dictionary<string,object?>>());
+            clientIdentity.Text = "Целевой сервер подготовлен. Проверяем связь с зеркалом…";
+            var reserved = await IssueStepAsync(relay, action.Reserve, "reserve", reply.Deserialize<Dictionary<string,object?>>());
             if (reserved.GetProperty("entry_ip").GetString() != mirror!.Host ||
                 reserved.GetProperty("route_id").GetString() != reply.GetProperty("route_id").GetString()) throw new InvalidDataException();
-            reply = await request(action.Commit, "access", "commit", reserved.Deserialize<Dictionary<string,object?>>());
+            clientIdentity.Text = "Места зарезервированы. Проверяем готовность обоих серверов…";
+            reply = await IssueStepAsync(request, action.Commit, "commit", reserved.Deserialize<Dictionary<string,object?>>());
         }
         var value = ProtocolInvitation.ReadIssuedInvitation(reply);
         var identity = ProtocolInvitation.Parse(value);
@@ -155,7 +176,6 @@ public sealed partial class ServerClientsWindow
             mirror != null && identity.Host != mirror.Host || identity.RequiresClaim != (role.IsChecked == true) ||
             reply.TryGetProperty("invitation", out var fallback) && fallback.GetString() != value)
             throw new ServerAdminAccessException("Сервер не подтвердил выбранный маршрут, протокол или права.");
-        attempt = null;
         return reply;
     }
 
@@ -176,9 +196,15 @@ public sealed partial class ServerClientsWindow
 
     private async Task MergeRoutesAsync(List<ClientRow> rows)
     {
-        var status = await request(Guid.Empty, "access", "status", null);
-        string Count(string key) => status.GetProperty(key).ValueKind == JsonValueKind.Null ? "нет данных" : status.GetProperty(key).ToString();
-        accessSummary.Text = $"Собственные {Count("own")} · Транзитные {Count("transit")} · Всего {Count("total")}";
+        accessSummary.Text = "Нет данных";
+        try
+        {
+            var status = await request(Guid.Empty, "access", "status", null);
+            string Count(string key) => status.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number ? value.ToString() : "Нет данных";
+            accessSummary.Text = $"Собственные {Count("own")} · Транзитные {Count("transit")} · Всего {Count("total")}";
+        }
+        catch (Exception ex) when (Recoverable(ex)) { ScheduleRefresh(); }
+        int retries = 0;
         await foreach (var item in Pages("list"))
         {
             var host = item.GetProperty("mirror_ip").GetString();
@@ -186,22 +212,37 @@ public sealed partial class ServerClientsWindow
                 Mirrors.FirstOrDefault(m => m.Host == host)?.Name ?? host, item.GetProperty("disabled").GetInt32() != 0,
                 item.GetProperty("issued").GetBoolean(), item.GetProperty("pending").GetInt32() != 0,
                 item.TryGetProperty("revoked", out var revoked) && revoked.GetInt32() != 0, host, item.TryGetProperty("error", out _),
-                item.TryGetProperty("target_ip", out var target) ? target.GetString() : null);
+                item.TryGetProperty("target_ip", out var target) ? target.GetString() : null,
+                item.TryGetProperty("binding", out var binding) ? binding.GetString() : null,
+                item.TryGetProperty("actor", out var actor) ? actor.ToString() : null);
+            if (route.Revoked)
+            {
+                if (attempt?.Create.ToString("N") == route.Id) ForgetAttempt();
+                if (retries++ < 3 && await SyncRouteAsync(route)) continue;
+                ScheduleRefresh();
+            }
             if (route.Target != null)
             {
                 var title = item.GetProperty("name").GetString() + " — Зеркало " + route.Target;
                 var active = item.TryGetProperty("active", out var count) && count.ValueKind == JsonValueKind.Number
                     ? count.GetInt32() : -1;
-                rows.Add(new(route.Id, title, item.GetProperty("limit").GetUInt32(), active, "user", null,
+                rows.Add(new(route.Id, title, item.GetProperty("limit").GetUInt32(), active, "user", item.GetProperty("revision").GetUInt64(),
                     ExpiresAt: item.GetProperty("expires_at").GetInt64(), Route: route));
                 continue;
             }
             var client = item.TryGetProperty("client_id", out var field) ? field.GetString() : null;
             var index = rows.FindIndex(r => r.Id == client);
             var revision = item.GetProperty("revision").GetUInt64();
-            if (index >= 0) rows[index] = rows[index] with { Route = route, Revision = revision };
-            else rows.Add(new(route.Id, item.GetProperty("name").GetString()!, item.GetProperty("limit").GetUInt32(),
-                0, item.GetProperty("role").GetString()!, revision, ExpiresAt: item.GetProperty("expires_at").GetInt64(), Route: route));
+            if (index >= 0) rows[index] = rows[index] with
+            {
+                Route = route, Revision = revision, HasDetails = true,
+                Name = item.GetProperty("name").GetString()!, Limit = item.GetProperty("limit").GetUInt32(),
+                Role = item.GetProperty("role").GetString()!, ExpiresAt = item.GetProperty("expires_at").GetInt64(),
+                Sessions = rows[index].HasDetails ? rows[index].Sessions : -1
+            };
+            else rows.Add(new(client ?? route.Id, item.GetProperty("name").GetString()!, item.GetProperty("limit").GetUInt32(),
+                item.TryGetProperty("active", out var countOwn) && countOwn.ValueKind == JsonValueKind.Number && countOwn.TryGetInt32(out var own) ? own : -1,
+                item.GetProperty("role").GetString()!, revision, ExpiresAt: item.GetProperty("expires_at").GetInt64(), Route: route));
         }
     }
 
@@ -216,7 +257,7 @@ public sealed partial class ServerClientsWindow
             var last = d.GetProperty("last_seen").GetInt64();
             string seen = last == 0 ? "нет данных" : DateTimeOffset.FromUnixTimeSeconds(last).ToLocalTime().ToString("g");
             var line = new WrapPanel { Margin = new Thickness(0,8,0,0) };
-            line.Children.Add(AdminLayout.Caption($"{d.GetProperty("name")} · {d.GetProperty("address")} · " +
+            line.Children.Add(AdminLayout.Caption($"{d.GetProperty("name")} · {d.GetProperty("address")} · {id} · " +
                 $"Последняя активность {seen}\n{DeviceTraffic(d)}" +
                 (revoked ? " · Отозвано" : "")));
             if (!revoked)

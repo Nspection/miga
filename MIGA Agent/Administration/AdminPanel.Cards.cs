@@ -1172,6 +1172,7 @@ public partial class AdminPanel
                     syncLocalInvitations: channel.Ssh?.SyncLocalInvitations, ssh: channel.Ssh?.CardSshManager,
                     managedByCard: true, invitationDisplayed: card.Operations.AcknowledgeInvitation)
                 {
+                    TargetIdentity = card.Fingerprint,
                     Mirrors = cards.Where(c => c != card && c.HasIdentity && c.Fingerprint != card.Fingerprint &&
                         !c.BlockedByKeyChange && c.IsAvailable && !c.HasPinnedAccess &&
                         !ManagedServerEntry.SameHost(c.ServerIp, card.ServerIp) &&
@@ -1207,7 +1208,13 @@ public partial class AdminPanel
                             };
                         }
                         var verified = await FindChannelAsync(mirror, candidate => candidate.Supports("access_v1"));
-                        return verified.Request;
+                        return (id, scope, op, fields) =>
+                        {
+                            if (!cards.Contains(mirror) || mirror.Fingerprint != option.Id || mirror.ServerIp != option.Host ||
+                                mirror.BlockedByKeyChange || mirror.HasPinnedAccess || !mirror.IsAvailable)
+                                throw new ServerAdminAccessException("Права управления зеркалом изменились.");
+                            return verified.Request(id, scope, op, fields);
+                        };
                     }
                 });
             }

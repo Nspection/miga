@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -71,44 +72,114 @@ internal static class AccessInvitation
             throw new InvalidDataException("Сервер вернул другой маршрут или протокол AmneziaWG.");
     }
 
-    internal static async Task<string> ActivateAsync(string value, string requestId)
+    internal static string ActivationHelper(string folder, string protocol)
+    {
+        var name = protocol switch { "awg2" => "migaawg20.exe", "awg31" => "migaawg31.exe", _ => throw new InvalidDataException() };
+        var path = Path.Combine(folder, name);
+        if (!File.Exists(path) || !File.Exists(Path.Combine(folder, "miga_client.exe")))
+            throw new IOException("Компоненты AmneziaWG установлены не полностью. Восстановите MIGA полным установщиком.");
+        return path;
+    }
+
+    private static async Task<JsonDocument> ReadActivationAsync(Stream input, CancellationToken token)
+    {
+        var buffer = new byte[16384];
+        int length = 0;
+        while (length < buffer.Length)
+        {
+            int n = await input.ReadAsync(buffer.AsMemory(length), token);
+            if (n == 0) break;
+            length += n;
+            if (buffer[length - 1] == 10) return JsonDocument.Parse(buffer.AsMemory(0, length));
+        }
+        throw new IOException();
+    }
+
+    internal static async Task<JsonDocument> ActivateWithHelperAsync(string exe, ProtocolInvitation identity,
+        Dictionary<string,object?> request, CancellationToken token)
+    {
+        var start = new ProcessStartInfo(exe, "--activate-tls13")
+        {
+            CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        token.ThrowIfCancellationRequested();
+        using var process = Process.Start(start) ?? throw new IOException();
+        void Stop()
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+        using var cancellation = token.Register(Stop);
+        try
+        {
+            var discard = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                host = identity.Host, port = identity.FirstPort, pin = identity.ServerKeyFingerprint, request
+            });
+            await process.StandardInput.BaseStream.WriteAsync(bytes, token);
+            await process.StandardInput.BaseStream.WriteAsync("\n"u8.ToArray(), token);
+            process.StandardInput.Close();
+            var result = await ReadActivationAsync(process.StandardOutput.BaseStream, token);
+            try
+            {
+                await process.WaitForExitAsync(token);
+                await discard;
+                if (process.ExitCode != 0 || process.StandardOutput.BaseStream.ReadByte() != -1) throw new IOException();
+                return result;
+            }
+            catch { result.Dispose(); throw; }
+        }
+        catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
+        finally { Stop(); }
+    }
+
+    private static async Task<JsonDocument> ActivateWithSystemTlsAsync(ProtocolInvitation identity,
+        Dictionary<string,object?> data, CancellationToken token)
+    {
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Parse(identity.Host), identity.FirstPort, token);
+        using var tls = new SslStream(client.GetStream(), false, (_, certificate, _, _) =>
+            certificate?.GetCertHashString(HashAlgorithmName.SHA256) == identity.ServerKeyFingerprint);
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            { TargetHost = identity.Host, EnabledSslProtocols = SslProtocols.Tls13 }, token);
+        await tls.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(data), token);
+        await tls.WriteAsync("\n"u8.ToArray(), token);
+        return await ReadActivationAsync(tls, token);
+    }
+
+    internal static async Task<string> ActivateAsync(string value, string requestId, string? recoverId)
     {
         var identity = Parse(value);
         if (identity.AccessProtocol == null) return value;
         var body = Body(value);
+        var helper = ActivationHelper(AppContext.BaseDirectory, identity.AccessProtocol);
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var token = timeout.Token;
-            using var client = new TcpClient();
-            await client.ConnectAsync(IPAddress.Parse(identity.Host), identity.FirstPort, token);
-            using var tls = new SslStream(client.GetStream(), false, (_, certificate, _, _) =>
-                certificate?.GetCertHashString(HashAlgorithmName.SHA256) == identity.ServerKeyFingerprint);
-            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-                { TargetHost = identity.Host, EnabledSslProtocols = SslProtocols.Tls13 }, token);
-            await tls.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new
+            var data = new Dictionary<string,object?>
             {
-                id = body["id"], activation = body["activation"], name = "Windows",
-                request_id = requestId
-            }), token);
-            await tls.WriteAsync("\n"u8.ToArray(), token);
-            var buffer = new byte[16384];
-            int length = 0;
-            while (length < buffer.Length)
+                ["id"] = body["id"], ["activation"] = body["activation"], ["name"] = "Windows",
+                ["request_id"] = requestId
+            };
+            if (recoverId != null) data["recover_id"] = recoverId;
+            using var reply = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
+                ? await ActivateWithSystemTlsAsync(identity, data, token)
+                : await ActivateWithHelperAsync(helper, identity, data, token);
+            if (recoverId != null && reply.RootElement.TryGetProperty("error", out var error) &&
+                error.GetString() == "activation_unavailable")
             {
-                int n = await tls.ReadAsync(buffer.AsMemory(length), token);
-                if (n == 0) break;
-                length += n;
-                if (buffer[length-1] == 10) break;
+                return await ActivateAsync(value, requestId, null);
             }
-            using var reply = JsonDocument.Parse(buffer.AsMemory(0, length));
             if (!reply.RootElement.TryGetProperty("config", out var field) || field.GetString() is not string config)
                 throw new IOException();
             CheckConfig(config, identity.AccessProtocol, identity.Host, identity.FirstPort);
             body["config"] = config;
             return Encode(body);
         }
-        catch (Exception e) when (e is AuthenticationException or IOException or SocketException or
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or AuthenticationException or IOException or SocketException or
             OperationCanceledException or JsonException or InvalidOperationException)
         {
             throw new IOException("Не удалось активировать AmneziaWG. Проверьте связь, срок и лимит устройств. При потере ответа проверьте список устройств перед повтором.");

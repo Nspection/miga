@@ -132,6 +132,9 @@ public sealed class SshCommandFailure : IOException
         string? message = code switch
         {
             "client_revoked" => "Приглашение отозвано.",
+            "certificate_invalid" or "certificate_expired" => "Проверка сертификата не пройдена. Проверьте службу MIGA.",
+            "clock_skew" => "Время серверов расходится. Проверьте синхронизацию времени.",
+            "router_required" => "Выберите устройство «Роутер» для выдачи конфигурации.",
             "mirror_unavailable" or "mirror_limit" => "Зеркало недоступно или не хватает свободных мест. Проверьте зеркало и повторите.",
             "access_unavailable" or "access_update_required" => "Служба выдачи недоступна. Проверьте установку и версию MIGA на обоих VPS.",
             "mirror_cleanup_pending" or "access_update_pending" => "Синхронизация с зеркалом не завершена. Проверьте связь и обновите список.",

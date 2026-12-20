@@ -210,6 +210,7 @@ internal sealed class OnlineControlPortsWindow : Window
             var check = await request(Guid.NewGuid(), "access", "check_ports", fields);
             if (ReadAwg(check) != ports) throw new InvalidDataException();
             string text = $"AmneziaWG 2.0 — {activeAwg.Two} → {ports.Two}\nAmneziaWG 3.1 — {activeAwg.Three} → {ports.Three}\n" +
+                (check.TryGetProperty("invitations", out var invitations) ? $"Затронуто приглашений — {invitations.GetInt32()}.\n" : "") +
                 $"Затронуто устройств — {check.GetProperty("affected").GetInt32()}.\n\n" +
                 "Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.";
             if (!(ConfirmAwg?.Invoke(text) ?? MessageDialog.ConfirmAction(DialogOwner, text, "Изменить порты AmneziaWG?", "Изменить", "Отмена"))) return;
