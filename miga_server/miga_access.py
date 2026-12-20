@@ -166,6 +166,24 @@ class Access:
             require(row and valid(row), "permission_denied")
         return True
 
+    def transport_allowed(self, route):
+        # The issuer is audit information after issuance. The peer is bound to
+        # this route by mutual TLS. Only execute() grants management rights.
+        if route["issued"]:
+            return True
+        return self.authorize(route["actor"])
+
+    def dependencies(self, params):
+        require(set(params) == {"client_id"})
+        value = params["client_id"]
+        require(isinstance(value, str) and re.fullmatch("[a-zA-Z0-9_-]{22}", value))
+        client = base64.urlsafe_b64decode(value + "==")
+        require(encode(client) == value)
+        row = self.sql("SELECT expires_at FROM clients WHERE id=? AND role='admin'", (client,)).fetchone()
+        count = self.sql("SELECT count(*) FROM access_routes WHERE actor=? AND revoked=0 "
+                         "AND (expires_at=0 OR expires_at>?)", (client.hex(), int(time.time()))).fetchone()[0]
+        return dict(count=count, expires_at=row[0] if row else 0)
+
     def client(self, r):
         original = bytes.fromhex(r["client"])
         return self.sql("SELECT * FROM clients WHERE (id=? OR claimed_from=?) AND revoked=0",
@@ -457,7 +475,7 @@ class Access:
     def reserve_mirror(self, rid):
         try:
             r = self.route(rid, "mirror")
-            if valid(r) and self.authorize(r["actor"]):
+            if valid(r) and self.transport_allowed(r):
                 return self.take_slot(r.get("management", False))
         except (Error,) + FAILURES:
             pass
@@ -574,7 +592,7 @@ class Access:
                     self.save(r)
             return revoked
         if not revoked:
-            self.authorize(r["actor"])
+            self.transport_allowed(r)
             require(1 <= limit <= self.status()["max_sessions"], "mirror_limit")
         r.update(limit=quantity(limit), expires_at=end, revoked=int(revoked), issued=r['issued'] or not revoked)
         with self.db:
@@ -597,7 +615,7 @@ class Access:
                     port = self.engine(r).port
                     c["ports"] = [[port, port]]
             c = transit.install(mode, c, pem(r["peer"]), self.root)
-            c["authorize"] = lambda: not closing and self.authorize(r["actor"])
+            c["authorize"] = lambda: not closing and self.transport_allowed(self.route(rid, mode))
             c["status"] = self.status
             c["state"] = lambda: self.route_state(rid, mode)
             c["sync_state"] = lambda flags: self.sync_state(rid, flags)
@@ -1311,7 +1329,7 @@ class Access:
             links = [link.stats()["active"] for link in self.links.values() if not link.target]
             own = doc["sessions"] + sum(self.active.values())
             relayed = sum(links) if None not in links else None
-            return dict(recovery_v1=True, preflight_v1=True, server_time=int(time.time()), own=own, transit=relayed, total=None if relayed is None else own + relayed,
+            return dict(recovery_v1=True, dependencies_v1=True, preflight_v1=True, server_time=int(time.time()), own=own, transit=relayed, total=None if relayed is None else own + relayed,
                         max_sessions=doc["max_sessions"], paused=doc["paused"])
         after = identifier(p["after"]) if "after" in p else ""
         if op == "devices":
@@ -1336,6 +1354,13 @@ class Access:
                     link = self.links.get(r["id"])
                     entry["active"] = link.stats()["active"] if link else None
                 entry.update(binding=self.binding(r), actor=r["actor"], created=r["created"])
+                if r["actor"] != "owner":
+                    creator = self.sql("SELECT * FROM clients WHERE id=? AND role='admin' AND pending_claim=0",
+                                       (bytes.fromhex(identifier(r["actor"])),)).fetchone()
+                    if not creator or not valid(creator):
+                        entry["creator_inactive"] = True
+                    elif creator["expires_at"]:
+                        entry["actor_expires_at"] = creator["expires_at"]
                 entry["mirror_ip"] = r.get("mirror_ip")
                 if r["id"] in self.engine_errors:
                     entry["error"] = self.engine_errors[r["id"]]
@@ -1360,6 +1385,8 @@ class Access:
             require(op == "device" and actor[7:] == p["id"], "permission_denied")
         maximum = req["maximum"]
         require(isinstance(p, dict))
+        if op == "dependencies":
+            return self.dependencies(p)
         if op == "preflight":
             return self.preflight(p)
         if op in ("ports", "check_ports"):

@@ -154,19 +154,33 @@ async def test():
                 p = dict(protocol=protocol, name="fixture")
                 if pinned:
                     p["mirror_ip"] = "127.0.0.3"
+                diagnostic = dict(protocol=protocol, limit=0)
+                if pinned:
+                    diagnostic["mirror_ip"] = p["mirror_ip"]
+                before = await execute("list", {})
+                report = await execute("preflight", diagnostic)
+                assert report["ok"] and report["effective_limit"] == 8
+                assert before == await execute("list", {})
                 key = secrets.token_hex(16)
                 result = await execute("create", p, key)
                 assert result == await execute("create", p, key)
                 if pinned:
                     reader, writer = await asyncio.open_unix_connection(str(mirror / "access.sock"))
-                    reserve = dict(actor="owner", operation="reserve", params=result,
+                    # A delegated administrator on the mirror provisions the transit.
+                    creator = secrets.token_bytes(16)
+                    with sqlite3.connect(mirror / "clients.sqlite3") as db:
+                        db.execute("INSERT INTO clients(id,secret,name,max_connections,role,expires_at,pending_claim) "
+                                   "VALUES(?,?,'test admin',1,'admin',0,0)", (creator, secrets.token_bytes(32)))
+                    reserve = dict(actor=creator.hex(), operation="reserve", params=result,
                                    request_id=secrets.token_hex(16), maximum=1133)
                     writer.write(json.dumps(reserve).encode() + b"\n")
                     await writer.drain()
                     resp = json.loads(await reader.readline())
                     writer.close()
                     assert "error" not in resp, resp.get("error")
-                    result = await execute("commit", resp)
+                    commit_id = secrets.token_hex(16)
+                    result = await execute("commit", resp, commit_id)
+                    assert result == await execute("commit", resp, commit_id)
                 assert result["invitation"] == result["versioned_invitation"]
                 assert result["id"] == key
                 revision = 0
@@ -192,6 +206,13 @@ async def test():
                 if protocol != "miga":
                     reply = await execute("router", dict(id=key, name="fixture"))
                     await ping(protocol, reply["config"])
+                    if pinned:
+                        with sqlite3.connect(mirror / "clients.sqlite3") as db:
+                            assert db.execute("UPDATE clients SET revoked=1 WHERE id=?", (creator,)).rowcount == 1
+                        # Give the link time to refresh authorization, then connect again.
+                        await asyncio.sleep(2)
+                        await ping(protocol, reply["config"])
+                        print("PASS new traffic after revoking mirror administrator", protocol, flush=True)
                     if not pinned:
                         old = await execute("ports", {})
                         selected = dict(awg2=old["awg2"], awg31=old["awg31"])
