@@ -225,7 +225,8 @@ std::optional<SyntheticDnsResponse> ReadSyntheticDnsResponse(std::span<const uin
     }
     if (offset != data.size())
         return std::nullopt;
-    response.negativeTtl = negativeTtl.value_or(0);
+    if (response.responseCode == 0 || response.responseCode == 3)
+        response.negativeTtl = negativeTtl.value_or(0);
     if (negativeTtl) response.referral = false;
     if (response.responseCode != 0) return response;
 

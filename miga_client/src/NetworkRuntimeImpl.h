@@ -146,6 +146,9 @@ struct NetworkRuntime::Impl {
         const std::string& fullRoutingProfileId, bool dnsResolverEnabled, uint32_t dnsResolverReservedThrough,
         const std::shared_ptr<const Configuration>& previous, std::unordered_map<size_t, TunnelRouteCache::Route>& ready);
     DWORD DnsWait();
+    Clock::time_point nextDnsPoll{};
+    void SendDns(const DnsClassifier::Output& item);
+    void FlushDns(const std::shared_ptr<const Configuration>& current, SyntheticDnsResolver::Outputs output);
     void Worker(auto& mailbox, DWORD (Impl::*nextWait)() = nullptr) {
         HANDLE events[]{stop, mailbox.Event()};
         while (WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) {
@@ -184,8 +187,8 @@ struct NetworkRuntime::Impl {
     void ExpireWaiting();
     void ResumeRoutes();
     void Send(const Packet& packet, const FlowRoute& route, bool dirty, bool resumed = false);
-    void Transmit(uint8_t* work, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
-        bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing);
+    bool Transmit(uint8_t* work, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
+        bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing, bool registeredDns = false);
     void SendCaptured(uint8_t* bytes, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
         AsyncTunnelSender::Timing timing);
     void Deliver(const Server*,DecodedPacket,std::string,WINDIVERT_ADDRESS,Clock::time_point);

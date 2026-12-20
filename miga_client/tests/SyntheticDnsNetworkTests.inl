@@ -104,6 +104,164 @@
             return dnsAddress(id);
         };
 
+        {
+            using namespace std::chrono_literals;
+            auto cfg = *runtime->config;
+            cfg.version += 100;
+            cfg.servers[0].rules.domainRules = {"zone.example"};
+            cfg.Index();
+            auto& r = runtime->syntheticDns;
+            auto& pool = runtime->buffers;
+            SyntheticDnsResolver::Outputs out;
+            const auto now = Clock::now();
+            uint32_t wake = 0;
+            auto request = [&](uint32_t upstream, const char* name = "zone.example") {
+                out.clear();
+                assert(r.Query(dns(BuildSyntheticDnsQuery(name, 1, 321), {17, 0xc0000201, 53000, upstream, 53}, true),
+                    cfg, pool, now, out));
+            };
+            auto issue = [&](uint32_t upstream, uint32_t ip) {
+                request(upstream);
+                assert(out.size() == 1 && out.front().route.serverId == 1);
+                r.Response(answer(*out.front().packet.bytes, ip, 1), 1, cfg, pool, now, out, wake);
+                DnsMessage learned;
+                assert(learned.Read(out.back().packet) && !learned.addresses.empty());
+                return learned.addresses.front().first;
+            };
+            const auto x = issue(resolver, shared);
+            const auto y = issue(resolver + 1, shared + 1);
+            auto connect = [&](uint32_t fake, int second) {
+                out.clear();
+                auto syn = MakePacket(true, uint16_t(53210 + second));
+                Write32(syn.bytes->data() + 16, fake);
+                readPacket(syn);
+                RouteDecision decision;
+                r.Route(syn, cfg, "", pool, now + std::chrono::seconds(second), decision, out);
+                return decision.route.translatedIp;
+            };
+            const auto target = connect(x, 0);
+            connect(x, 2);
+            assert(out.size() == 1);
+            auto error = answer(*out.front().packet.bytes, {}, 0, 2);
+            const uint8_t soa[] = {0xc0, 12, 0, 6, 0, 1, 0, 0, 0, 90, 0, 24,
+                0xc0, 12, 0xc0, 12, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 30};
+            (*error.bytes)[37] = 1;
+            error.bytes->insert(error.bytes->end(), std::begin(soa), std::end(soa));
+            readPacket(error);
+            r.Response(error, 1, cfg, pool, now + 2s, out, wake);
+            connect(x, 5);
+            const auto retries = out.size();
+            assert(retries == 1 && out.front().route.serverId == 1 && out.front().packet.view.tuple.remoteIp == resolver);
+            r.Response(answer(*out.front().packet.bytes, shared, 60), 1, cfg, pool, now + 5s, out, wake);
+            assert(connect(x, 6) == shared && connect(x, 33) == shared);
+            cfg.servers[1].rules.processRules = {"other.exe"};
+            cfg.Index();
+            auto saved = cfg.servers;
+            for (auto& server : cfg.servers) {
+                server.transport = std::make_shared<Transport>();
+                server.transport->id = &server - cfg.servers.data() + 1;
+                server.transport->session = std::make_shared<miga::v2::V2Transport>(miga::v2::Invitation{}, 0, INVALID_SOCKET);
+            }
+            request(resolver, "ordinary.example");
+            fprintf(stderr, "MIGA-28 distinct=%d correctTarget=%d retriesAt5s=%zu branchesAllDown=%zu\n",
+                int(x != y), int(target == shared), retries, out.size());
+            assert(x != y && target == shared && retries == 1 && out.size() == 1);
+            assert(out.front().route.serverId == 0);
+            r.Response(answer(*out.front().packet.bytes, {}, 0, 3), 0, cfg, pool, now, out, wake);
+            assert(out.size() == 2 && (out.back().packet.bytes->at(31) & 15) == 3);
+            request(resolver + 2);
+            assert(out.size() == 1 && !out.front().packet.address.Outbound && (out.front().packet.bytes->at(31) & 15) == 2);
+            cfg.servers[0] = saved[0];
+            request(resolver + 2);
+            assert(out.size() == 1 && out.front().route.serverId == 1);
+            const auto stale = answer(*out.front().packet.bytes, shared);
+            const auto oldTicket = out.front().ticket;
+            out.clear();
+            r.Failed(oldTicket, pool, out, now);
+            assert(out.size() == 1 && (out.front().packet.bytes->at(31) & 15) == 2);
+            request(resolver + 2);
+            r.Response(stale, 1, cfg, pool, now, out, wake);
+            r.Failed(oldTicket, pool, out, now);
+            assert(out.size() == 1 && out.front().packet.address.Outbound);
+            cfg.servers[0].transport = std::make_shared<Transport>();
+            cfg.servers[0].transport->id = 1;
+            r.Cleanup(now + 500ms, cfg, pool, out);
+            assert(out.size() == 2 && (out.back().packet.bytes->at(31) & 15) == 2);
+            cfg.servers[0] = saved[0];
+            request(resolver, "silent.example");
+            assert(out.size() == 2 && out.back().route.serverId == 1);
+            r.Response(answer(*out.front().packet.bytes, {}, 0, 3), 0, cfg, pool, now, out, wake);
+            r.Cleanup(now + 800ms, cfg, pool, out);
+            assert(out.size() == 3 && (out.back().packet.bytes->at(31) & 15) == 3);
+            cfg.servers = saved;
+            r.SetNetworkRevision(123);
+            assert(connect(x, 34) == 0 && out.empty());
+            // Saturate the listener limit with one coalesced transaction.
+            for (int i = 0; i < 512; ++i) {
+                request(resolver);
+                assert(out.size() == (i ? 0 : 1));
+            }
+            request(resolver);
+            assert(out.size() == 1 && !out.front().packet.address.Outbound && (out.front().packet.bytes->at(31) & 15) == 2);
+            out.clear();
+            r.Cleanup(now + 5s, cfg, pool, out);
+            assert(out.size() == 512 && !r.Pending());
+            request(resolver);
+            assert(out.size() == 1 && out.front().route.serverId == 1);
+        }
+
+        {
+            using namespace std::chrono_literals;
+            auto cfg = *runtime->config;
+            cfg.version += 110;
+            for (int id : {3, 4}) {
+                Server extra;
+                extra.transport = std::make_shared<Transport>();
+                extra.transport->id = id;
+                extra.transport->session = std::make_shared<miga::v2::V2Transport>(miga::v2::Invitation{}, 0, INVALID_SOCKET);
+                miga::v2::ProtocolV2SessionTestAccess::Ready(Native(extra.transport->session), uint16_t(20000 + id));
+                cfg.servers.push_back(extra);
+            }
+            cfg.Index();
+            auto& r = runtime->syntheticDns;
+            auto& pool = runtime->buffers;
+            SyntheticDnsResolver::Outputs out;
+            const auto now = Clock::now();
+            for (int i = 0; i < 411; ++i) {
+                out.clear();
+                const auto name = "cap" + std::to_string(i) + ".example";
+                auto request = dns(BuildSyntheticDnsQuery(name, 1, 456), {17, 0xc0000201, 53000, resolver, 53}, true);
+                assert(r.Query(request, cfg, pool, now, out));
+            }
+            assert(SyntheticDnsResolverTestAccess::Pending(r) == 2048);
+            assert(out.size() == 1 && !out.front().packet.address.Outbound && (out.front().packet.bytes->at(31) & 15) == 2);
+            out.clear();
+            r.Cleanup(now + 5s, cfg, pool, out);
+            assert(!r.Pending() && out.size() == 410);
+            fprintf(stderr, "MIGA-28 synthetic 2048 and listeners 512 drained, 750ms auxiliary deadline passed\n");
+        }
+
+        {
+            auto& cfg = *runtime->config;
+            auto& session = cfg.servers[0].transport->session;
+            auto request = dns(BuildSyntheticDnsQuery("send.example", 1, 654), {17, 0xc0000201, 53000, resolver, 53}, true);
+            cfg.servers[0].rules.domainRules.push_back("send.example");
+            cfg.Index();
+            SyntheticDnsResolver::Outputs out;
+            assert(runtime->syntheticDns.Query(request, cfg, runtime->buffers, Clock::now(), out));
+            assert(out.size() == 1 && out.front().route.serverId == 1);
+            const auto before = submissions.size();
+            auto saved = std::exchange(session, {});
+            runtime->SendDns(out.front());
+            Pump(*runtime);
+            session = saved;
+            assert(runtime->sessionWaiting.empty() && runtime->routeWaiting.empty());
+            assert(submissions.size() == before + 1 && Read16(submissions.back().data() + 28) == 654 &&
+                (submissions.back()[31] & 15) == 2);
+            cfg.servers[0].rules.domainRules.clear();
+            cfg.Index();
+        }
+
         // Drop direct DNS. A same-owner static interval cannot change a domain route.
         for (int scenario = 0; scenario < 3; ++scenario) {
             auto cfg = *runtime->config;
@@ -145,8 +303,18 @@
             } else {
                 resolverUnderTest.Cleanup(now + 2s, cfg, pool, out);
                 assert(out.size() == 2); // direct and the other VPS have not answered
-                resolverUnderTest.Cleanup(now + 4s, cfg, pool, out);
-                assert(out.size() == 2);
+                auto helper = std::find_if(out.begin(), out.end(), [](const auto& item) { return !item.route.serverId; });
+                assert(helper != out.end());
+                resolverUnderTest.Response(answer(*helper->packet.bytes, shared), 0, cfg, pool, now + 2s, out, wake);
+                RouteDecision selected;
+                resolverUnderTest.Route(syn, cfg, "", pool, now + 2s, selected, out);
+                assert(selected.resolutionPending);
+                auto other = std::find_if(out.begin(), out.end(), [](const auto& item) { return item.route.serverId == 2; });
+                assert(other != out.end());
+                resolverUnderTest.Response(answer(*other->packet.bytes, shared + 1), 2, cfg, pool, now + 2s, out, wake);
+                RouteDecision routed;
+                resolverUnderTest.Route(syn, cfg, "", pool, now + 2s, routed, out);
+                assert(routed.route.serverId == 2 && routed.route.translatedIp == shared + 1);
             }
         }
 

@@ -15,20 +15,21 @@ void SyntheticDnsStore::Clear() {
     lastAllocated_.store(0, std::memory_order_relaxed);
 }
 
-std::optional<uint32_t> SyntheticDnsStore::FindOrAllocate(std::string_view name) {
+std::optional<uint32_t> SyntheticDnsStore::FindOrAllocate(std::string_view name, std::string_view scope) {
     auto normalized = NormalizeSyntheticDnsName(name);
     if (!normalized)
         return std::nullopt;
-    if (const auto found = addresses_.find(*normalized); found != addresses_.end())
+    auto key = *normalized + std::string(scope);
+    if (const auto found = addresses_.find(key); found != addresses_.end())
         return found->second;
     if (names_.size() == Capacity)
         return std::nullopt;
 
-    auto address = FirstAddress + static_cast<uint32_t>(std::hash<std::string>{}(*normalized) % Capacity);
+    auto address = FirstAddress + static_cast<uint32_t>(std::hash<std::string>{}(key) % Capacity);
     while (names_.contains(address)) address = address == LastAddress ? FirstAddress : address + 1;
     names_.emplace(address, *normalized);
     try {
-        addresses_.emplace(std::move(*normalized), address);
+        addresses_.emplace(std::move(key), address);
     } catch (...) {
         names_.erase(address);
         throw;

@@ -23,6 +23,7 @@ struct ProtocolV2SessionTestAccess {
         Random(state->keys.dataC2S.data(), state->keys.dataC2S.size());
         Random(state->keys.dataS2C.data(), state->keys.dataS2C.size());
         session.Publish(state);
+        session.state_.store(ProtocolV2Session::State::Ready);
     }
     static void ReadyAdmin(ProtocolV2Session& session, uint16_t port) {
         auto state = std::make_shared<SessionSnapshot>();
@@ -231,6 +232,35 @@ void DnsReuseTests() {
     auto restored = dns.Response(DnsPacket(Read16(wire[0].packet.bytes->data() + 28), true), 1, config, now);
     assert(restored && restored->view.tuple.localIp == 0xc6120001 &&
         Read32(restored->bytes->data() + 12) == 0xc6120001 && Read16(restored->bytes->data() + 28) == 7890);
+    for (bool offline : {false, true}) {
+        auto attempt = dns.Query(synthetic, config, {}, pool, now, translated);
+        const auto ticket = attempt.front().ticket;
+        assert(ticket);
+        std::optional<Packet> failure;
+        if (offline) {
+            auto& session = config.servers.front().transport->session;
+            auto saved = std::exchange(session, {});
+            std::vector<DnsClassifier::Output> errors;
+            dns.Poll(config, now, errors);
+            session = saved;
+            assert(errors.size() == 1);
+            failure = errors.front().packet;
+        } else failure = dns.Failed(ticket);
+        assert(failure && !failure->address.Outbound && failure->view.tuple.localIp == 0xc6120001 &&
+            Read32(failure->bytes->data() + 12) == 0xc6120001 && Read16(failure->bytes->data() + 28) == 7890 &&
+            (failure->bytes->at(31) & 15) == 2);
+        assert(!dns.Failed(ticket) && !dns.Response(DnsPacket(ticket->id, true), 1, config, now));
+    }
+    for (int i = 0; i < 8192; ++i) {
+        auto request = dns.Query(packet, config, {}, pool, now, forced);
+        assert(request.size() == 1 && request.front().ticket);
+    }
+    auto overflow = dns.Query(packet, config, {}, pool, now, forced);
+    assert(overflow.size() == 1 && !overflow.front().ticket && !overflow.front().packet.address.Outbound);
+    assert(dns.TakeOverflows() == 1);
+    std::vector<DnsClassifier::Output> expired;
+    dns.Poll(config, now + std::chrono::seconds(31), expired);
+    assert(expired.size() == 8192 && !dns.Pending());
     auto pending = dns.Query(packet, config, {}, pool, now, forced);
     ++config.version;
     assert(!dns.Response(DnsPacket(Read16(pending[0].packet.bytes->data() + 28), true), 1, config, now));
@@ -349,6 +379,7 @@ void DnsTests() {
 
 namespace miga::runtime {
 struct SyntheticDnsResolverTestAccess {
+    static size_t Pending(const SyntheticDnsResolver& resolver) { return resolver.queries_.size(); }
     static void StartResolver(SyntheticDnsResolver& resolver) {
         assert(resolver.Preflight(true) == 0xc613ffffu);
     }

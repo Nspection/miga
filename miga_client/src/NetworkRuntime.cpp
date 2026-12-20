@@ -573,23 +573,67 @@ void NetworkRuntime::Impl::QueueRouteRefresh() {
         routeRefreshPending.store(false);
 }
 
+void NetworkRuntime::Impl::FlushDns(const std::shared_ptr<const Configuration>& current,
+    SyntheticDnsResolver::Outputs output) {
+    auto wakeups = syntheticDns.TakeWakeups();
+    if (output.empty() && wakeups.empty()) return;
+    networkCommands.Push([this, current, output = std::move(output), wakeups = std::move(wakeups)] {
+        if (prepared || config != current) return;
+        for (const auto& item : output) SendDns(item);
+        for (auto ip : wakeups) RetrySynthetic(ip);
+    });
+}
+
 DWORD NetworkRuntime::Impl::DnsWait() {
-    auto deadline = syntheticDns.NextDeadline();
-    if (deadline == (Clock::time_point::max)()) return INFINITE;
-    if (deadline <= Clock::now()) {
+    if (!dns.Pending() && !syntheticDns.Pending()) return INFINITE;
+    const auto now = Clock::now();
+    if (now >= nextDnsPoll || now >= syntheticDns.NextDeadline()) {
         const auto current = published.load();
         if (!current) return INFINITE;
         SyntheticDnsResolver::Outputs output;
-        syntheticDns.Cleanup(Clock::now(), *current, buffers, output);
-        if (!output.empty()) networkCommands.Push([this, current, output = std::move(output)] {
-            if (prepared || config != current) return;
-            for (const auto& item : output) Send(item.packet, item.route, true);
-        });
-        deadline = syntheticDns.NextDeadline();
-        if (deadline == (Clock::time_point::max)()) return INFINITE;
+        syntheticDns.SetNetworkRevision(windowsRoutes.Revision());
+        syntheticDns.Cleanup(now, *current, buffers, output);
+        if (now >= nextDnsPoll) {
+            nextDnsPoll = now + std::chrono::milliseconds(250);
+            dns.Poll(*current, now, output);
+        }
+        FlushDns(current, std::move(output));
+        if (!dns.Pending() && !syntheticDns.Pending()) return INFINITE;
     }
+    auto deadline = (std::min)(nextDnsPoll, syntheticDns.NextDeadline());
     const auto delay = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
     return delay > 0 ? static_cast<DWORD>(delay) : 0;
+}
+
+void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
+    if (!item.ticket) {
+        Send(item.packet, item.route, true);
+        return;
+    }
+    const auto& packet = item.packet;
+    const auto& route = item.route;
+    if (Clock::now() >= item.ticket->expires) return;
+    // Registered DNS has its own deadline and retry. Never enqueue it in the
+    // longer interface/session queues, even if readiness changed since Query.
+    if (route.kind == FlowRoute::Kind::Direct) {
+        auto address = packet.address;
+        auto bytes = packet.bytes->data();
+        WinDivertHelperCalcChecksums(bytes, static_cast<UINT>(packet.view.length), &address, 0);
+        if (reinject.SendDirect(network, bytes, packet.view.length, address, nullptr)) return;
+    } else if (auto server = config->ById(route.serverId); server && server->transport->ReadyForDns()) {
+        auto ready = routes.find(route.serverId);
+        if (ready != routes.end() && ready->second.mtu && ready->second.revision == windowsRoutes.Revision()) {
+            if (Transmit(packet.bytes->data(), packet.view, packet.address, route, true, *server, ready->second,
+                {packet.captured, packet.waitedForRoute, packet.stages}, true)) return;
+        } else QueueRouteRefresh();
+    }
+    if (!classifierCommands.TryPush([this, current = config, ticket = item.ticket] {
+        if (published.load() != current) return;
+        SyntheticDnsResolver::Outputs output;
+        if (ticket->synthetic) syntheticDns.Failed(ticket, buffers, output, Clock::now());
+        else if (auto reply = dns.Failed(ticket)) output.push_back({std::move(*reply), {}});
+        FlushDns(current, std::move(output));
+    })) Drop("dns_failure_queue_full");
 }
 
 void NetworkRuntime::Impl::Maintenance() {
@@ -597,6 +641,11 @@ void NetworkRuntime::Impl::Maintenance() {
     while (WaitForSingleObject(stop, 1000) == WAIT_TIMEOUT) {
         socketCommands.TryPush([this] {directory.Cleanup(Clock::now());});
         classifierCommands.TryPush([this] {
+            if (auto current = published.load(); current && dns.Pending()) {
+                SyntheticDnsResolver::Outputs out;
+                dns.Poll(*current, Clock::now(), out);
+                FlushDns(current, std::move(out));
+            }
             dns.Cleanup(Clock::now());
             const auto overflow = dns.TakeOverflows();
             if (overflow) logger->log(LOGGER_LEVEL_WARNING, "dns_capacity_exceeded count=" + std::to_string(overflow));
@@ -791,6 +840,7 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
             return;
         }
         const auto now = Clock::now();
+        syntheticDns.SetNetworkRevision(windowsRoutes.Revision());
         const bool synthetic = SyntheticDnsResolver::Contains(*current, packet.view.tuple.remoteIp);
         const bool directOnly = DirectIp::EchoProtocol(packet.view.tuple.protocol);
         auto owner = directOnly ? OwnerRecord{} : directory.Find(packet.view.tuple, packet.address.Timestamp, packet.view.syn, now);
@@ -920,7 +970,7 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
     }
     if (decision.resolutionPending) {
         if (measure) first.stages.Switch(PacketStages::Dns, Clock::now());
-        for (auto& item : output) Send(item.packet, item.route, true);
+        for (auto& item : output) SendDns(item);
         return;
     }
     if (decision.owner && diagnostics.enabled.load(std::memory_order_relaxed) &&
@@ -928,8 +978,18 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
         diagnostics.Observe(first.view.tuple, decision.owner->owner->process, decision.route, decision.reason);
     if (SyntheticAddress(first.view.tuple.remoteIp) &&
         decision.route.kind == FlowRoute::Kind::Unavailable) {
-        if (decision.negativeDnsAnswer) RejectSyntheticConnection(first, reinject, network);
-        while (!group.packets.empty()) {Take(group); Drop(decision.reason);}
+        bool firstRejected = true;
+        while (!group.packets.empty()) {
+            auto rejected = Take(group);
+            DnsMessage request;
+            if (rejected.view.tuple.remotePort == 53 && request.Read(rejected) && !request.response)
+                Send(DnsClassifier::Failure(rejected), {}, true);
+            else {
+                if (firstRejected && decision.negativeDnsAnswer) RejectSyntheticConnection(rejected, reinject, network);
+                Drop(decision.reason);
+            }
+            firstRejected = false;
+        }
         RemoveWaiting(key);
         return;
     }
@@ -954,7 +1014,7 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
                 item.packet.stages = query.stages;
                 item.packet.stages.Switch(PacketStages::Count, Clock::now());
             }
-            Send(item.packet, item.route, true);
+            SendDns(item);
         }
     } else {
         if (!flows.Commit(first.view, first.address.Timestamp, decision, Clock::now(),
@@ -1129,12 +1189,12 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
         {packet.captured, packet.waitedForRoute, packet.stages});
 }
 
-void NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
-    bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing) {
+bool NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
+    bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing, bool registeredDns) {
     if (config->fullRoutingServerId && route.serverId != config->fullRoutingServerId &&
         !diagnostics.MatchesForcedFlow(view.tuple, route.serverId)) {
         Drop("full_routing_wrong_server");
-        return;
+        return false;
     }
     if (route.translatedIp) {Write32(work + 16, route.translatedIp); dirty = true;}
     DiagnosticSession::PacketOptions options;
@@ -1146,7 +1206,7 @@ void NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const
     if (options.dontFragment) {
         if (view.length + overheadBytes > ready.mtu) {
             diagnostics.RejectBeforeSend(options.session);
-            return;
+            return false;
         }
         Write16(work + 6, 0x4000);
         dirty = true;
@@ -1192,7 +1252,8 @@ void NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const
     bool pending = false;
     const auto error = transport->session->Send(work, view.length, view.tuple.localIp, output, icmp, pending);
     if (pending) {
-        if (sessionWaiting.size() >= 1024 || view.length > 4 * 1024 * 1024 - sessionWaitingBytes) { Drop("session_queue_full"); return; }
+        if (registeredDns) return false;
+        if (sessionWaiting.size() >= 1024 || view.length > 4 * 1024 * 1024 - sessionWaitingBytes) { Drop("session_queue_full"); return false; }
         sessionWaiting.push_back({{buffers.Copy(work, view.length), address, view, Clock::now(),
             timing.received, timing.waitedForRoute}, route, dirty});
         if (logger->isEnabled(LOGGER_LEVEL_WARNING)) {
@@ -1201,14 +1262,16 @@ void NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const
             queued.stages.Switch(PacketStages::Session, queued.received);
         }
         sessionWaitingBytes += view.length;
-        return;
+        return false;
     }
-    if (error) { Drop(error); return; }
+    if (error) { Drop(error); return false; }
     if (!icmp.empty()) {
+        if (registeredDns) return false;
         auto reply = address; reply.Outbound = 0; reply.IPChecksum = 1;
-        reinject.Send(network, icmp.data(), icmp.size(), &reply, 1); return;
+        reinject.Send(network, icmp.data(), icmp.size(), &reply, 1); return false;
     }
     ++sentTunnel;
+    return true;
 }
 
 void NetworkRuntime::Impl::DrainSessions() {
@@ -1457,6 +1520,7 @@ void NetworkRuntime::Impl::SyntheticResponse(uint8_t* bytes, const WINDIVERT_ADD
         if (active != current) return;
         SyntheticDnsResolver::Outputs output;
         uint32_t wakeAddress = 0;
+        syntheticDns.SetNetworkRevision(windowsRoutes.Revision());
         syntheticDns.Response(packet, server, *current, buffers, Clock::now(), output, wakeAddress);
         if (server && !output.empty()) {
             output.back().packet.captured = packet.captured;
@@ -1490,8 +1554,10 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
             const auto now = Clock::now();
             const auto owner = directory.Find(packet.view.tuple, packet.address.Timestamp, false, now);
             const auto* server = owner ? current->Process(owner->owner->process->Name()) : nullptr;
+            syntheticDns.SetNetworkRevision(windowsRoutes.Revision());
             const auto handled = syntheticDns.Query(packet, *current, buffers, now, output,
                 server ? server->transport->id : 0);
+            FlushDns(current, {});
             if (handled && output.empty()) return;
             networkCommands.Push([this, packet, current, handled, output = std::move(output), now,
                 finished = logger->isEnabled(LOGGER_LEVEL_WARNING) ? Clock::now() : Clock::time_point{}]() mutable {
@@ -1505,7 +1571,7 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
                         item.packet.stages.Switch(PacketStages::ClassifierQueue, finished);
                         item.packet.stages.Switch(PacketStages::Count, Clock::now());
                     }
-                    Send(item.packet, item.route, true);
+                    SendDns(item);
                 }
             });
         })) Drop("synthetic_dns_queue_full");

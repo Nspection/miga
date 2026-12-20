@@ -11,7 +11,7 @@ namespace miga::runtime {
 class SyntheticDnsStore {
 public:
     void Clear();
-    std::optional<uint32_t> FindOrAllocate(std::string_view name);
+    std::optional<uint32_t> FindOrAllocate(std::string_view name, std::string_view scope = {});
     const std::string* Lookup(uint32_t address) const;
     uint32_t LastAllocated() const { return lastAllocated_.load(std::memory_order_relaxed); }
     static constexpr uint32_t DiagnosticEchoAddress = 0xc6120001;

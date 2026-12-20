@@ -19,7 +19,17 @@ public:
     DnsClassifier();
     uint64_t TakeOverflows();
     void Reconfigure(const Configuration& config);
-    struct Output { Packet packet; FlowRoute route; };
+    // Only registered DNS sends have a ticket. Never infer ownership from port 53.
+    struct Ticket {
+        uint16_t id;
+        bool synthetic;
+        Clock::time_point expires;
+    };
+    struct Output { Packet packet; FlowRoute route; std::shared_ptr<const Ticket> ticket{}; };
+    static Packet Failure(Packet packet);
+    std::optional<Packet> Failed(const std::shared_ptr<const Ticket>& ticket);
+    void Poll(const Configuration& config, Clock::time_point now, std::vector<Output>& out);
+    bool Pending() const { return !queries_.empty(); }
     const Server* Select(const Configuration& config, const std::string& process, uint32_t ip, Clock::time_point now, const char** reason = nullptr);
     const Server* Select6(const Configuration& config, const std::string& process, const Ip6& ip, Clock::time_point now, const char** reason);
     uint32_t Translate(uint32_t ip, size_t server, Clock::time_point now) const;
@@ -36,6 +46,7 @@ private:
     struct MappingHash { size_t operator()(const MappingKey& key) const; };
     struct Group {
         struct Answer {std::vector<std::pair<uint32_t, uint32_t>> addresses; Clock::time_point received;};
+        Packet client;
         uint16_t original = 0, type = 0;
         uint64_t version = 0;
         size_t primary = 0;
@@ -46,7 +57,7 @@ private:
         Clock::time_point expires;
         std::unordered_map<size_t, Answer> answers;
     };
-    struct QueryState { std::shared_ptr<Group> group; size_t server; };
+    struct QueryState { std::shared_ptr<Group> group; size_t server; std::shared_ptr<const Ticket> ticket; };
     struct Translation { uint32_t ip; Clock::time_point expires; };
     struct Dynamic { Clock::time_point expires; std::string question; };
     std::optional<uint16_t> Allocate(Clock::time_point now);

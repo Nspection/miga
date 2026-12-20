@@ -116,6 +116,9 @@ void NegativeTtl() {
     reply[3] &= 0xf0;
     const auto noData = ReadSyntheticDnsResponse(reply);
     assert(noData && noData->responseCode == 0 && noData->addresses.empty() && noData->negativeTtl == 30);
+    reply[3] |= 2;
+    const auto temporary = ReadSyntheticDnsResponse(reply);
+    assert(temporary && temporary->responseCode == 2 && !temporary->negativeTtl);
     const uint8_t ns[] = {0xc0, 0x0c, 0, 2, 0, 1, 0, 0, 0, 90, 0, 2, 0xc0, 0x0c};
     auto referral = BuildSyntheticDnsAnswer(question, {}, 0);
     referral[9] = 1;

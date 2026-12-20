@@ -90,6 +90,9 @@ uint64_t DnsClassifier::TakeOverflows() {const auto count = overflows_; overflow
 void DnsClassifier::Reconfigure(const Configuration& config) {
     if (version_ == config.version) return;
     version_ = config.version;
+    for (const auto& entry : queries_) freeIds_.push_back(entry.first);
+    queries_.clear();
+    queryDeadlines_.Clear();
     decltype(dynamic_) updated;
     for (const auto& item : dynamic_) if (const auto* server = config.Domain(item.second.question)) {
         const MappingKey key{item.first.ip, server->transport->id, item.first.ip6};
@@ -155,6 +158,48 @@ uint32_t DnsClassifier::Translate(uint32_t ip, size_t server, Clock::time_point 
     return found != translations_.end() && found->second.expires > now ? found->second.ip : 0;
 }
 
+// Build from the client-side datagram, before ID or Fake IP translation.
+Packet DnsClassifier::Failure(Packet packet) {
+    packet.bytes = std::make_shared<std::vector<uint8_t>>(*packet.bytes);
+    auto bytes = packet.bytes->data();
+    if (packet.view.tuple.ipv6) std::swap_ranges(bytes + 8, bytes + 24, bytes + 24);
+    else std::swap_ranges(bytes + 12, bytes + 16, bytes + 16);
+    auto udp = bytes + packet.view.header;
+    std::swap_ranges(udp, udp + 2, udp + 2);
+    Write16(udp + 10, uint16_t((Read16(udp + 10) & 0x7910) | 0x8082));
+    packet.address.Outbound = false;
+    packet.view.tuple = packet.view.IncomingTuple();
+    return packet;
+}
+
+std::optional<Packet> DnsClassifier::Failed(const std::shared_ptr<const Ticket>& ticket) {
+    auto it = queries_.find(ticket->id);
+    if (it == queries_.end() || it->second.ticket != ticket) return {};
+    auto group = it->second.group;
+    const bool primary = it->second.server == group->primary;
+    queryDeadlines_.Erase(it->first);
+    freeIds_.push_back(it->first);
+    queries_.erase(it);
+    if (!primary) return {};
+    return Failure(group->client);
+}
+
+void DnsClassifier::Poll(const Configuration& config, Clock::time_point now, std::vector<Output>& out) {
+    Reconfigure(config);
+    std::unordered_map<size_t, bool> readiness;
+    for (auto it = queries_.begin(); it != queries_.end();) {
+        auto current = it++;
+        const auto id = current->second.server;
+        auto [entry, inserted] = readiness.try_emplace(id);
+        if (inserted) {
+            const auto server = config.ById(id);
+            entry->second = server && server->transport->ReadyForDns();
+        }
+        if (now < current->second.group->expires && entry->second) continue;
+        if (auto reply = Failed(current->second.ticket)) out.push_back({std::move(*reply), {}});
+    }
+}
+
 std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, const Configuration& config, const std::string& process,
     PacketBufferPool& pool, Clock::time_point now, std::optional<FlowRoute> passthrough) {
     Reconfigure(config);
@@ -171,6 +216,7 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
     if (!primary) primary = config.Domain(message.question);
     if (!primary) return {{packet, {}}};
     auto group = std::make_shared<Group>();
+    group->client = packet;
     group->original = message.id; group->question = message.question; group->tuple = packet.view.tuple;
     group->expires = now + std::chrono::seconds(30);
     group->primary = primary->transport->id;
@@ -190,17 +236,19 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
         auto copy = packet;
         copy.bytes = pool.Copy(packet.bytes->data(), packet.view.length);
         Write16(copy.bytes->data() + copy.view.header + 8, *id);
-        queries_[*id] = {group, server.transport->id};
+        auto ticket = std::make_shared<Ticket>(*id, false, group->expires);
+        queries_[*id] = {group, server.transport->id, ticket};
         queryDeadlines_.Set(*id, group->expires);
-        result.push_back({std::move(copy), {FlowRoute::Kind::Tunnel, server.transport->id, 0}});
+        result.push_back({std::move(copy), {FlowRoute::Kind::Tunnel, server.transport->id, 0}, ticket});
     };
-    append(*primary);
-    if (result.empty()) return {};
+    if (primary->transport->ReadyForDns()) append(*primary);
+    if (result.empty()) return {{Failure(packet), {}}};
     if (passthrough) {
         result.front().route = *passthrough;
         return result;
     }
-    for (const auto& server : config.servers) if (server.transport->id != primary->transport->id) append(server);
+    for (const auto& server : config.servers)
+        if (server.transport->id != primary->transport->id && server.transport->ReadyForDns()) append(server);
     return result;
 }
 
@@ -212,12 +260,17 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
         // Once Cleanup retires a rewritten ID, its reply must never become a direct DNS observation.
         const auto found = queries_.find(message.id);
         if (found == queries_.end()) return {};
-        auto& query = found->second;
+        const auto query = found->second;
         auto& group = *query.group;
         const auto reversed = packet.view.IncomingTuple();
         if (group.expires <= now || query.server != serverId || !Exact(group.tuple, reversed) ||
             group.version != config.version || message.type != group.type || message.question != group.question ||
             group.answers.contains(serverId)) return {};
+        const auto server = config.ById(serverId);
+        if (!server || !server->transport->ReadyForDns()) return {};
+        queryDeadlines_.Erase(found->first);
+        freeIds_.push_back(found->first);
+        queries_.erase(found);
         group.answers[serverId] = {message.addresses, now};
         if (group.passthrough) {
             Write16(packet.bytes->data() + packet.view.header + 8, group.original);
