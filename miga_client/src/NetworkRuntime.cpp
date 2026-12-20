@@ -1219,7 +1219,7 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
 }
 
 bool NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
-    bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing, bool registeredDns) {
+    bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing, bool registeredDns, bool* retryPending) {
     if (config->fullRoutingServerId && route.serverId != config->fullRoutingServerId &&
         !diagnostics.MatchesForcedFlow(view.tuple, route.serverId)) {
         Drop("full_routing_wrong_server");
@@ -1278,9 +1278,11 @@ bool NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const
             return static_cast<Callbacks*>(context)->send(data, bytes, count, last);
         }};
     Buffer icmp;
-    bool pending = false;
-    const auto error = transport->session->Send(work, view.length, view.tuple.localIp, output, icmp, pending);
+    const auto backlog = sessionQueues.find(route.serverId);
+    bool pending = !retryPending && backlog != sessionQueues.end() && backlog->second.contains(FlowKey::From(view.tuple));
+    const auto error = pending ? nullptr : transport->session->Send(work, view.length, view.tuple.localIp, output, icmp, pending);
     if (pending) {
+        if (retryPending) { *retryPending = true; return false; }
         if (registeredDns) return false;
         if (sessionWaiting.size() >= 1024 || view.length > 4 * 1024 * 1024 - sessionWaitingBytes) { Drop("session_queue_full"); return false; }
         sessionWaiting.push_back({{buffers.Copy(work, view.length), address, view, Clock::now(),
@@ -1290,6 +1292,7 @@ bool NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const
             queued.stages = timing.stages;
             queued.stages.Switch(PacketStages::Session, queued.received);
         }
+        sessionQueues[route.serverId][FlowKey::From(view.tuple)].push_back(&sessionWaiting.back());
         sessionWaitingBytes += view.length;
         return false;
     }
@@ -1304,18 +1307,42 @@ bool NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const
 }
 
 void NetworkRuntime::Impl::DrainSessions() {
-    const auto now = Clock::now(); const auto count = (std::min)(size_t(128), sessionWaiting.size());
-    for (size_t n = 0; n < count; ++n) {
-        auto pending = std::move(sessionWaiting.front()); sessionWaiting.pop_front(); sessionWaitingBytes -= pending.packet.view.length;
-        const auto* server = config->ById(pending.route.serverId);
-        if (!server || now - pending.packet.received >= std::chrono::seconds(30)) {Drop("session_not_ready"); continue;}
-        const auto& tuple = pending.packet.view.tuple;
-        if (!(tuple.ipv6 ? server->transport->session->HasAddress6(tuple.local6) :
-              server->transport->session->HasAddress(tuple.localIp))) {
-            sessionWaitingBytes += pending.packet.view.length; sessionWaiting.push_back(std::move(pending)); continue;
+    const auto now = Clock::now();
+    size_t budget = 128;
+    for (auto it = sessionWaiting.begin(); it != sessionWaiting.end() && budget;) {
+        auto& packet = it->packet;
+        const auto id = it->route.serverId;
+        auto& queues = sessionQueues.at(id);
+        const auto flow = queues.find(FlowKey::From(packet.view.tuple));
+        if (flow->second.front() != &*it) { ++it; continue; }
+        const auto* server = config->ById(id);
+        if (!server || now - packet.received >= std::chrono::seconds(30)) {
+            Drop("session_not_ready");
+        } else {
+            const auto ready = routes.find(id);
+            if (ready == routes.end() || !ready->second.mtu || ready->second.revision != windowsRoutes.Revision()) {
+                QueueRouteRefresh();
+                ++it;
+                continue;
+            }
+            const auto& tuple = packet.view.tuple;
+            if (!(tuple.ipv6 ? server->transport->session->HasAddress6(tuple.local6) :
+                  server->transport->session->HasAddress(tuple.localIp))) { ++it; continue; }
+            // Address readiness can change during encoding. Keep this node and
+            // its original deadline on a second pending result.
+            bool pending = false;
+            auto timing = AsyncTunnelSender::Timing{packet.captured, packet.waitedForRoute, packet.stages};
+            if (logger->isEnabled(LOGGER_LEVEL_WARNING)) timing.stages.Switch(PacketStages::Count, now);
+            Transmit(packet.bytes->data(), packet.view, packet.address, it->route, it->dirty,
+                *server, ready->second, timing, false, &pending);
+            if (pending) { ++it; continue; }
         }
-        if (logger->isEnabled(LOGGER_LEVEL_WARNING)) pending.packet.stages.Switch(PacketStages::Count, now);
-        Send(pending.packet, pending.route, pending.dirty);
+        --budget;
+        sessionWaitingBytes -= packet.view.length;
+        flow->second.pop_front();
+        if (flow->second.empty()) queues.erase(flow);
+        if (queues.empty()) sessionQueues.erase(id);
+        it = sessionWaiting.erase(it);
     }
 }
 
@@ -1775,7 +1802,7 @@ void NetworkRuntime::Impl::ApplyPrepared() {
         readyWaiting.clear(); classificationRetries.clear();
         routeWaiting.clear(); routePendingServers.clear(); routePendingBytes = 0;
         routeResumeAt = (Clock::time_point::max)();
-        sessionWaiting.clear(); sessionWaitingBytes = 0;
+        sessionWaiting.clear(); sessionQueues.clear(); sessionWaitingBytes = 0;
     }
     restartRules.emplace(); restartRules->reserve(config->servers.size());
     restartFullRoutingProfileId.clear();
@@ -2086,7 +2113,7 @@ void NetworkRuntime::Impl::Stop() {
     waiting.clear(); waitingPorts.clear(); waitingDeadlines.Clear(); pendingPackets = pendingBytes = 0;
     readyWaiting.clear(); classificationRetries.clear(); routePendingServers.clear(); routeRefreshPending.store(false); processes.Clear();
     routeResumeAt = (Clock::time_point::max)();
-    sessionWaiting.clear(); sessionWaitingBytes = 0; reassembler.Clear(); innerReassembler.Clear();
+    sessionWaiting.clear(); sessionQueues.clear(); sessionWaitingBytes = 0; reassembler.Clear(); innerReassembler.Clear();
     dropSamples.clear();
     flows.Clear(); directIp.Clear(); directory.Clear(); dns.Clear(); routes.clear(); routeCache.clear(); routeWaiting.clear(); routePendingBytes = 0; prepared.reset(); config.reset();
     preparingSessions.store({});

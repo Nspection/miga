@@ -1144,7 +1144,8 @@ struct NetworkRuntimeTests {
                 runtime->Send(MakePacket(false), route, false);
                 runtime->SendCaptured(packet.bytes->data(), packet.view, packet.address, route, {});
                 check(submissions.size() == before + 128, "both send paths respect backlog", submissions.size() - before);
-                while (!runtime->sessionWaiting.empty()) runtime->DrainSessions();
+                for (int i = 0; i < 9 && !runtime->sessionWaiting.empty(); ++i) runtime->DrainSessions();
+                check(runtime->sessionWaiting.empty() && runtime->sessionWaitingBytes == 0, "queue drained", count);
             }
             check(submissions.size() == before + count + (count > 128 ? 2 : 0), "total delivered", submissions.size() - before);
         }

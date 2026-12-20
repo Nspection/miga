@@ -15,6 +15,7 @@
 #include "Ipv4Batch.h"
 #include "runtime/WindowsSnapshot.h"
 #include <future>
+#include <list>
 #include <thread>
 #include <string_view>
 
@@ -60,7 +61,10 @@ struct NetworkRuntime::Impl {
     DiagnosticSession diagnostics;
     ProtocolProfiles profiles;
     struct SessionWaiting { Packet packet; FlowRoute route; bool dirty; };
-    std::deque<SessionWaiting> sessionWaiting;
+    // List nodes stay valid while a different server drains out of order.
+    std::list<SessionWaiting> sessionWaiting;
+    using SessionFlows = std::unordered_map<FlowKey, std::deque<SessionWaiting*>, FlowKeyHash>;
+    std::unordered_map<size_t, SessionFlows> sessionQueues;
     size_t sessionWaitingBytes = 0;
     Buffer decodedPayload, outerReassembled;
     miga::v2::Ipv4Reassembler reassembler, innerReassembler;
@@ -189,7 +193,7 @@ struct NetworkRuntime::Impl {
     void ResumeRoutes();
     void Send(const Packet& packet, const FlowRoute& route, bool dirty, bool resumed = false);
     bool Transmit(uint8_t* work, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
-        bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing, bool registeredDns = false);
+        bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing, bool registeredDns = false, bool* retryPending = nullptr);
     void SendCaptured(uint8_t* bytes, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
         AsyncTunnelSender::Timing timing);
     void Deliver(const Server*,DecodedPacket,std::string,WINDIVERT_ADDRESS,Clock::time_point);
