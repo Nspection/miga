@@ -1,0 +1,157 @@
+// Linux-only broker admission for the MIGA server. One connection owns one
+// slot for the authenticated peer, independent of its current UDP endpoint.
+package device
+
+import (
+	"encoding/hex"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+var migaSocket, migaEnabled = os.LookupEnv("MIGA_SLOT_SOCKET")
+
+const migaIdle = 120 * time.Second
+
+type migaSlot struct {
+	mu    sync.Mutex
+	conn  *net.UnixConn
+	raw   syscall.RawConn
+	until time.Time
+	retry time.Time
+}
+
+func (s *migaSlot) releaseLocked() {
+	if s.conn != nil {
+		s.conn.Close()
+	}
+	s.conn = nil
+	s.raw = nil
+	s.until = time.Time{}
+}
+
+func (s *migaSlot) stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.releaseLocked()
+	s.retry = time.Time{}
+}
+
+// A blocked read notices both broker shutdown and explicit revocation. Move
+// the deadline only on wakeup so packet processing never needs a timer reset.
+func (s *migaSlot) watch(c *net.UnixConn, deadline time.Time) {
+	var buf [1]byte
+	for {
+		err := c.SetReadDeadline(deadline)
+		if err == nil {
+			_, err = c.Read(buf[:])
+		}
+		s.mu.Lock()
+		if s.conn != c {
+			s.mu.Unlock()
+			return
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) || !time.Now().Before(s.until) {
+			s.releaseLocked()
+			s.mu.Unlock()
+			return
+		}
+		deadline = s.until
+		s.mu.Unlock()
+	}
+}
+
+// Only the sequential receiver may acquire or renew. The request is issued
+// after authentication and replay checks, including for empty keepalives.
+func (peer *Peer) migaIncoming() bool {
+	if !migaEnabled {
+		return true
+	}
+	s := &peer.migaSlot
+	s.mu.Lock()
+	now := time.Now()
+	if !peer.isRunning.Load() {
+		s.mu.Unlock()
+		return false
+	}
+	if now.Before(s.until) {
+		s.until = now.Add(migaIdle)
+		s.mu.Unlock()
+		return true
+	}
+	s.releaseLocked()
+	if now.Before(s.retry) {
+		s.mu.Unlock()
+		return false
+	}
+	s.retry = now.Add(500 * time.Millisecond)
+	s.mu.Unlock()
+
+	conn, err := net.DialTimeout("unix", migaSocket, 150*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c := conn.(*net.UnixConn)
+	s.mu.Lock()
+	if !peer.isRunning.Load() {
+		s.mu.Unlock()
+		c.Close()
+		return false
+	}
+	s.conn = c // Stop can now interrupt the pending read without waiting.
+	s.mu.Unlock()
+
+	var reply [1]byte
+	err = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if err == nil {
+		_, err = io.WriteString(c, "awg "+hex.EncodeToString(peer.handshake.remoteStatic[:])+"\n")
+	}
+	if err == nil {
+		_, err = io.ReadFull(c, reply[:])
+	}
+	raw, rawErr := c.SyscallConn()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn != c {
+		return false
+	}
+	if err != nil || rawErr != nil || reply[0] != '1' || !peer.isRunning.Load() {
+		s.releaseLocked()
+		return false
+	}
+	s.raw = raw
+	s.until = time.Now().Add(migaIdle)
+	go s.watch(c, s.until)
+	return true
+}
+
+// Check once per batch in both directions. The nonblocking peek also catches
+// EOF before the watcher gets scheduled, including an immediately closed ACK.
+func (peer *Peer) migaAllowed() bool {
+	if !migaEnabled {
+		return true
+	}
+	s := &peer.migaSlot
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !peer.isRunning.Load() || s.raw == nil || !time.Now().Before(s.until) {
+		return false
+	}
+	open := false
+	err := s.raw.Control(func(fd uintptr) {
+		var b [1]byte
+		_, _, e := unix.Recvfrom(int(fd), b[:], unix.MSG_PEEK|unix.MSG_DONTWAIT)
+		open = e == unix.EAGAIN
+	})
+	if err != nil || !open {
+		s.releaseLocked()
+		return false
+	}
+	return true
+}

@@ -18,6 +18,27 @@ SOURCES = (
 )
 
 
+def install_admission(src):
+    # All injection points must match once in each verified source version.
+    def patch(file, before, after):
+        path = src / "device" / file
+        code = path.read_text(encoding="utf8")
+        if code.count(before) != 1:
+            raise ValueError("Unknown AmneziaWG admission hook in " + file)
+        path.write_text(code.replace(before, after), encoding="utf8")
+
+    shutil.copyfile(Path(__file__).with_name("AwgSlot.go.in"), src / "device/miga_slot_linux.go")
+    patch("peer.go", "type Peer struct {", "type Peer struct {\n\tmigaSlot migaSlot")
+    patch("peer.go", "peer.timersStop()", "peer.migaSlot.stop()\n\tpeer.timersStop()")
+    patch("receive.go", "validTailPacket = i",
+          "if !peer.migaIncoming() { continue }\n\t\t\tvalidTailPacket = i")
+    patch("receive.go", "if len(bufs) > 0 {\n\t\t\t_, err := device.tun.device.Write(",
+          "if len(bufs) > 0 && peer.migaAllowed() {\n\t\t\t_, err := device.tun.device.Write(")
+    # Control handshakes still have to run before an authenticated packet can arrive.
+    patch("send.go", "err := peer.SendBuffers(bufs)",
+          "var err error\n\t\tif peer.migaAllowed() { err = peer.SendBuffers(bufs) }")
+
+
 def build(output, cache, go):
     output.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
@@ -49,6 +70,7 @@ def build(output, cache, go):
         host = "127.0.0.1"
     }
     conn, err := listenConfig().ListenPacket(context.Background(), network, net.JoinHostPort(host, strconv.Itoa(port)))'''), encoding="utf8")
+            install_admission(src)
             target = output.resolve() / ("miga-awg" + suffix)
             subprocess.run([go, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
                             "-ldflags=-s -w -buildid= -X " + module + "/ipc.socketDirectory=/run/miga-awg",

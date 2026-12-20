@@ -31,6 +31,7 @@ struct V2ServerTests
     {
         V2Server server;
         auto &s = *server.impl_;
+        s.directory = directory;
         s.logger.setLevel(LOGGER_LEVEL_NONE);
         s.listenAddress = htonl(INADDR_LOOPBACK);
         s.maxSessions = 2;
@@ -334,6 +335,8 @@ struct V2ServerTests
         using Phase = v3::Client::State;
         const auto original = *client3.Current(now);
         const auto previousRoute = std::atomic_load(&s.dataSnapshot)->routes.at(assigned).socket;
+        const auto *held = s.allocations3.begin()->second.lease.get();
+        assert(held && held->local >= 0);
         auto oldRemote = remote;
         auto newRemote = BindPort(0, 256 * 1024, s.listenAddress);
         assert(newRemote >= 0 && s.sessions.size() == 1 && client.maxConnections == 1);
@@ -399,6 +402,7 @@ struct V2ServerTests
         drive(recovered, true, true);
         assert(s.occupiedSlots == 1 && s.slotsByClient.at(client.id) == 1 && s.recoveryExpiry3.empty());
         assert(s.sessions.size() == 1 && s.allocations3.size() == 1 && s.relays3.size() == 1);
+        assert(s.allocations3.begin()->second.lease.get() == held);
         assert(!previousRoute->enabled && recovered.Current(now)->path.session == original.path.session &&
                recovered.Current(now)->path.generation == 2 && recovered.Current(now)->addresses == original.addresses);
         assert(!s.Dispatch3(listener, Bound(oldRemote), frame.data(), frame.size()));

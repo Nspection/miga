@@ -21,12 +21,15 @@ internal suspend fun ProfileAdministration.accessCommand(op: String, params: JSO
                                                         mutation: Boolean = true) =
     request("access", op, JSONObject().put("params", params), mutation)
 
-internal suspend fun ProfileAdministration.accessRows(id: String? = null): List<JSONObject> {
+internal suspend fun ProfileAdministration.accessRows(id: String? = null) =
+    readAccessPages(id) { op, params -> accessCommand(op, params, false) }
+
+internal suspend fun readAccessPages(id: String?, fetch: suspend (String, JSONObject) -> JSONObject): List<JSONObject> {
     val rows = mutableListOf<JSONObject>()
     val params = JSONObject().put("id", id)
     val cursors = mutableSetOf<String>()
     do {
-        val result = accessCommand(if (id == null) "list" else "devices", params, false)
+        val result = fetch(if (id == null) "list" else "devices", params)
         val records = result.getJSONArray("rows")
         repeat(records.length()) { rows.add(records.getJSONObject(it)) }
         if (result.isNull("next")) break
@@ -152,17 +155,34 @@ internal data class AwgPorts(val v2: Int, val v31: Int) {
     }
 }
 
+internal val JSONObject.isTransit get() = !isNull("target_ip")
+
+internal data class TransitInvitation(val title: String, val description: String)
+
+internal fun JSONObject.transitInvitation(now: Long): TransitInvitation? {
+    if (!isTransit) return null
+    val status = when {
+        optInt("disabled") != 0 || optBoolean("disabled") -> "Отключено"
+        optLong("expires_at") in 1..now -> "Срок истёк"
+        else -> "Действует"
+    }
+    val active = metric("active").replaceFirstChar { it.uppercaseChar() }
+    val protocol = protocolTitle(getString("protocol"))
+    return TransitInvitation(getString("name") + " — Зеркало " + getString("target_ip"),
+        "$status · $protocol\nПодключено $active / " + metric("limit"))
+}
+
 internal fun JSONObject.isOwnAccess(client: String?): Boolean =
-    client != null && (optString("id") == client || optString("client_id") == client)
+    !isTransit && client != null && (optString("id") == client || optString("client_id") == client)
 
 internal fun List<JSONObject>.sessionClient(id: String): JSONObject? =
-    firstOrNull { (it.opt("client_id") as? String ?: it.optString("id")) == id }
+    firstOrNull { !it.isTransit && (it.opt("client_id") as? String ?: it.optString("id")) == id }
 
 internal fun mergeAccessRows(clients: List<JSONObject>, routes: List<JSONObject>): List<JSONObject> {
     val rows = clients.toMutableList()
     val index = clients.mapIndexed { position, client -> client.getString("id") to position }.toMap()
     for (route in routes) {
-        val position = (route.opt("client_id") as? String)?.let { index[it] }
+        val position = if (route.isTransit) null else (route.opt("client_id") as? String)?.let { index[it] }
         if (position == null) rows.add(route)
         else {
             val client = clients[position]

@@ -285,6 +285,53 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(api.Error, "invalid_role"):
             await self.target.execute(request("create", dict(req["params"], role="admin")))
 
+    async def test_shared_slots(self):
+        import base64
+        for server in (self.target, self.mirror):
+            server.runtime.write_text(json.dumps(dict(server.status(), max_sessions=1)))
+        first = (await self.route("awg2"))["id"]
+        second = (await self.route("awg31"))["id"]
+        await self.mirror.reconcile()
+        listing = await self.mirror.execute(request("list", {}))
+        self.assertEqual(2, len(listing["rows"]))
+        for row in listing["rows"]:
+            self.assertEqual("test", row["name"])
+            self.assertEqual("127.0.0.2", row["target_ip"])
+            self.assertNotIn("client_id", row)
+        keys = []
+        for rid in (first, second):
+            await self.target.execute(request("router", dict(id=rid, name="offline")))
+            pub = self.target.sql("SELECT public FROM access_devices WHERE route=?", (rid,)).fetchone()[0]
+            keys.append(base64.b64decode(pub).hex())
+        sock = str(self.target.directory / "test.sock")
+        server = await asyncio.start_unix_server(self.target.admit, path=sock)
+
+        async def attempt(key):
+            reader, writer = await asyncio.open_unix_connection(sock)
+            writer.write(("awg " + key + "\n").encode())
+            if await asyncio.wait_for(reader.read(1), 2) == b"1":
+                return writer
+            writer.close()
+            return None
+
+        async with server:
+            for owner in (self.target, self.mirror):
+                with owner.take_slot():
+                    self.assertIsNone(await attempt(keys[0]))
+            winners = await asyncio.gather(*(attempt(key) for key in keys))
+            self.assertEqual(1, sum(bool(w) for w in winners))
+            self.assertIsNone(self.target.take_slot())
+            self.assertIsNone(self.mirror.take_slot())
+            next(w for w in winners if w).close()
+            for _ in range(50):
+                if not any(x.reserved for x in self.mirror.links.values()):
+                    break
+                await asyncio.sleep(.02)
+            new = await attempt(keys[winners.index(None)])
+            self.assertIsNotNone(new)
+            new.close()
+            await asyncio.sleep(.1)
+
     async def test_router(self):
         result = await self.route("awg31")
         rid = result["id"]
@@ -295,8 +342,8 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(peer["config"].splitlines()[0].split()[-1], "".join(self.target.db.iterdump()))
         with self.assertRaisesRegex(api.Error, "already_issued"):
             await self.target.execute(req)
-        with self.assertRaisesRegex(api.Error, "invitation_limit"):
-            await self.target.execute(request("router", req["params"]))
+        extra = await self.target.execute(request("router", req["params"]))
+        await self.target.execute(request("revoke_device", dict(id=rid, device_id=extra["device_id"])))
         await self.target.execute(request("revoke_device", dict(id=rid, device_id=peer["device_id"])))
         self.assertEqual(len(self.engine.peers), 0)
 

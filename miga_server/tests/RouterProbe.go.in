@@ -26,6 +26,11 @@ func TestRouter37(t *testing.T) {
 	if dev.Up() != nil {
 		t.Fatal("up")
 	}
+	if os.Getenv("KEEPALIVE") == "yes" {
+		// No IP packet. PersistentKeepalive sends a transport keepalive on startup.
+		time.Sleep(800 * time.Millisecond)
+		return
+	}
 	c := netip.MustParseAddr(os.Getenv("ROUTER"))
 	s := netip.MustParseAddr(os.Getenv("SERVER"))
 	ping := tuntest.Ping(s, c)

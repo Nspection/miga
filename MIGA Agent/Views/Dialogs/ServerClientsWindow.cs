@@ -71,11 +71,15 @@ public sealed partial class ServerClientsWindow : Window
     private sealed record ClientRow(string Id, string Name, uint Limit, int Sessions, string Role, ulong? Revision, bool HasDetails = true, long ExpiresAt = 0, bool Pending = false, Route? Route = null)
     {
         public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : StringInfo.GetNextTextElement(Name);
-        public string Access => !HasDetails ? "Сведения недоступны" :
+        public bool Editable => Route?.Target == null;
+        private string TransitStatus => Route!.Revoked ? "Отозвано" : Route.Disabled ? "Отключено" :
+            ExpiresAt > 0 && ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() ? "Срок истёк" :
+            !Route.Issued ? "Настройка не завершена" : "Действует";
+        public string Access => !Editable ? TransitStatus + " · " + Route!.ProtocolLabel : !HasDetails ? "Сведения недоступны" :
             (Route?.Description ?? "MIGA · Напрямую") + " · " + (Pending ? "Администратор · ожидает активации" : Role == "admin" ? "Администратор" : "VPN") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "") + $" · ID {Id}";
-        public string Count => Route?.Awg == true ? $"Количество {(Limit == 0 ? "общее" : Limit)}  ›" : HasDetails ? $"Сеансов {Sessions} / {(Limit == 0 ? "общий" : Limit.ToString(CultureInfo.InvariantCulture))}  ›" : "›";
-        public string Display => !HasDetails ? $"ID {Id} — сведения недоступны" : $"{Name} — подключений: {Sessions}, лимит: {(Limit == 0 ? "общий лимит сервера" : Limit.ToString(CultureInfo.InvariantCulture))}" +
+        public string Count => !Editable ? (Sessions < 0 ? "Нет данных" : $"Подключения {Sessions} / {Limit}") : Route?.Awg == true ? $"Количество {(Limit == 0 ? "общее" : Limit)}  ›" : HasDetails ? $"Сеансов {Sessions} / {(Limit == 0 ? "общий" : Limit.ToString(CultureInfo.InvariantCulture))}  ›" : "›";
+        public string Display => !Editable ? $"{Name} · {Access} · {Count}" : !HasDetails ? $"ID {Id} — сведения недоступны" : $"{Name} — подключений: {Sessions}, лимит: {(Limit == 0 ? "общий лимит сервера" : Limit.ToString(CultureInfo.InvariantCulture))}" +
             (Role == "admin" ? " · Администратор сервера" : " · Пользователь") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "");
     }
@@ -158,6 +162,7 @@ public sealed partial class ServerClientsWindow : Window
         var clientStyle = new Style(typeof(ListBoxItem), TryFindResource(typeof(ListBoxItem)) as Style);
         clientStyle.Setters.Add(new Setter(HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
         clientStyle.Setters.Add(new Setter(AutomationProperties.NameProperty, new Binding(nameof(ClientRow.Display))));
+        clientStyle.Setters.Add(new Setter(IsEnabledProperty, new Binding(nameof(ClientRow.Editable))));
         clients.ItemContainerStyle = clientStyle;
         ScrollViewer.SetHorizontalScrollBarVisibility(clients, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(clients, ScrollBarVisibility.Auto);
@@ -179,6 +184,7 @@ public sealed partial class ServerClientsWindow : Window
         var scroll = new ScrollViewer { Content = fields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         clients.SelectionChanged += (_, _) =>
         {
+            if (clients.SelectedItem is ClientRow { Editable: false }) { clients.SelectedItem = null; return; }
             if (clients.SelectedItem is ClientRow row)
             {
                 editorTitle.Text = row.HasDetails ? "Изменить приглашение" : "Сведения недоступны";

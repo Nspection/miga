@@ -11,9 +11,10 @@ namespace MIGA_Agent.Views.Dialogs;
 
 public sealed partial class ServerClientsWindow
 {
-    private sealed record Route(string Id, string Protocol, string? Mirror, bool Disabled, bool Issued, bool Pending, bool Revoked, string? EntryIp, bool Failed)
+    private sealed record Route(string Id, string Protocol, string? Mirror, bool Disabled, bool Issued, bool Pending, bool Revoked, string? EntryIp, bool Failed, string? Target = null)
     {
         public bool Awg => Protocol is "awg2" or "awg31";
+        public string ProtocolLabel => Protocol switch { "awg2" => "AmneziaWG 2.0", "awg31" => "AmneziaWG 3.1", _ => "MIGA" };
         public string Description => (Protocol switch { "awg2" => "AmneziaWG 2.0", "awg31" => "AmneziaWG 3.1", _ => "MIGA" }) +
             (Mirror == null ? " · Напрямую" : " · Через зеркало · " + Mirror) +
             (Revoked ? " · Отозвано, ожидается очистка" : Failed ? " · Служба недоступна" : !Issued || Pending ? " · Настройка не завершена" : Disabled ? " · Отключено" : " · Включено");
@@ -184,7 +185,17 @@ public sealed partial class ServerClientsWindow
             var route = new Route(item.GetProperty("id").GetString()!, item.GetProperty("protocol").GetString()!,
                 Mirrors.FirstOrDefault(m => m.Host == host)?.Name ?? host, item.GetProperty("disabled").GetInt32() != 0,
                 item.GetProperty("issued").GetBoolean(), item.GetProperty("pending").GetInt32() != 0,
-                item.TryGetProperty("revoked", out var revoked) && revoked.GetInt32() != 0, host, item.TryGetProperty("error", out _));
+                item.TryGetProperty("revoked", out var revoked) && revoked.GetInt32() != 0, host, item.TryGetProperty("error", out _),
+                item.TryGetProperty("target_ip", out var target) ? target.GetString() : null);
+            if (route.Target != null)
+            {
+                var title = item.GetProperty("name").GetString() + " — Зеркало " + route.Target;
+                var active = item.TryGetProperty("active", out var count) && count.ValueKind == JsonValueKind.Number
+                    ? count.GetInt32() : -1;
+                rows.Add(new(route.Id, title, item.GetProperty("limit").GetUInt32(), active, "user", null,
+                    ExpiresAt: item.GetProperty("expires_at").GetInt64(), Route: route));
+                continue;
+            }
             var client = item.TryGetProperty("client_id", out var field) ? field.GetString() : null;
             var index = rows.FindIndex(r => r.Id == client);
             var revision = item.GetProperty("revision").GetUInt64();

@@ -3,6 +3,7 @@ package org.miga.android
 import org.junit.Assert.*
 import org.junit.Test
 import org.json.JSONObject
+import kotlinx.coroutines.runBlocking
 import java.util.Base64
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
@@ -62,6 +63,46 @@ class Access37Test {
         assertEquals("Mobile", rows.sessionClient("client")?.getString("name"))
         assertEquals("Local", rows.sessionClient("direct")?.getString("name"))
         assertNull(rows.sessionClient("route"))
+    }
+
+    private fun transit() = JSONObject().put("id", "relay").put("name", "Алексей")
+        .put("protocol", "awg31").put("target_ip", "203.0.113.10").put("limit", 3)
+        .put("active", 1).put("disabled", 0).put("expires_at", 0)
+
+    @Test fun mirrorShowsTargetAndPerRouteCountWithoutChangingName() {
+        val row = transit()
+        val item = checkNotNull(row.transitInvitation(100))
+        assertEquals("Алексей — Зеркало 203.0.113.10", item.title)
+        assertEquals("Действует · AmneziaWG 3.1\nПодключено 1 / 3", item.description)
+        assertEquals("Алексей", row.getString("name"))
+        assertFalse(row.isOwnAccess("relay"))
+        assertNull(listOf(row).sessionClient("relay"))
+        row.put("active", JSONObject.NULL).put("expires_at", 100)
+        assertEquals("Срок истёк · AmneziaWG 3.1\nПодключено Нет данных / 3",
+            row.transitInvitation(100)?.description)
+        row.put("disabled", 1)
+        assertTrue(row.transitInvitation(100)!!.description.startsWith("Отключено · "))
+    }
+
+    @Test fun mirrorOnNextPageStaysSeparateFromOwnInvitations() = runBlocking {
+        val local = JSONObject().put("id", "client").put("name", "Телефон")
+        val route = JSONObject().put("id", "route").put("client_id", "client")
+        val mirror = transit()
+        val cursors = mutableListOf<String>()
+        val pages = readAccessPages(null) { operation, params ->
+            assertEquals("list", operation)
+            cursors.add(params.optString("after"))
+            val first = !params.has("after")
+            JSONObject().put("rows", org.json.JSONArray().put(if (first) route else mirror))
+                .put("next", if (first) "route" else JSONObject.NULL)
+        }
+        assertEquals(listOf("", "route"), cursors)
+        val rows = mergeAccessRows(listOf(local), pages)
+        assertEquals(2, rows.size)
+        assertTrue(rows[0].isOwnAccess("client"))
+        assertNull(rows[0].transitInvitation(100))
+        assertTrue(rows[1].isTransit)
+        assertEquals("relay", rows[1].getString("id"))
     }
 
     @Test fun portsValidateAndUseExpectedPair() {

@@ -44,7 +44,9 @@
     const d = invite(name,'Гости',4,name==='NewYork'?'Germany':'',1,3);
     d.days=30; d.until=until(d.days);
     if(name==='Finland') for(let i=0;i<3;i++) b.devices.push(device(5+i,'Устройство '+(i+1),true));
-    return {name,rows:[a,b,c,d],limit:32,paused:false};
+    const rows=[a,b,c,d];
+    if(name==='Finland') rows.unshift({...invite(name,'Алексей',5,'',2,3),targetIp:ips[0]});
+    return {name,rows,limit:32,paused:false};
   }
   function ownerSession37(card,connected) {
     card.sshConnected=connected;
@@ -142,7 +144,7 @@
   }
   function stats() {
     const s=server(),a=model(), unknown=problem('stats');
-    const own=s.paused?0:s.rows.reduce((n,r)=>n+(r.unknown?0:count(r)),0);
+    const own=s.paused?0:s.rows.reduce((n,r)=>n+(r.unknown||r.targetIp?0:count(r)),0);
     const transit=s.paused?0:s.name==='Finland'?a.transit??0:0;
     const metric=(title,n)=>`<span>${title} <strong>${unknown?'Нет данных':n}</strong></span>`;
     return `<div class="a37-stats">${metric('Собственные',own)}${metric('Транзитные',transit)}${metric('Всего',own+transit)}
@@ -159,6 +161,11 @@
     return row(primary('create','Создать приглашение'),button('refresh','Обновить приглашения'),link('maintenance','Обслуживание'))+
       stats()+status()+(s.paused?warning('VPN и транзит приостановлены. Управление доступно. ' + link('pause','Возобновить')):'')+
       s.rows.slice(a.index*5,a.index*5+5).map(r=>{
+        if(r.targetIp) return `<div class="a37-entry" data-transit-row>
+          <span class="w1412-inv-icon">${esc(r.name[0])}</span>
+          <span><b>${esc(r.name)} — Зеркало ${esc(r.targetIp)}</b>${note(stateLabel(r))}${note(protocols[r.protocol])}</span>
+          <span class="a37-end">${problem('stats')?'Нет данных':`Подключения ${s.paused?0:a.transit??0} / ${limits(r)}`}</span>
+        </div>`;
         const title=r.unknown?'ID '+r.id:esc(r.name);
         const info=r.unknown?'Сведения недоступны':`${r.role?'Администратор · ':''}${route(r)} · ${term(r)} · ${stateLabel(r)}`;
         return `<button type="button" class="a37-entry" data-do37="open:${r.id}">

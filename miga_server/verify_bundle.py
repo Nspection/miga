@@ -81,7 +81,7 @@ def verify_access(files, modes):
     for engine in ("miga-awg20", "miga-awg31"):
         image = files.get(engine, b"")
         if (len(image) < 64 or image[:7] != b"\x7fELF\x02\x01\x01" or image[18:20] != b"\x3e\x00"
-                or b"/run/miga-awg" not in image or b"MIGA_AWG_LOOPBACK" not in image
+                or b"/run/miga-awg" not in image or b"MIGA_AWG_LOOPBACK" not in image or b"MIGA_SLOT_SOCKET" not in image
                 or not modes[engine] & 0o100 or not files.get(engine + "-LICENSE.txt")):
             raise ValueError("Incomplete Linux AmneziaWG engine: " + engine)
 

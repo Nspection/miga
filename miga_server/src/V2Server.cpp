@@ -1524,6 +1524,10 @@ void V2Server::Impl::Maintain()
     if (enable3)
     {
         Expire3(now);
+        std::vector<Endpoint3> disconnected;
+        for (const auto &[ep, slot] : allocations3)
+            if (slot.lease && slot.lease->Disconnected()) disconnected.push_back(ep);
+        for (const auto &ep : disconnected) Remove3(ep);
         const auto day = utc / 86400;
         if (day) required.insert(DailyPort(schedule, day - 1, portStart, portEnd));
         required.insert(DailyPort(schedule, day + 1, portStart, portEnd));
@@ -1580,6 +1584,7 @@ void V2Server::Impl::Maintain()
             pendingChanged = true;
         }
         if ((!session.active && !session.pending) || now - session.activity >= std::chrono::minutes(5) ||
+            (session.lease && session.lease->Disconnected()) ||
             (revoked.count(session.client) != 0 && revoked[session.client]))
         {
             Close(session);
@@ -1725,8 +1730,6 @@ void V2Server::Impl::Maintain()
             if (policy.is_object() && policy.value("time", uint64_t{0}) + 5 >= utc &&
                 policy.contains("routes") && policy.at("routes").is_object())
             {
-                externalSessions = std::min(policy.value("external", 0u), maxSessions);
-                transitCapacity.clear();
                 transitPaused.clear();
                 for (const auto &item : policy.at("routes").items())
                 {
@@ -1734,7 +1737,6 @@ void V2Server::Impl::Maintain()
                     if (inet_pton(AF_INET, item.key().c_str(), &parsed) != 1 || !item.value().is_object()) continue;
                     const auto ip = ntohl(parsed.s_addr);
                     if (item.value().value("paused", true)) transitPaused.insert(ip);
-                    transitCapacity[ip] = item.value().value("capacity", 0u);
                 }
             }
         }
@@ -1883,9 +1885,13 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
             Send(fd, peer, known->second.response);
         return;
     }
+    std::unique_ptr<SessionLease> lease;
     const auto limitReached = [&](BusyReason &reason) {
         if (enable3) Expire3(now);
-        return Full(client, reason);
+        if (Full(client, reason)) return true;
+        if (!lease) lease = AcquireLease(client.ingress);
+        if (!lease) reason = BusyReason::ServerLimit;
+        return !lease;
     };
     auto refused = busyReplies.find({hello.client, message.request});
     if (refused != busyReplies.end() && refused->second.until <= now)
@@ -1957,6 +1963,7 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
     if (sessions.count(session->id))
         return;
     session->client = hello.client;
+    session->lease = std::move(lease);
     session->ingress = client.ingress;
     session->version = message.version;
     session->bindReplyPort = bootstrapPort;

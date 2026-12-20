@@ -268,6 +268,11 @@ private fun clientName(row: JSONObject): String = when {
 private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val label = clientName(row)
+    row.transitInvitation(Instant.now().epochSecond)?.let { transit ->
+        val symbol = if (label.isEmpty()) "" else String(Character.toChars(label.codePointAt(0)))
+        VpsItem(transit.title, transit.description, symbol, green = true)
+        return
+    }
     val role = when (row.optString("role")) {
         "admin" -> "Администратор"
         "user" -> "VPN"
@@ -421,7 +426,11 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         val original = controller.rows("client", "clients")
         clients = if (access.accessV1) mergeAccessRows(original, controller.accessRows()) else original
         val id = selected?.optString("id")
-        if (id != null) edit(clients.orEmpty().firstOrNull { it.optString("id") == id })
+        if (id != null) {
+            val refreshed = clients.orEmpty().firstOrNull { !it.isTransit && it.optString("id") == id }
+            edit(refreshed)
+            if (refreshed == null) invitationEditor = false
+        }
     }
     suspend fun perform(action: suspend () -> Unit) {
         if (busy) return

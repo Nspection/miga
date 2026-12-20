@@ -123,8 +123,10 @@ void V2Server::Impl::Activate3(const Endpoint3 &ep, Allocation3 &slot, Session &
         const auto old = std::find_if(allocations3.begin(), allocations3.end(), [&](const auto &item) {
             return item.second.path.session == s.id && item.second.active;
         });
-        if (old != allocations3.end()) Erase3(old->first);
-        AddSlot(slot.client);
+        if (old == allocations3.end()) throw std::logic_error("missing_recovery_slot");
+        slot.lease = std::move(old->second.lease);
+        old->second.recovering = true; // Erase the old path without releasing the transferred slot.
+        Erase3(old->first);
         slot.recovering = false;
     }
     slot.path = s.pending->channel3->path;

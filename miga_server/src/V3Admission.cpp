@@ -89,6 +89,57 @@ void V2Server::Impl::Expire3(Clock::time_point now)
     }
 }
 
+bool V2Server::Impl::SessionLease::Disconnected() const
+{
+    if (mirror < 0) return false;
+    char byte;
+    const auto count = recv(mirror, &byte, 1, MSG_DONTWAIT | MSG_PEEK);
+    return count >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
+}
+
+std::unique_ptr<V2Server::Impl::SessionLease> V2Server::Impl::AcquireLease(uint32_t ingress) const
+{
+    auto lease = std::make_unique<SessionLease>();
+    if (directory.empty()) return lease; // In-memory protocol fixtures.
+    const auto slots = directory + "/slots";
+    if (mkdir(slots.c_str(), 0700) && errno != EEXIST) return {};
+    const int dir = open(slots.c_str(), O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return {};
+    for (unsigned i = 0; i < maxSessions; ++i)
+    {
+        const int fd = openat(dir, std::to_string(i).c_str(),
+                              O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0) continue;
+        if (!flock(fd, LOCK_EX | LOCK_NB))
+        {
+            lease->local = fd;
+            break;
+        }
+        ::close(fd);
+    }
+    ::close(dir);
+    if (lease->local < 0) return {};
+    if (!ingress) return lease;
+
+    // Bound cumulative waits within one dispatch batch. Maintenance refreshes
+    // the status consumed by the broker once per second (five-second TTL).
+    if (nextMaintenance != Clock::time_point{} && Clock::now() > nextMaintenance + seconds(1)) return {};
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    const auto path = directory + "/slots.sock";
+    if (path.size() >= sizeof(address.sun_path)) return {};
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    const int fd = lease->mirror = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0 || connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address))) return {};
+    const auto query = "miga " + TextIp(ingress) + "\n";
+    if (send(fd, query.data(), query.size(), MSG_NOSIGNAL) != ssize_t(query.size())) return {};
+    pollfd reply{fd, POLLIN, 0};
+    char granted;
+    if (poll(&reply, 1, 1500) != 1 || reply.revents != POLLIN ||
+        recv(fd, &granted, 1, 0) != 1 || granted != '1' || lease->Disconnected()) return {};
+    return lease;
+}
+
 bool V2Server::Impl::Full(const ClientRecord &client, BusyReason &reason) const
 {
     const auto it = slotsByClient.find(client.id);
@@ -97,18 +148,7 @@ bool V2Server::Impl::Full(const ClientRecord &client, BusyReason &reason) const
         reason = BusyReason::InvitationLimit;
         return true;
     }
-    if (client.ingress)
-    {
-        const auto capacity = transitCapacity.find(client.ingress);
-        const size_t used = it == slotsByClient.end() ? 0 : it->second;
-        if (capacity != transitCapacity.end() && used >= capacity->second &&
-            !(TransitPaused(client.ingress) && (client.pendingClaim || client.role == ClientRole::Admin)))
-        {
-            reason = BusyReason::ServerLimit;
-            return true;
-        }
-    }
-    if (occupiedSlots + externalSessions < maxSessions) return false;
+    if (occupiedSlots < maxSessions) return false;
     reason = BusyReason::ServerLimit;
     return true;
 }
@@ -226,6 +266,7 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
             slot.path.generation = recover->generation;
             slot.path.attempt = identity.attempt;
         }
+        else if (!(slot.lease = AcquireLease(client.ingress))) return failure(508);
         slot.client = client.id;
         slot.username = request.username;
         slot.relay = relay;

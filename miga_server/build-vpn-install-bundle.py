@@ -86,7 +86,7 @@ def build(server):
         if not binary.is_file():
             raise ValueError("Run python miga_server/build-awg.py before packaging")
         data = binary.read_bytes()
-        if data[:7] != b"\x7fELF\x02\x01\x01" or data[18:20] != b"\x3e\x00" or b"/run/miga-awg" not in data:
+        if data[:7] != b"\x7fELF\x02\x01\x01" or data[18:20] != b"\x3e\x00" or b"/run/miga-awg" not in data or b"MIGA_SLOT_SOCKET" not in data:
             raise ValueError(f"Unexpected MIGA engine {name}")
         files[name] = data
         files[name + "-LICENSE.txt"] = binary.with_name(name + "-LICENSE.txt").read_bytes()

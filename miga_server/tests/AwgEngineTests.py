@@ -11,7 +11,9 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 import zipfile
 
 
@@ -21,6 +23,7 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=build / "awg-sources")
     parser.add_argument("--go", default="go")
+    parser.add_argument("--idle", action="store_true", help="Also wait for real 120-second slot expiry")
     parser.add_argument("--image", default="miga37-transit:local")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=build) as tmp:
@@ -55,6 +58,7 @@ def run():
             PYTHONPATH=. python3 -B /sources/tests/AwgEngineTests.py
         """
         subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none",
+                        "-e", "CHECK_IDLE=" + ("1" if args.idle else "0"),
                         "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun",
                         "-v", f"{server}:/sources:ro", "-v", f"{build / 'awg-linux'}:/bin37:ro",
                         "-v", f"{tmp}:/test37:ro", args.image, "sh", "-ec", command], check=True)
@@ -65,9 +69,11 @@ def inside():
     from test_miga_transit import Relay
 
     class Suite(Relay):
-        async def exchange(self, version, pinned):
+        async def exchange(self, version, pinned, slots=False):
             e = awg.engine_for(version, self.rid if pinned else None)
-            e.start()
+            path = str(self.root / "slots.sock")
+            with patch.dict(os.environ, {"MIGA_SLOT_SOCKET": path} if slots else {}):
+                e.start()
             self.addCleanup(e.stop)
             self.ports = [e.port]
             if pinned:
@@ -104,15 +110,69 @@ def inside():
                            "allowed_ip=" + peer["AllowedIPs"], "endpoint=" + peer["Endpoint"],
                            "persistent_keepalive_interval=" + peer["PersistentKeepalive"]])
 
-            async def probe(blocked):
+            async def probe(blocked, keepalive=False):
                 exe = "./router" + version.replace(".", "")
                 env = dict(os.environ, ROUTER=cfg["Interface"]["Address"].split("/")[0],
-                           SERVER=gateway, BLOCKED="yes" if blocked else "no")
+                           SERVER=gateway, KEEPALIVE="yes" if keepalive else "no", BLOCKED="yes" if blocked else "no")
                 proc = await asyncio.create_subprocess_exec(
                     exe, "-test.run", "^TestRouter37$", "-test.timeout", "8s",
                     stdin=asyncio.subprocess.PIPE, env=env)
                 await proc.communicate(("\n".join(client) + "\n").encode())
                 self.assertEqual(proc.returncode, 0)
+
+            if slots:
+                await probe(True)  # Broker unavailable
+                accepted = asyncio.Queue()
+                requests = []
+                grant = False
+
+                async def broker(reader, writer):
+                    request = await reader.readline()
+                    requests.append(request)
+                    writer.write(b"1" if grant else b"0")
+                    await writer.drain()
+                    if grant:
+                        accepted.put_nowait((reader, writer))
+                    else:
+                        writer.close()
+
+                listener = await asyncio.start_unix_server(broker, path)
+                self.addCleanup(listener.close)
+                expected = b"awg " + awg._decode(p["public_key"]).hex().encode() + b"\n"
+                await probe(True)
+                self.assertEqual(requests, [expected])
+                grant = True
+                await probe(False, keepalive=True)
+                reader, writer = await asyncio.wait_for(accepted.get(), 2)
+                self.assertEqual(requests, [expected] * 2)
+                self.assertFalse(reader.at_eof())
+                await probe(False)
+                self.assertTrue(accepted.empty(), "active lease must be reused")
+                grant = False
+                writer.close()
+                await writer.wait_closed()
+                await asyncio.sleep(.6)
+                await probe(True)
+                self.assertEqual(requests, [expected] * 3)
+                grant = True
+                await probe(False)
+                reader, writer = await asyncio.wait_for(accepted.get(), 2)
+                self.assertEqual(requests, [expected] * 4)
+                if os.environ.get("CHECK_IDLE") == "1":
+                    started = time.monotonic()
+                    self.assertEqual(await asyncio.wait_for(reader.read(1), 130), b"")
+                    elapsed = time.monotonic() - started
+                    self.assertTrue(117 < elapsed < 130, elapsed)
+                    print("PASS idle release", version, round(elapsed, 2), flush=True)
+                    writer.close()
+                    await probe(False)
+                    reader, writer = await asyncio.wait_for(accepted.get(), 2)
+                e.remove(p["public_key"])
+                self.assertEqual(await asyncio.wait_for(reader.read(1), 2), b"")
+                writer.close()
+                self.assertTrue(accepted.empty())
+                print("PASS broker unavailable, denial, keepalive, reuse, EOF, retry and removal", version, flush=True)
+                return
 
             await probe(False)
             stats = e.stats()[p["public_key"]]
@@ -131,6 +191,12 @@ def inside():
             e.restore(dict(address=p["address"], public_key=p["public_key"]))
             await probe(False)
 
+        async def test20slot(self):
+            await self.exchange("2.0", False, True)
+
+        async def test31slot(self):
+            await self.exchange("3.1", True, True)
+
         async def test20(self):
             await self.exchange("2.0", False)
 
@@ -143,7 +209,7 @@ def inside():
         async def test31mirror(self):
             await self.exchange("3.1", True)
 
-    suite = unittest.TestSuite(Suite("test" + name) for name in ["20", "31", "20mirror", "31mirror"])
+    suite = unittest.TestSuite(Suite("test" + name) for name in ["20slot", "31slot", "20", "31", "20mirror", "31mirror"])
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
 
 

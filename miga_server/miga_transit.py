@@ -169,6 +169,8 @@ class Transit:
         self.tx = self.rx = self.drops = 0
         self.tasks = set()
         self.activations = set()
+        self.requests, self.granted, self.reserved = {}, {}, {}
+        self.sent_name = None
 
     def _allowed(self):
         end = self.config["expires_at"]
@@ -233,6 +235,55 @@ class Transit:
         except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
             return
 
+    def _control(self, port, data):
+        if not self.writer or self.writer.transport.get_write_buffer_size() > 262144:
+            if self.writer:
+                self.writer.transport.abort()
+            return False
+        self.writer.write(FRAME.pack(0, port, len(data)) + data)
+        return True
+
+    async def acquire(self, token, writer):
+        """A grant is valid only for this authenticated stream and this local session."""
+        if not self.target or not self._ready():
+            return False
+        future = asyncio.get_running_loop().create_future()
+        self.requests[token] = future
+        try:
+            if not self._control(3, token):
+                return False
+            if not await asyncio.wait_for(future, 1.0) or not self._ready():
+                return False
+            self.granted[token] = writer
+            return True
+        finally:
+            if self.requests.pop(token, None) and token not in self.granted:
+                self._control(5, token)
+
+    def release(self, token):
+        if self.granted.pop(token, None) is not None:
+            self._control(5, token)
+
+    def _drop_slots(self):
+        for future in self.requests.values():
+            if not future.done():
+                future.set_result(False)
+        for client in self.granted.values():
+            client.close()
+        for handle in self.reserved.values():
+            handle.close()
+        self.granted.clear()
+        self.reserved.clear()
+
+    def _reserve(self, token):
+        ok = token in self.reserved
+        if not ok and self._ready() and len(self.reserved) < self.config["limit"]:
+            handle = self.config["reserve"]()
+            if handle is not None:
+                self.reserved[token] = handle
+                ok = True
+        self._control(4, token + bytes([ok]))
+
     def _send(self, flow, port, data):
         if not self.writer or self.writer.transport.get_write_buffer_size() > 262144:
             self.drops += 1
@@ -259,6 +310,9 @@ class Transit:
 
     def _report(self):
         count = self.active if self.target and self.active is not None else -1
+        if self.target and self.config.get("name") and self.sent_name != self.config["name"]:
+            if self._control(6, self.config["name"].encode()):
+                self.sent_name = self.config["name"]
         self._send(0, 0, HEALTH.pack(self.local_ready and not self.revoked, count, *self._policy(),
                                      self.local_paused, self.local_capacity))
 
@@ -312,6 +366,8 @@ class Transit:
                 else:
                     self._report()
             if not self._ready():
+                if self.writer and (self.granted or self.reserved) and (not self._allowed() or not self.local_ready or not self.remote_ready):
+                    self.writer.transport.abort()
                 self._clear()
             for flow, (_, seen) in list(self.flows.items()):
                 if now - seen >= IDLE:
@@ -458,6 +514,18 @@ class Transit:
                 data = await reader.readexactly(size)
                 if flow:
                     await self._route(flow, port, data)
+                elif port == 3 and size == 16 and not self.target and "reserve" in self.config:
+                    self._reserve(data)
+                elif port == 4 and size == 17 and self.target:
+                    pending = self.requests.get(data[:16])
+                    if pending and not pending.done():
+                        pending.set_result(data[16] == 1)
+                elif port == 5 and size == 16 and not self.target:
+                    handle = self.reserved.pop(data, None)
+                    if handle is not None:
+                        handle.close()
+                elif port == 6 and size <= 256 and not self.target and "rename" in self.config:
+                    self.config["rename"](data.decode())
                 elif port == 1 and size == CHANGE.size and not self.target:
                     self._change(data)
                 elif port == 2 and size == RECEIPT.size and self.target:
@@ -481,6 +549,8 @@ class Transit:
             if self.writer is writer:
                 if self.pending and not self.pending.done():
                     self.pending.set_result(False)
+                self._drop_slots()
+                self.sent_name = None
                 self.writer = None
                 self.remote_ready = False
                 self._clear()

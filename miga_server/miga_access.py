@@ -122,6 +122,7 @@ class Access:
         self.active = {}
         self.listeners = {}
         self.capacity = {}
+        self.awg_leases = {}
         self.engine_errors = {}
 
     def status(self):
@@ -352,6 +353,92 @@ class Access:
         with self.db:
             self.save(r)
 
+    def take_slot(self, management=False):
+        """Keep an exclusive lock for the whole lease, shared with native MIGA."""
+        import fcntl
+        state = self.status()
+        if state["paused"] and not management:
+            return None
+        folder = self.directory / "slots"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        for index in range(state["max_sessions"]):
+            fd = os.open(folder / str(index), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            handle = os.fdopen(fd, "r+b")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return handle
+            except BlockingIOError:
+                handle.close()
+        return None
+
+    def reserve_mirror(self, rid):
+        try:
+            r = self.route(rid, "mirror")
+            if valid(r) and self.authorize(r["actor"]):
+                return self.take_slot(r.get("management", False))
+        except (Error,) + FAILURES:
+            pass
+        return None
+
+    def mirror_name(self, rid, value):
+        r = self.route(rid, "mirror")
+        r["name"] = name(value)
+        with self.db:
+            self.save(r)
+
+    async def admit(self, reader, writer):
+        handle = link = pub = rid = None
+        token = secrets.token_bytes(16)
+        try:
+            line = await asyncio.wait_for(reader.readline(), 2)
+            proto, key = line.decode("ascii").strip().split()
+            if proto == "awg" and re.fullmatch("[0-9a-f]{64}", key):
+                public = base64.b64encode(bytes.fromhex(key)).decode()
+                row = self.sql("SELECT route FROM access_devices WHERE public=? AND revoked=0", (public,)).fetchone()
+                if not row or public in self.awg_leases:
+                    return
+                rid = row[0]
+                r = self.route(rid)
+                if not valid(r) or r["pending"] or not r["issued"] or r["protocol"] not in VERSIONS:
+                    return
+                if r["limit"] and self.awg_count(rid) >= r["limit"]:
+                    return
+                handle = self.take_slot()
+                if handle is None:
+                    return
+                pub = public
+                self.awg_leases[pub] = rid
+                if r.get("mirror_ip"):
+                    link = self.links.get(rid)
+                    if not link:
+                        return
+            elif proto == "miga":
+                # Native sessions already hold their local lock.
+                link = next((x for x in self.links.values() if x.target and x.miga
+                             and x.config.get("source_ip") == key), None)
+                if not link:
+                    return
+            else:
+                return
+            if link and not await link.acquire(token, writer):
+                return
+            writer.write(b"1")
+            await writer.drain()
+            await reader.read(1)
+        except (Error, asyncio.TimeoutError) + FAILURES:
+            pass
+        finally:
+            if link:
+                link.release(token)
+            if pub:
+                self.awg_leases.pop(pub, None)
+            if handle:
+                handle.close()
+            writer.close()
+
+    def awg_count(self, rid):
+        return sum(route == rid for route in self.awg_leases.values())
+
     def publish_policy(self, status):
         external = sum(self.active.values())
         routes = {}
@@ -362,10 +449,8 @@ class Access:
             elif link.miga:
                 routes[link.config["source_ip"]] = dict(paused=state["paused"] or not state["ready"],
                                                         capacity=state["capacity"])
-        # Only actual authenticated sessions consume server capacity.
-        available = max(0, status.get("max_sessions", 0) - status.get("sessions", 0) - external)
-        self.capacity = {rid: min(link.config["limit"], available + (link.stats()["active"] or 0))
-                         for rid, link in self.links.items() if not link.target}
+        # Never promise the same free place to multiple links. Admission is on demand.
+        self.capacity = {rid: len(link.reserved) for rid, link in self.links.items() if not link.target}
         state = dict(time=int(time.time()), routes=routes, external=external)
         path = self.directory / "access-policy.json"
         tmp = self.directory / "access-policy.json.new"
@@ -403,9 +488,13 @@ class Access:
             c["active"] = lambda: self.active.get(rid)
             c["management"] = r.get("management", False) if mode == "mirror" else r["role"] == "admin"
             if mode == "mirror":
-                c["capacity"] = lambda: self.capacity.get(rid, c["limit"])
+                c["capacity"] = lambda: len(self.links[rid].reserved) if rid in self.links else 0
+                c["reserve"] = lambda: self.reserve_mirror(rid)
+                c["rename"] = lambda value: self.mirror_name(rid, value)
             c["update"] = lambda n, end, revoked: self.sync_mirror(rid, n, end, revoked)
             self.links[rid] = await transit.serve(c, mode)
+        if mode == "target":
+            self.links[rid].config["name"] = r["name"]
         return self.links[rid]
 
     def prepare(self, rid, actor, p, status):
@@ -534,13 +623,7 @@ class Access:
             old = self.sql("SELECT * FROM access_devices WHERE id=? AND route=? AND revoked=0",
                            (identifier(p["device_id"]), r["id"])).fetchone()
             require(old, "device_revoked")
-        rows = list(self.sql("SELECT * FROM access_devices WHERE route=? AND revoked=0", (r["id"],)))
-        require(old or len(rows) < (r["limit"] or status["max_sessions"]), "invitation_limit")
-        if r.get("mirror_ip"):
-            require(old or len(rows) < self.links[r["id"]].stats()["capacity"], "mirror_limit")
-        transit_count = sum(link.stats()["active"] or 0 for link in self.links.values() if not link.target)
-        require(old or self.sql("SELECT count(*) FROM access_devices WHERE revoked=0").fetchone()[0]
-                + status["sessions"] + transit_count < status["max_sessions"], "server_limit")
+        # Offline keys are bounded by the address pool, not the session quota.
         used = {row[0] for row in self.sql("SELECT address FROM access_devices WHERE revoked=0")}
         network = ipaddress.IPv4Network(engine.network)
         ip = next((str(ip) for ip in network.hosts() if ip != network[1] and str(ip) not in used), None)
@@ -570,7 +653,6 @@ class Access:
         return dict(device_id=did, config=config)
 
     def sample(self, r, stats):
-        active = 0
         now = int(time.time())
         for d in self.sql("SELECT * FROM access_devices WHERE route=? AND revoked=0", (r["id"],)).fetchall():
             pub = d["public"]
@@ -582,13 +664,11 @@ class Access:
             delta = [n - p if n >= p else n for n, p in zip(current, prev)]
             self.counters[pub] = current
             seen = max(d["last_seen"], s["last_handshake"], now if delta[0] else 0)
-            if seen > now - 120 and s["last_handshake"]:
-                active += 1
             if seen != d["last_seen"] or sum(delta):
                 with self.db:
                     self.sql("UPDATE access_devices SET rx=rx+?,tx=tx+?,last_seen=? WHERE id=?",
                              (*delta, seen, d["id"]))
-        self.active[r["id"]] = active
+        self.active[r["id"]] = self.awg_count(r["id"])
 
     async def cleanup(self, rid):
         if rid in self.links:
@@ -723,8 +803,7 @@ class Access:
                 if "expires_at" in p:
                     r["expires_at"] = expiry(p["expires_at"])
                 if "limit" in p:
-                    count = self.sql("SELECT count(*) FROM access_devices WHERE route=? AND revoked=0",
-                                     (r["id"],)).fetchone()[0]
+                    count = self.awg_count(r["id"])
                     r["limit"] = quantity(p["limit"])
                     if r["protocol"] == "miga":
                         current = self.client(r)
@@ -785,16 +864,22 @@ class Access:
             rows = self.sql("SELECT id,name,kind,address,revoked,rx,tx,last_seen FROM access_devices "
                             "WHERE route=? AND id>? ORDER BY id LIMIT 65", (p["id"], after))
         else:
-            rows = self.sql("SELECT id FROM access_routes WHERE mode='target' AND id>? AND (revoked=0 OR pending=1) ORDER BY id LIMIT 65",
+            rows = self.sql("SELECT id,mode FROM access_routes WHERE id>? AND (revoked=0 OR pending=1) ORDER BY id LIMIT 65",
                             (after,))
         result = dict(rows=[], next=None)
         for row in rows:
             if op == "devices":
                 entry = dict(row)
             else:
-                r = self.route(row["id"])
+                r = self.route(row["id"], row["mode"])
+                r.setdefault("name", "Приглашение")
+                r.setdefault("role", "user")
                 entry = {k: r[k] for k in ("id", "name", "role", "protocol", "limit", "disabled", "expires_at",
                                            "revision", "issued", "pending", "revoked")}
+                if r["mode"] == "mirror":
+                    entry["target_ip"] = r["target_ip"]
+                    link = self.links.get(r["id"])
+                    entry["active"] = link.stats()["active"] if link else None
                 entry["mirror_ip"] = r.get("mirror_ip")
                 if r["id"] in self.engine_errors:
                     entry["error"] = self.engine_errors[r["id"]]
@@ -935,12 +1020,17 @@ def notify():
 async def main(directory):
     os.umask(0o077)
     service = Access(directory)
+    slots = service.directory / "slots.sock"
+    os.environ["MIGA_SLOT_SOCKET"] = str(slots)
+    if slots.is_socket():
+        slots.unlink()
+    broker = await asyncio.start_unix_server(service.admit, path=str(slots), limit=128)
     path = service.directory / "access.sock"
     if path.is_socket():
         path.unlink()
     server = await asyncio.start_unix_server(service.handle, path=str(path), limit=8192)
     try:
-        async with server:
+        async with server, broker:
             initial_ports = False
             while True:
                 if not initial_ports:
@@ -957,6 +1047,7 @@ async def main(directory):
                 await asyncio.sleep(.5)
     finally:
         path.unlink(missing_ok=True)
+        slots.unlink(missing_ok=True)
         await service.close()
 
 

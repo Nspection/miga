@@ -3233,7 +3233,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   };
   function summary(ad, d, owner) {
     const paused = d.vpn?.paused || fault() === 'pause', unknown = fault() === 'stats';
-    const own = paused ? 0 : d.clients.reduce((n, r) => n + (live(r) && r.id !== owner ? r.sessions : 0), 0);
+    const own = paused ? 0 : d.clients.reduce((n, r) => n + (!r.targetIp && live(r) && r.id !== owner ? r.sessions : 0), 0);
     const transit = paused ? 0 : d.transit || 0;
     const stats = [['Собственные', own], ['Транзитные',transit], ['Всего',own+transit]];
     let html = panel('<div class="access37-metrics">' + stats.map(([label,v]) =>
@@ -3249,6 +3249,9 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     html += C.textbtn('Обслуживание','maintenance37');
     if (!d.clients.length) return html + hint('Пока нет приглашений');
     html += '<div class="access37" style="padding:0">' + d.clients.slice(page*size,page*size+size).map((r,i) => {
+      if(r.targetIp) return C.vpsItem(r.name+' — Зеркало '+r.targetIp,
+        status(r)+' · '+r.protocol+'\nПодключено '+(unknown?'Нет данных':transit)+' / '+r.limit,
+        r.name[0],{green:true}).replace(/^<button[^>]*>/,'<div class="vps-item" data-transit-row>').replace('<span class="muted fs20">›</span></button>','</div>');
       const locked = r.id === owner || !r.name || ad.busy;
       const line = r.name ? [r.role === 'admin' ? 'Администратор' : 'VPN', status(r), expiry(r)].join(' · ') + '\n' +
         (r.protocol || protocols[0]) + ' · ' + route(r) + '\n' +
@@ -3595,6 +3598,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     if (mirror) {
       d.transit=1;
       d.clients.push({...d.clients[1],name:'Семья',sessions:3,id:'family'});
+      d.clients.unshift({id:'relay37',name:'Алексей',role:'user',limit:3,sessions:0,targetIp:'203.0.113.10',protocol:protocols[2]});
     } else d.clients.unshift(row);
     if (condition==='long') {
       for(let i=0;i<24;i++) d.clients.push({id:'long-'+i,name:'Семейное подключение №'+i+' · '+ 'Рабочее устройство '.repeat(4),role:'user',sessions:0,limit:1});

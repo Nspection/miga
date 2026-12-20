@@ -11,6 +11,20 @@ struct V2ServerTests
         using namespace std::chrono;
         V2Server server;
         auto &s = *server.impl_;
+        s.directory = directory;
+        s.maxSessions = 1;
+        assert(!s.AcquireLease(0x7f250002)); // No broker: fail closed, release local slot.
+        auto held = s.AcquireLease(0);
+        assert(held && held->local >= 0 && !held->Disconnected());
+        int pair[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+        held->mirror = pair[0];
+        assert(!held->Disconnected());
+        close(pair[1]);
+        assert(held->Disconnected());
+        assert(!s.AcquireLease(0));
+        held.reset();
+        assert(s.AcquireLease(0));
         s.maxSessions = 2;
         s.listenAddress = htonl(0xc0000201);
         Random(s.shared.data(), s.shared.size());
@@ -55,7 +69,11 @@ struct V2ServerTests
         auto tamper = allocate;
         tamper.back() ^= 1;
         assert(s.Admit3(first, tamper, now, day).empty() && s.allocations3.empty());
+        const int otherProtocol = open((directory + "/slots/0").c_str(), O_RDWR);
+        assert(otherProtocol >= 0 && !flock(otherProtocol, LOCK_EX | LOCK_NB));
         auto reply = s.Admit3(first, allocate, now, day);
+        assert(!s.AcquireLease(0));
+        close(otherProtocol);
         v3::Stun answer;
         assert(v3::ReadResponse(reply, q, &key, answer) && !answer.error);
         assert(answer.relayed.ip == ntohl(s.listenAddress) && answer.mapped.port == first.port);
@@ -80,6 +98,7 @@ struct V2ServerTests
         s.Expire3(now + seconds(45) - std::chrono::milliseconds(1));
         assert(s.allocations3.size() == 1 && s.relays3.size() == 1);
         s.Expire3(now + seconds(45));
+        assert(s.AcquireLease(0));
         assert(s.allocations3.empty() && s.relays3.empty() && s.expiry3.empty());
         assert(s.Admit3(first, allocate, now + seconds(46), day).empty());
         auto session = std::make_unique<V2Server::Impl::Session>();

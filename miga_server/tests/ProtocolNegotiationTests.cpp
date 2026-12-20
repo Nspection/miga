@@ -480,6 +480,8 @@ struct V2ServerTests
         };
         const int firstTun = setup(a, "outer", key, outer), lastTun = setup(b, "inner", innerKey, inner);
         constexpr uint32_t ingress = 0x7f250002; // 127.37.0.2, dedicated egress of the target relay
+        std::atomic<bool> run{true};
+        std::thread broker;
         if (pinned)
         {
             sqlite3 *db = nullptr;
@@ -490,11 +492,35 @@ struct V2ServerTests
             assert(sqlite3_close(db) == SQLITE_OK);
             ClientRecord row;
             assert(b.store.Get(inner.clientId, row) && row.Allows(ingress) && !row.Allows(INADDR_LOOPBACK));
+            const int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+            sockaddr_un addr{};
+            addr.sun_family = AF_UNIX;
+            const auto path = b.directory + "/slots.sock";
+            assert(path.size() < sizeof(addr.sun_path));
+            std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+            assert(listener >= 0 && !bind(listener, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)));
+            assert(!listen(listener, 4));
+            broker = std::thread([listener, &run] {
+                std::vector<int> clients;
+                pollfd pending{listener, POLLIN, 0};
+                while (run)
+                {
+                    if (poll(&pending, 1, 50) <= 0) continue;
+                    int client = accept(listener, nullptr, nullptr);
+                    const std::string expected = "miga 127.37.0.2\n";
+                    std::string line(expected.size(), ' ');
+                    assert(recv(client, line.data(), line.size(), MSG_WAITALL) == ssize_t(line.size()));
+                    assert(line == expected && send(client, "1", 1, MSG_NOSIGNAL) == 1);
+                    clients.push_back(client);
+                }
+                assert(!clients.empty());
+                for (int client : clients) close(client);
+                close(listener);
+            });
         }
         if (outer3) a.Start3();
         if (inner3) b.Start3();
 
-        std::atomic<bool> run{true};
         std::thread one([&]{ a.Run(run); }), two([&]{ b.Run(run); });
         auto local = [&] { const int fd = BindPort(0, 256*1024, a.listenAddress); assert(fd>=0); return fd; };
         auto egress = [&] { return pinned ? BindPort(0, 256 * 1024, htonl(ingress)) : local(); };
@@ -653,6 +679,7 @@ struct V2ServerTests
         assert(!path->Transmit(true,dataTarget,Bytes{1}));
         run=false;
         network.join(); one.join(); two.join();
+        if (broker.joinable()) broker.join();
         entry.Stop();
         for (int sock : {fd,natControl,natData,reserved,firstTun,lastTun}) close(sock);
         const char* v2 = force20 ? "2.0" : "2.1";

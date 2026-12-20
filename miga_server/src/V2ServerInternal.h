@@ -164,8 +164,23 @@ class V2Server::Impl
                 close(fd);
         }
     };
+    struct SessionLease
+    {
+        int local = -1, mirror = -1;
+        SessionLease() = default;
+        SessionLease(const SessionLease &) = delete;
+        SessionLease &operator=(const SessionLease &) = delete;
+        ~SessionLease()
+        {
+            if (mirror >= 0) ::close(mirror);
+            if (local >= 0) ::close(local);
+        }
+        bool Disconnected() const;
+    };
+    std::unique_ptr<SessionLease> AcquireLease(uint32_t ingress) const;
     struct Session
     {
+        std::unique_ptr<SessionLease> lease;
         Id id{}, client{};
         bool transport3 = false, countedLegacy = false;
         uint32_t ingress = 0;
@@ -224,8 +239,6 @@ class V2Server::Impl
     int admin = -1, stateLock = -1;
     bool adminBound = false;
     std::atomic<bool> vpnPaused{false};
-    size_t externalSessions = 0;
-    std::map<uint32_t, unsigned> transitCapacity;
     std::set<uint32_t> transitPaused;
     bool TransitPaused(uint32_t ingress) const
     {
@@ -295,6 +308,7 @@ class V2Server::Impl
     };
     struct Allocation3
     {
+        std::unique_ptr<SessionLease> lease;
         Id client{};
         std::string username;
         v3::Path path;
@@ -698,17 +712,19 @@ class V2Server::Impl
     }
     void Close(Session &session)
     {
-        if (session.countedLegacy)
-        {
-            ReleaseSlot(session.client);
-            session.countedLegacy = false;
-            pendingChanged = true;
-        }
         if (session.diagnosticIdentity) diagnostics.Revoke(session.diagnosticIdentity);
         if (session.active && session.active->bound)
             dataSnapshotDirty = true;
         Retire(session.active);
         Retire(session.pending);
+        // Release only after the data worker has drained the previous owner.
+        if (session.countedLegacy)
+        {
+            ReleaseSlot(session.client);
+            session.lease.reset();
+            session.countedLegacy = false;
+            pendingChanged = true;
+        }
         for (const auto &address : session.addresses)
         {
             destinations.erase(address.second);

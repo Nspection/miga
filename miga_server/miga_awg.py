@@ -378,6 +378,8 @@ class Engine:
             self._check_socket()
             env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
                    "MIGA_AWG_LOOPBACK": "1" if self.pinned else "0"}
+            if "MIGA_SLOT_SOCKET" in os.environ:
+                env["MIGA_SLOT_SOCKET"] = os.environ["MIGA_SLOT_SOCKET"]
             binary = BIN / ("miga-awg" + VERSIONS[self.version])
             self._process = subprocess.Popen([str(binary), "-f", self.interface], env=env,
                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

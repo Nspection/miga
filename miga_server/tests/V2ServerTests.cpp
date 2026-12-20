@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <sqlite3.h>
+#include <filesystem>
 
 namespace miga::v2
 {
@@ -185,7 +186,10 @@ struct V2ServerTests
 
         const auto reply = invoke(firstSession, list);
         assert(reply["clients"].size() == 2 && invoke(secondSession, list) == reply);
-        V2Server::Impl::Session detached = firstSession;
+        V2Server::Impl::Session detached;
+        detached.client = firstSession.client;
+        detached.id = firstSession.id;
+        detached.active = firstSession.active;
         assert(invoke(detached, list)["error"] == "permission_denied");
         assert(impl.SessionAdminCommand(firstSession, *controlSession.active, list)["error"] == "permission_denied");
         assert(invoke(firstSession, demote)["error"] == "permission_denied");
@@ -1638,6 +1642,7 @@ exit 0
         assert(unsetenv("MIGA_TEST_IPTABLES_FAIL") == 0 && unsetenv("MIGA_TEST_IPTABLES_PORT_FILE") == 0);
         for (const auto *name : {"iptables", "conntrack", "iptables-restore", "iptables-port", "clients.sqlite3", "vpn-paused.json"})
             assert(unlink((path + "/" + name).c_str()) == 0);
+        std::filesystem::remove_all(path + "/slots");
         assert(rmdir(path.c_str()) == 0);
         std::cout << "v2_server_isolated_tests_passed" << std::endl;
     }

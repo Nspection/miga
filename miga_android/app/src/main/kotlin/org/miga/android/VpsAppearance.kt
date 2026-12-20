@@ -193,9 +193,10 @@ internal fun VpsWarning(text: String) {
 
 @Composable
 internal fun VpsItem(name: String, info: String, symbol: String, enabled: Boolean = true, green: Boolean = false,
-                     onClick: () -> Unit) {
+                     onClick: (() -> Unit)? = null) {
     Column {
-        Row(Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClick = onClick)
+        val action = if (onClick == null) Modifier else Modifier.clickable(enabled, role = Role.Button, onClick = onClick)
+        Row(Modifier.fillMaxWidth().then(action)
             .padding(horizontal = 2.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(38.dp).background(if (green) Color(0xFFDCF7ED) else palette.secondaryContainer,
@@ -207,7 +208,7 @@ internal fun VpsItem(name: String, info: String, symbol: String, enabled: Boolea
                 Text(name, style = actionStyle, color = if (enabled) palette.onSurface else palette.onSurfaceVariant)
                 VpsHint(info)
             }
-            Text("›", fontSize = 21.sp, color = palette.onSurfaceVariant)
+            if (onClick != null) Text("›", fontSize = 21.sp, color = palette.onSurfaceVariant)
         }
         HorizontalDivider(color = palette.outlineVariant)
     }
