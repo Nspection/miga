@@ -563,13 +563,15 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                     if (draft != current.before) current.validateMirrors(draft, identities)
                     current.validateMirrors(current.before, identities, legacyAdministration::sshMirrorUsers)
                 }
-                if (source.awg) withContext(Dispatchers.IO) { activateAwg(getApplication(), source) }
+                checkProfileCapacity(current.before.profiles.size, draft.profiles.size,
+                    current.target == null, draft.profiles.none { it.id == current.target?.id })
                 if (current.deferredVpnReplacement) {
                     publish(editor.stageVpnReplacement(checkNotNull(current.target), input.qr, current.mirrorFor(false)))
                     invitationImports.complete(input.id)
                     refreshInvitationRecovery()
                     return@confirm null
                 }
+                if (source.awg) withContext(Dispatchers.IO) { activateAwg(getApplication(), source) }
                 val pending = invitationImports.prepare(input, choice, current.effects, ::gate)
                 refreshInvitationRecovery()
                 withContext(NonCancellable) {
@@ -1036,6 +1038,10 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             }
             withContext(Dispatchers.IO) {
                 changes.after.checkMirrorChangesFrom(changes.before, legacyAdministration::sshMirrorUsers)
+                for (profile in changes.after.profiles.filter { it.awg }) {
+                    val invitation = changes.secrets[profile.secretRef]?.invitation ?: continue
+                    activateAwg(getApplication(), parseServerQr(invitation))
+                }
             }
             val rollback = updateVpn(changes.after)
             try {

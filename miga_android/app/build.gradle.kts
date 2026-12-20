@@ -187,12 +187,13 @@ val prepareAwgLibraries = tasks.register("prepareAwgLibraries") {
     val arches = mapOf("arm64-v8a" to "arm64", "armeabi-v7a" to "arm", "x86" to "386", "x86_64" to "amd64")
     val output = protocolJniDir.asFile
     inputs.file(script)
+    inputs.file(repositoryDir.resolve("Shared/AwgPacket.go.in"))
     outputs.files(arches.keys.flatMap { abi -> listOf("20", "31").map { output.resolve("$abi/libmigaawg$it.so") } })
     doLast {
         arches.forEach { (abi, arch) ->
             val directory = output.resolve(abi)
             val helpers = listOf("20", "31").map { directory.resolve("libmigaawg$it.so") }
-            if (helpers.any { !it.isFile || it.length() == 0L }) {
+            run {
                 val path = checkNotNull(ndk.orNull) { "Set ANDROID_NDK_HOME or -PmigaNdk to build AmneziaWG" }
                 val result = ProcessBuilder("python", script.absolutePath, "--platform", "android",
                     "--arch", arch, "--ndk", path, "--out", directory.absolutePath).inheritIO().start().waitFor()

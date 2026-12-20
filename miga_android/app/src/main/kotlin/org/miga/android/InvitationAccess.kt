@@ -18,8 +18,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal suspend fun ProfileAdministration.accessCommand(op: String, params: JSONObject = JSONObject(),
-                                                        mutation: Boolean = true) =
-    request("access", op, JSONObject().put("params", params), mutation)
+                                                        mutation: Boolean = true, operationId: UUID? = null) =
+    request("access", op, JSONObject().put("params", params), mutation, operationId = operationId)
 
 internal suspend fun ProfileAdministration.accessRows(id: String? = null) =
     readAccessPages(id) { op, params -> accessCommand(op, params, false) }
@@ -34,7 +34,7 @@ internal suspend fun readAccessPages(id: String?, fetch: suspend (String, JSONOb
         repeat(records.length()) { rows.add(records.getJSONObject(it)) }
         if (result.isNull("next")) break
         val next = result.getString("next")
-        check(cursors.add(next))
+        check(cursors.size < 512 && next.isNotBlank() && cursors.add(next))
         params.put("after", next)
     } while (true)
     return rows
@@ -47,8 +47,7 @@ internal class AccessDraft {
     var mirror by mutableStateOf<String?>(null)
     var timed by mutableStateOf(false)
     var changed by mutableStateOf(false)
-    var offer by mutableStateOf<JSONObject?>(null)
-    var reservation by mutableStateOf<JSONObject?>(null)
+    var attempt by mutableStateOf<JSONObject?>(null)
     var devices by mutableStateOf<List<JSONObject>?>(null)
     var router by mutableStateOf(false)
     var deviceName by mutableStateOf("Keenetic")
@@ -56,20 +55,53 @@ internal class AccessDraft {
 
 internal suspend fun issueAccess(context: Context, controller: ProfileAdministration,
                                 model: MigaViewModel, mirror: AdministrationCard?, fields: JSONObject,
-                                form: AccessDraft): JSONObject {
+                                form: AccessDraft, journal: AccessJournal, days: String, status: JSONObject,
+                                begin: () -> Unit, rememberAttempt: (JSONObject?) -> Unit): JSONObject {
     fields.remove("one_time")
     fields.put("protocol", form.protocol)
-    if (mirror == null) {
-        check(form.mirror == null)
-        return controller.accessCommand("create", fields)
+    if (form.mirror != mirror?.id) throw AdministrationError("entry_incompatible")
+    if (mirror != null) fields.put("mirror_ip", mirror.address)
+
+    suspend fun issue(entry: ProfileAdministration?): JSONObject {
+        val previous = withContext(Dispatchers.IO) { journal.load() }
+        if (previous?.getString("id") != form.attempt?.getString("id"))
+            throw AdministrationError("access_incomplete")
+        val attempt = previous ?: JSONObject().put("id", UUID.randomUUID().toString())
+            .put("params", fields).put("mirror", mirror?.id).put("days", days)
+        val operation = UUID.fromString(attempt.getString("id"))
+        val id = operation.toString().replace("-", "")
+        val params = attempt.getJSONObject("params")
+        if (params.opt("mirror_ip") != mirror?.address) throw AdministrationError("entry_incompatible")
+        if (previous != null && status.flag("recovery_v1")) {
+            val current = controller.accessCommand("inspect", JSONObject().put("id", id), false)
+            if (current.flag("found") && (current.flag("revoked") || current.flag("issued"))) {
+                withContext(Dispatchers.IO) { journal.clear() }
+                form.attempt = null
+                rememberAttempt(null)
+                throw AdministrationError(if (current.flag("revoked")) "client_revoked" else "access_lost")
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        begin()
+        if (previous == null) withContext(Dispatchers.IO) { journal.save(attempt) }
+        form.attempt = attempt
+        rememberAttempt(attempt)
+        val offer = controller.accessCommand("create", params, operationId = operation)
+        if (entry == null) return offer
+        check(offer.getString("route_id") == id)
+        fun phase(key: String) = UUID.nameUUIDFromBytes("$id/$key".encodeToByteArray())
+        val reserved = entry.accessCommand("reserve", offer, operationId = phase("reserve"))
+        check(reserved.getString("entry_ip") == mirror?.address && reserved.getString("route_id") == id)
+        return controller.accessCommand("commit", reserved, operationId = phase("commit"))
     }
-    fields.put("mirror_ip", mirror.address)
+    if (mirror == null) return issue(null)
     return withEntry(context, model, mirror) { entry ->
-        val offer = form.offer ?: controller.accessCommand("create", fields).also { form.offer = it }
-        val reserved = form.reservation ?: entry.accessCommand("reserve", offer).also { form.reservation = it }
-        check(reserved.getString("entry_ip") == mirror.address &&
-            reserved.getString("route_id") == offer.getString("route_id"))
-        controller.accessCommand("commit", reserved)
+        val remote = entry.accessCommand("status", mutation = false)
+        val limit = fields.getLong("limit").takeIf { it > 0 } ?: status.getLong("max_sessions")
+        checkAccessStatus(remote, limit, true)
+        if (kotlin.math.abs(remote.getLong("server_time") - status.getLong("server_time")) > 300)
+            throw AdministrationError("clock_skew")
+        issue(entry)
     }
 }
 
@@ -85,7 +117,16 @@ internal suspend fun withEntry(context: Context, model: MigaViewModel, mirror: A
         return action(entry)
     }
     val grant = mirror.grants.firstOrNull { !it.awg && !it.pinned && !it.requiresInvitation }
-    if (grant != null) return model.withEntryGrant(grant, identity, ::issue)
+    var entered = false
+    if (grant != null) try {
+        return model.withEntryGrant(grant, identity) { route, valid ->
+            entered = true
+            issue(route, valid)
+        }
+    } catch (failure: CancellationException) { throw failure }
+    catch (failure: Exception) {
+        if (entered || mirror.ssh.none { it.confirmedIdentity == identity && it.credentialRef != null }) throw failure
+    }
     val endpoint = mirror.ssh.firstOrNull { it.confirmedIdentity == identity && it.credentialRef != null }
         ?: throw AdministrationError("entry_incompatible")
     val password = withContext(Dispatchers.IO) {
@@ -162,6 +203,7 @@ internal data class TransitInvitation(val title: String, val description: String
 internal fun JSONObject.transitInvitation(now: Long): TransitInvitation? {
     if (!isTransit) return null
     val status = when {
+        flag("revoked") -> "Транзит закрыт. Ждём подтверждения второго сервера."
         optInt("disabled") != 0 || optBoolean("disabled") -> "Отключено"
         optLong("expires_at") in 1..now -> "Срок истёк"
         !optBoolean("issued", true) -> "Настройка не завершена"

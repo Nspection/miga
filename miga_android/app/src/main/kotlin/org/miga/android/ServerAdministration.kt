@@ -103,7 +103,7 @@ internal class AdminOperationIds(
             throw failure
         }
         val error = errorCode(response)
-        if (error.isEmpty() || error == "probe_expired" || (previous == null && error in firstAttemptRejections))
+        if (error.isEmpty() || error == "mirror_cleanup_pending" || error == "probe_expired" || (previous == null && error in firstAttemptRejections))
             clear()
         response
     }
@@ -118,14 +118,17 @@ internal class ProfileAdministration(private val pending: AdminOperationIds, pri
     }
 
     suspend fun request(scope: String, operation: String, fields: JSONObject = JSONObject(), mutation: Boolean = false,
-                        route: AdministrationRoute = activeRoute()): JSONObject {
+                        route: AdministrationRoute = activeRoute(), operationId: UUID? = null): JSONObject {
         val command = JSONObject(fields.toString()).put("operation", operation)
         if (scope != "client") command.put("scope", scope)
         val canonical = JSONObject()
         command.keys().asSequence().sorted().forEach { key -> canonical.put(key, command.get(key)) }
         val validate = { isCurrent(route) }
         requireAdministrationRoute(validate)
-        val response = if (mutation) pending.send("$scope/$operation", { it.adminError() },
+        val resource = if (scope == "access") command.optJSONObject("params")?.optString("id").orEmpty() else ""
+        val operationKey = "$scope/$operation" + if (resource.isEmpty()) "" else "/$resource"
+        val response = if (operationId != null) route.request(operationId, command, validate)
+        else if (mutation) pending.send(operationKey, { it.adminError() },
             route.initiator, canonical.toString()) { id -> route.request(id, command, validate) }
         else route.request(UUID.randomUUID(), command, validate)
         // An update job can finish with a diagnostic error and a terminal failed state.
@@ -227,6 +230,13 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "pending_claim_revoke_required" -> "Отзовите приглашение до активации и выдайте новое для VPN."
     "admin_requires_new_invitation" -> "Выдайте отдельное одноразовое приглашение администратора."
     "admin_claim_required" -> "Для одноразового приглашения администратора обновите сервер MIGA."
+    "vpn_paused" -> "Служба VPN остановлена. Запустите её и повторите."
+    "recovery_required" -> "Обновите MIGA на цели и зеркале. Резервирование не начато."
+    "certificate_invalid", "certificate_expired" -> "Проверка сертификата не пройдена. Проверьте службу MIGA."
+    "clock_skew" -> "Время серверов расходится. Проверьте синхронизацию времени."
+    "router_required" -> "Для перевыпуска выберите роутер."
+    "access_incomplete" -> "Выдача не завершена. Повторите с теми же параметрами или отмените настройку в списке."
+    "access_lost" -> "Приглашение уже выдано. Для замены отзовите его в списке. Устройства будут отключены."
     "invalid_invitation_name" -> "Введите имя приглашения длиной до 256 байт."
     "invalid_expiry" -> "Проверьте срок приглашения. Укажите целое положительное число дней."
     "invalid_limit" -> "Проверьте лимит подключений."
@@ -270,7 +280,7 @@ private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, ope
     val label = clientName(row)
     row.transitInvitation(Instant.now().epochSecond)?.let { transit ->
         val symbol = if (label.isEmpty()) "" else String(Character.toChars(label.codePointAt(0)))
-        VpsItem(transit.title, transit.description, symbol, green = true)
+        VpsItem(transit.title, transit.description, symbol, enabled = enabled, green = true, onClick = open)
         return
     }
     val role = when (row.optString("role")) {
@@ -289,8 +299,8 @@ private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, ope
                 fontSize = 18.sp, color = if (green) Color(0xFF11694A) else colors.onSecondaryContainer)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (row.has("protocol") && !row.optBoolean("issued")) VpsWarning("Выдача не завершена")
-            if (row.optInt("pending") == 1) VpsWarning("Ожидаем подтверждения зеркала")
+            if (row.has("protocol") && !row.flag("issued") && !row.flag("revoked")) VpsWarning("Выдача не завершена")
+            if (row.flag("pending")) VpsWarning(if (row.flag("revoked")) "Доступ отозван. Ждём подтверждения второго сервера." else "Ожидаем подтверждения зеркала")
             if (row.has("protocol")) VpsHint(protocolTitle(row.getString("protocol")) +
                 (if (!row.isNull("mirror_ip")) " · Через зеркало · " + row.getString("mirror_ip") else " · Напрямую") +
                 (if (row.optInt("disabled") == 1) " · Отключено" else ""))
@@ -321,6 +331,9 @@ internal class AdministrationScreenState {
     val selected = mutableStateOf<JSONObject?>(null)
     val name = mutableStateOf("")
     var draft by mutableStateOf(AccessDraft())
+    val routerConfig = mutableStateOf<String?>(null)
+    var notice by mutableStateOf("")
+    var savedAttempt by mutableStateOf<JSONObject?>(null)
     val clientLimit = mutableStateOf("1")
     val days = mutableStateOf("7")
     val admin = mutableStateOf(false)
@@ -352,7 +365,11 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     val state = remember(card.id) { model.administrationScreen(card.id) }
     val scope = rememberCoroutineScope()
     val form = state.draft
-    var config by remember { mutableStateOf<String?>(null) }
+    var config by state.routerConfig
+    val journal = remember(card.id) { AccessJournal(context.applicationContext, card.id) }
+    var progress by remember { mutableStateOf("") }
+    var checking by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var serverTime by remember(card.id) { mutableStateOf<Long?>(null) }
     var usage by remember(card.id) { mutableStateOf<JSONObject?>(null) }
 
     val entries = cards.filter { c ->
@@ -404,7 +421,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         name = row?.let(::clientName) ?: ""
         clientLimit = row?.optLong("limit")?.toString() ?: "1"
         admin = row?.optString("role") == "admin"
-        val remaining = (row?.optLong("expires_at") ?: 0L) - Instant.now().epochSecond
+        val remaining = (row?.optLong("expires_at") ?: 0L) - (serverTime ?: Instant.now().epochSecond)
         state.draft = AccessDraft().apply {
             timed = (row?.optLong("expires_at") ?: 0L) > 0
             expanded = row != null
@@ -420,14 +437,26 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     suspend fun refreshSessions() {
         sessions = controller.rows("session", "sessions")
-        if (access.accessV1) usage = controller.accessCommand("status", mutation = false)
+        if (access.accessV1) usage = optionalAccess { controller.accessCommand("status", mutation = false) }
     }
     suspend fun loadClients() {
-        val original = controller.rows("client", "clients")
-        clients = if (access.accessV1) mergeAccessRows(original, controller.accessRows()) else original
+        val original = optionalAccess { controller.rows("client", "clients") }
+        val routes = if (access.accessV1) optionalAccess { controller.accessRows() } else emptyList()
+        if (routes == null) {
+            error = "Не удалось получить закреплённые приглашения. Обновите список."
+            clients = null
+        } else {
+            if (original == null) error = "Не удалось получить обычные приглашения. Обновите список."
+            clients = if (original == null && routes.isEmpty()) null else mergeAccessRows(original.orEmpty(), routes)
+        }
+        state.savedAttempt = withContext(Dispatchers.IO) { journal.load() }
+        if (access.accessV1) {
+            usage = optionalAccess { controller.accessCommand("status", mutation = false) }
+            serverTime = usage?.opt("server_time")?.let { (it as? Number)?.toLong() }
+        }
         val id = selected?.optString("id")
         if (id != null) {
-            val refreshed = clients.orEmpty().firstOrNull { !it.isTransit && it.optString("id") == id }
+            val refreshed = clients.orEmpty().firstOrNull { it.isTransit == selected?.isTransit && it.optString("id") == id }
             edit(refreshed)
             if (refreshed == null) invitationEditor = false
         }
@@ -438,8 +467,15 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         error = ""
         try { action() }
         catch (failure: CancellationException) { throw failure }
-        catch (failure: Exception) { error = adminMessage(failure) }
-        finally { busy = false }
+        catch (failure: Exception) {
+            error = adminMessage(failure)
+            if ((failure as? AdministrationError)?.code in setOf("revision_conflict", "client_revoked", "client_not_found", "access_lost")) {
+                invitationEditor = false
+                selected = null
+                optionalAccess { loadClients() }
+            }
+        }
+        finally { checking = null; progress = ""; busy = false }
     }
     fun run(action: suspend () -> Unit) { scope.launch { perform(action) } }
     fun portFields(): JSONObject {
@@ -489,7 +525,19 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         }
     }
     LaunchedEffect(access.route?.initiator) {
-        if (access.route != null && clients == null) perform { loadClients() }
+        if (access.route != null) perform { loadClients() }
+    }
+    LaunchedEffect(access.route?.initiator, clients, invitationEditor, tab) {
+        if (access.route == null || invitationEditor || tab != 0) return@LaunchedEffect
+        val waiting = clients.orEmpty().filter { it.flag("revoked") && it.peerIp != null }
+        if (waiting.isEmpty()) return@LaunchedEffect
+        delay(5000)
+        if (!busy) perform {
+            for (row in waiting) reconcileAccess(context, model, controller, card.address, row, entries)
+            loadClients()
+            if (clients != null && waiting.none { old -> clients.orEmpty().any { it.opt("id") == old.opt("id") } })
+                state.notice = "Список обновлён. Доступ удалён."
+        }
     }
     val dirty = settings?.let {
         dns != it.getString("dns_server") || log != it.getString("log_level") ||
@@ -576,6 +624,27 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         if (access.route != null) when (visibleTab) {
             0 -> {
                 if (!invitationEditor) {
+                    if (state.notice.isNotEmpty()) VpsHint(state.notice)
+                    state.savedAttempt?.let { saved ->
+                        val params = saved.getJSONObject("params")
+                        VpsButton({
+                            edit(null)
+                            name = params.getString("name")
+                            admin = params.optString("role") == "admin"
+                            clientLimit = params.getLong("limit").toString()
+                            days = saved.getString("days")
+                            state.draft.apply {
+                                timed = params.optLong("expires_at") > 0
+                                protocol = params.getString("protocol")
+                                mirror = saved.opt("mirror") as? String
+                                attempt = saved
+                                expanded = true
+                            }
+                            invitationEditor = true
+                        }, enabled = !busy) { Text("Продолжить выдачу · " + params.getString("name")) }
+                    }
+                    if (access.accessV1) VpsHint("Свои · " + (usage?.metric("own") ?: "Нет данных") +
+                        "   Транзит · " + (usage?.metric("transit") ?: "Нет данных"))
                     if (clients?.isEmpty() == true && !busy) VpsHint("Пока нет приглашений")
                     clients.orEmpty().forEachIndexed { index, row ->
                         InvitationRow(row, green = index % 2 == 0,
@@ -587,10 +656,21 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     }
                 } else VpsPanel {
                     VpsTitle(if (selected == null) "Новое приглашение" else "Изменить приглашение")
-                    selected?.let { VpsHint("ID " + it.optString("id")) }
-                    val revoked = selected?.optInt("revoked") == 1
-                    val incomplete = selected?.let { it.has("issued") && !it.optBoolean("issued") } == true
-                    val locked = busy || form.offer != null || revoked || incomplete
+                    selected?.let { item ->
+                        VpsHint("ID " + item.optString("id"))
+                        (item.opt("actor") as? String)?.let { VpsHint("Создал · $it") }
+                        if (item.optLong("created") > 0) VpsHint("Создано · " +
+                            java.text.DateFormat.getDateTimeInstance().format(java.util.Date(item.getLong("created") * 1000)))
+                    }
+                    val revoked = selected?.flag("revoked") == true
+                    val incomplete = selected?.let { it.has("issued") && !it.flag("issued") } == true
+                    val transit = selected?.isTransit == true
+                    val locked = busy || form.attempt != null || revoked || incomplete || transit
+                    if (progress.isNotEmpty()) VpsHint(progress)
+                    checking?.let { job ->
+                        VpsButton({ job.cancel() }) { Text("Отменить проверку") }
+                    }
+                    if (name.isNotEmpty()) invitationNameError(name)?.let { VpsWarning(it) }
                     VpsInput("Имя", name, !locked) { name = it }
                     VpsInput("Количество", clientLimit, !locked && !admin) { clientLimit = it }
                     VpsHint("Одновременные подключения по приглашению. 0 — общий лимит сервера.")
@@ -600,7 +680,9 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     if (selected == null) VpsButton({ form.expanded = !form.expanded }) {
                         Text("Дополнительные настройки " + if (form.expanded) "⌃" else "⌄")
                     }
-                    if (selected != null) {
+                    if (transit) {
+                        VpsHint("Транзит · " + selected?.peerIp + " · " + protocolTitle(form.protocol))
+                    } else if (selected != null) {
                         val ip = selected?.opt("mirror_ip") as? String
                         VpsHint(protocolTitle(form.protocol) + if (ip == null) " · Напрямую" else
                             " · Через зеркало · " + (cards.firstOrNull { it.address == ip }?.name ?: ip))
@@ -664,16 +746,24 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     },
                         style = MaterialTheme.typography.bodySmall)
                     }
-                    if (!revoked && !incomplete) VpsButton(onClick = { run {
+                    if (!revoked && !incomplete && !transit) VpsButton(onClick = { run {
                         val row = selected
                         val count = clientLimit.toLongOrNull()?.takeIf { it in 0..4294967295L }
                             ?: throw AdministrationError("invalid_limit")
                         if (name.isBlank() || name.toByteArray().size > 256 || '\u0000' in name)
                             throw AdministrationError("invalid_invitation_name")
+                        progress = "Проверяем " + (entries.singleOrNull { it.id == form.mirror }?.let { it.name + " и " } ?: "") +
+                            card.name + "… Права, версии, службы, свободные места."
+                        val advanced = form.protocol != "miga" || form.mirror != null
+                        if (row == null && advanced && form.attempt == null)
+                            checking = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                        val status = if (access.accessV1 && (advanced || form.timed))
+                            controller.accessCommand("status", mutation = false) else null
+                        if (advanced && row == null) checkAccessStatus(checkNotNull(status), count, form.mirror != null)
                         val fields = JSONObject()
                         applyInvitationRole(row, admin, access.adminClaim, fields)
                         if (access.expiry && (row == null || form.changed))
-                            fields.put("expires_at", if (form.timed) invitationExpiry(days, form.issuedAt ?: Instant.now().epochSecond.also { form.issuedAt = it }) else 0L)
+                            fields.put("expires_at", if (form.timed) invitationExpiry(days, (status?.optLong("server_time", 0L) ?: 0L).takeIf { it > 0 } ?: form.issuedAt ?: Instant.now().epochSecond.also { form.issuedAt = it }) else 0L)
                         if (row == null || name != clientName(row)) fields.put("name", name)
                         if (row == null || count != row.getLong("limit")) fields.put("limit", count)
                         if (fields.length() == 0) return@run
@@ -684,7 +774,11 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         val reply = when {
                             extended -> controller.accessCommand("update", fields)
                             row == null && (form.protocol != "miga" || form.mirror != null) ->
-                                issueAccess(context, controller, model, entries.singleOrNull { it.id == form.mirror }, fields, form)
+                                issueAccess(context, controller, model, entries.singleOrNull { it.id == form.mirror }, fields, form,
+                                    journal, days, checkNotNull(status), {
+                                        checking = null
+                                        progress = "Создаём приглашение…"
+                                    }) { state.savedAttempt = it }
                             else -> controller.request("client", if (row == null) "add" else "update", fields, true)
                         }
                         if (row == null) {
@@ -693,6 +787,10 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             if (admin && !qr.needsClaim) throw AdministrationError("admin_claim_required")
                             qr.requireShareable()
                             issued = invitation
+                            if (form.attempt != null) {
+                                withContext(Dispatchers.IO) { journal.clear() }
+                                state.savedAttempt = null
+                            }
                             issuedForAdmin = admin
                             edit(null)
                         }
@@ -700,28 +798,31 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         selected = null
                         loadClients()
                     } }, primary = true, modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy && name.isNotBlank() && (form.mirror == null || entries.any { it.id == form.mirror }) &&
+                        enabled = !busy && invitationNameError(name) == null && (form.mirror == null || entries.any { it.id == form.mirror }) &&
                             (!admin || selected != null || access.adminClaim)) {
-                        Text(if (selected != null) "Сохранить" else if (form.offer != null) "Повторить" else "Создать")
+                        Text(if (selected != null) "Сохранить" else if (form.attempt != null) "Повторить" else "Создать")
                     }
+                    if (form.attempt != null && !busy) VpsButton({ run {
+                        val attempt = checkNotNull(form.attempt)
+                        val id = attempt.getString("id").replace("-", "")
+                        val current = controller.accessCommand("inspect", JSONObject().put("id", id), false)
+                        if (current.flag("found") && !current.flag("revoked") && !current.flag("issued")) {
+                            loadClients()
+                            val unfinished = clients.orEmpty().singleOrNull { !it.isTransit && it.opt("id") == id }
+                                ?: throw AdministrationError("access_incomplete")
+                            edit(unfinished)
+                        } else {
+                            withContext(Dispatchers.IO) { journal.clear() }
+                            state.savedAttempt = null
+                            form.attempt = null
+                            if (current.flag("issued") && !current.flag("revoked")) throw AdministrationError("access_lost")
+                        }
+                    } }) { Text("Отменить настройку") }
                     val row = selected
                     if (row != null && !row.isOwnAccess(access.clientId)) {
                         if (revoked) {
-                            VpsWarning("Доступ отозван. Нужно подтвердить очистку зеркала.")
-                            VpsButton({ run {
-                                val mirror = entries.singleOrNull { it.address == row.getString("mirror_ip") }
-                                    ?: throw AdministrationError("entry_incompatible")
-                                val id = row.getString("id")
-                                val receipt = withEntry(context, model, mirror) {
-                                    it.accessCommand("receipt", JSONObject().put("id", id), false)
-                                }
-                                check(receipt.getString("id") == id)
-                                controller.accessCommand("confirm", receipt)
-                                edit(null)
-                                invitationEditor = false
-                                loadClients()
-                            } }, enabled = !busy) { Text("Подтвердить очистку") }
-                        } else if (extended && !incomplete) {
+                            VpsWarning("Доступ отозван. Второй сервер не подтвердил очистку. Повторим автоматически.")
+                        } else if (extended && !incomplete && !transit) {
                             val id = row.getString("id")
                             val disabled = row.optInt("disabled") == 1
                             VpsButton({ run {
@@ -741,6 +842,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                     } }, enabled = !busy && form.deviceName.isNotBlank()) { Text("Выдать конфигурацию") }
                                     form.devices.orEmpty().filter { it.optInt("revoked") == 0 }.forEach { device ->
                                         VpsTitle(device.getString("name"))
+                                        VpsHint((if (device.optString("kind") == "router") "Роутер" else "Устройство") +
+                                            " · " + device.getString("id"))
                                         VpsHint(device.getString("address") + " · Отправлено " + device.metric("rx") +
                                             " Б · Получено " + device.metric("tx") + " Б")
                                         val last = device.optLong("last_seen")
@@ -754,7 +857,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                             }
                                         }, enabled = !busy) { Text("Перевыпустить") }
                                         VpsButton({
-                                            confirmation = "Отозвать доступ устройства?" to suspend {
+                                            confirmation = "Отозвать доступ устройства " + device.getString("name") + " · " + device.getString("id") + "?" to suspend {
                                                 controller.accessCommand("revoke_device", params)
                                                 form.devices = controller.accessRows(id)
                                             }
@@ -771,17 +874,30 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             }
                         }, enabled = !busy) { Text("Отключить сеансы") }
                         if (!revoked) VpsButton({
-                            confirmation = (if (incomplete) "Отменить незавершённую настройку?" else if (pendingClaim) "Отменить выдачу администратора? Это приглашение больше нельзя будет активировать."
+                            confirmation = (if (extended) row.removalDetail(card.name) else if (incomplete) "Отменить незавершённую настройку?" else if (pendingClaim) "Отменить выдачу администратора? Это приглашение больше нельзя будет активировать."
                             else "Отозвать выбранное приглашение?") to suspend {
                                 val fields = JSONObject().put("id", row.getString("id"))
                                 if (row.has("revision")) fields.put("revision", row.getLong("revision"))
-                                if (extended) controller.accessCommand(if (row.optBoolean("issued")) "revoke" else "cancel", fields)
+                                if (extended) {
+                                    controller.stopAccess(row, incomplete)
+                                    if (state.savedAttempt?.optString("id")?.replace("-", "") == row.getString("id")) {
+                                        withContext(Dispatchers.IO) { journal.clear() }
+                                        state.savedAttempt = null
+                                    }
+                                    val done = if (incomplete) "Настройка отменена" else if (transit) "Транзит закрыт" else "Доступ отозван"
+                                    state.notice = when {
+                                        row.peerIp == null -> "$done."
+                                        reconcileAccess(context, model, controller, card.address, row, entries) ->
+                                            "$done. Оба сервера подтвердили очистку."
+                                        else -> "$done. Проверяем подтверждение второго сервера."
+                                    }
+                                }
                                 else controller.request("client", "revoke", fields, true)
                                 edit(null)
                                 invitationEditor = false
                                 loadClients()
                             }
-                        }, enabled = !busy) { Text(if (incomplete) "Отменить настройку" else if (pendingClaim) "Отозвать до активации" else "Отозвать") }
+                        }, enabled = !busy) { Text(if (extended) row.removalLabel() else if (incomplete) "Отменить настройку" else if (pendingClaim) "Отозвать до активации" else "Отозвать") }
                     }
                 }
             }
@@ -940,7 +1056,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 if (access.accessV1) state.awgPorts?.let { current ->
                     var v2 by remember(current) { mutableStateOf(current.v2.toString()) }
                     var v31 by remember(current) { mutableStateOf(current.v31.toString()) }
-                    var proposal by remember(current, v2, v31, access.route) { mutableStateOf<Pair<AwgPorts, Int>?>(null) }
+                    var proposal by remember(current, v2, v31, access.route) { mutableStateOf<Pair<AwgPorts, String>?>(null) }
                     VpsPanel {
                         VpsTitle("Порты AmneziaWG")
                         VpsHint("Сейчас 2.0 — ${current.v2}, 3.1 — ${current.v31}")
@@ -950,7 +1066,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             val desired = AwgPorts(v2.toIntOrNull() ?: 0, v31.toIntOrNull() ?: 0)
                             val result = controller.accessCommand("check_ports", desired.params(), false)
                             check(AwgPorts.read(result) == desired)
-                            proposal = desired to result.getInt("affected")
+                            proposal = desired to ("Приглашений — " + result.metric("invitations") + ", устройств — " + result.metric("affected"))
                         } }, enabled = !busy && (v2.toIntOrNull() != current.v2 || v31.toIntOrNull() != current.v31)) {
                             Text("Применить")
                         }
@@ -958,7 +1074,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     proposal?.let { (next, affected) ->
                         AlertDialog(onDismissRequest = { proposal = null }, title = { Text("Изменить порты AmneziaWG?") },
                             text = { Text("2.0 — ${current.v2} → ${next.v2}\n3.1 — ${current.v31} → ${next.v31}\n" +
-                                "Затронуто подключений — $affected. Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.") },
+                                "$affected. Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.") },
                             confirmButton = { TextButton({
                                 proposal = null
                                 run { state.awgPorts = AwgPorts.read(controller.accessCommand("set_ports", next.params(current))) }
