@@ -17,6 +17,16 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.*
 import kotlin.concurrent.thread
 
+internal inline fun <S : Any> sendAwgFrame(socket: S, current: () -> S, send: (S) -> Unit) {
+    try {
+        send(socket)
+    } catch (failure: IOException) {
+        // A rebind publishes the successor before closing the old socket.
+        // Discard this frame only. Replaying encrypted data could duplicate it.
+        if (socket === current()) throw failure
+    }
+}
+
 private fun ServerQr.deviceRef() = UUID.nameUUIDFromBytes(invitation.toByteArray()).toString()
 private fun Context.devices() = ProtectedFiles(this, "awg_devices", "miga_awg_devices_v1")
 
@@ -96,6 +106,13 @@ internal class AwgTransport(context: Context, network: Network, profile: ServerS
     @Volatile private var current = network
     @Volatile private var closed = false
 
+    // Serialize the identity check and shutdown with rebind. A fatal error on
+    // the current socket must not race a successful replacement in finally.
+    @Synchronized private fun closeIfCurrent(active: DatagramSocket): DatagramSocket {
+        if (active === socket) close()
+        return socket
+    }
+
     private fun write(type: Int, data: ByteArray) = synchronized(writer) {
         require(data.size <= 65535)
         writer.writeByte(type)
@@ -116,7 +133,12 @@ internal class AwgTransport(context: Context, network: Network, profile: ServerS
                         when (type) {
                             0 -> check(data.isEmpty())
                             1 -> queue.offer(data)
-                            2 -> socket.send(DatagramPacket(data, data.size, peer))
+                            2 -> {
+                                val active = socket
+                                sendAwgFrame(active, { closeIfCurrent(active) }) {
+                                    it.send(DatagramPacket(data, data.size, peer))
+                                }
+                            }
                             else -> break
                         }
                     }
@@ -129,7 +151,7 @@ internal class AwgTransport(context: Context, network: Network, profile: ServerS
                         val p = DatagramPacket(buf, buf.size)
                         val active = socket
                         try { active.receive(p) }
-                        catch (e: SocketException) { if (active !== socket) continue else throw e }
+                        catch (e: IOException) { if (active !== closeIfCurrent(active)) continue else throw e }
                         write(2, buf.copyOf(p.length))
                     }
                 } catch (_: IOException) { } finally { close() }
