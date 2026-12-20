@@ -201,7 +201,9 @@ internal sealed class OnlineControlPortsWindow : Window
         DisplayAwg(ReadAwg(await request(Guid.NewGuid(), "access", "ports", new Dictionary<string,object?>())));
     }
 
-    internal async Task ChangeAwgAsync()
+    internal Task ChangeAwgAsync() => ConfirmAwgChangeAsync(true);
+
+    private async Task ConfirmAwgChangeAsync(bool allowNewPreview)
     {
         if (activeAwg.Two == 0 || !TryReadAwg(out var ports) || ports == activeAwg) return;
         var fields = new Dictionary<string,object?> { ["awg2"] = ports.Two, ["awg31"] = ports.Three };
@@ -209,17 +211,30 @@ internal sealed class OnlineControlPortsWindow : Window
         {
             var check = await request(Guid.NewGuid(), "access", "check_ports", fields);
             if (ReadAwg(check) != ports) throw new InvalidDataException();
-            string text = $"AmneziaWG 2.0 — {activeAwg.Two} → {ports.Two}\nAmneziaWG 3.1 — {activeAwg.Three} → {ports.Three}\n" +
+            string text = (allowNewPreview ? "" : "Список затронутых доступов изменился. Проверьте новые данные.\n") +
+                $"AmneziaWG 2.0 — {activeAwg.Two} → {ports.Two}\nAmneziaWG 3.1 — {activeAwg.Three} → {ports.Three}\n" +
                 (check.TryGetProperty("invitations", out var invitations) ? $"Затронуто приглашений — {invitations.GetInt32()}.\n" : "") +
                 $"Затронуто устройств — {check.GetProperty("affected").GetInt32()}.\n\n" +
-                "Прямые приглашения и файлы .conf со старым портом могут перестать работать. Обновите настройки на этих устройствах. Подключения через зеркало сохранятся.";
+                "Прямые приглашения и файлы .conf со старым портом могут перестать работать. Получите новое приглашение или конфигурацию роутера в разделе «Приглашения». Подключения через зеркало сохранятся.";
             if (!(ConfirmAwg?.Invoke(text) ?? MessageDialog.ConfirmAction(DialogOwner, text, "Изменить порты AmneziaWG?", "Изменить", "Отмена"))) return;
+            if (check.TryGetProperty("impact_token", out var impact))
+            {
+                if (impact.GetString() is not { Length: 64 } token || !token.All(char.IsAsciiHexDigitLower))
+                    throw new InvalidDataException();
+                fields["expected_impact"] = token;
+            }
             fields["expected_awg2"] = activeAwg.Two;
             fields["expected_awg31"] = activeAwg.Three;
             var result = ReadAwg(await request(Guid.NewGuid(), "access", "set_ports", fields));
             if (result != ports) throw new InvalidDataException();
             DisplayAwg(result);
             Notify("Порты AmneziaWG изменены.");
+        }
+        catch (SshCommandFailure e) when (allowNewPreview && e.ServerErrorCode == "revision_conflict" && fields.ContainsKey("expected_impact"))
+        {
+            var current = ReadAwg(await request(Guid.NewGuid(), "access", "ports", new Dictionary<string,object?>()));
+            if (current != activeAwg) { DisplayAwg(current); throw; }
+            await ConfirmAwgChangeAsync(false);
         }
         catch (SshCommandFailure e) when (e.ServerErrorCode is "revision_conflict" or "port_rollback_failed")
         {

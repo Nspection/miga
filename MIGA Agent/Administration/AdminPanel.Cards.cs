@@ -1173,6 +1173,8 @@ public partial class AdminPanel
                     managedByCard: true, invitationDisplayed: card.Operations.AcknowledgeInvitation)
                 {
                     TargetIdentity = card.Fingerprint,
+                    SyncPinnedInvitations = AdminModel is { } admin && card.Fingerprint is { } fingerprint
+                        ? send => admin.SyncPinnedInvitationsAsync(fingerprint, send) : null,
                     Mirrors = cards.Where(c => c != card && c.HasIdentity && c.Fingerprint != card.Fingerprint &&
                         !c.BlockedByKeyChange && c.IsAvailable && !c.HasPinnedAccess &&
                         !ManagedServerEntry.SameHost(c.ServerIp, card.ServerIp) &&

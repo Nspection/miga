@@ -373,6 +373,7 @@ internal static class UserPackageTests
             "Android fixture, CIDR conversion");
         var first = new ServerEntry
         {
+            SharedId = package.Servers[0].Id,
             ProfileId = new string('a', 32), ConnectionName = "Локальное имя", ServerIp = "8.8.8.8",
             ControlPorts = new() { Start = 12000, End = 12005 }, RedirectProcesses = ["local.exe"],
             RedirectIps = ["1.1.1.1"], RedirectDomains = ["local.test"]
@@ -510,9 +511,17 @@ internal static class UserPackageTests
         var matches = await UserPackageExchange.MatchAsync(original, package, read);
         Assert(matches.Rows[0].Target == 0 && matches.Rows[1].Target == null,
             "exact endpoint match or conflicting key on unique IP failed");
+        foreach (int shift in new[] { 0, 1 })
+        {
+            var rule = originalPackage.Servers[0] with { RoutesOnly = true, Invitation = null, Id = Guid.NewGuid().ToString(),
+                First = first.ControlPorts.Start + shift, Last = first.ControlPorts.End + shift };
+            var rules = originalPackage with { Servers = [rule] };
+            Assert((await UserPackageExchange.MatchAsync(original, rules, read)).Rows[0].Target == null,
+                "An entry address alone cannot identify the destination of a mirrored route.");
+        }
         var differentPort = originalPackage with { Servers = [originalPackage.Servers[0] with { First = 13000, Last = 13005 }] };
         Assert((await UserPackageExchange.MatchAsync(original, differentPort, read)).Rows[0].Target == 0,
-            "unique IP with different ports did not match");
+            "stable ID with different ports did not match");
         var sameId = originalPackage with { Servers = [originalPackage.Servers[0] with { Id = UserPackageExchange.ExchangeId(first) }] };
         Assert((await UserPackageExchange.MatchAsync(original, sameId, read)).Rows[0].Reason == "ID записи сервера",
             "stable ID should win over endpoint fallback");

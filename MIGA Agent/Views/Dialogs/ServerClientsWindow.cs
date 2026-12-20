@@ -36,6 +36,7 @@ public sealed partial class ServerClientsWindow : Window
     private readonly ServerAdminRequest request;
     private readonly Func<string, Task> applyInvitation;
     private readonly Func<IReadOnlySet<string>, Task>? syncLocalInvitations;
+    internal Func<ServerAdminRequest, Task>? SyncPinnedInvitations { get; init; }
     private readonly ListBox clients = new()
     {
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -562,7 +563,15 @@ public sealed partial class ServerClientsWindow : Window
             clients.SelectedItem = rows.FirstOrDefault(row => row.Id == selectedId);
             if (clients.SelectedItem == null) showList?.Invoke();
         }
-        if (syncLocalInvitations is { } sync && activeIds != null) await sync(activeIds);
+        if (complete && supportsAccess && syncInvitations && SyncPinnedInvitations != null)
+        {
+            try { await SyncPinnedInvitations(request); }
+            catch (Exception ex) when (Recoverable(ex))
+            {
+                notifications.Show("Мои серверы", "Не удалось проверить закреплённые профили. Обновите список после восстановления связи.", NotificationKind.Warning);
+            }
+        }
+        if (complete && syncLocalInvitations is { } sync && activeIds != null) await sync(activeIds);
     }
 
     private async Task SaveSettingsAsync()

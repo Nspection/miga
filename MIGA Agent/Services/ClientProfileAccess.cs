@@ -94,6 +94,17 @@ internal sealed class ClientProfileAccess : IClientProfileAccess
                 purpose, DataProtectionScope.CurrentUser));
         else
         {
+            try
+            {
+                using var capabilities = await ProfileService.RequestAsync("""{"operation":"capabilities"}""",
+                    TimeSpan.FromSeconds(5), CancellationToken.None, storage: true);
+                CheckActivationSupport(capabilities.RootElement);
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException or
+                UnauthorizedAccessException or JsonException or System.ComponentModel.Win32Exception)
+            {
+                throw new IOException("Служба MIGA не готова к активации AmneziaWG. Восстановите MIGA полным установщиком MSI.");
+            }
             activated = await AccessInvitation.ActivateAsync(invitation, id, recoveryKey);
             SavePending(path + ".bin", ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(activated),
                 purpose, DataProtectionScope.CurrentUser));
@@ -103,6 +114,13 @@ internal sealed class ClientProfileAccess : IClientProfileAccess
         File.Delete(path + ".bin");
         File.Delete(path);
         return profile;
+    }
+
+    internal static void CheckActivationSupport(JsonElement reply)
+    {
+        if (!reply.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
+            !reply.TryGetProperty("awg_activation_v1", out var feature) || feature.ValueKind != JsonValueKind.True)
+            throw new IOException();
     }
 
     private static async Task<string> StoreAsync(string invitation, IReadOnlyList<string> existingProfiles)

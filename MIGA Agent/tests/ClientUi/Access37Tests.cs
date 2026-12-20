@@ -1,4 +1,10 @@
 using System.IO;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -7,9 +13,45 @@ using MIGA_Agent.Controls;
 using MIGA_Agent.Models;
 using MIGA_Agent.Services;
 using MIGA_Agent.Views.Dialogs;
+using MIGA_Agent.ViewModels;
 
 internal static class Access37Tests
 {
+    internal static async Task CheckHelpersAsync(string folder)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var certRequest = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
+        using var ephemeral = certRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow.AddMinutes(5));
+        using var cert = X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), (string?)null);
+        foreach (var version in new[] { "20", "31" })
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var identity = new ProtocolInvitation("127.0.0.1", port, port)
+            {
+                ServerKeyFingerprint = cert.GetCertHashString(HashAlgorithmName.SHA256)
+            };
+            var helper = Path.GetFullPath(Path.Combine(folder, $"migaawg{version}.exe"));
+            var test = AccessInvitation.ActivateWithHelperAsync(helper, identity,
+                new() { ["id"] = "fixture", ["recover_id"] = new string('a',64) }, timeout.Token);
+            using var client = await listener.AcceptTcpClientAsync(timeout.Token);
+            using var tls = new SslStream(client.GetStream());
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                EnabledSslProtocols = SslProtocols.Tls13, ServerCertificate = cert
+            }, timeout.Token);
+            using var input = new StreamReader(tls);
+            using var data = JsonDocument.Parse(await input.ReadLineAsync(timeout.Token) ?? throw new IOException());
+            if (data.RootElement.GetProperty("recover_id").GetString() != new string('a',64)) throw new IOException();
+            await tls.WriteAsync("{\"config\":\"fixture\"}\n"u8.ToArray(), timeout.Token);
+            using var result = await test;
+            if (result.RootElement.GetProperty("config").GetString() != "fixture") throw new IOException();
+            Console.WriteLine($"PASS MIGA Windows → migaawg{version}.exe → loopback TLS 1.3");
+        }
+    }
+
     internal static async Task RunAsync()
     {
         static void Assert(bool condition)
@@ -28,6 +70,18 @@ internal static class Access37Tests
         }));
         var pinned = AccessInvitation.Encode(new JsonObject { ["protocol"]="miga", ["mirror_port"]=24123, ["invitation"]=inner });
         Assert(!AdminInvitationClaim.SameCredentials(inner,pinned));
+        var local = ProtocolInvitation.Parse(pinned);
+        var state = JsonSerializer.SerializeToElement(new { found = true, mode = "target", revoked = 1, client_id = B64(client) });
+        Assert(MainViewModel.ConfirmedRevocation(local, local.ServerKeyFingerprint!, state));
+        Assert(!MainViewModel.ConfirmedRevocation(local, "other", state));
+        Assert(!MainViewModel.ConfirmedRevocation(local, local.ServerKeyFingerprint!, JsonSerializer.SerializeToElement(new { found=false })));
+        ClientProfileAccess.CheckActivationSupport(JsonSerializer.SerializeToElement(new { ok=true, awg_activation_v1=true }));
+        foreach (var old in new[] { """{"ok":false}""", """{"ok":true}""", """{"ok":true,"awg_activation_v1":false}""" })
+        {
+            using var unsupported = JsonDocument.Parse(old);
+            try { ClientProfileAccess.CheckActivationSupport(unsupported.RootElement); throw new Exception(); }
+            catch (IOException) { }
+        }
         var bound = await AdminInvitationClaim.BindAsync(pinned, new byte[32], (value, command) =>
         {
             Assert(ProtocolInvitation.Parse(value).PinnedPort == 24123);
@@ -46,6 +100,11 @@ internal static class Access37Tests
             var parsed = ProtocolInvitation.Parse(text);
             Assert(parsed.FixedTransport && parsed.AccessProtocol == version && parsed.PinnedPort == (fixedPath ? 24123 : 0));
             Assert(InvitationWindow.CreateQrBitmap(text).PixelWidth > 0);
+            var revoked = JsonSerializer.SerializeToElement(new { found=true, mode="target", revoked=true,
+                id=new string('a',32), certificate_sha256=new string('b',64) });
+            Assert(MainViewModel.ConfirmedRevocation(parsed, "target", revoked));
+            Assert(!MainViewModel.ConfirmedRevocation(parsed with { ClientId=new string('c',32) }, "target", revoked));
+            Assert(!MainViewModel.ConfirmedRevocation(parsed with { ServerKeyFingerprint=new string('c',64) }, "target", revoked));
             if (fixedPath && version == "awg31")
             {
                 var helper = Path.Combine(AppContext.BaseDirectory, "ClientUiTests.exe");
@@ -227,11 +286,18 @@ internal static class Access37Tests
             Assert(scope == "access" && id != Guid.Empty && fields != null);
             if (op == "ports") return Task.FromResult(JsonSerializer.SerializeToElement(new { awg2 = 49200, awg31 = 49201, affected = 0 }));
             Assert((int)fields!["awg2"]! == 49300 && (int)fields["awg31"]! == 49201);
-            if (op == "check_ports") checks++;
+            if (op == "check_ports")
+            {
+                checks++;
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { awg2 = 49300, awg31 = 49201, affected = 3,
+                    invitations = checks, impact_token = new string('a',64) }));
+            }
             else
             {
                 Assert(op == "set_ports" && (int)fields["expected_awg2"]! == 49200 && (int)fields["expected_awg31"]! == 49201);
+                Assert((string)fields["expected_impact"]! == new string('a',64));
                 writes++;
+                if (writes == 1) throw new SshCommandFailure("""{"error":"revision_conflict"}""");
             }
             return Task.FromResult(JsonSerializer.SerializeToElement(new { awg2 = 49300, awg31 = 49201, affected = 3 }));
         }, host, null, supportsAwg:true);
@@ -249,9 +315,9 @@ internal static class Access37Tests
         ports.ConfirmAwg = text => { Assert(text.Contains("49200 → 49300") && text.Contains("— 3.") && text.Contains(".conf")); return false; };
         await ports.ChangeAwgAsync();
         Assert(checks == 1 && writes == 0);
-        ports.ConfirmAwg = _ => true;
+        ports.ConfirmAwg = text => text.Contains($"Затронуто приглашений — {checks}.");
         await ports.ChangeAwgAsync();
-        Assert(checks == 2 && writes == 1 && !apply.IsEnabled);
+        Assert(checks == 3 && writes == 2 && !apply.IsEnabled);
         ports.Close();
     }
 }

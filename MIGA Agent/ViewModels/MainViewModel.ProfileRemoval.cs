@@ -33,7 +33,7 @@ public partial class MainViewModel
                 return (Profile: profile, Invitation: (ProtocolInvitation?)null);
             }
         }));
-        var matched = results.Where(row => row.Invitation?.Host == evidence.VpnHost &&
+        var matched = results.Where(row => row.Invitation is { FixedTransport: false } && row.Invitation.Host == evidence.VpnHost &&
             string.Equals(row.Invitation.ServerKeyFingerprint, evidence.VpnFingerprint, StringComparison.OrdinalIgnoreCase))
             .Select(row => (row.Profile, row.Invitation!.ClientId)).ToArray();
         return matched.Length == 0 && results.Any(row => row.Invitation == null) ? null : matched;
@@ -51,6 +51,43 @@ public partial class MainViewModel
         await StageRevokedProfilesAsync(context, revoked);
     }
 
+    internal static bool ConfirmedRevocation(ProtocolInvitation identity, string targetKey, JsonElement state)
+    {
+        if (!state.GetProperty("found").GetBoolean() || state.GetProperty("mode").GetString() != "target" ||
+            state.GetProperty("revoked").ToString() is not ("True" or "1")) return false;
+        if (identity.AccessProtocol != null)
+            return identity.ServerKeyFingerprint is { Length:64 } pin &&
+                string.Equals(identity.ClientId, state.GetProperty("id").GetString(), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(pin, state.GetProperty("certificate_sha256").GetString(), StringComparison.OrdinalIgnoreCase);
+        return identity.PinnedPort > 0 && string.Equals(identity.ServerKeyFingerprint, targetKey, StringComparison.OrdinalIgnoreCase) &&
+            state.GetProperty("client_id").GetString() is { } id && ProtocolInvitation.ParseClientId(id) == identity.ClientId;
+    }
+
+    internal async Task SyncPinnedInvitationsAsync(string targetKey, ServerAdminRequest send)
+    {
+        var profiles = SavedClientProfiles.Where(tab => tab.FixedTransport && !tab.RequiresInvitation &&
+            tab.ProfileId is { Length: 32 }).ToArray();
+        if (profiles.Length == 0) return;
+        var context = await ReadExchangeAsync();
+        var revoked = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var profile in profiles)
+        {
+            if (profile.ProfileId is not { Length:32 } id) continue;
+            var identity = ProtocolInvitation.Parse(await ReadExchangeAccessAsync(id));
+            if (!identity.FixedTransport || identity.ClientId is not { Length:32 } clientId) continue;
+            var fields = new Dictionary<string, object?>();
+            if (identity.AccessProtocol != null) fields["id"] = clientId.ToLowerInvariant();
+            else
+            {
+                if (!string.Equals(identity.ServerKeyFingerprint, targetKey, StringComparison.OrdinalIgnoreCase)) continue;
+                fields["client_id"] = Convert.ToBase64String(Convert.FromHexString(clientId)).TrimEnd('=').Replace('+','-').Replace('/','_');
+            }
+            var state = await send(Guid.Empty, "access", "inspect", fields);
+            if (profile.ProfileId == id && ConfirmedRevocation(identity, targetKey, state)) revoked.Add(id);
+        }
+        if (revoked.Count != 0) await StageRevokedProfilesAsync(context, revoked, persist: true);
+    }
+
     internal async Task<bool> StageRemovedInstallationAsync(string fingerprint)
     {
         var context = await ReadExchangeAsync();
@@ -62,7 +99,7 @@ public partial class MainViewModel
         return true;
     }
 
-    private async Task StageRevokedProfilesAsync(ExchangeContext context, HashSet<string> revoked)
+    private async Task StageRevokedProfilesAsync(ExchangeContext context, HashSet<string> revoked, bool persist = false)
     {
         var config = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(context.Current))!;
         bool restoreFullRouting = config.RoutingMode == "full" && revoked.Contains(config.FullRoutingProfileId);
@@ -90,6 +127,18 @@ public partial class MainViewModel
 
         ClientConfigCodec.Validate(config);
         await StageExchangeAsync(context, new ExchangePreview(config, [], [], 0));
+        if (persist && !context.HasPendingEdits)
+        {
+            await _metadataGate.WaitAsync();
+            try
+            {
+                if (await _configService.TrySaveWithRevisionAsync(config, context.Disk) == null)
+                    throw new IOException("Настройки изменились. Обновите список приглашений.");
+                ShowClientConfig(CaptureClientConfig(), config, offerSplit: false);
+                UpdatePendingEdits();
+            }
+            finally { _metadataGate.Release(); }
+        }
     }
 
     private static bool IsMirrorInUse(ClientConfig config, string id) =>

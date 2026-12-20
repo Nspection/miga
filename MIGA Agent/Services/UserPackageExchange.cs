@@ -86,6 +86,9 @@ internal static class UserPackageExchange
                 result.Add(new(byId[0], "ID записи сервера"));
             else if (byId.Length > 0)
                 result.Add(new(null, "ID, адрес или ключ сервера расходятся"));
+            else if (incoming == null && (row.RoutesOnly || package.Routing?.Primary == row.Id ||
+                row.Domains.Count + row.Ipv4.Count + row.Apps.Count > 0) && (exact.Length > 0 || sameIp.Length > 0))
+                result.Add(new(null, "Выберите профиль для правил. Адрес входа может принадлежать зеркалу."));
             else if (exact.Length == 1 && Compatible(exact[0]) &&
                 package.Servers.Count(source => SameEndpoint(config.Servers[exact[0]], source)) == 1)
                 result.Add(new(exact[0], "адрес и UDP-порты"));
