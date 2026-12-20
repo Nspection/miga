@@ -371,7 +371,12 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
             start(key.server);
         } else {
             start(0);
-            for (const auto& server : config.servers) start(server.transport->id);
+            for (const auto& server : config.servers) {
+                // A competing IP rule only broadens a domain lookup to exits
+                // that can own an IPv4 match. Unassigned names retain all exits.
+                if (domain && &server != domain && server.rules.staticIPRule.ipRanges.empty()) continue;
+                start(server.transport->id);
+            }
         }
         if (lookup.pendingServers.empty()) {
             lookups_.erase(found);

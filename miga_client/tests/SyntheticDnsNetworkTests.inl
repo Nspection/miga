@@ -173,6 +173,11 @@
             assert(out.front().route.serverId == 0);
             r.Response(answer(*out.front().packet.bytes, {}, 0, 3), 0, cfg, pool, now, out, wake);
             assert(out.size() == 2 && (out.back().packet.bytes->at(31) & 15) == 3);
+            request(resolver, "nested.example");
+            assert(out.size() == 1 && out.front().route.serverId == 0);
+            r.Response(answer(*out.front().packet.bytes, 0xc6130002), 0, cfg, pool, now, out, wake);
+            assert(out.size() == 2 && (out.back().packet.bytes->at(31) & 15) == 2);
+            fprintf(stderr, "MIGA-28 upstream synthetic A 198.19.0.2 rejected with SERVFAIL\n");
             request(resolver + 2);
             assert(out.size() == 1 && !out.front().packet.address.Outbound && (out.front().packet.bytes->at(31) & 15) == 2);
             cfg.servers[0] = saved[0];
@@ -304,6 +309,15 @@
             auto cfg = *runtime->config;
             cfg.version += 10 + scenario;
             cfg.servers[0].rules.wildcardDomainSuffixes = {"discord.com"};
+            if (scenario == 2) {
+                Server unrelated;
+                unrelated.transport = std::make_shared<Transport>();
+                unrelated.transport->id = 3;
+                unrelated.transport->session = std::make_shared<miga::v2::V2Transport>(miga::v2::Invitation{}, 0, INVALID_SOCKET);
+                miga::v2::ProtocolV2SessionTestAccess::Ready(Native(unrelated.transport->session), 20003);
+                unrelated.rules.processRules = {"third.exe"};
+                cfg.servers.push_back(unrelated);
+            }
             if (scenario) cfg.servers[scenario - 1].rules.staticIPRule.ipRanges = {{shared, shared}};
             cfg.Index();
             auto& resolverUnderTest = runtime->syntheticDns;
@@ -316,6 +330,24 @@
             assert(vpn != out.end());
             auto reply = answer(*vpn->packet.bytes, shared);
             uint32_t wake = 0;
+            if (scenario == 2) {
+                // The domain lookup must exclude a healthy but unrelated exit.
+                // An independent process may legitimately query that exit for
+                // the same name and tuple, without completing the domain lookup.
+                const auto branches = out.size();
+                auto assigned = dns(BuildSyntheticDnsQuery("discord.com", 1, 124), {17, 0xc0000201, 53000, resolver, 53}, true);
+                SyntheticDnsResolver::Outputs extra;
+                assert(resolverUnderTest.Query(assigned, cfg, pool, now, extra, 3));
+                const auto& third = extra.empty() ? out.back() : extra.front();
+                assert(third.route.serverId == 3);
+                SyntheticDnsResolver::Outputs delivered;
+                resolverUnderTest.Response(answer(*third.packet.bytes, shared + 2), 3, cfg, pool, now, delivered, wake);
+                fprintf(stderr, "MIGA-28 competing IP domain branches=%zu third exit deliveries=%zu\n", branches, delivered.size());
+                assert(branches == 3 && !out[0].route.serverId && out[1].route.serverId == 1 && out[2].route.serverId == 2);
+                assert(extra.size() == 1 && delivered.size() == 1 && Read16(delivered[0].packet.bytes->data() + 28) == 124);
+                resolverUnderTest.Response(reply, 3, cfg, pool, now, delivered, wake);
+                assert(delivered.size() == 1);
+            }
             resolverUnderTest.Response(reply, 1, cfg, pool, now, out, wake);
             DnsMessage learned;
             assert(learned.Read(out.back().packet) && !learned.addresses.empty());
@@ -352,6 +384,12 @@
                 RouteDecision routed;
                 resolverUnderTest.Route(syn, cfg, "", pool, now + 2s, routed, out);
                 assert(routed.route.serverId == 2 && routed.route.translatedIp == shared + 1);
+                out.clear();
+                auto ordinary = dns(BuildSyntheticDnsQuery("ordinary.example", 1, 125),
+                    {17, 0xc0000201, 53000, resolver, 53}, true);
+                assert(resolverUnderTest.Query(ordinary, cfg, pool, now + 2s, out));
+                assert(out.size() == 4 && !out[0].route.serverId && out[1].route.serverId == 1 &&
+                    out[2].route.serverId == 2 && out[3].route.serverId == 3);
             }
         }
 
