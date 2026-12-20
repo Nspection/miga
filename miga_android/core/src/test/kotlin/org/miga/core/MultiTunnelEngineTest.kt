@@ -282,6 +282,71 @@ class MultiTunnelEngineTest {
     @Test fun delayedUdpStableOwner() = delayedUdp(41, 41, 50)
     @Test fun delayedUdpBurst() = delayedUdp(42, 42, 10, 17)
 
+    private fun policyDuringLookup(protocol: Int, owner: Int, aba: Boolean) {
+        val device = Device()
+        val vpn = Transport()
+        val direct = LinkedBlockingQueue<Int>()
+        val now = AtomicLong(100)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val original = mapOf(42 to "a")
+        val engine = MultiTunnelEngine(device, { key ->
+            if (key.sourcePort == 1002) 41 else {
+                val captured = owner
+                entered.countDown()
+                release.await()
+                captured
+            }
+        }, original, "a", now::get, { _, _, _ -> }, { _, _ -> }, allowDirect = true)
+        engine.start()
+        try {
+            engine.attach(server("a", 1, vpn, 1, 6000))
+            engine.attachDirect(object : DirectPacketStack {
+                override fun send(packet: ByteArray) = direct.add(packet.last().toInt())
+                override fun close() {}
+            }, 1)
+            fun enqueue(marker: Int) {
+                val payload = byteArrayOf(marker.toByte())
+                device.input.add(if (protocol == 6) tcpPacket(1, 2, 1001, 443, 10, 2, payload)
+                    else packet(1, 2, 1001, 443, payload = payload))
+            }
+            enqueue(1)
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            enqueue(2)
+            device.input.add(packet(1, 2, 1002, 443, payload = byteArrayOf(99)))
+            assertEquals(99, direct.poll(2, TimeUnit.SECONDS))
+            if (aba) {
+                engine.updateUidProfiles(if (owner == 41) original + (41 to "a") else emptyMap())
+                engine.updateUidProfiles(original)
+            } else engine.updateUidProfiles(original + (43 to "a"))
+            now.set(110)
+            release.countDown()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (engine.inputDrops.queue + direct.size + vpn.output.size < 2 &&
+                System.nanoTime() < deadline) Thread.sleep(1)
+            assertEquals(if (aba) 2L else 0L, engine.inputDrops.queue)
+            val expected = if (aba) emptyList() else listOf(1, 2)
+            val directPackets = mutableListOf<Int>()
+            val tunnelPackets = mutableListOf<ByteArray>()
+            direct.drainTo(directPackets)
+            vpn.output.drainTo(tunnelPackets)
+            assertEquals(if (owner == 41) expected else emptyList(), directPackets)
+            assertEquals(if (owner == 42) expected else emptyList(), tunnelPackets.map { it.last().toInt() })
+            enqueue(3)
+            if (owner == 41) assertEquals(3, direct.poll(2, TimeUnit.SECONDS))
+            else assertEquals(3, vpn.output.poll(2, TimeUnit.SECONDS)?.last()?.toInt())
+        } finally { release.countDown(); engine.close() }
+    }
+
+    @Test fun unrelatedPolicyKeepsUdpDirect() = policyDuringLookup(17, 41, false)
+    @Test fun unrelatedPolicyKeepsUdpVpn() = policyDuringLookup(17, 42, false)
+    @Test fun unrelatedPolicyKeepsTcpDirect() = policyDuringLookup(6, 41, false)
+    @Test fun unrelatedPolicyKeepsTcpVpn() = policyDuringLookup(6, 42, false)
+    @Test fun changedPolicyRejectsUdpDirectAba() = policyDuringLookup(17, 41, true)
+    @Test fun changedPolicyRejectsUdpVpnAba() = policyDuringLookup(17, 42, true)
+    @Test fun changedPolicyRejectsTcpDirectAba() = policyDuringLookup(6, 41, true)
+    @Test fun changedPolicyRejectsTcpVpnAba() = policyDuringLookup(6, 42, true)
+
     @Test fun newSynRechecksUid() = checkOwnerChange(6)
     @Test fun udpRechecksUid() = checkOwnerChange(17)
     @Test fun temporaryUnknownRetriesPromptly() = checkOwnerChange(17, -1)

@@ -2,6 +2,7 @@ package org.miga.core
 
 import java.io.Closeable
 import java.io.IOException
+import java.util.WeakHashMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
@@ -94,13 +95,26 @@ class MultiTunnelEngine(
     @Volatile private var uidProfiles = uidProfiles.toMap()
     @Volatile private var routePolicy = StaticRoutePolicy(this.uidProfiles, rules)
 
+    // Captured packets hold their immutable policy until they leave the queues.
+    // Remember every intervening change (including A -> B -> A) only for those
+    // snapshots, without keeping old policies or removed UIDs alive indefinitely.
+    private val changedOwners = WeakHashMap<StaticRoutePolicy, MutableSet<Int>>()
+
+    // Called under lock. A negative UID cannot prove independence from a change.
+    private fun stale(event: Event.Out, uid: Int): Boolean =
+        event.policy !== routePolicy && (uid < 0 || changedOwners[event.policy]?.contains(uid) != false)
+
     fun updateUidProfiles(profiles: Map<Int, String?>) = synchronized(lock) {
         val previous = uidProfiles
         if (previous != profiles) {
+            val changed = (previous.keys + profiles.keys).filterTo(HashSet()) { uid ->
+                previous[uid] != profiles[uid] || (uid in previous) != (uid in profiles)
+            }
+            changedOwners.values.forEach { it.addAll(changed) }
+            changedOwners[routePolicy] = changed
             uidProfiles = profiles.toMap()
             routePolicy = StaticRoutePolicy(uidProfiles, rules)
-            removePins { _, pin -> pin.uid >= 0 &&
-                (previous[pin.uid] != profiles[pin.uid] || (pin.uid in previous) != (pin.uid in profiles)) }
+            removePins { _, pin -> pin.uid in changed }
             dnsRouting.discardChangedOwners(previous, profiles)
             unknown.clear()
         }
@@ -417,7 +431,15 @@ class MultiTunnelEngine(
             queueDrops.addAndGet(1L + request.tail.size)
             return
         }
-        outgoing(request.packet, result)
+        if (synchronized(lock) { stale(request.packet, result.uid) }) {
+            // A later lookup cannot establish who sent packets captured under
+            // the invalidated assignment. Keep packets from newer policies.
+            queueDrops.incrementAndGet()
+            while (request.tail.firstOrNull()?.policy === request.packet.policy) {
+                request.tail.removeFirst()
+                queueDrops.incrementAndGet()
+            }
+        } else outgoing(request.packet, result)
         // A UID observation only covers the packet that started the lookup.
         // Hand the remaining FIFO to the next asynchronous request unchanged.
         while (request.tail.isNotEmpty()) {
@@ -432,7 +454,7 @@ class MultiTunnelEngine(
     private fun outgoing(event: Event.Out, resolved: Event.Resolved? = null) {
         val bytes = event.bytes
         val now = clock.elapsedMillis()
-        if (fullProfileId == null && (event.policy !== routePolicy || now < event.receivedAtMillis ||
+        if (fullProfileId == null && (now < event.receivedAtMillis ||
                 now - event.receivedAtMillis >= 1000)) {
             queueDrops.incrementAndGet()
             return
@@ -467,7 +489,11 @@ class MultiTunnelEngine(
         }
         val uid = resolved?.uid ?: -1
         if (resolved != null) synchronized(lock) {
-            if (event.policy !== routePolicy || auxiliary) return
+            if (stale(event, uid)) {
+                queueDrops.incrementAndGet()
+                return
+            }
+            if (auxiliary) return
             if (uid < 0) {
                 if (!serviceDns || key.protocol != 17) unknownOwner++
                 unknown[key] = now
@@ -590,7 +616,7 @@ class MultiTunnelEngine(
 
     private fun choose(key: FlowKey, now: Long, uid: Int, syn: Long?, request: Event.Out?): Target? {
         synchronized(lock) {
-            if (request != null && request.policy !== routePolicy) return null
+            if (request != null && stale(request, uid)) return null
             livePin(key, now)?.let {
                 it.seen = now
                 return targetFor(it)
@@ -635,7 +661,7 @@ class MultiTunnelEngine(
             }
         }
         return synchronized(lock) {
-            if (request != null && request.policy !== routePolicy) return@synchronized null
+            if (request != null && stale(request, uid)) return@synchronized null
             livePin(key, now)?.let { return@synchronized targetFor(it) }
             val target = when (decision) {
                 is RouteDecision.Server -> active[decision.profileId]?.server?.takeIf {
@@ -657,10 +683,10 @@ class MultiTunnelEngine(
                 }
             }
             if (target != null) {
-                if (request != null && (request.policy !== routePolicy || when (target) {
+                if (request != null && when (target) {
                     is Target.Direct -> request.direct !== target.value
                     is Target.Server -> request.servers[target.value.profileId] !== target.value
-                })) return@synchronized null
+                }) return@synchronized null
                 if (request == null && fullProfileId == null && auxiliary == null) return@synchronized null
                 val pin = when (target) {
                     is Target.Server -> Pin(target.value.profileId, target.value.generation, now, uid, syn, request?.receivedAtMillis ?: now, capturedSequence, mappedIp)
