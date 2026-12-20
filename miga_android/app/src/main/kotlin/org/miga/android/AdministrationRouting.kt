@@ -240,13 +240,18 @@ internal sealed interface AdministrationRoute {
         override val initiator = "vpn:${target.clientId}"
         override val label = "MIGA"
 
+        private val users = java.util.concurrent.atomic.AtomicInteger()
+        val handlingCommand get() = users.get() > 0
+        private suspend fun <T> useTransport(action: suspend () -> T): T {
+            users.incrementAndGet()
+            try { return withContext(Dispatchers.IO) { action() } }
+            finally { users.decrementAndGet() }
+        }
         override suspend fun request(id: UUID, command: JSONObject, isCurrent: () -> Boolean): JSONObject =
-            withContext(Dispatchers.IO) {
-                transport.requestSessionAdmin(id, command.toString().toByteArray(Charsets.UTF_8), isCurrent)
-            }
+            useTransport { transport.requestSessionAdmin(id, command.toString().toByteArray(Charsets.UTF_8), isCurrent) }
 
         override suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?, isCurrent: () -> Boolean) =
-            withContext(Dispatchers.IO) { transport.checkAdministrationUdp(ticket, confirmEntry, measurement, isCurrent) }
+            useTransport { transport.checkAdministrationUdp(ticket, confirmEntry, measurement, isCurrent) }
     }
 }
 

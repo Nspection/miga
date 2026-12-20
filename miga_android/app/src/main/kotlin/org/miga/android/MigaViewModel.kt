@@ -99,6 +99,38 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         })
     }
     internal fun administrationScreen(cardId: String) = administrationScreens.getOrPut(cardId, ::AdministrationScreenState)
+    private val administrationOwners = mutableMapOf<String, MutableSet<Any>>()
+
+    internal fun enterAdministration(cardId: String, token: Any) {
+        administrationOwners.getOrPut(cardId) { mutableSetOf() }.add(token)
+    }
+
+    internal fun releaseMirroredChannels(card: AdministrationCard): Boolean {
+        val screen = administrationScreens[card.id]
+        if (screen?.busy?.value == true || screen?.routerConfig?.value?.busy == true ||
+            removalBusy.value || lifecycleJournal.pending(card.id, card.ssh) != null) return false
+        val ssh = card.ssh.filter { it.adminMirrorId != null }
+        val direct = directAdministration[card.id]?.takeIf { route ->
+            card.grants.any { it.id == route.target.profileId && (it.pinned || it.adminMirrorId != null) }
+        }
+        if (direct?.handlingCommand == true || ssh.any { vpsConnections[it.id]?.handlingCommand == true }) return false
+        if (direct != null) disconnectHiddenAdministration(card.id)
+        ssh.forEach { SshSessionService.disconnect(it.id) }
+        return true
+    }
+
+    internal fun leaveAdministration(card: AdministrationCard, token: Any) {
+        val owners = administrationOwners[card.id] ?: return
+        owners.remove(token)
+        if (owners.isNotEmpty()) return
+        administrationOwners.remove(card.id)
+        viewModelScope.launch {
+            // Allow the replacement composition to acquire its lease during rotation.
+            kotlinx.coroutines.delay(1000)
+            while (card.id !in administrationOwners && !releaseMirroredChannels(card)) kotlinx.coroutines.delay(500)
+        }
+    }
+
     internal fun closeAdministration(cardId: String) { administrationScreens.remove(cardId) }
 
     override fun onCleared() {

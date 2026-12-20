@@ -29,7 +29,7 @@ internal fun sshPythonDispatch(script: String, probeRights: Boolean, stdin: Byte
 }
 
 private val adminCommands = mapOf(
-    "access" to setOf("inspect", "preflight", "dependencies", "receipt", "confirm", "ports", "check_ports", "set_ports", "create", "reserve", "commit", "list", "devices", "status", "router", "reissue",
+    "access" to setOf("inspect", "preflight", "dependencies", "receipt", "confirm", "ports", "check_ports", "set_ports", "create", "reserve", "commit", "list", "devices", "status", "router_status", "router", "reissue",
         "revoke_device", "update", "revoke", "cancel"),
     "client" to setOf("capabilities", "list", "add", "update", "disconnect", "revoke"),
     "session" to setOf("list", "disconnect"),
@@ -125,6 +125,7 @@ internal object VpsAccess {
                                           val serviceVersion: String? = null,
                                           val supportsBundle: Boolean = false) : SiteConnection {
         val connected get() = session.isConnected
+        val handlingCommand get() = synchronized(commands) { commands.containsKey(session) }
         fun close() = session.disconnect()
 
         suspend fun verifiedIdentity(): VpnIdentity = withContext(Dispatchers.IO) {
@@ -133,6 +134,12 @@ internal object VpsAccess {
             val public = reply.getString("public")
             require(public.matches(Regex("[A-Za-z0-9_-]{43}")))
             VpnIdentity(address, public)
+        }
+
+        suspend fun responds(): Boolean = withContext(Dispatchers.IO) {
+            try { execute(session, "print('{}')", timeoutMillis = 3000); true }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { false }
         }
 
         suspend fun refreshService(): Connection = inspectService(session)
@@ -727,12 +734,15 @@ internal object VpsAccess {
     private fun encodedArguments(arguments: List<String>): String =
         Base64.getEncoder().encodeToString(JSONArray(arguments).toString().toByteArray(Charsets.UTF_8))
 
+    private val commands = mutableMapOf<Session, Int>()
+
     private suspend fun execute(session: Session, script: String, probeRights: Boolean = false,
                                 timeoutMillis: Long = 10_000, maxReplyBytes: Int = 8192, stdin: ByteArray? = null,
                                 onReady: (suspend (JSONObject) -> Unit)? = null,
                                 scriptOnStdin: Boolean = false,
                                 beforeDispatch: () -> Unit = {}) : JSONObject {
         val channel = session.openChannel("exec") as ChannelExec
+        synchronized(commands) { commands[session] = (commands[session] ?: 0) + 1 }
         try {
             val (command, inputBytes) = sshPythonDispatch(script, probeRights, stdin, scriptOnStdin)
             channel.setCommand(command)
@@ -764,7 +774,13 @@ internal object VpsAccess {
             }
             check(channel.exitStatus == 0) { "VPS отклонил операцию. Проверьте службу, права и версию сервера." }
             return JSONObject(buf.toString("UTF-8"))
-        } finally { channel.disconnect() }
+        } finally {
+            synchronized(commands) {
+                val pending = commands.getValue(session) - 1
+                if (pending == 0) commands.remove(session) else commands[session] = pending
+            }
+            channel.disconnect()
+        }
     }
 
 }

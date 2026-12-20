@@ -71,7 +71,7 @@ class Access37Test {
 
     @Test fun unfinishedTransitIsNotActiveUntilIssued() {
         val row = transit().put("issued", false)
-        assertEquals("Настройка не завершена · AmneziaWG 3.1\nПодключено 1 / 3",
+        assertEquals("Настройка не завершена · AmneziaWG 3.1\nТранзитных 1 / 3",
             row.transitInvitation(100)?.description)
         assertTrue(row.put("issued", true).transitInvitation(100)!!.description.startsWith("Действует"))
         row.put("issued", false).put("expires_at", 100)
@@ -83,12 +83,12 @@ class Access37Test {
         val row = transit()
         val item = checkNotNull(row.transitInvitation(100))
         assertEquals("Алексей — Зеркало 203.0.113.10", item.title)
-        assertEquals("Действует · AmneziaWG 3.1\nПодключено 1 / 3", item.description)
+        assertEquals("Действует · AmneziaWG 3.1\nТранзитных 1 / 3", item.description)
         assertEquals("Алексей", row.getString("name"))
         assertFalse(row.isOwnAccess("relay"))
         assertNull(listOf(row).sessionClient("relay"))
         row.put("active", JSONObject.NULL).put("expires_at", 100)
-        assertEquals("Срок истёк · AmneziaWG 3.1\nПодключено Нет данных / 3",
+        assertEquals("Срок истёк · AmneziaWG 3.1\nТранзитных Нет данных / 3 · статистика недоступна",
             row.transitInvitation(100)?.description)
         row.put("disabled", 1)
         assertTrue(row.transitInvitation(100)!!.description.startsWith("Отключено · "))

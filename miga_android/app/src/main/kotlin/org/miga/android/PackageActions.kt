@@ -34,9 +34,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private class SharedAccess(val invitation: String, val qr: Bitmap)
+private class SharedAccess(val invitation: String) {
+    val qr = runCatching { invitationQrBitmap(invitation) }.getOrNull()
+}
 
-private fun copyInvitationToClipboard(context: Context, invitation: String) {
+internal fun copyInvitationToClipboard(context: Context, invitation: String) {
     val clip = ClipData.newPlainText("MIGA", invitation)
     clip.description.extras = PersistableBundle().apply {
         putBoolean("android.content.extra.IS_SENSITIVE", true)
@@ -50,6 +52,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     adding: Boolean = false, replacing: ServerProfile? = null, sharing: ServerProfile? = null,
     importingAdmin: Boolean = false,
     issuedInvitation: String? = null, issuedForAdmin: Boolean = false,
+    router: RouterExport? = null, coordinator: RouterCoordinator? = null, controller: ProfileAdministration? = null,
     externalFile: android.net.Uri? = null, onNewServer: ((String?) -> Unit)? = null,
     onFinish: () -> Unit = {}, onFileConsumed: () -> Unit = {}) {
     val context = LocalContext.current
@@ -83,9 +86,28 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
     }
     var accessQr by remember { mutableStateOf<SharedAccess?>(null) }
     val theme by model.theme.collectAsState()
+    fun finishAccess() {
+        if (coordinator != null) {
+            if (busy) return
+            busy = true
+            scope.launch {
+                try { coordinator.finish(); onFinish() }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { router?.message = "Не удалось завершить сверку. Повторите закрытие." }
+                finally { busy = false }
+            }
+        } else {
+            accessQr = null
+            onFinish()
+        }
+    }
     fun closeAccess() {
-        accessQr = null
-        onFinish()
+        if (busy || router?.busy == true || router?.picker != null) return
+        when {
+            router?.closing == true -> router.closing = false
+            router?.config != null && !router.saved -> { router.hide(); router.closing = true }
+            else -> finishAccess()
+        }
     }
     fun showAccess(profile: ServerProfile) {
         scope.launch {
@@ -93,7 +115,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             try {
                 accessQr = withContext(Dispatchers.IO) {
                     val invitation = model.exportInvitation(profile.id, profile.secretRef.takeIf { profile.hiddenFromRoutes })
-                    SharedAccess(invitation, invitationQrBitmap(invitation))
+                    SharedAccess(invitation)
                 }
                 message = ""
             } catch (ex: CancellationException) { throw ex }
@@ -106,15 +128,20 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         if (issuedInvitation != null) {
             try {
                 accessQr = withContext(Dispatchers.Default) {
-                    SharedAccess(issuedInvitation, invitationQrBitmap(issuedInvitation))
+                    SharedAccess(issuedInvitation)
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { message = "Не удалось показать QR. Скопируйте приглашение текстом." }
         }
     }
     LaunchedEffect(sharing?.id) { sharing?.let(::showAccess) }
+    var imageOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var packageOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    fun fingerprint(value: String) = java.util.Base64.getEncoder().encodeToString(
+        java.security.MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray()))
     val saveQr = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
-        val image = accessQr?.qr
+        val image = accessQr?.takeIf { imageOwner == fingerprint(it.invitation) }?.qr
+        imageOwner = null
         if (uri != null && image == null) message = "Откройте QR ещё раз, чтобы сохранить изображение"
         if (uri != null && image != null) scope.launch {
             busy = true
@@ -131,7 +158,11 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         }
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val bytes = model.pendingPackageExport
+        val bytes = model.pendingPackageExport?.takeIf { data ->
+            packageOwner == fingerprint(data.decodeToString()) &&
+                (sharing == null && issuedInvitation == null || (issuedInvitation ?: accessQr?.invitation)?.let(::fingerprint) == packageOwner)
+        }
+        packageOwner = null
         model.pendingPackageExport = null
         if (uri != null && bytes == null) message = "Повторите экспорт после перезапуска приложения"
         if (uri != null && bytes != null) scope.launch {
@@ -225,6 +256,7 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
                     val selected = if (access == null) outgoing else model.includeAccess(outgoing, access)
                     UserPackageCodec.encode(selected).also { UserPackageCodec.read(it.inputStream()) }
                 }
+                packageOwner = fingerprint(checkNotNull(model.pendingPackageExport).decodeToString())
                 save.launch("miga-user.miga")
             } catch (ex: CancellationException) { throw ex }
             catch (ex: Exception) {
@@ -243,8 +275,8 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             onFileConsumed()
         }
     }
-    if (sharing != null || issuedInvitation != null) {
-        if (!busy && accessQr == null && message.isNotEmpty()) AlertDialog(onDismissRequest = ::closeAccess,
+    if (sharing != null || issuedInvitation != null || router != null) {
+        if (router == null && !busy && accessQr == null && message.isNotEmpty()) AlertDialog(onDismissRequest = ::closeAccess,
             title = { Text("Поделиться доступом") }, text = { Text(message) },
             dismissButton = { if (issuedInvitation != null) TextButton({ copyInvitationToClipboard(context, issuedInvitation) }) { Text("Скопировать") } },
             confirmButton = { TextButton(::closeAccess) { Text("Закрыть") } })
@@ -364,24 +396,46 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
             }) { Text("Продолжить") } },
             dismissButton = { TextButton(enabled = !busy, onClick = { pastedInput = null }) { Text("Отмена") } })
     }
-    accessQr?.let { shared ->
+    if (accessQr != null || router != null) {
+        val shared = accessQr
         AlertDialog(onDismissRequest = { if (!busy) closeAccess() },
-            title = { Text("Поделиться доступом") },
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-                Image(shared.qr.asImageBitmap(), "QR-код приглашения",
+            properties = androidx.compose.ui.window.DialogProperties(
+                securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
+            title = { Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (router == null) "Поделиться доступом" else "Приглашение", Modifier.weight(1f))
+                IconButton(::closeAccess) { Text("×") }
+            } },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (router != null) {
+                    if (issuedInvitation != null && !router.closing) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf("MIGA", "AmneziaWG").forEachIndexed { index, label ->
+                            SegmentedButton(index == (if (router.selected) 1 else 0), {
+                                router.hide()
+                                router.selected = index == 1
+                            }, SegmentedButtonDefaults.itemShape(index, 2), Modifier.heightIn(min = 48.dp),
+                                enabled = router.picker == null, icon = {}) { Text(label) }
+                        }
+                    }
+                    RouterPane(router, checkNotNull(coordinator), checkNotNull(controller), ::finishAccess)
+                    if (router.selected || router.closing) return@Column
+                }
+                if (shared == null) return@Column
+                if (shared.qr == null) Text("QR недоступен. Используйте текст или файл.")
+                else Image(shared.qr.asImageBitmap(), "QR-код приглашения",
                     modifier = Modifier.fillMaxWidth().aspectRatio(1f), filterQuality = FilterQuality.None)
                 if (issuedInvitation == null) Text("Копия использует тот же лимит подключений и действует до отзыва общего доступа.")
                 else Text(if (issuedForAdmin) "Одноразовое приглашение администратора. Доступ получит первое устройство, которое его активирует." else "Выдано приглашение для VPN.")
                 if (message.isNotEmpty()) Text(message)
                 TextButton(enabled = !busy, onClick = {
-                    copyInvitationToClipboard(context, shared.invitation)
-                    message = "Приглашение скопировано"
+                    message = try { copyInvitationToClipboard(context, shared.invitation); "Приглашение скопировано" }
+                    catch (_: Exception) { "Буфер недоступен." }
                 }) { Text("Копировать текст") }
                 TextButton(enabled = !busy, onClick = {
                     model.pendingPackageExport = shared.invitation.encodeToByteArray()
+                    packageOwner = fingerprint(shared.invitation)
                     save.launch("miga-vpn.miga")
                 }) { Text("Сохранить файл .miga") }
-                TextButton(enabled = !busy, onClick = { saveQr.launch("miga-vpn-qr.png") }) {
+                TextButton(enabled = !busy && shared.qr != null, onClick = { imageOwner = fingerprint(shared.invitation); saveQr.launch("miga-vpn-qr.png") }) {
                     Text("Сохранить изображение")
                 }
                 TextButton(enabled = !busy, onClick = {

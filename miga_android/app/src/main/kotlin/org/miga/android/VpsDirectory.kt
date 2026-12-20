@@ -15,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -239,7 +240,14 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             var useInvitation = false
             try {
                 val current = connections[row.id]?.takeIf { it.connected }
-                val session = if (current != null) current.refreshService() else {
+                val refreshed = current?.refreshService()
+                val stuck = current != null && refreshed?.identity == null &&
+                    refreshed?.status?.contains("Не удалось проверить") == true && !current.responds()
+                if (stuck) {
+                    check(connections[row.id] === current && currentSelection == selection && current?.handlingCommand != true)
+                    SshSessionService.disconnect(row.id)
+                }
+                val session = if (refreshed != null && !stuck) refreshed else {
                     val credential = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         try { row.credentialRef?.let { passwords.read(it, row.credentialContext(row.pin)) } }
                         catch (_: SecretUnavailable) { null }
@@ -256,14 +264,30 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     sshLease = SshSessionService.begin(context)
                     val app = context.applicationContext
                     val mirror = row.readMirror(app)
-                    VpsAccess.connect(row.host, row.port, row.user, row.pin, credential, mirror) { authenticating[row.id] = attempt }
-                        .also { opened ->
+                    suspend fun openChecked() = VpsAccess.connect(row.host, row.port, row.user, row.pin, credential, mirror) {
+                        authenticating[row.id] = attempt
+                    }
+                    val replacement = try { openChecked() }
+                    catch (failure: SshMirrorFailure) {
+                        if (!stuck || failure.message !in setOf(mirrorLimitMessage(1), mirrorLimitMessage(2))) throw failure
+                        delay(1500)
+                        check(currentSelection == selection && rows.contains(row) && !connections.containsKey(row.id))
+                        openChecked()
+                    }
+                    replacement.also { opened ->
+                            if (currentSelection != selection || !rows.contains(row)) {
+                                opened.close()
+                                return@launch
+                            }
                             SshSessionService.replace(row.id, opened, checkNotNull(sshLease)) {
                                 VpsAccess.connect(row.host, row.port, row.user, row.pin, credential, row.readMirror(app)) {}
                             }
                         }
                 }
-                if (current != null) connections[row.id] = session
+                if (current != null && !stuck) {
+                    if (connections[row.id] !== current || currentSelection != selection) return@launch
+                    connections[row.id] = session
+                }
                 showServiceStatus(row, session)
             } catch (error: CancellationException) { throw error }
             catch (error: VpsAccess.HostKeyChanged) {
@@ -271,7 +295,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 SshSessionService.disconnect(row.id)
                 outcomes[row.id] = "Ключ SSH изменился. Сверьте новый отпечаток с владельцем."
             } catch (error: Exception) {
-                useInvitation = fallback != null
+                useInvitation = fallback != null && row.adminMirrorId == null
                 outcomes[row.id] = "SSH недоступен · " + (error.message ?: "Ошибка соединения")
             }
             finally {
@@ -333,7 +357,15 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         selectedId != null && !editingCredentials -> Modifier.vpsScroll(scroll).padding(12.dp)
         else -> Modifier.verticalScroll(scroll).padding(horizontal = 12.dp).padding(top = 12.dp, bottom = 14.dp)
     }
-    Column(Modifier.fillMaxWidth().then(contentModifier),
+    var activity by remember(selectedId) { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    Column(Modifier.fillMaxWidth().then(contentModifier).pointerInput(selectedId) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                if (event.changes.any { it.pressed && !it.previousPressed }) activity = android.os.SystemClock.elapsedRealtime()
+            }
+        }
+    },
         verticalArrangement = Arrangement.spacedBy(if (administration || siteDetails || serviceDetails) 0.dp else 12.dp)) {
     if (selectedId == null) ServerListPanel {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -400,6 +432,12 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         if (selectedId != null && selected == null && directoryProfiles.profiles == saved.profiles) onSelect(null)
     }
     listOfNotNull(selected).forEach { card -> key(card.id) {
+        val latestCard by rememberUpdatedState(card)
+        DisposableEffect(card.id) {
+            val token = Any()
+            model.enterAdministration(card.id, token)
+            onDispose { model.leaveAdministration(latestCard, token) }
+        }
         var endpointId by rememberSaveable { mutableStateOf<String?>(null) }
         val ssh = currentSsh(card.id, endpointId)
         var detached by rememberSaveable(card.id) { mutableStateOf(false) }
@@ -496,6 +534,25 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         }
         val selectedGrant = card.grants.firstOrNull { it.id == grantOwner } ?: card.grants.firstOrNull()
         val pinnedGrant = selectedGrant?.takeIf { it.pinned }
+        var idle by remember(card.id) { mutableStateOf(false) }
+        val hiddenGrant = card.grants.firstOrNull { it.id == direct?.target?.profileId && (it.pinned || it.adminMirrorId != null) }
+        val occupied = working || directConnecting || opening != null || updating != null || removingBusy ||
+            savingCredentials || siteDetails || serviceDetails
+        LaunchedEffect(activity, occupied, hiddenGrant, row, sshHasConnection) {
+            if (occupied || idle || row?.adminMirrorId == null && hiddenGrant == null) return@LaunchedEffect
+            if (!sshHasConnection && hiddenGrant == null) return@LaunchedEffect
+            delay(60_000)
+            while (!model.releaseMirroredChannels(latestCard)) delay(500)
+            idle = true
+        }
+        LaunchedEffect(activity) {
+            if (idle && !detached && changedHost == null) {
+                idle = false
+                val previous = card.grants.firstOrNull { it.id == lastGrant }
+                if (previous != null && row?.adminMirrorId == null) connectDirect(previous)
+                else if (row != null) checkService(row)
+            }
+        }
         var initial by remember(selectedId) { mutableStateOf(true) }
         LaunchedEffect(selectedId, opening) {
             if (!initial || opening != null) return@LaunchedEffect
@@ -550,7 +607,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 CircularProgressIndicator()
                 Spacer(Modifier.height(12.dp))
-                Text(if (updating != null && updating == row?.id) "Обновляем службу…" else "Подключение…")
+                Text(if (updating != null && updating == row?.id) "Обновляем службу…" else if (opening != null) "Проверяем SSH и службу…" else "Подключение…")
             }
         } else if (siteDetails) {
             val identity = card.identity
@@ -581,7 +638,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         val controller = remember(card.id) {
             ProfileAdministration(model.adminOperations(card.id), { latest }) { current(it) }
         }
-        val vpn = remember(access.route) { VpsStatus(controller) }
+        val vpn = remember(access.route, access.accessV1) { VpsStatus(controller, access.accessV1) }
         val sshPicker: @Composable () -> Unit = {
                 if (row != null) key(row.id) {
                     MirrorPicker(saved.sshMirrorOptions(row, directoryProfiles.identities), row.adminMirrorId, administration = true,
@@ -681,6 +738,10 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 })
                 if (statusLine.isNotBlank() && (access.route != null || sshConnected || changedHost != null || card.grants.isNotEmpty())) {
                     if (changedHost != null || mismatch) VpsWarning(statusLine) else VpsHint(statusLine)
+                }
+                vpn.counters?.let {
+                    VpsHint("Свои (MIGA и AmneziaWG) · " + it.metric("own") + "   Транзит · " + it.metric("transit"))
+                    VpsHint("Всего · " + it.metric("total") + " из " + it.metric("max_sessions"))
                 }
                 if (pinnedGrant != null) {
                     VpsHint("Через зеркало · " + pinnedGrant.address)

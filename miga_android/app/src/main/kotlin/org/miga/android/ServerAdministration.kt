@@ -213,7 +213,7 @@ internal class ProfileAdministration(private val pending: AdminOperationIds, pri
     }
 }
 
-private fun adminMessage(error: Throwable): String = when ((error as? AdministrationError)?.code) {
+internal fun adminMessage(error: Throwable): String = when ((error as? AdministrationError)?.code) {
     "permission_denied" -> "Для управления нужна действующая роль администратора сервера."
     "client_not_found", "client_revoked" -> "Приглашение больше недоступно. Обновите список приглашений."
     "revision_conflict" -> "Данные на сервере изменились. Обновите их перед повторным редактированием."
@@ -235,6 +235,10 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "recovery_required" -> "Обновите MIGA на цели и зеркале. Резервирование не начато."
     "certificate_invalid", "certificate_expired" -> "Проверка сертификата не пройдена. Проверьте службу MIGA."
     "clock_skew" -> "Время серверов расходится. Проверьте синхронизацию времени."
+    "device_revoked" -> "Устройство отозвано или заменено. Обновите список."
+    "address_unavailable" -> "Нет свободных IP-адресов AmneziaWG. Отзовите ненужное устройство и повторите выдачу."
+    "expired" -> "Срок истёк. Создайте новое приглашение."
+    "snapshot_expired" -> "Статистика изменилась. Обновите список."
     "router_required" -> "Для перевыпуска выберите роутер."
     "access_incomplete" -> "Выдача не завершена. Повторите с теми же параметрами или отмените настройку в списке."
     "access_already_issued" -> "Приглашение уже выдано. Нажмите «Повторить», чтобы получить его. Доступ сохранён."
@@ -274,7 +278,8 @@ private fun adminMessage(error: Throwable): String = when ((error as? Administra
     "access_unavailable" -> "Не удалось проверить доступ. Восстановите связь и повторите с теми же параметрами."
     "awg_unavailable" -> "AmneziaWG недоступен. Обновите MIGA на сервере."
     "already_issued_reissue_required" -> "Ключ уже выдан. Обновите список устройств и выберите перевыпуск."
-    "invitation_limit", "server_limit" -> "Достигнут лимит подключений."
+    "invitation_limit" -> "Нет свободных мест по приглашению. Отключите ненужное подключение и повторите."
+    "server_limit" -> "Достигнут общий лимит VPS. Освободите сеанс на основном сервере и повторите."
     "mirror_cleanup_pending" -> "Изменение ещё не подтверждено на зеркале. Повторите проверку."
     else -> "Команда управления не выполнена."
 }
@@ -324,7 +329,7 @@ private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, ope
             if (row.optBoolean("one_time")) VpsHint("Ожидает активации")
             row.optLong("expires_at").takeIf { it > 0 }?.let { VpsHint("До " + Instant.ofEpochSecond(it)) }
         }
-        Box(Modifier.widthIn(max = 114.dp)) { VpsHint("Сеансов ${row.metric("sessions")} / $limit") }
+        Box(Modifier.widthIn(max = 114.dp)) { VpsHint(if (row.optString("protocol") in setOf("awg2","awg31")) row.awgCount() else "Сеансов ${row.metric("sessions")} / $limit") }
         if (enabled) Text("›", fontSize = 21.sp, color = colors.onSurfaceVariant)
     }
     HorizontalDivider(color = colors.outlineVariant)
@@ -342,7 +347,7 @@ internal class AdministrationScreenState {
     val selected = mutableStateOf<JSONObject?>(null)
     val name = mutableStateOf("")
     var draft by mutableStateOf(AccessDraft())
-    val routerConfig = mutableStateOf<String?>(null)
+    val routerConfig = mutableStateOf<RouterExport?>(null)
     var notice by mutableStateOf("")
     var savedAttempt by mutableStateOf<JSONObject?>(null)
     val clientLimit = mutableStateOf("1")
@@ -448,22 +453,31 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         maxSessions = value.getInt("max_sessions").toString()
     }
     suspend fun refreshSessions() {
+        sessions = emptyList()
+        usage = null
         sessions = controller.rows("session", "sessions")
         if (access.accessV1) usage = optionalAccess { controller.accessCommand("status", mutation = false) }
     }
     suspend fun loadClients() {
         val original = optionalAccess { controller.rows("client", "clients") }
-        val routes = if (access.accessV1) optionalAccess { controller.accessRows() } else emptyList()
+        usage = null
+        clients = null
+        val routes = if (access.accessV1) optionalAccess {
+            val status = controller.accessCommand("status", mutation = false)
+            val snapshot = if (status.flag("snapshot_v1")) status.getString("snapshot") else null
+            readAccessPages(null, snapshot) { op, params -> controller.accessCommand(op, params, false) }
+                .also { usage = status }
+        } else emptyList()
         if (routes == null) {
             error = "Не удалось получить закреплённые приглашения. Обновите список."
             clients = null
         } else {
             if (original == null) error = "Не удалось получить обычные приглашения. Обновите список."
-            clients = if (original == null && routes.isEmpty()) null else mergeAccessRows(original.orEmpty(), routes)
+            clients = if (original == null) null else mergeAccessRows(original, routes)
+            if (original == null) usage = null
         }
         state.savedAttempt = withContext(Dispatchers.IO) { journal.load() }
         if (access.accessV1) {
-            usage = optionalAccess { controller.accessCommand("status", mutation = false) }
             serverTime = usage?.opt("server_time")?.let { (it as? Number)?.toLong() }
         }
         val id = selected?.optString("id")
@@ -546,7 +560,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         }
     }
     LaunchedEffect(access.route?.initiator) {
-        if (access.route != null) perform { loadClients() }
+        if (access.route != null && !invitationEditor) perform { loadClients() }
     }
     LaunchedEffect(access.route?.initiator, invitationEditor, tab, entries, state.savedAttempt) {
         if (access.route == null || tab != 0) return@LaunchedEffect
@@ -633,6 +647,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             details = ""
                             error = ""
                             when (index) {
+                                0 -> run { loadClients() }
                                 1 -> run { refreshSessions() }
                                 3 -> run { applySettings(controller.request("settings", "get")) }
                                 4 -> run { readPorts() }
@@ -682,7 +697,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             invitationEditor = true
                         }, enabled = !busy) { Text("Продолжить выдачу · " + params.getString("name")) }
                     }
-                    if (access.accessV1) VpsHint("Свои · " + (usage?.metric("own") ?: "Нет данных") +
+                    if (access.accessV1) VpsHint("Свои (MIGA и AmneziaWG) · " + (usage?.metric("own") ?: "Нет данных") +
                         "   Транзит · " + (usage?.metric("transit") ?: "Нет данных"))
                     if (clients?.isEmpty() == true && !busy) VpsHint("Пока нет приглашений")
                     clients.orEmpty().forEachIndexed { index, row ->
@@ -754,7 +769,9 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             " · Через зеркало · " + (cards.firstOrNull { it.address == ip }?.name ?: ip))
                         VpsHint("Для смены протокола выдайте другое приглашение. При замене в профиле правила сохранятся.")
                     }
-                    if (form.expanded && access.expiry) {
+                    val expired = selected?.optLong("expires_at")?.let { it in 1..(serverTime ?: 0L) } == true
+                    if (expired) VpsWarning("Срок истёк. Создайте новое приглашение.")
+                    if (form.expanded && access.expiry && !expired) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Switch(form.timed, { form.timed = it; form.issuedAt = null; form.changed = true }, enabled = !locked)
                             Text("Ограничить срок приглашения")
@@ -812,7 +829,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     },
                         style = MaterialTheme.typography.bodySmall)
                     }
-                    if (!revoked && !incomplete && !transit) VpsButton(onClick = { run {
+                    if (!revoked && !incomplete && !transit && !expired) VpsButton(onClick = { run {
                         val row = selected
                         val count = clientLimit.toLongOrNull()?.takeIf { it in 0..4294967295L }
                             ?: throw AdministrationError("invalid_limit")
@@ -852,6 +869,14 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             val qr = parseServerQr(invitation)
                             if (admin && !qr.needsClaim) throw AdministrationError("admin_claim_required")
                             qr.requireShareable()
+                            if (form.protocol in setOf("awg2", "awg31")) {
+                                val id = checkNotNull(form.attempt).getString("id").replace("-", "")
+                                val via = form.attempt?.getJSONObject("params")?.opt("mirror_ip") as? String
+                                check(qr.awg && qr.protocol == form.protocol && qr.clientId == id && reply.getString("id") == id &&
+                                    qr.pinned == (via != null) && qr.address == (via ?: card.address))
+                                config = RouterExport(id, form.protocol, qr.address, checkNotNull(access.route).initiator,
+                                    "Keenetic", via, title = name, initialPort = qr.firstPort)
+                            }
                             issued = invitation
                             if (form.attempt != null) {
                                 withContext(Dispatchers.IO) { journal.clear() }
@@ -904,20 +929,35 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                 controller.accessCommand("update", JSONObject().put("id", id)
                                     .put("revision", row.getLong("revision")).put("enabled", disabled))
                                 loadClients()
-                            } }, enabled = !busy) { Text(if (disabled) "Включить" else "Отключить") }
-                            if (form.protocol != "miga") {
-                                VpsButton({ run { form.devices = controller.accessRows(id); form.router = true } },
+                            } }, enabled = !busy && !expired) { Text(if (disabled) "Включить" else "Отключить") }
+                            if (form.protocol in setOf("awg2","awg31") && access.accessV1) {
+                                VpsButton({ run {
+                                    form.devices = controller.accessRows(id)
+                                    form.router = true
+                                    val owner = checkNotNull(access.route).initiator
+                                    val pending = withContext(Dispatchers.IO) {
+                                        AccessJournal(context.applicationContext, "router/${card.id}/$owner/$id").load()
+                                    }
+                                    if (pending != null) {
+                                        val via = row.opt("mirror_ip") as? String
+                                        config = RouterExport(id, form.protocol, via ?: card.address, owner,
+                                            pending.getJSONObject("params").optString("name", "Keenetic"), via,
+                                            title = name).also { it.selected = true; it.recovery = true }
+                                    }
+                                } },
                                     enabled = !busy) { Text("Роутер / AmneziaWG") }
                                 if (form.router) {
                                     VpsInput("Имя устройства", form.deviceName, !busy) { form.deviceName = it }
-                                    VpsButton({ run {
-                                        config = controller.accessCommand("router", JSONObject().put("id", id)
-                                            .put("name", form.deviceName)).getString("config")
-                                        form.devices = controller.accessRows(id)
-                                    } }, enabled = !busy && form.deviceName.isNotBlank()) { Text("Выдать конфигурацию") }
+                                    fun openRouter(device: JSONObject? = null) {
+                                        val via = row.opt("mirror_ip") as? String
+                                        config = RouterExport(id, form.protocol, via ?: card.address,
+                                            checkNotNull(access.route).initiator, device?.getString("name") ?: form.deviceName,
+                                            via, device?.getString("id"), name).also { it.selected = true }
+                                    }
+                                    VpsButton({ openRouter() }, enabled = !busy && !expired && !disabled && form.deviceName.isNotBlank()) { Text("Выдать конфигурацию") }
                                     form.devices.orEmpty().filter { it.optInt("revoked") == 0 }.forEach { device ->
                                         VpsTitle(device.getString("name"))
-                                        VpsHint((if (device.optString("kind") == "router") "Роутер" else "Устройство") +
+                                        VpsHint((if (device.optString("kind") == "router") "Роутер" else "Приложение") +
                                             " · " + device.getString("id"))
                                         VpsHint(device.getString("address") + " · Отправлено " + device.metric("rx") +
                                             " Б · Получено " + device.metric("tx") + " Б")
@@ -926,13 +966,13 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                             java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last * 1000)) else "нет данных")
                                         val params = JSONObject().put("id", id).put("device_id", device.getString("id"))
                                         if (device.optString("kind") == "router") VpsButton({
-                                            confirmation = "Перевыпустить ключ? Все прежние копии перестанут работать." to suspend {
-                                                config = controller.accessCommand("reissue", params).getString("config")
-                                                form.devices = controller.accessRows(id)
+                                            confirmation = "Перевыпустить ключ? " + device.deviceLabel() +
+                                                ". Все прежние копии перестанут работать. Сохраните новый профиль." to suspend {
+                                                openRouter(device)
                                             }
-                                        }, enabled = !busy) { Text("Перевыпустить") }
+                                        }, enabled = !busy && !expired && !disabled) { Text("Перевыпустить ключ") }
                                         VpsButton({
-                                            confirmation = "Отозвать доступ устройства " + device.getString("name") + " · " + device.getString("id") + "?" to suspend {
+                                            confirmation = "Отозвать доступ устройства " + device.deviceLabel() + "?" to suspend {
                                                 controller.accessCommand("revoke_device", params)
                                                 form.devices = controller.accessRows(id)
                                             }
@@ -986,9 +1026,9 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 }
             }
             1 -> {
-                VpsTitle("Сеансы · " + sessions.size)
+                VpsTitle("Сеансы MIGA · " + sessions.size)
                 usage?.let { counters ->
-                    VpsHint("Свои · " + counters.metric("own") + "   Транзит · " + counters.metric("transit"))
+                    VpsHint("Свои (MIGA и AmneziaWG) · " + counters.metric("own") + "   Транзит · " + counters.metric("transit"))
                     VpsHint("Всего · " + counters.metric("total") + " из " + counters.metric("max_sessions"))
                 }
                 access.sessionId?.let { VpsHint("Ваш сеанс · $it") }
@@ -1006,7 +1046,9 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     if (access.canDisconnect(row)) VpsButton({
                         confirmation = "Отключить выбранный сеанс?" to suspend {
                             controller.request("session", "disconnect", JSONObject().put("id", row.getString("id")), true)
-                            sessions = controller.rows("session", "sessions")
+                            sessions = emptyList()
+        usage = null
+        sessions = controller.rows("session", "sessions")
                         }
                     }, enabled = !busy && access.canDisconnect(row)) { Text("Отключить", color = MaterialTheme.colorScheme.error) }
                 } }
@@ -1236,10 +1278,19 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
             confirmButton = { TextButton({ dismiss(); run(action) }) { Text(caption ?: "Подтвердить") } },
             dismissButton = { TextButton(::dismiss) { Text("Отмена") } })
     }
-    config?.let { RouterConfig(it) { config = null } }
-    issued?.let { invitation ->
-        PackageActions(saved, false, model, issuedInvitation = invitation, issuedForAdmin = issuedForAdmin,
-            onFinish = { issued = null })
+    val router = config
+    if (issued != null || router != null) {
+        val coordinator = router?.let {
+            RouterCoordinator(controller, AccessJournal(context.applicationContext, "router/${card.id}/${it.owner}/${it.route}"), it) {
+                latestAccess.route?.initiator
+            }
+        }
+        PackageActions(saved, false, model, issuedInvitation = issued, issuedForAdmin = issuedForAdmin,
+            router = router, coordinator = coordinator, controller = controller, onFinish = {
+                issued = null
+                config = null
+                if (router != null && form.router) run { form.devices = controller.accessRows(router.route) }
+            })
     }
 }
 
@@ -1259,14 +1310,16 @@ internal fun networkDiagnostics(network: JSONObject): String {
 internal data class VpnOverview(val paused: Boolean, val version: String, val sessions: Int) {
     val command get() = if (paused) "Возобновить VPN" else "Остановить VPN"
     val description get() = (if (paused) "VPN приостановлен" else "VPN работает") +
-        " · MIGA $version · сеансов $sessions"
+        " · MIGA $version · сеансов MIGA $sessions"
 }
 
 internal fun vpnOverview(reply: JSONObject) = VpnOverview(reply.getBoolean("vpn_paused"),
     reply.optString("version", "—"), reply.getInt("sessions"))
 
-internal class VpsStatus(private val controller: ProfileAdministration) {
+internal class VpsStatus(private val controller: ProfileAdministration, private val showAccess: Boolean = false) {
     var value by mutableStateOf<VpnOverview?>(null)
+        private set
+    var counters by mutableStateOf<JSONObject?>(null)
         private set
     var busy by mutableStateOf(false)
         private set
@@ -1278,7 +1331,9 @@ internal class VpsStatus(private val controller: ProfileAdministration) {
         message = ""
         try {
             if (action != null) controller.request("server", action, mutation = true)
+            counters = null
             value = vpnOverview(controller.request("server", "status"))
+            if (showAccess) counters = optionalAccess { controller.accessCommand("status", mutation = false) }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { value = null; message = adminMessage(e) }
         finally { busy = false }

@@ -398,7 +398,7 @@ class VpsDirectoryTest {
         val reply = JSONObject().put("version", "1.4.3").put("sessions", 4).put("vpn_paused", false)
         val running = vpnOverview(reply)
         assertEquals("Остановить VPN", running.command)
-        assertEquals("VPN работает · MIGA 1.4.3 · сеансов 4", running.description)
+        assertEquals("VPN работает · MIGA 1.4.3 · сеансов MIGA 4", running.description)
         assertEquals("Возобновить VPN", vpnOverview(reply.put("vpn_paused", true)).command)
     }
 }
