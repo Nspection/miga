@@ -1050,6 +1050,8 @@ internal static class UnifiedServersTests
         transport.Outcome = "auth";
         await server.ToggleSshCommand.ExecuteAsync(null);
         Check(!server.IsSshConnected && server.ShowSavedSshPassword && Read() == original, "failed replacement modified the previous secret");
+        Check(!server.IsEditingSshPassword && server.ServerSshPassword.Length == 0 && server.PendingSshPassword == null &&
+            server.SshCredentialId == id, "rejected replacement remained in the editor or staged a new credential");
 
         transport.Outcome = "clean";
         server.EditSshPasswordCommand.Execute(null);

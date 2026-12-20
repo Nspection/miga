@@ -445,7 +445,10 @@ namespace MIGA_Agent.ViewModels
                     bool editing = IsEditingSshPassword, save = SaveSshPassword;
                     DisconnectSsh();
                     if (error is SshMirrorException) LastMirrorError = error.Message;
-                    if (!NeedsSshVerification)
+                    // Preserve input only for transport failures. An authentication rejection
+                    // must discard the failed replacement and restore the previous saved entry.
+                    if (!NeedsSshVerification && error is (SshMirrorException or System.Net.Sockets.SocketException
+                        or Renci.SshNet.Common.SshConnectionException or Renci.SshNet.Common.SshOperationTimeoutException or TimeoutException))
                     {
                         ServerSshPassword = entered;
                         IsEditingSshPassword = editing;
