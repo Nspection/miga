@@ -80,7 +80,8 @@ public sealed partial class ServerClientsWindow : Window
         public string Access => !Editable ? TransitStatus + " · " + Route!.ProtocolLabel : !HasDetails ? "Сведения недоступны" :
             (Route?.Description ?? "MIGA · Напрямую") + " · " + (Pending ? "Администратор · ожидает активации" : Role == "admin" ? "Администратор" : "VPN") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "") + $" · ID {Id}";
-        public string Count => Sessions < 0 ? "Нет данных" : !Editable ? $"Подключения {Sessions} / {Limit}" : Route?.Awg == true ? $"Количество {(Limit == 0 ? "общее" : Limit)}  ›" : HasDetails ? $"Сеансов {Sessions} / {(Limit == 0 ? "общий" : Limit.ToString(CultureInfo.InvariantCulture))}  ›" : "›";
+        public string Count => Sessions < 0 ? "Нет данных · активность не подтверждена" :
+            $"{(Route?.Target != null ? "Транзитных" : "Сеансов")} {Sessions} / {(Route?.Shared == true || Limit == 0 ? "общий" : Limit.ToString(CultureInfo.InvariantCulture))}" + (Editable ? "  ›" : "");
         public string Display => !Editable ? $"{Name} · {Access} · {Count}" : !HasDetails ? $"ID {Id} — сведения недоступны" : $"{Name} — подключений: {Sessions}, лимит: {(Limit == 0 ? "общий лимит сервера" : Limit.ToString(CultureInfo.InvariantCulture))}" +
             (Role == "admin" ? " · Администратор сервера" : " · Пользователь") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "");
@@ -547,7 +548,8 @@ public sealed partial class ServerClientsWindow : Window
             {
                 complete = false;
                 // Never let an unclassified route fall through to legacy client mutations.
-                rows.RemoveAll(row => row.Route == null);
+                rows.Clear();
+                accessSummary.Text = "Нет данных · список не загружен";
             }
         }
         if (!complete)
@@ -611,6 +613,10 @@ public sealed partial class ServerClientsWindow : Window
         return fields;
     }
 
+    private string? confirmedInvitation;
+    internal bool ConfirmsImport(string fingerprint, string value) =>
+        TargetIdentity == fingerprint && value == confirmedInvitation;
+
     private async Task AddAsync()
     {
         Guid id = managedByCard || modern || idempotentIssuance || ssh == null ? Guid.NewGuid() : Guid.Empty;
@@ -642,13 +648,17 @@ public sealed partial class ServerClientsWindow : Window
         days.Clear();
         role.IsChecked = false;
         var invitation = new InvitationWindow(applyInvitation, true, value, true, administrative) { Owner = DialogOwner };
+        newRouter?.Attach(invitation);
+        newRouter = null;
         invitation.ContentRendered += (_, _) =>
         {
             invitationDisplayed?.Invoke(id);
             try { ForgetAttempt(); }
             catch (IOException) { notifications.Show("Приглашения", "Не удалось удалить сохранённую попытку.", NotificationKind.Warning); }
         };
-        invitation.ShowDialog();
+        confirmedInvitation = value;
+        try { invitation.ShowDialog(); }
+        finally { confirmedInvitation = null; }
         showList?.Invoke();
         await RefreshAsync();
     }

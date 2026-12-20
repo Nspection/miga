@@ -155,6 +155,7 @@ public sealed partial class ServerClientsWindow
         if (reserved.GetProperty("entry_ip").GetString() != action.Draft.Host ||
             reserved.GetProperty("route_id").GetString() != routeId) throw new InvalidDataException();
         clientIdentity.Text = "Места зарезервированы. Проверяем готовность обоих серверов…";
+        reservedPort = reserved.TryGetProperty("entry_port", out var port) ? port.GetInt32() : null;
         return await Step(request, action.Commit, "commit", reserved.Deserialize<Dictionary<string,object?>>()!);
     }
 }

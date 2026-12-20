@@ -79,6 +79,22 @@ public partial class AdminPanel : UserControl, IDisposable
         Func<ManagedServerEntry, IReadOnlySet<string>, Task>? syncLocalInvitations = null)
     {
         InitializeComponent();
+        PreviewMouseDown += (_, _) => TouchManagement();
+        PreviewMouseWheel += (_, _) => TouchManagement();
+        PreviewKeyDown += (_, _) => TouchManagement();
+        managementIdle.Tick += (_, _) => CheckManagementIdle();
+        Loaded += (_, _) => managementIdle.Start();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible) TouchManagement();
+            else if (!directSessionsDisposed && VpsDetails.Content is ServerAdministrationCard card &&
+                (card.DirectSession != null || card.SshRecords.Any(s => s.AdminMirrorId != null && s.IsSshConnected)))
+            {
+                sleeping = card;
+                ReleaseWhenUnused(card);
+            }
+        };
+        Unloaded += (_, _) => managementIdle.Stop();
         VpsDetails.IsVisibleChanged += (_, _) =>
         {
             cardSelection++;
@@ -254,11 +270,55 @@ public partial class AdminPanel : UserControl, IDisposable
         else if (card.Ssh is { IsDraft: false } server) _ = server.RefreshQuickProfilesAsync();
     }
 
+    private readonly System.Windows.Threading.DispatcherTimer managementIdle = new() { Interval = TimeSpan.FromSeconds(5) };
+    private long lastInput = Environment.TickCount64;
+    private ServerAdministrationCard? sleeping;
+    private Task released = Task.CompletedTask;
+
+    private void TouchManagement()
+    {
+        lastInput = Environment.TickCount64;
+        if (sleeping is { } card && ReferenceEquals(card, VpsDetails.Content) && VpsDetails.IsVisible &&
+            VpsDetails.Tag == null && card.IsAvailable)
+        {
+            sleeping = null;
+            _ = RunAccessAsync(card);
+        }
+    }
+
+    private void CheckManagementIdle()
+    {
+        if (directSessionsDisposed || sleeping != null || VpsDetails.Tag != null || sectionEditor != null ||
+            Environment.TickCount64 - lastInput < 120000 || accessCheck != null ||
+            VpsDetails.Content is not ServerAdministrationCard { IsAvailable: true } card ||
+            card.EditingOwner || card.HasPending || card.DirectSession == null &&
+            !card.SshRecords.Any(s => s.AdminMirrorId != null && s.IsSshConnected)) return;
+        sleeping = card;
+        ReleaseWhenUnused(card);
+    }
+
+    private async void ReleaseWhenUnused(ServerAdministrationCard card)
+    {
+        while (!directSessionsDisposed && (!card.IsAvailable || accessCheck != null || VpsDetails.Tag != null && ReferenceEquals(card, VpsDetails.Content)))
+            await Task.Delay(250);
+        if (directSessionsDisposed || ReferenceEquals(card, VpsDetails.Content) && card != sleeping) return;
+        var next = VpsDetails.Content as ServerAdministrationCard;
+        if (card.DirectSession is { } session)
+        {
+            card.SetDirectSession(null);
+            released = released.IsCompleted ? session.Closed : Task.WhenAll(released, session.Closed);
+        }
+        foreach (var ssh in card.SshRecords.ToArray())
+            if (ssh.AdminMirrorId != null && ssh.IsSshConnected && ssh.IsNotBusy &&
+                (next == sleeping || next?.SshRecords.Contains(ssh) != true)) ssh.DisconnectSsh();
+    }
+
     private long accessAttempt;
     internal TimeSpan AccessTimeout { get; set; } = TimeSpan.FromSeconds(45);
 
     private void ResetAccessView()
     {
+        sleeping = null;
         accessAttempt++;
         cardSelection++;
         accessCheck = null;
@@ -267,10 +327,14 @@ public partial class AdminPanel : UserControl, IDisposable
     }
 
     private async Task RunAccessAsync(ServerAdministrationCard card, bool trySsh = true, Func<Task>? action = null,
-        string progress = "Подключение…", bool awaitReadiness = false)
+        string progress = "Подключение…", bool awaitReadiness = false, bool retryTransport = false)
     {
         if (!ReferenceEquals(VpsDetails.Content, card) || directSessionsDisposed) return;
+        if (VpsDetails.Tag != null) return;
+        var elapsed = Stopwatch.StartNew();
         long attempt = ++accessAttempt;
+        TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(0, AccessTimeout.Ticks - elapsed.Elapsed.Ticks));
+        string result = "ok";
         bool Current() => attempt == accessAttempt && !directSessionsDisposed;
         card.TimedOut = false;
         VpsDetails.Tag = progress;
@@ -281,16 +345,35 @@ public partial class AdminPanel : UserControl, IDisposable
             // Allow WPF to render the first frame before reading saved credentials.
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             if (!Current()) return;
+            await released.WaitAsync(Remaining());
+            if (!Current()) return;
+            if (retryTransport && card.SshActionServer is { } ssh)
+            {
+                await ssh.CheckTransportAsync(Current).WaitAsync(Remaining());
+                if (!Current() || card.BlockedByKeyChange) return;
+                if (!ssh.IsSshConnected && ssh.AdminMirrorId != null)
+                {
+                    // Allow the mirror to observe the old transport closing before reserving a new slot.
+                    await Task.Delay(750).WaitAsync(Remaining());
+                    if (!Current()) return;
+                }
+                if (!ssh.IsSshConnected && !ssh.CanAutoConnect)
+                {
+                    card.AccessNotice = "SSH не отвечает. Проверьте сохранённые реквизиты и маршрут.";
+                    return;
+                }
+            }
             if (action != null) await action();
             if (!Current() || VpsDetails.Content is not ServerAdministrationCard active) return;
             VpsDetails.Tag = awaitReadiness ? "Проверяем готовность службы…" : "Подключение…";
-            await CheckAccessAsync(active, trySsh, awaitReadiness).WaitAsync(AccessTimeout);
+            await CheckAccessAsync(active, trySsh, awaitReadiness).WaitAsync(Remaining());
             if (Current() && VpsDetails.Content is ServerAdministrationCard replacement && !ReferenceEquals(active, replacement) &&
                 replacement.SshActionServer?.IsSshConnected == true)
-                await CheckAccessAsync(replacement, false, false).WaitAsync(AccessTimeout);
+                await CheckAccessAsync(replacement, false, false).WaitAsync(Remaining());
         }
         catch (Exception error)
         {
+            result = error is TimeoutException ? "timeout" : "failure";
             if (Current() && VpsDetails.Content is ServerAdministrationCard current)
             {
                 cardSelection++;
@@ -302,6 +385,8 @@ public partial class AdminPanel : UserControl, IDisposable
         }
         finally
         {
+            if (Current() && result == "ok" && VpsDetails.Content is ServerAdministrationCard { ShowDashboard: false }) result = "unconfirmed";
+            Trace.WriteLine($"Management attempt={attempt} ms={elapsed.ElapsedMilliseconds} result={(Current() ? result : "stale")}");
             if (Current())
             {
                 VpsDetails.ContentTemplate = (DataTemplate)Resources["VpsContent"];
@@ -320,9 +405,14 @@ public partial class AdminPanel : UserControl, IDisposable
         try
         {
             var server = card.SshActionServer;
-            if (trySsh && !card.HasPinnedAccess && server?.CanAutoConnect == true)
+            if (trySsh && !card.HasPinnedAccess && server?.CanAutoConnect == true && !card.IsDirectConnected && card.ChosenGrant == null)
             {
-                card.SetDirectSession(null);
+                if (card.DirectSession is { } old)
+                {
+                    card.SetDirectSession(null);
+                    await old.Closed;
+                    if (!Current()) return;
+                }
                 await server.ToggleSshCommand.ExecuteAsync(null);
                 if (!Current()) return;
                 if (server.AdminMirrorId != null && !server.IsSshConnected)
@@ -565,7 +655,12 @@ public partial class AdminPanel : UserControl, IDisposable
         }
         var opened = VpsDetails.Content;
         long selection = cardSelection;
-        if (opened is ServerAdministrationCard active && active.IsDirectConnected) active.SetDirectSession(null);
+        if (opened is ServerAdministrationCard active && active.DirectSession is { } old)
+        {
+            active.SetDirectSession(null);
+            await old.Closed;
+            if (!CanToggle() || selection != cardSelection) return;
+        }
         await server.ToggleSshCommand.ExecuteAsync(null);
         if (server.IsDraft)
         {
@@ -743,6 +838,7 @@ public partial class AdminPanel : UserControl, IDisposable
 
     public void Dispose()
     {
+        managementIdle.Stop();
         directSessionsDisposed = true;
         CloseDirectSessions();
         foreach (var server in servers) server.DisconnectSsh();

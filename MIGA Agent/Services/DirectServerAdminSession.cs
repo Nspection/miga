@@ -10,6 +10,7 @@ internal sealed class DirectServerAdminSession : IDisposable
     private readonly Process process;
     private readonly SemaphoreSlim commands = new(1);
     private int disposed;
+    internal Task Closed { get; private set; } = Task.CompletedTask;
 
     internal DirectServerAdminSession(Process process) => this.process = process;
 
@@ -64,7 +65,16 @@ internal sealed class DirectServerAdminSession : IDisposable
     {
         try
         {
-            if (await output.ReadLineAsync(cancellationToken) != "ready")
+            var result = await output.ReadLineAsync(cancellationToken);
+            if (result is "mirror_invitation_busy" or "mirror_server_busy" or "invitation_busy" or "server_busy")
+                throw new ServerAdminAccessException(result switch
+                {
+                    "mirror_invitation_busy" => "Исчерпан лимит приглашения зеркала. Освободите место на зеркале.",
+                    "mirror_server_busy" => "Исчерпан общий лимит зеркала. Закройте ненужное подключение на зеркале.",
+                    "invitation_busy" => "Исчерпан лимит приглашения VPS. Освободите место у этого приглашения.",
+                    _ => "Исчерпан общий лимит VPS. Закройте ненужное подключение на VPS."
+                });
+            if (result != "ready")
                 throw new ServerAdminAccessException("Не удалось открыть сеанс управления MIGA. Проверьте доступность сервера и поддержку MIGA 2.1.");
         }
         catch (OperationCanceledException)
@@ -106,7 +116,7 @@ internal sealed class DirectServerAdminSession : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        _ = CloseAsync(process);
+        Closed = CloseAsync(process);
     }
 
     private static async Task CloseAsync(Process owned)

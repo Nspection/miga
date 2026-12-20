@@ -84,9 +84,9 @@ namespace MIGA_Agent.ViewModels
             if (!IsSshConnected || !IsNotBusy) return;
             const string title = "Проверка состояния службы";
             var notification = _dialogService.ShowPersistent(title);
-            await UpdateServerDemoStatusAsync();
-            _dialogService.ClosePersistent(notification, title, ManagementCheckStatus,
-                serverState is ServerState.Disconnected or ServerState.InstallationCheckFailed or ServerState.ServiceCheckFailed or ServerState.BuildCheckFailed);
+            try { await UpdateServerDemoStatusAsync(); }
+            finally { _dialogService.ClosePersistent(notification, title, ManagementCheckStatus,
+                serverState is ServerState.Disconnected or ServerState.InstallationCheckFailed or ServerState.ServiceCheckFailed or ServerState.BuildCheckFailed); }
         }
 
         [RelayCommand]
@@ -347,6 +347,30 @@ namespace MIGA_Agent.ViewModels
             !IsEditingSshPassword && PendingSshPassword == null && !NeedsSshVerification &&
             ReadSavedSshPassword() != null;
 
+        internal async Task CheckTransportAsync(Func<bool> current)
+        {
+            if (!IsNotBusy || !IsSshConnected || !current()) return;
+            var mirror = AdminMirrorId;
+            var host = ServerIp;
+            var login = ServerSshUser;
+            bool Same() => current() && IsNotBusy && mirror == AdminMirrorId && host == ServerIp && login == ServerSshUser;
+            bool alive = false;
+            try
+            {
+                if (_sshManager.IsConnected)
+                {
+                    await _sshManager.ExecuteCheckedAsync("true", TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(6));
+                    alive = true;
+                }
+            }
+            catch (SshCommandFailure) { alive = true; } // SSH replied even if the shell denied the command.
+            catch (Exception e) when (e is IOException or Renci.SshNet.Common.SshException or
+                TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException or InvalidOperationException) { }
+            if (!Same()) return;
+            if (alive) await CheckCardStatusCommand.ExecuteAsync(null);
+            else DisconnectSsh();
+        }
+
         private async Task ToggleSshAsync()
         {
             if (!IsNotBusy) return;
@@ -420,9 +444,9 @@ namespace MIGA_Agent.ViewModels
                     var entered = ServerSshPassword;
                     bool editing = IsEditingSshPassword, save = SaveSshPassword;
                     DisconnectSsh();
-                    if (error is SshMirrorException)
+                    if (error is SshMirrorException) LastMirrorError = error.Message;
+                    if (!NeedsSshVerification)
                     {
-                        LastMirrorError = error.Message;
                         ServerSshPassword = entered;
                         IsEditingSshPassword = editing;
                         SaveSshPassword = save;

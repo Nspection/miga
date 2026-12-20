@@ -53,7 +53,7 @@ internal static class ServerAdministration
         if (scope == "access")
         {
             if (operation is not ("inspect" or "preflight" or "dependencies" or "receipt" or "confirm" or "ports" or "check_ports" or "set_ports" or "create" or "reserve" or "commit" or "list" or "devices" or "status" or
-                "update" or "cancel" or "revoke" or "revoke_device" or "router" or "reissue"))
+                "update" or "cancel" or "revoke" or "revoke_device" or "router" or "reissue" or "router_status"))
                 throw new InvalidDataException();
             if (verifyBinding?.Invoke() == false) throw new ServerAdminAccessException("Изменился ключ службы MIGA.");
             var id = requestId == Guid.Empty ? Guid.NewGuid() : requestId;

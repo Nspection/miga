@@ -25,6 +25,11 @@ internal static class Program
         // F1: sidecars live in the user-writable state directory; tests isolate it from the
         // real LocalApplicationData and may still override it explicitly.
         UserStateDirectory.BaseOverride ??= Path.Combine(Path.GetTempPath(), "miga-clientui-state");
+        if (args is ["--router41"])
+        {
+            Router41Tests.Run();
+            return 0;
+        }
         if (args is ["--activation39", var helperDirectory])
         {
             Access37Tests.CheckHelpersAsync(helperDirectory).GetAwaiter().GetResult();

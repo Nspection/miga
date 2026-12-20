@@ -117,7 +117,8 @@ public sealed class InvitationWindow : Window
                     Notify("Приглашение сохранено. Получатель может загрузить файл или отсканировать QR.");
                 }
             });
-            image.Source = CreateQrBitmap(invitation.Text.Trim());
+            try { image.Source = CreateQrBitmap(invitation.Text.Trim()); }
+            catch (Exception) { panel.Children.Add(new TextBlock { Text = "QR-код недоступен. Сохраните файл или скопируйте приглашение.", TextWrapping = TextWrapping.Wrap }); }
             RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.NearestNeighbor);
             panel.Children.Add(image);
         }

@@ -298,7 +298,7 @@ internal sealed class ServerManagementWindow : Window
             sessionHeading.FontSize = 18;
             showSessions = rows =>
             {
-                sessionHeading.Text = $"Сеансы · {rows.Count}";
+                sessionHeading.Text = $"Сеансы MIGA · {rows.Count}";
                 sessions.Items.Clear();
                 foreach (var row in rows)
                 {
@@ -425,7 +425,7 @@ internal sealed class ServerManagementWindow : Window
         output.Text = operation switch
         {
             "status" => $"Служба {(result.GetProperty("running").GetBoolean() ? "запущена" : "остановлена")}. " +
-                $"Версия {result.GetProperty("version").GetString()}. Сеансов {result.GetProperty("sessions")} из {result.GetProperty("max_sessions")}.",
+                $"Версия {result.GetProperty("version").GetString()}. Сеансов MIGA {result.GetProperty("sessions")} из {result.GetProperty("max_sessions")}.",
             "network" => $"Интерфейс {result.GetProperty("interface").GetString()}\n" +
                 $"Ошибки UDP (приём / отправка): {result.GetProperty("udp_receive_errors")} / {result.GetProperty("udp_send_errors")}\n" +
                 $"Ошибки TUN (чтение / запись): {result.GetProperty("tun_read_errors")} / {result.GetProperty("tun_write_errors")}" + counters,
@@ -468,11 +468,11 @@ internal sealed class ServerManagementWindow : Window
         if (showSessions != null)
         {
             showSessions(rows);
-            details.Text = rows.Count == 0 ? "Открытых сеансов нет." : "";
+            details.Text = rows.Count == 0 ? "Открытых сеансов MIGA нет." : "";
             return;
         }
         sessions.ItemsSource = rows;
-        details.Text = rows.Count == 0 ? "Открытых сеансов нет." : $"Сеансов: {rows.Count}.";
+        details.Text = rows.Count == 0 ? "Открытых сеансов MIGA нет." : $"Сеансов: {rows.Count}.";
     }
 
     private void DisplaySettings(JsonElement result)

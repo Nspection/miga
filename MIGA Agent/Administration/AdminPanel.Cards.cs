@@ -145,7 +145,12 @@ public partial class AdminPanel
         Func<ServerAdminChannel, bool>? supported = null, Func<bool>? isCurrent = null)
     {
         if (isCurrent?.Invoke() == false || !card.HasIdentity || AdminModel is not { } model || card.Profiles.Count == 0) return null;
-        if (card.DirectSession is not null && !card.IsDirectConnected) card.SetDirectSession(null);
+        if (card.DirectSession is { } stale && !card.IsDirectConnected)
+        {
+            card.SetDirectSession(null);
+            await stale.Closed;
+            if (isCurrent?.Invoke() == false) return null;
+        }
         if (requiredInitiator == null && card.ChosenGrant is { } chosen)
             requiredInitiator = "vpn:" + chosen.ClientId;
         long check = card.BeginVpnCheck();
@@ -161,7 +166,11 @@ public partial class AdminPanel
             catch (Exception error) when (IsChannelUnavailable(error) || error is ServerAdminAccessException or SshCommandFailure)
             {
                 if (ReferenceEquals(card.DirectSession, direct) && isCurrent?.Invoke() != false)
+                {
                     card.SetDirectSession(null);
+                    await direct.Closed;
+                    if (isCurrent?.Invoke() == false) return null;
+                }
             }
         }
         if (card.HasNoSsh && card.CanStartDirectSession &&
@@ -369,8 +378,11 @@ public partial class AdminPanel
     private void SetDetailsCard(ServerAdministrationCard? card)
     {
         if (ReferenceEquals(VpsDetails.Content, card)) return;
+        var previous = VpsDetails.Content as ServerAdministrationCard;
         cardSelection++;
         VpsDetails.Content = card;
+        lastInput = Environment.TickCount64;
+        if (previous != null) ReleaseWhenUnused(previous);
     }
 
     private async Task RefreshCardStatusAsync(ServerAdministrationCard card, bool vpnOnly = false)
@@ -683,7 +695,14 @@ public partial class AdminPanel
             if (selection != cardSelection) return null;
             var state = status.TryGetProperty("vpn_paused", out var paused) && paused.ValueKind == JsonValueKind.True
                 ? "VPN остановлен" : status.GetProperty("running").GetBoolean() ? "VPN работает" : "Служба остановлена";
-            card.ServiceStatus = $"{state} · версия {status.GetProperty("version")} · сеансов {status.GetProperty("sessions")}";
+            var counts = $"Сеансы MIGA · {status.GetProperty("sessions")}";
+            if (channel.Supports("access_v1"))
+            {
+                try { counts = SessionSummary.Format(await channel.Request(Guid.Empty, "access", "status", null)); }
+                catch (Exception) { counts += " · Все подключения — нет данных"; }
+            }
+            if (selection != cardSelection) return null;
+            card.ServiceStatus = $"{state} · версия {status.GetProperty("version")} · {counts}";
             return channel.Supports("vpn_control") && paused.ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? paused.GetBoolean() : null;
         }
@@ -727,7 +746,7 @@ public partial class AdminPanel
                 break;
             default:
                 if (server?.IsSshConnected == true)
-                    await RunAccessAsync(card, false, () => server.CheckCardStatusCommand.ExecuteAsync(null));
+                    await RunAccessAsync(card, true, progress: "Проверяем SSH и службу…", retryTransport: true);
                 else if (server != null && !server.CanAutoConnect && !card.HasProfile) OwnerSession_Click(sender, e);
                 else await RunAccessAsync(card);
                 break;
@@ -1157,7 +1176,7 @@ public partial class AdminPanel
             string? portOperationInitiator = card.Operations.PendingPortInitiator;
             ServerAdminRequest request = (id, scope, operation, fields) =>
                 scope == "udp_probe" ? channel.Request(id, scope, operation, fields) :
-                RequestAsync(card, id, scope, operation, fields, section == "ports"
+                RequestAsync(card, id, scope, operation, fields, section == "clients" && scope == "access" ? activeChannel.Initiator : section == "ports"
                     ? card.Operations.PendingPortInitiator ?? (operation == "begin" ? null :
                         portOperationInitiator ?? (operation is "status" or "package" ? activeChannel.Initiator : null))
                     : null,
@@ -1300,8 +1319,10 @@ public partial class AdminPanel
 
             async Task ImportAsync(string invitation)
             {
+                var parsed = ProtocolInvitation.Parse(invitation);
                 if (card.Fingerprint is not { } fingerprint ||
-                    ProtocolInvitation.Parse(invitation).ServerKeyFingerprint != fingerprint)
+                    (parsed.AccessProtocol == null ? parsed.ServerKeyFingerprint != fingerprint :
+                        editor is not ServerClientsWindow source || !source.ConfirmsImport(fingerprint, invitation)))
                     throw new InvalidDataException("Ключ службы в приглашении изменился.");
                 if (importNamedQuickProfile is { } import)
                 {

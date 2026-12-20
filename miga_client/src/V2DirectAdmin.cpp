@@ -91,6 +91,12 @@ int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText,
         });
         const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(25);
         while (!link.Details().adminReady) {
+            const auto status = link.Details();
+            if (status.reason == "invitation_busy" || status.reason == "server_busy") {
+                const bool mirrorBusy = outer && outer->Details().reason == status.reason;
+                std::cout << (mirrorBusy ? "mirror_" : "") << status.reason << std::endl;
+                return 1;
+            }
             if (std::chrono::steady_clock::now()>=until) return 1;
             std::this_thread::sleep_for(std::chrono::milliseconds(75));
         }
@@ -131,6 +137,10 @@ int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText,
     for (;;) {
         const auto state = session.Snapshot();
         if (state && session.HasReadySessionAdmin(*state)) break;
+        if (const auto refusal = session.LastRefusal(); refusal.present) {
+            std::cout << BusyReasonName(refusal.reason) << std::endl;
+            return 1;
+        }
         if (std::chrono::steady_clock::now() >= until) return 1;
         std::this_thread::sleep_for(std::chrono::milliseconds(75));
     }

@@ -1,0 +1,135 @@
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using MIGA_Agent.Models;
+using MIGA_Agent.Services;
+using MIGA_Agent.Views.Dialogs;
+
+internal static class Router41Tests
+{
+    private static void Require(bool condition)
+    {
+        if (!condition) throw new Exception("MIGA-41 assertion failed");
+    }
+
+    public class RouterSsh : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            Require(method?.Name == nameof(ISshManager.ExecuteWithInputAsync));
+            Require(((string)args![0]!).StartsWith("miga-server access router_status --json --request-id "));
+            using var json = JsonDocument.Parse((byte[])args[1]!);
+            Require(json.RootElement.GetProperty("operation").GetString() == "router");
+            return Task.FromResult("""{"state":"absent"}""");
+        }
+    }
+
+    internal static void Run()
+    {
+        var state = Directory.CreateTempSubdirectory("miga-41-");
+        UserStateDirectory.BaseOverride = state.FullName;
+        try
+        {
+            var ssh = ServerAdministration.ViaSsh(DispatchProxy.Create<ISshManager, RouterSsh>());
+            var status = ssh(Guid.Empty, "access", "router_status", new Dictionary<string, object?> { ["operation"] = "router" }).GetAwaiter().GetResult();
+            Require(status.GetProperty("state").GetString() == "absent");
+            foreach (bool modern in new[] { false, true })
+            {
+                var key = Convert.ToBase64String(Enumerable.Repeat((byte)3, 32).ToArray());
+                string protocol = modern ? "awg31" : "awg2";
+                string headers = modern ? $"H1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\nHeaderProtectionKey = {key}" :
+                    "H1 = 101101\nH2 = 202202\nH3 = 303303\nH4 = 404404";
+                var text = $"[Interface]\nPrivateKey = {key}\nAddress = 10.1.0.2/32\nDNS = 1.1.1.1\nMTU = 1280\n" +
+                    $"Jc = 4\nJmin = 40\nJmax = 80\nS1 = 32\nS2 = 24\nS3 = 16\nS4 = 12\n{headers}\n\n" +
+                    $"[Peer]\nPublicKey = {key}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.2:25000\nPersistentKeepalive = 25\n";
+                void Verify(string config) => RouterProfile.Validate(config, protocol, "192.0.2.2", 25000, "10.1.0.2");
+                Verify(text);
+                foreach (var invalid in new[] { "", text[..^2], text.Replace("PrivateKey", "Key"), text.Replace(key, "bad"),
+                    text.Replace("192.0.2.2", "192.0.2.3"), text.Replace("25000", "24999"), text.Replace("H1 =", "H2 ="),
+                    text.Replace("10.1.0.2", "10.1.0.3"), text + "[Peer]\n", text + "Endpoint = 192.0.2.2:25000\n" })
+                {
+                    try { Verify(invalid); throw new Exception("Invalid profile accepted"); }
+                    catch (InvalidDataException) { }
+                }
+                var path = Path.Combine(state.FullName, "test.conf");
+                File.WriteAllText(path, "old");
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    try { RouterProfile.Save(path, text); throw new Exception("Locked destination replaced"); }
+                    catch (IOException) { }
+                }
+                Require(File.ReadAllText(path) == "old" && state.GetFiles().Length == 1);
+                RouterProfile.Save(path, text);
+                Require(File.ReadAllBytes(path).SequenceEqual(Encoding.UTF8.GetBytes(text)));
+                TestIssue(protocol, text);
+            }
+            foreach (string reply in new[] { "mirror_server_busy", "mirror_invitation_busy", "server_busy", "invitation_busy" })
+            {
+                try { DirectServerAdminSession.WaitForReadyAsync(new StringReader(reply), default).GetAwaiter().GetResult(); throw new Exception(); }
+                catch (ServerAdminAccessException ex) { Require(ex.Message.Contains(reply.StartsWith("mirror") ? "зеркал" : "VPS")); }
+            }
+            Require(SessionSummary.Format(JsonSerializer.SerializeToElement(new { own = 1, transit = 0, total = 1, max_sessions = 4 })).Contains("Всего 1 / 4"));
+            Require(SessionSummary.Format(JsonSerializer.SerializeToElement(new { own = 1, transit = (int?)null, total = 1 })).Contains("Всего Нет данных"));
+            Console.WriteLine("PASS router41 profiles, malformed input, atomic save, operation recovery, limits, statistics");
+        }
+        finally { state.Delete(true); }
+    }
+
+    private static void TestIssue(string protocol, string text)
+    {
+        string id = Guid.NewGuid().ToString("N"), device = Guid.NewGuid().ToString("N");
+        var target = new RouterTarget(id, protocol, "192.0.2.2", 25000, new string('A', 64), true);
+        int mutations = 0;
+        Guid operation = Guid.Empty;
+        bool lost = true, revoked = false;
+        Task<JsonElement> Request(Guid op, string scope, string action, IReadOnlyDictionary<string, object?>? fields)
+        {
+            Require(scope == "access");
+            if (action == "router")
+            {
+                Require(fields!["id"] as string == id && fields.ContainsKey("initiator"));
+                operation = op;
+                mutations++;
+                if (lost) throw new IOException();
+            }
+            if (action == "router_status") Require(fields!["request"] as string == operation.ToString("N"));
+            object value = action switch
+            {
+                "status" => new { export_v1 = true, paused = false },
+                "inspect" => new { found = true, issued = true, id, mode = "target", protocol, entry_ip = target.Host, entry_port = target.Port,
+                    mirror_ip = target.Host, certificate_sha256 = target.Certificate },
+                "router" => new { id, device_id = device, protocol, entry_ip = target.Host, entry_port = target.Port, address = "10.1.0.2", config = text },
+                "router_status" => new { id, device_id = device, kind = "router", state = "issued", protocol, entry_ip = target.Host, entry_port = target.Port, address = "10.1.0.2" },
+                "devices" => new { rows = new[] { new { id = device, kind = "router", revoked = revoked ? 1 : 0, address = "10.1.0.2" } }, next = (string?)null },
+                _ => throw new Exception("Unexpected operation")
+            };
+            return Task.FromResult(JsonSerializer.SerializeToElement(value));
+        }
+        const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(RouterExport);
+        RouterExport Open()
+        {
+            var export = new RouterExport(target, Request, "test", "ssh", "Keenetic", null);
+            type.GetField("selected", Flags)!.SetValue(export, true);
+            return export;
+        }
+        var current = Open();
+        void Run(string method) => ((Task)type.GetMethod(method, Flags)!.Invoke(current, null)!).GetAwaiter().GetResult();
+        object? Field(string name) => type.GetField(name, Flags)!.GetValue(current);
+        try { Run("IssueAsync"); throw new Exception(); }
+        catch (IOException) { }
+        current = Open();
+        Run("IssueAsync");
+        Require(mutations == 1 && Field("pending") != null);
+        Run("RecoverAsync");
+        Require(Field("pending") == null && Field("config") == null && Field("blocked") is true);
+        lost = false;
+        current = Open();
+        Run("IssueAsync");
+        Require(mutations == 2 && Field("config") as string == text);
+        revoked = true;
+        Run("VerifyAsync");
+        Require(Field("config") == null && Field("blocked") is true);
+    }
+}
