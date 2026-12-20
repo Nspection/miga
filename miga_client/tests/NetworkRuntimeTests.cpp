@@ -793,6 +793,7 @@ struct NetworkRuntimeTests {
     }
     static void Run() {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+        assert(RoutingRecovery(logger, source));
         AlternativeProtocol(logger, source);
         RouteRefresh(logger, source);
         V2PendingTests(logger, source);
@@ -1056,6 +1057,98 @@ struct NetworkRuntimeTests {
         (*ack.bytes)[33] = 16;
         Receive(runtime, ack);
         assert(runtime.pendingPackets == 0 && submissions.size() == before + 3 && submissions.back() == *ack.bytes);
+    }
+    static bool RoutingRecovery(Logger& logger, ConfigManager& source) {
+        bool pass = true;
+        auto check = [&](bool ok, const char* label, size_t value) {
+            std::cout << (ok ? "PASS " : "FAIL ") << label << " " << value << std::endl;
+            pass &= ok;
+        };
+        for (bool tcp : {false, true}) {
+            for (bool known : {false, true}) {
+                auto runtime = Fixture(logger, source);
+                auto packet = MakePacket(tcp);
+                auto key = FlowKey::From(packet.view.tuple);
+                Receive(*runtime, packet);
+                Pump(*runtime);
+                if (known) runtime->directory.Observe(packet.view.tuple, std::make_shared<const SocketOwner>(
+                    SocketOwner{Identity(100, "chrome.exe"), 1, 100}), Clock::now());
+                runtime->waiting.at(key).packets.front().received -= std::chrono::seconds(6);
+                runtime->waitingDeadlines.Set(key, Clock::now());
+                const auto before = submissions.size();
+                runtime->ExpireWaiting();
+                if (!known) check(submissions.size() == before + 1, "unknown direct at deadline", tcp);
+                Pump(*runtime);
+                const auto result = runtime->flows.Lookup(packet.view, 200, Clock::now());
+                check(result.route.serverId == size_t(known) && submissions.size() == before + 1 &&
+                    (submissions.back().size() == packet.view.length) == !known, tcp ? "TCP server" : "UDP server", result.route.serverId);
+                if (known && tcp) {
+                    // Establish an independent baseline for the DNS mode switch.
+                    if (result.route.serverId != 1) {
+                        runtime = Fixture(logger, source);
+                        runtime->directory.Observe(packet.view.tuple, std::make_shared<const SocketOwner>(
+                            SocketOwner{Identity(100, "chrome.exe"), 1, 100}), Clock::now());
+                        Receive(*runtime, packet); Pump(*runtime);
+                    }
+                    check(submissions.back().size() != packet.view.length, "TCP before DNS change", submissions.back().size());
+                    Impl::Prepared reload;
+                    reload.config = std::make_shared<Configuration>(*runtime->config);
+                    reload.config->version++;
+                    reload.config->dnsResolverEnabled = true;
+                    reload.routes = runtime->routes;
+                    reload.completion = std::make_shared<std::promise<bool>>();
+                    runtime->prepared.emplace(std::move(reload));
+                    runtime->ApplyPrepared();
+                    (*packet.bytes)[33] = 16;
+                    Receive(*runtime, packet);
+                    Pump(*runtime);
+                    check(submissions.back().size() != packet.view.length, "TCP after DNS change", submissions.back().size());
+                }
+            }
+        }
+        {
+            auto runtime = Fixture(logger, source);
+            auto packet = MakePacket(false);
+            const auto ip = packet.view.tuple.remoteIp;
+            runtime->config->servers[0].rules.staticIPRule.ipRanges.emplace_back(ip, ip);
+            runtime->config->Index();
+            Receive(*runtime, packet); Pump(*runtime);
+            auto key = FlowKey::From(packet.view.tuple);
+            auto& group = runtime->waiting.at(key);
+            group.packets.front().received -= std::chrono::seconds(6);
+            runtime->waitingDeadlines.Set(key, Clock::now());
+            runtime->ExpireWaiting(); Pump(*runtime);
+            auto result = runtime->flows.Lookup(packet.view, 200, Clock::now());
+            check(result.route.serverId == 1, "static VPN", result.route.serverId);
+        }
+        for (int count : {1,127,128,129,256,1024}) {
+            auto runtime = Fixture(logger, source);
+            auto& transport = *runtime->config->servers[0].transport;
+            transport.session = std::make_shared<miga::v2::V2Transport>(miga::v2::Invitation{}, transport.destination, INVALID_SOCKET);
+            auto packet = MakePacket(false);
+            FlowRoute route{FlowRoute::Kind::Tunnel, 1};
+            for (int i = 1; i <= count; ++i) {
+                packet.address.Timestamp = i;
+                runtime->Send(packet, route, false);
+            }
+            runtime->DrainSessions();
+            const auto first = runtime->sessionWaiting.front().packet.address.Timestamp;
+            check(first == 1, "pending head", first);
+            const auto previous = submissions.size();
+            runtime->Send(MakePacket(false), {FlowRoute::Kind::Tunnel, 2}, false);
+            check(submissions.size() == previous + 1, "second VPS", count);
+            auto before = submissions.size();
+            miga::v2::ProtocolV2SessionTestAccess::Ready(Native(transport.session), 20001);
+            runtime->DrainSessions();
+            if (count > 128) {
+                runtime->Send(MakePacket(false), route, false);
+                runtime->SendCaptured(packet.bytes->data(), packet.view, packet.address, route, {});
+                check(submissions.size() == before + 128, "both send paths respect backlog", submissions.size() - before);
+                while (!runtime->sessionWaiting.empty()) runtime->DrainSessions();
+            }
+            check(submissions.size() == before + count + (count > 128 ? 2 : 0), "total delivered", submissions.size() - before);
+        }
+        return pass;
     }
     static void V2PendingTests(Logger& logger, ConfigManager& source) {
         auto runtime = Fixture(logger, source);
@@ -2044,6 +2137,10 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories("Build/tests/runtime");
     assert(SetCurrentDirectoryW(L"Build/tests/runtime"));
     const std::string_view option = argc == 2 ? argv[1] : "";
+    if (option == "--routing-recovery") {
+        Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+        return NetworkRuntimeTests::RoutingRecovery(logger, source) ? 0 : 1;
+    }
     if (option == "--alternate-protocol") {
         Logger logger;
         ConfigManager source(&logger);
