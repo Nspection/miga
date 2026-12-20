@@ -107,7 +107,7 @@ async def test():
     target.mkdir()
     mirror.mkdir()
     config = dict(protocol=2, interface="stub37", host="192.0.2.5", virtual_subnet="10.64.0.0/16",
-                  max_sessions=8, state_directory=str(target), control_ports=[16600, 16631])
+                  max_sessions=5, state_directory=str(target), control_ports=[16600, 16631])
     Path("config.json").write_text(json.dumps(config))
     procs = [subprocess.Popen(["./miga_server-linux", "--config", "config.json"], start_new_session=True)]
 
@@ -119,9 +119,31 @@ async def test():
             await asyncio.sleep(.1)
         raise TimeoutError(path.name)
 
+    def stop_services(keep):
+        while len(procs) > keep:
+            proc = procs.pop()
+            # Match miga-access.service KillMode=control-group for the test daemons
+            # and their AWG children. Each daemon owns a private process group.
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=8)
+        # Also run the ExecStopPost hook that systemd invokes on a service restart.
+        subprocess.run(["./miga-awg-net.sh", "cleanup"], check=True, timeout=30)
+
+    async def start_access():
+        for path in (target, mirror):
+            # Only a socket left by the previous test daemon can be stale here.
+            stale = path / "access.sock"
+            if stale.is_socket():
+                stale.unlink()
+            procs.append(subprocess.Popen(["python3", "-B", "miga_access.py", str(path)], start_new_session=True))
+            await wait(path / "access.sock")
+
     async def tick():
         while True:
-            state = dict(ip="127.0.0.3", max_sessions=8, sessions=0, devices={}, time=time.time(),
+            state = dict(ip="127.0.0.3", max_sessions=5, sessions=0, devices={}, time=time.time(),
                          active={}, paused=False, ports=[18000], control_ports=[18000,18031])
             (mirror / "tmp").write_text(json.dumps(state))
             (mirror / "tmp").replace(mirror / "access-status.json")
@@ -133,11 +155,9 @@ async def test():
         await wait(target / "admin.sock")
         with sqlite3.connect(target / "clients.sqlite3") as db, sqlite3.connect(mirror / "clients.sqlite3") as other:
             db.backup(other)
-        for path in (target, mirror):
-            procs.append(subprocess.Popen(["python3", "-B", "miga_access.py", str(path)], start_new_session=True))
-            await wait(path / "access.sock")
+        await start_access()
         await wait(target / "access-status.json")
-        assert (await execute("status", {}))["max_sessions"] == 8
+        assert (await execute("status", {}))["max_sessions"] == 5
         for _ in range(40):
             if Path("/var/lib/miga-awg/engines.sqlite3").exists():
                 with sqlite3.connect("/var/lib/miga-awg/engines.sqlite3") as db:
@@ -154,12 +174,14 @@ async def test():
                 p = dict(protocol=protocol, name="fixture")
                 if pinned:
                     p["mirror_ip"] = "127.0.0.3"
+                    if protocol == "awg31":
+                        p["limit"] = 0
                 diagnostic = dict(protocol=protocol, limit=0)
                 if pinned:
                     diagnostic["mirror_ip"] = p["mirror_ip"]
                 before = await execute("list", {})
                 report = await execute("preflight", diagnostic)
-                assert report["ok"] and report["effective_limit"] == 8
+                assert report["ok"] and report["effective_limit"] == 5
                 assert before == await execute("list", {})
                 key = secrets.token_hex(16)
                 result = await execute("create", p, key)
@@ -213,6 +235,43 @@ async def test():
                         await asyncio.sleep(2)
                         await ping(protocol, reply["config"])
                         print("PASS new traffic after revoking mirror administrator", protocol, flush=True)
+                    if pinned and protocol == "awg31":
+                        # A zero quota follows the target only up to the capacity
+                        # accepted by both nodes. Extending expiry must preserve it.
+                        subprocess.run(["./miga_server-linux", "settings", "set", "--revision", "0",
+                                        "--max-sessions", "8", "--request-id", secrets.token_hex(16),
+                                        "--json", "--config", "config.json"], capture_output=True, check=True, timeout=10)
+                        for _ in range(40):
+                            if (await execute("status", {}))["max_sessions"] == 8:
+                                break
+                            await asyncio.sleep(.25)
+                        else:
+                            raise AssertionError("target capacity did not increase")
+                        until = int(time.time()) + 1200
+                        updated = await execute("update", dict(id=key, revision=revision, expires_at=until))
+                        revision = updated["revision"]
+                        for directory in (target, mirror):
+                            with sqlite3.connect(directory / "clients.sqlite3") as db:
+                                pending, expires, raw = db.execute(
+                                    "SELECT pending,expires_at,data FROM access_routes WHERE id=?", (key,)).fetchone()
+                                assert (pending, expires) == (0, until)
+                                fields = json.loads(raw)
+                                assert fields["effective_limit" if directory == target else "limit"] == 5
+                        await ping(protocol, reply["config"])
+                        print("PASS expiry-only after target capacity grows from 5 to 8", flush=True)
+                        stop_services(1)
+                        subprocess.run(["./miga-awg-net.sh", "guard"], check=True, timeout=15)
+                        await start_access()
+                        # A fresh pair needs to reestablish its authenticated link.
+                        for attempt in range(6):
+                            try:
+                                await ping(protocol, reply["config"])
+                                break
+                            except AssertionError as error:
+                                if str(error) != "no ping reply" or attempt == 5:
+                                    raise
+                                await asyncio.sleep(.5)
+                        print("PASS same profile after restarting both access services", flush=True)
                     if not pinned:
                         old = await execute("ports", {})
                         selected = dict(awg2=old["awg2"], awg31=old["awg31"])
@@ -251,16 +310,7 @@ async def test():
                 print("PASS", protocol, "pinned" if pinned else "direct", flush=True)
     finally:
         ticker.cancel()
-        for proc in reversed(procs):
-            # Match miga-access.service KillMode=control-group for the test daemons
-            # and their AWG children. Each daemon owns a private process group.
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            proc.wait(timeout=8)
-        # Also run the ExecStopPost hook that systemd invokes on a service restart.
-        subprocess.run(["./miga-awg-net.sh", "cleanup"], check=True, timeout=30)
+        stop_services(0)
 
 
 if __name__ == "__main__":
