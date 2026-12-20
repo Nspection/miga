@@ -726,6 +726,41 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("operation_cancelled", (await self.target.execute(late))["error"])
         self.assertEqual(status["device_id"], (await self.target.execute(lookup(replace)))["device_id"])
 
+    async def test_legacy_list_without_runtime(self):
+        t = self.target
+        awg = (await t.execute(request("create", dict(protocol="awg2", name="direct", limit=0))))["id"]
+        native = (await t.execute(request("create", dict(protocol="miga", name="native", limit=3))))["id"]
+        await t.reconcile()
+        token = (await t.execute(request("status", {})))["snapshot"]
+        with patch.object(t, "status", side_effect=api.Error("server_unavailable")):
+            entries = {}
+            args = {}
+            while True:
+                page = await t.execute(dict(request("list", args), maximum=640))
+                for row in page["rows"]:
+                    self.assertNotIn(row["id"], entries)
+                    self.assertIsNone(row["active"])
+                    entries[row["id"]] = row
+                if not page["next"]:
+                    break
+                args = dict(after=page["next"])
+            self.assertEqual({awg, native}, set(entries))
+            self.assertIsNone(entries[awg]["effective_limit"])
+            self.assertEqual("shared", entries[awg]["limit_mode"])
+            self.assertEqual(3, entries[native]["effective_limit"])
+            with self.assertRaisesRegex(api.Error, "permission_denied"):
+                await t.execute(request("list", {}, "f"*32))
+            with self.assertRaisesRegex(api.Error, "server_unavailable"):
+                await t.execute(request("status", {}))
+            with self.assertRaisesRegex(api.Error, "server_unavailable"):
+                await t.execute(request("router", dict(id=awg, name="offline")))
+            with self.assertRaisesRegex(api.Error, "snapshot_expired"):
+                await t.execute(request("list", dict(snapshot="0"*32)))
+            cached = await t.execute(request("list", dict(snapshot=token)))
+            self.assertEqual(token, cached["snapshot"])
+            self.assertEqual(0, cached["rows"][0]["active"])
+        self.assertEqual(0, (await t.execute(request("status", {})))["own"])
+
     async def test_snapshot_pages(self):
         t = self.target
         with t.db:

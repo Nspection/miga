@@ -1484,7 +1484,15 @@ class Access:
             rows = (x for x in cached[2] if x["id"] > after)
             result["snapshot"] = token
         else:
-            rows = self.route_rows(after, self.status())
+            # Legacy list remains available from SQLite without a live
+            # runtime. Only status may create a new statistics snapshot.
+            try:
+                doc = self.status()
+            except Error as exc:
+                if str(exc) != "server_unavailable":
+                    raise
+                doc = None
+            rows = self.route_rows(after, doc)
         for row in rows:
             entry = dict(row)
             candidate = dict(result, rows=result["rows"] + [entry], next=entry["id"])
@@ -1533,15 +1541,17 @@ class Access:
                     entry.update(client_id=encode(current["id"]), name=current["name"],
                                  limit=current["max_connections"], expires_at=current["expires_at"])
             entry.update(self.endpoint(r))
-            entry["effective_limit"] = r.get("effective_limit") or r["limit"] or doc["max_sessions"]
+            entry["effective_limit"] = r.get("effective_limit") or r["limit"] or (doc and doc["max_sessions"])
             if r["mode"] == "mirror":
                 # The older AWG peer reports pending grants as sessions.
-                if link and not link.extended and r["protocol"] in VERSIONS:
+                if doc is None or (link and not link.extended and r["protocol"] in VERSIONS):
                     entry["active"] = None
                 entry["limit_mode"] = link.limit_mode if link and link.stats()["ready"] else None
             else:
                 entry["limit_mode"] = "fixed" if r["limit"] else "shared"
-                if r["protocol"] in VERSIONS:
+                if doc is None:
+                    entry["active"] = None
+                elif r["protocol"] in VERSIONS:
                     entry["active"] = self.activity(r["id"])
                     if doc["paused"] or not valid(r) or not r["issued"]:
                         entry["active"] = 0
