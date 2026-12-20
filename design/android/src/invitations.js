@@ -321,9 +321,10 @@
     const stats = [['Собственные', own], ['Транзитные',transit], ['Всего',own+transit]];
     let html = button('Новое приглашение','adminNewInvite',{}, {primary:true,disabled:ad.busy,full:true}) +
       button('Обновить приглашения','adminRefreshClients',{}, {disabled:ad.busy,full:true});
+    if(d.stats41) html='<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">'+html+'</div>';
     html += panel('<div class="access37-metrics">' + stats.map(([label,v]) =>
       '<span><strong>' + (unknown ? '—' : v) + '</strong>' + label + '</span>').join('') + '</div>' +
-      hint(unknown ? 'Нет данных · обновите статистику' : 'Активные подключения · лимит сервера ' + d.settings.max_sessions +
+      hint(unknown ? 'Нет данных · сервер не передал статистику' : 'Активные подключения · лимит сервера ' + d.settings.max_sessions +
         (d.transit != null ? ' · лимит транзита 3' : '') + ' · управление отдельно'));
     if (issues[fault()] && fault()!=='pause') html += warning(issues[fault()]) + button('Повторить проверку', 'retry37');
     if (d.vpn?.paused) html += warning(issues.pause);
@@ -334,13 +335,13 @@
     if (!d.clients.length) return html + hint('Пока нет приглашений');
     html += '<div class="access37" style="padding:0">' + d.clients.slice(page*size,page*size+size).map((r,i) => {
       if(r.targetIp) return C.vpsItem(r.name+' — Зеркало '+r.targetIp,
-        status(r)+' · '+r.protocol+'\nПодключено '+(unknown?'Нет данных':transit)+' / '+r.limit,
+        status(r)+' · '+r.protocol+'\n'+(unknown?'Нет данных':(d.stats41?'Транзитных ':'Подключено ')+transit+' / '+r.limit+(r.common41?' · общий':'')),
         r.name[0],{green:!r.pending39,act:'adminEditInvite',data:{card:card().id,id:r.id}}).replace('<button ','<button data-transit-row ');
       const locked = r.id === owner || !r.name || ad.busy;
       const line = r.name ? [r.role === 'admin' ? 'Администратор' : 'VPN', status(r), expiry(r)].join(' · ') + '\n' +
         (r.protocol || protocols[0]) + ' · ' + route(r) + '\n' +
-        (r.id === owner ? 'Ваш сеанс управления' : 'Подключено ' + (unknown ? 'Нет данных' : paused || !live(r) ? 0 : r.sessions) +
-        ' / ' + (r.limit || 'общий лимит') + (r.devices ? ' · Выдано ' + r.devices.filter(x=>!x.revoked).length : '')) : 'Нет данных';
+        (r.id === owner ? 'Ваш сеанс управления' : (d.stats41&&awg(r)?'Сеансов ':'Подключено ') + (unknown ? 'Нет данных' : paused || !live(r) ? 0 : r.sessions) +
+        (unknown?'':' / ' + (r.limit || 'общий лимит')+(r.common41?' · общий':'')) + (r.devices ? ' · Выдано ' + r.devices.filter(x=>!x.revoked).length : '')) : 'Нет данных';
       return C.vpsItem(r.name || r.id, line, (r.name || '?')[0].toUpperCase(), {green:i%2===0,act:'adminEditInvite',data:{card:card().id,id:r.id}})
         .replace('<button ', locked ? '<button disabled ' : '<button ');
     }).join('') + '</div>';
@@ -563,6 +564,10 @@
       protocol:f.protocol,entry:f.entry,token,sessions:0,devices:[],revision:1 };
     d.clients.unshift(created); ad.page37 = 0;
     ACT.adminInviteBack();
+    if(!f.admin && awg(f) && parent.flow41) {
+      setTimeout(()=>parent.flow41.start(true,'share41',parent.document.getElementById('fault37').value,parent.document.getElementById('theme37').value,{name,via:f.entry,protocol:f.protocol,limit}),0);
+      return;
+    }
     A.openModal({kind:'shareAccess',issued:true,issuedForAdmin:f.admin,invitation:token,message:'',row37:created});
   }
   function issued(row) {
@@ -744,6 +749,7 @@
       for(let i=1;i<=15;i++) row.devices.push({name:'Клиент №'+i+' · '+'Длинное имя '.repeat(5),external:true,active:false});
     }
     if (condition==='pause') d.vpn.paused=true;
+    if(view==='retry41') {A.ui.adminScreen=false;c.retry41=true;}
     if(view==='awgPorts') admin().tab=4;
     else if (view==='maintenance') ACT.maintenance37();
     else if (view==='create') {
@@ -785,6 +791,7 @@
     }
   }
   function setFault(value) {
+    if(A.ui.adminScreen&&data()?.stats41) return stats41(value);
     A.ui.fault37 = value;
     if(A.ui.adminScreen&&data()?.transit!=null&&/^transit39[013]$/.test(value)) data().transit=Number(value.at(-1));
     if(!value&&A.ui.adminScreen&&data()?.queue39?.length) admin().notice39=R.sync(data());
@@ -798,5 +805,25 @@
     if (A.ui.modal?.kind==='mixed37') A.ui.modal.stopped=value==='offline';
     M.render();
   }
-  global.miga37 = {open,setFault,bindIssuePicker,read,summary,editor,save,profile,issued,clientError,fault,stop};
+  function stats41(value) {
+    const d=data(), row=d.clients[0], count=value==='zero41'?0:value==='two41'?2:1;
+    A.ui.fault37=value==='old'?'stats':value;
+    d.stats41=true;
+    if(!row.targetIp) {
+      row.protocol=value==='direct20'?protocols[1]:protocols[2];
+      row.entry=value==='direct20'?null:mirrors[0];
+    }
+    row.limit=5;
+    row.common41=value==='common41';
+    row.sessions=row.targetIp?0:count;
+    row.devices?.forEach((x,i)=>x.active=i<count);
+    d.transit=row.targetIp?count:0;
+    d.clients=[row];
+    if(value==='mixed41') d.clients.push({id:'work41',name:'Работа',sessions:1,limit:3,protocol:'MIGA'});
+    d.sessions=Array.from({length:count},(_,i)=>({client_id:row.id,id:104+i,protocol:row.protocol+(row.targetIp?' · Транзит':' · Собственный'),state:'active'}));
+    if(value==='mixed41') d.sessions.push({client_id:'work41',id:106,protocol:'MIGA',state:'active'});
+    M.render();
+  }
+  function restore41(){card().retry41=false;M.render();A.toast('Управление восстановлено');}
+  global.miga37 = {stats41,restore41,open,setFault,bindIssuePicker,read,summary,editor,save,profile,issued,clientError,fault,stop};
 })(window);

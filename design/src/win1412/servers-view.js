@@ -177,7 +177,7 @@
             ${removeButton}
           </div>`
         : `<div class="w1412-sv-actions-row">${removeButton}</div>`;
-    const quickList = r.showDashboard
+    const quickList = record.retry41 ? '<div data-retry41></div>' : r.showDashboard
       ? `<div class="w1412-sv-quick-list">
             <button type="button" class="w1412-btn w1412-sv-quick" data-action="1412-sv-open-section" data-section="clients" data-testid="open-server-management"><span aria-hidden="true">☷</span> Управление сервером</button>
             <button type="button" class="w1412-btn w1412-sv-quick" data-action="1412-sv-admin-action" data-act="open-vpn" data-id="${esc(r.id)}" data-testid="admin-open-vpn"><span aria-hidden="true">↻</span> Управление VPN</button>

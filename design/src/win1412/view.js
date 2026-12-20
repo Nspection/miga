@@ -250,6 +250,9 @@
     let body;
     if (state.access37 && state.adminSection === 'clients' && M.win1412servers.selectedRecord(state)?.demo37) {
       body = root.access37.clients();
+    } else if(state.access37?.stats41 && state.adminSection==='sessions') {
+      const sessions=M.win1412servers.selectedRecord(state).demo37.sessions41;
+      body='<div class="a37 a37-panel">'+(state.access37.fault==='stats'?'Нет данных · сервер не ответил':sessions.map(x=>'<p>'+x+'</p>').join('')||'Нет активных подключений')+'</div>';
     } else if (state.adminSection !== 'clients') {
       body = M.win1412serversview ? M.win1412serversview.adminSectionView(state) : '';
     } else if (M.win1412adminaccessview && M.win1412adminaccess && M.win1412adminaccess.hasModern(state)) {

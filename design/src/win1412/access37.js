@@ -14,7 +14,7 @@
   const term = r => r.expired ? 'Срок истёк' : r.days ? 'До ' + r.until : 'Бессрочно';
   const until = days => new Date(Date.now() + days*86400000).toLocaleDateString('ru-RU');
   const count = r => r.devices.filter(d => d.active).length;
-  const limits = r => r.limit || 'общий';
+  const limits = r => r.common41?'5 · общий':r.limit || 'общий';
   const problem = code => model().fault === code;
   const button = (id,label,kind='',disabled=false) =>
     `<button type="button" class="w1412-btn ${kind}" data-do37="${id}" ${disabled?'disabled':''}>${label}</button>`;
@@ -85,9 +85,9 @@
     M.win1412model.rememberNetwork(st,true);
     a.profile=profiles[0];
     a.incoming=r;
-    if(['sshOnly','inviteOnly','fixedOnly','common'].includes(screen)) {
+    if(['sshOnly','inviteOnly','fixedOnly','common','retry41'].includes(screen)) {
       Object.assign(st,{section:'servers',adminView:'card'});
-      const ssh=screen==='sshOnly', fixed=screen==='fixedOnly', owner=ssh||screen==='common';
+      const ssh=screen==='sshOnly'||screen==='retry41', fixed=screen==='fixedOnly', owner=ssh||screen==='common';
       const card=records[0];
       profiles[2].access37.protocol=0;
       Object.assign(card,{profileInternalId:ssh?null:profiles[0].id,hasSsh:owner,sshConnected:owner,
@@ -96,6 +96,11 @@
         situationOverride:'VPN работает · версия 1.4.4 · сеансов 2',showDashboard:true});
       card.hasConfirmedVpn=!ssh;
       if(!ssh) Object.assign(card.access.capabilities,{removal_preview:true,removal_receipt:true});
+      if(screen==='retry41') {
+        card.retry41=true;
+        card.channelLabelOverride='SSH подключён · через Finland';
+        card.situationOverride='Проверка доступа к службе';
+      }
       if(owner) ownerSession37(card,true);
       else {card.sshOwners=[];card.sshUser='';}
     } else if(screen==='backup'||screen==='backupOwner') {
@@ -167,6 +172,7 @@
   function list() {
     const s=server(),a=model();
     return '<div class="a39-summary"><div class="a39-actions">'+primary('create','Создать приглашение')+button('refresh','Обновить приглашения')+'</div>'+stats()+'</div><div class="a39-list">'+status()+
+      (a.stats41&&problem('stats')?warning('Нет данных · сервер не передал статистику по приглашениям.'):'')+
       (R.queue(s,a.fault)?warning(esc(R.queue(s,a.fault))):'')+
       (R.warnings[a.fault]?warning(R.warnings[a.fault]):'')+
       (!s.rows.length?note('Пока нет приглашений'):'')+(s.paused?warning('VPN и транзит приостановлены. Управление доступно.'):'')+
@@ -174,14 +180,14 @@
         if(r.targetIp) return `<button class="a37-entry" data-do37="open:${r.id}" data-transit-row>
           <span class="w1412-inv-icon">${esc(r.name[0])}</span>
           <span><b>${esc(r.name)} — Зеркало ${esc(r.targetIp)}</b>${note(stateLabel(r))}${note(protocols[r.protocol])}</span>
-          <span class="a37-end">${problem('stats')?'Нет данных':`Подключения ${s.paused?0:a.transit??0} / ${limits(r)}`}</span>
+          <span class="a37-end">${problem('stats')?'Нет данных':`${a.stats41?'Транзитных':'Подключения'} ${s.paused?0:a.transit??0} / ${limits(r)}`}</span>
         </button>`;
         const title=r.unknown?'ID '+r.id:esc(r.name);
         const info=r.unknown?'Сведения недоступны':`${r.role?'Администратор · ':''}${route(r)} · ${term(r)} · ${stateLabel(r)}`;
         return `<button type="button" class="a37-entry" data-do37="open:${r.id}">
           <span class="w1412-inv-icon">${esc((r.name||'?')[0].toUpperCase())}</span>
           <span><b>${title}</b>${note(info)}${r.unknown?'':note(protocols[r.protocol])}</span>
-          <span class="a37-end">${r.unknown||problem('stats')?'Нет данных':`Подключения ${s.paused?0:count(r)} / ${limits(r)}${note('Устройств · '+r.devices.filter(d=>!d.revoked).length)}`}</span>
+          <span class="a37-end">${r.unknown||problem('stats')?'Нет данных':`${a.stats41&&awg(r)?'Сеансов':'Подключения'} ${s.paused?0:count(r)} / ${limits(r)}${note('Устройств · '+r.devices.filter(d=>!d.revoked).length)}`}</span>
         </button>`;
       }).join('')+pager(s.rows.length,a.index)+'</div>'+limitsFooter(s,a);
   }
@@ -438,6 +444,7 @@
       server().rows.unshift(r);
       a.current=r;
       showExport();
+      if(!r.role&&awg(r)) queueMicrotask(()=>model()?.current===r&&model()?.page==="export"&&window.flow41?.start(false,"share41",document.getElementById("fault37").value,document.getElementById("theme37").value,{name:r.name,via:r.via,protocol:protocols[r.protocol],limit:r.limit,term:term(r)}));
     }
   }
   function showExport(device=null) {
@@ -718,7 +725,34 @@
       render();
     }
   },true);
+  function stats41(fault) {
+    const s=server(),a=model(),row=s.rows[0];
+    const count=fault==='zero41'?0:fault==='two41'?2:1;
+    a.stats41=true;
+    a.fault=fault==='old'?'stats':fault;
+    a.transit=row.targetIp?count:0;
+    if(!row.targetIp) {
+      row.protocol=fault==='direct20'?1:2;
+      row.via=fault==='direct20'?'':'Finland';
+    }
+    row.limit=5;
+    row.common41=fault==='common41';
+    row.devices.forEach((d,i)=>d.active=i<count);
+    if(!a.work41) a.work41=s.rows[1];
+    s.rows=fault==='mixed41'?[row,a.work41]:[row];
+    s.sessions41=Array.from({length:count},(_,i)=>row.name+' · '+(row.targetIp?'Транзит':'Собственный')+' · '+(i?'Телефон':'Keenetic'));
+    if(fault==='mixed41') s.sessions41.push('Работа · MIGA · Собственный');
+    render();
+  }
   window.access37={
+    stats41,
+    close41(){move('list');render();},
+    restore41(){
+      const card=S.selectedRecord(state());
+      card.retry41=false;
+      card.situationOverride='Управление восстановлено · SSH через Finland';
+      render();
+    },
     start,clients,overlays,
     localMirrorAllowed(id,element) {
       if(!model()) return true;
@@ -732,6 +766,7 @@
     setFault(fault) {
       const a=model();
       if(!a) return;
+      if(a.stats41) return stats41(fault);
       const old=localSnapshot();
       a.fault=fault;
       if(/^transit39[013]$/.test(fault)) a.transit=Number(fault.at(-1));

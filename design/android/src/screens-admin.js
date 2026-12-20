@@ -81,7 +81,7 @@
           '↗',{act:'inspectSite',disabled:!access.caps.siteStatus});
       if (!canManage && !sshConnected) links += '<div class="vps-title">Доступ к управлению</div>' +
         (card.grantIds.length ? C.vpsHint('Подключитесь по MIGA выше.') : C.vpsButton('Импорт приглашения','openAdminInvitation',{},{primary:true,full:true,disabled:A.ui.applying}));
-      h += C.vpsPanel(links);
+      h += C.vpsPanel(card.retry41?'<div data-retry41></div>':links);
       const legacyAd = access.legacy && A.ui.admin ? A.ui.admin[card.id] : null;
       if (legacyAd && legacyAd.details) h += '<div class="vps-hint">' + esc(legacyAd.details) + '</div>';
       // SSH owner card
@@ -175,6 +175,8 @@
     if (!access.route) { h += C.vpsWarning('Нет подключения к серверу'); h += C.vpsButton('Назад', 'closeServerAdmin'); return h + '</div></div>'; }
     if (tab === 0) {
       h += global.miga37.summary(ad,data,accessClientId(card));
+    } else if(tab===1 && data.stats41 && A.ui.fault37==='stats') {
+      h+=C.vpsHint('Нет данных · сервер не передал статистику');
     } else if (tab === 1) {
       h += C.vpsTitle('Сеансы · ' + data.sessions.length) + (access.sessionId ? '<div class="vps-hint">Ваш сеанс · ' + esc(access.sessionId) + '</div>' : '') + C.vpsButton('Обновить сеансы', 'adminRefreshSessions', { cardId: card.id }, { disabled: busy });
       if (!data.sessions.length) h += '<div class="fs14">Открытых сеансов нет.</div>';

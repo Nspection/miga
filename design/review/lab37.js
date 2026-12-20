@@ -28,6 +28,7 @@
   get('restart').onclick = () => window.access37.restart();
   get('fault').onchange = () => {
     if (!started.has(platform())) return;
+    if (flow41.change(platform()==="android",get("fault").value)) return;
     const api = platform() === 'android' ? document.querySelector('[data-testid=android-frame]').contentWindow.miga37 : window.access37;
     api.setFault(get('fault').value);
   };
@@ -39,12 +40,15 @@
       get('status').textContent = 'Дождитесь загрузки макета и повторите.';
       return;
     }
+    const preview = view in flow41.views;
+    const base = view==="retry41" ? view : preview ? (view==="mirror41"?"mirror":"admin") : view;
     if (android) {
       phone.MigaDesign.api.setTheme(theme.toUpperCase());
-      phone.miga37.open(view, fault);
+      phone.miga37.open(base, preview?"":fault);
     } else {
-      window.access37.start(view, fault, theme);
+      window.access37.start(base, preview?"":fault, theme);
     }
+    if(preview) flow41.start(android,view,fault,theme);
     started.add(platform());
     refresh();
   };
