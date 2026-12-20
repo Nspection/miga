@@ -29,7 +29,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
                                val wire: ByteArray? = null)
     private data class Record(val domain: String, val profile: String, val generation: Long,
                               val exposedIp: IpAddress, val actualIp: IpAddress?, val deadline: Long,
-                              val waiting: Boolean = false, val conflict: Boolean = false,
+                              val waiting: Boolean = false, val conflictUntil: Long = 0,
                               val sourceTime: Long = 0)
     private data class RecordKey(val domain: String, val profile: String, val exposedIp: IpAddress)
     data class TcpQuery(val token: Long, val profileId: String, val generation: Long,
@@ -37,7 +37,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
     data class TcpObservation(val queries: List<TcpQuery>, val accepted: Boolean)
     private data class TcpPending(val token: Long, val flow: FlowKey, val id: Int,
                                   val question: DnsQuestion, val primaryProfile: String,
-                                  val legs: Map<String, Long>, val created: Long,
+                                  val legs: MutableMap<String, Long>, val created: Long,
                                   var primary: TimedAddresses? = null,
                                   val auxiliary: MutableMap<String, TimedAddresses> = mutableMapOf())
     private data class TcpState(val generation: Long, val primaryProfile: String,
@@ -220,16 +220,17 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
             return
         }
         val sameGeneration = previous.generation == generation
-        val conflict = sameGeneration && (previous.conflict ||
-            !waiting && previous.actualIp != null && usableActual != null && previous.actualIp != usableActual)
-        val target = when {
-            conflict -> null
-            waiting && sameGeneration && previous.actualIp != null -> previous.actualIp
-            else -> usableActual
+        if (waiting && sameGeneration && previous.actualIp != null && now < previous.deadline) {
+            // Reserving a new question cannot extend the TTL of its previous answer.
+            records[key] = previous.copy(waiting = true, sourceTime = sourceTime)
+            return
         }
-        records[key] = Record(domain, profile, generation, exposedIp, target,
-            if (conflict) maxOf(previous.deadline, deadline) else deadline,
-            waiting = waiting || usableActual == null || conflict, conflict = conflict,
+        val competing = sameGeneration && previous.actualIp != null && previous.actualIp != usableActual
+        val conflictUntil = maxOf(
+            if (sameGeneration) previous.conflictUntil else 0L,
+            if (competing) previous.deadline else 0L)
+        records[key] = Record(domain, profile, generation, exposedIp, usableActual, deadline,
+            waiting = waiting || usableActual == null, conflictUntil = conflictUntil,
             sourceTime = sourceTime)
     }
 
@@ -247,12 +248,13 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
             (preferredProfile == null && rules.profileFor(it.domain) == it.profile ||
                 preferredProfile != null && it.profile == preferredProfile) }
         if (blocked) { totals = totals.copy(ambiguous = totals.ambiguous + 1); return Lookup.Ambiguous }
+        val now = clock.elapsedMillis()
         val candidates = records.values.filter { it.exposedIp == ip &&
-            (it.waiting || it.conflict || generations[it.profile] == it.generation) &&
+            (it.waiting || it.conflictUntil > now || generations[it.profile] == it.generation) &&
             (preferredProfile == null && rules.profileFor(it.domain) == it.profile ||
                 preferredProfile != null && it.profile == preferredProfile) }
         if (candidates.isEmpty()) return Lookup.None
-        if (candidates.any { it.waiting || it.conflict || it.actualIp == null }) {
+        if (candidates.any { it.waiting || it.conflictUntil > now || it.actualIp == null }) {
             totals = totals.copy(ambiguous = totals.ambiguous + 1); return Lookup.Ambiguous
         }
         val targets = candidates.map { it.profile to it.actualIp!! }.toSet()
@@ -285,7 +287,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
             val current = records[key]
             // A stale rejected flow must not replace a newer successful resolution.
             if (current != null && current.actualIp != null && !current.waiting &&
-                !current.conflict && now < current.deadline) continue
+                current.conflictUntil <= now && now < current.deadline) continue
             putRecord(dns.question.name, selected, 0, address.address, null,
                 address.ttl, waiting = true)
         }
@@ -388,7 +390,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
                         totals = totals.copy(limits = totals.limits + 1)
                     } else {
                         tcpPending[token] = TcpPending(token, flow, dns.id, dns.question,
-                            state.primaryProfile, secondary, clock.elapsedMillis())
+                            state.primaryProfile, secondary.toMutableMap(), clock.elapsedMillis())
                         secondary.forEach { (id, legGeneration) ->
                             queries.add(TcpQuery(token, id, legGeneration, frame.copyOf()))
                         }
@@ -470,8 +472,14 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
         }
         tcp.entries.filter { it.value.primaryProfile == id && it.value.generation == generation }
             .forEach { rejectTcp(it.key, it.value) }
-        tcpPending.entries.removeIf { it.value.primaryProfile == id ||
-            it.value.legs[id] == generation }
+        tcpPending.values.removeIf { request ->
+            if (request.primaryProfile == id) return@removeIf true
+            if (request.legs[id] == generation) {
+                request.legs.remove(id)
+                request.auxiliary.remove(id)
+            }
+            request.legs.isEmpty()
+        }
     }
 
     @Synchronized
@@ -495,7 +503,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
             if (rules.profileFor(entry.value.domain) == entry.value.profile) {
                 // Keep a bounded denial for an observed ruled IP after its positive TTL ends.
                 entry.setValue(entry.value.copy(actualIp = null, deadline = Long.MAX_VALUE,
-                    waiting = true, conflict = false))
+                    waiting = true))
             } else iterator.remove()
         }
         var denied = 0

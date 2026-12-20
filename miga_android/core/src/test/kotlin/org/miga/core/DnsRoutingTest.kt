@@ -67,6 +67,37 @@ class DnsRoutingTest {
             dst = 0x0afe5302, srcPort = 53, dstPort = 12345), send.profileId, send.generation)!!
     }
 
+    @Test fun conflictEndsWhenOnlyLatestMappingRemainsLive() {
+        var now = 0L
+        val routing = DnsRouting({ now }, DomainRuleSet(listOf(
+            DomainRule("rule", "secondary", "www.example.com"))), "primary")
+        val servers = mapOf("primary" to 1L, "secondary" to 2L)
+        val exposed = 0x08080808
+        resolve(routing, servers, 1, listOf(exposed), listOf(0x09090909))
+        now = 1000
+        resolve(routing, servers, 2, listOf(exposed), listOf(0x04040404))
+        assertEquals(DnsRouting.Lookup.Ambiguous, routing.lookup(exposed, null, servers))
+        now = 60000
+        assertEquals(DnsRouting.Lookup.Match("secondary", 0x04040404), routing.lookup(exposed, null, servers))
+    }
+
+    @Test fun unrelatedDetachKeepsPendingTcpLegs() {
+        val routing = DnsRouting({ 0 }, DomainRuleSet(listOf(
+            DomainRule("rule", "secondary", "www.example.com"))), "primary")
+        val servers = mapOf("primary" to 1L, "secondary" to 2L, "other" to 3L)
+        fun framed(bytes: ByteArray) = byteArrayOf((bytes.size ushr 8).toByte(), bytes.size.toByte()) + bytes
+        val query = routing.observeTcp(tcp(framed(dns(55, false)), 0x0afe5302, 0x01010101,
+            12345, 53, 100), true, 1, servers).single { it.profileId == "secondary" }
+        routing.detach("other", 3)
+        assertTrue(routing.auxiliaryTcpAnswer(query.token, "secondary", 2,
+            dns(55, true, listOf(0x09090909))))
+        routing.observeTcp(tcp(framed(dns(55, true, listOf(0x08080808))), 0x01010101,
+            0x0afe5302, 53, 12345, 100), false, 1, servers)
+        assertEquals(DnsRouting.Lookup.Match("secondary", 0x09090909),
+            routing.lookup(0x08080808, null, servers))
+    }
+
+
     @Test fun benchmarkDomainResponseAndLookup() {
         val folder = System.getenv("MIGA_BENCH") ?: return
         val patterns = java.io.File(folder, "patterns.txt").readLines()
