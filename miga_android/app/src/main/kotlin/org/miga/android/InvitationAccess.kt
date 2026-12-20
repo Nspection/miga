@@ -155,6 +155,9 @@ internal data class AwgPorts(val v2: Int, val v31: Int) {
 internal fun JSONObject.isOwnAccess(client: String?): Boolean =
     client != null && (optString("id") == client || optString("client_id") == client)
 
+internal fun List<JSONObject>.sessionClient(id: String): JSONObject? =
+    firstOrNull { (it.opt("client_id") as? String ?: it.optString("id")) == id }
+
 internal fun mergeAccessRows(clients: List<JSONObject>, routes: List<JSONObject>): List<JSONObject> {
     val rows = clients.toMutableList()
     val index = clients.mapIndexed { position, client -> client.getString("id") to position }.toMap()

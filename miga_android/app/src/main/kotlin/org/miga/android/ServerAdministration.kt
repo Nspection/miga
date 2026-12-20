@@ -788,7 +788,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 }
                 if (sessions.isEmpty() && !busy) Text("Открытых сеансов MIGA нет.")
                 sessions.forEach { row -> VpsPanel {
-                    val client = clients.orEmpty().firstOrNull { it.optString("id") == row.getString("client_id") }
+                    val client = clients.orEmpty().sessionClient(row.getString("client_id"))
                     Text(client?.let(::clientName) ?: row.getString("client_id"), fontWeight = FontWeight.Bold)
                     if (access.ownSession(row)) VpsHint("Ваш сеанс")
                     val status = if (row.optString("state") == "active") "Активен" else "Ожидает подключения"

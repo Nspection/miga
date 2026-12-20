@@ -54,6 +54,16 @@ class Access37Test {
         assertEquals("admin", client.getString("id"))
     }
 
+    @Test fun sessionUsesClientIdAfterRouteMerge() {
+        val direct = JSONObject().put("id", "direct").put("name", "Local")
+        val client = JSONObject().put("id", "client").put("name", "Mobile")
+        val route = JSONObject().put("id", "route").put("client_id", "client")
+        val rows = mergeAccessRows(listOf(client, direct), listOf(route))
+        assertEquals("Mobile", rows.sessionClient("client")?.getString("name"))
+        assertEquals("Local", rows.sessionClient("direct")?.getString("name"))
+        assertNull(rows.sessionClient("route"))
+    }
+
     @Test fun portsValidateAndUseExpectedPair() {
         val next = AwgPorts(50000, 50001)
         val params = next.params(AwgPorts(49200,49201))
