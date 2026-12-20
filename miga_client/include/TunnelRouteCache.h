@@ -8,6 +8,7 @@
 #include <atomic>
 #include <array>
 #include <map>
+#include <mutex>
 #include <chrono>
 #include <unordered_map>
 
@@ -26,6 +27,7 @@ public:
         std::chrono::steady_clock::time_point checked{};
     };
     uint64_t Revision() const;
+    bool InterfaceChangedSince(uint32_t index, uint64_t revision) const;
     ~TunnelRouteCache();
     DWORD Start();
     void Stop();
@@ -37,6 +39,11 @@ private:
     uint64_t localInterfaces6Revision_ = 0;
     std::unordered_multimap<uint32_t, uint32_t> localInterfaces_;
     uint64_t localInterfacesRevision_ = 0;
+    friend struct TunnelRouteCacheTestAccess;
+    void Changed(uint32_t index);
+    mutable std::mutex changeMutex_;
+    std::unordered_map<uint32_t, uint64_t> changedAt_;
+    uint64_t allChangedAt_ = 1;
     std::atomic<uint64_t> revision_{1};
     HANDLE routeNotification_ = nullptr;
     HANDLE addressNotification_ = nullptr;

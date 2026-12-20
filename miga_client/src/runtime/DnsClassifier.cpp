@@ -90,9 +90,9 @@ uint64_t DnsClassifier::TakeOverflows() {const auto count = overflows_; overflow
 void DnsClassifier::Reconfigure(const Configuration& config) {
     if (version_ == config.version) return;
     version_ = config.version;
-    for (const auto& entry : queries_) freeIds_.push_back(entry.first);
+    // Keep ID leases through the original 30 s wire lifetime, even across
+    // reload, early success or send failure. A local ticket is not on the wire.
     queries_.clear();
-    queryDeadlines_.Clear();
     decltype(dynamic_) updated;
     for (const auto& item : dynamic_) if (const auto* server = config.Domain(item.second.question)) {
         const MappingKey key{item.first.ip, server->transport->id, item.first.ip6};
@@ -177,8 +177,6 @@ std::optional<Packet> DnsClassifier::Failed(const std::shared_ptr<const Ticket>&
     if (it == queries_.end() || it->second.ticket != ticket) return {};
     auto group = it->second.group;
     const bool primary = it->second.server == group->primary;
-    queryDeadlines_.Erase(it->first);
-    freeIds_.push_back(it->first);
     queries_.erase(it);
     if (!primary) return {};
     return Failure(group->client);
@@ -247,8 +245,11 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
         result.front().route = *passthrough;
         return result;
     }
-    for (const auto& server : config.servers)
-        if (server.transport->id != primary->transport->id && server.transport->ReadyForDns()) append(server);
+    // Only IPv4 translations can require auxiliary answers.
+    if (message.type == 1 && config.NeedsDirectLookup(primary)) {
+        for (const auto& server : config.servers)
+            if (server.transport->id != primary->transport->id && server.transport->ReadyForDns()) append(server);
+    }
     return result;
 }
 
@@ -268,8 +269,6 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
             group.answers.contains(serverId)) return {};
         const auto server = config.ById(serverId);
         if (!server || !server->transport->ReadyForDns()) return {};
-        queryDeadlines_.Erase(found->first);
-        freeIds_.push_back(found->first);
         queries_.erase(found);
         group.answers[serverId] = {message.addresses, now};
         if (group.passthrough) {
@@ -323,8 +322,10 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
 
 void DnsClassifier::Cleanup(Clock::time_point now) {
     uint16_t query = 0;
-    for (size_t i = 0; i < 128 && queryDeadlines_.PopDue(now, query); ++i)
-        if (queries_.erase(query)) freeIds_.push_back(query);
+    for (size_t i = 0; i < 128 && queryDeadlines_.PopDue(now, query); ++i) {
+        queries_.erase(query);
+        freeIds_.push_back(query);
+    }
     MappingKey key{};
     for (size_t i = 0; i < 128 && translationDeadlines_.PopDue(now, key); ++i) translations_.erase(key);
     for (size_t i = 0; i < 128 && dynamicDeadlines_.PopDue(now, key); ++i) dynamic_.erase(key);
@@ -345,7 +346,7 @@ size_t DnsClassifier::MappingHash::operator()(const MappingKey& key) const {
 }
 
 std::optional<uint16_t> DnsClassifier::Allocate(Clock::time_point now) {
-    if (queries_.size() >= 8192) Cleanup(now);
+    if (queries_.size() >= 8192 || freeIds_.empty()) Cleanup(now);
     if (queries_.size() >= 8192 || freeIds_.empty()) {++overflows_; return {};}
     const auto id = freeIds_.front(); freeIds_.pop_front(); return id;
 }

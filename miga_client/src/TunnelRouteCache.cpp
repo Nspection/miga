@@ -11,7 +11,7 @@ DWORD TunnelRouteCache::Start() {
     if (code == NO_ERROR) code = NotifyUnicastIpAddressChange(AF_UNSPEC, AddressChanged, this, FALSE, &addressNotification_);
     if (code == NO_ERROR) code = NotifyIpInterfaceChange(AF_INET, InterfaceChanged, this, FALSE, &interfaceNotification_);
     if (code != NO_ERROR) Stop();
-    ++revision_;
+    Changed(0);
     return code;
 }
 
@@ -86,14 +86,35 @@ uint32_t TunnelRouteCache::LocalInterface6(const std::array<uint8_t, 16>& addres
     return first == end ? preferred : first->second;
 }
 
-VOID CALLBACK TunnelRouteCache::RouteChanged(PVOID context, PMIB_IPFORWARD_ROW2, MIB_NOTIFICATION_TYPE) {
-    ++static_cast<TunnelRouteCache*>(context)->revision_;
+void TunnelRouteCache::Changed(uint32_t index) {
+    std::lock_guard lock(changeMutex_);
+    const auto revision = ++revision_;
+    // A callback without an interface cannot be attributed safely.
+    if (index && changedAt_.size() < 1024) {
+        try {
+            changedAt_[index] = revision;
+            return;
+        } catch (const std::bad_alloc&) {}
+    }
+    changedAt_.clear();
+    allChangedAt_ = revision;
 }
 
-VOID CALLBACK TunnelRouteCache::AddressChanged(PVOID context, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) {
-    ++static_cast<TunnelRouteCache*>(context)->revision_;
+bool TunnelRouteCache::InterfaceChangedSince(uint32_t index, uint64_t revision) const {
+    std::lock_guard lock(changeMutex_);
+    if (!index || revision < allChangedAt_) return true;
+    const auto found = changedAt_.find(index);
+    return found != changedAt_.end() && found->second > revision;
 }
 
-VOID CALLBACK TunnelRouteCache::InterfaceChanged(PVOID context, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) {
-    ++static_cast<TunnelRouteCache*>(context)->revision_;
+VOID CALLBACK TunnelRouteCache::RouteChanged(PVOID context, PMIB_IPFORWARD_ROW2 row, MIB_NOTIFICATION_TYPE) {
+    static_cast<TunnelRouteCache*>(context)->Changed(row ? row->InterfaceIndex : 0);
+}
+
+VOID CALLBACK TunnelRouteCache::AddressChanged(PVOID context, PMIB_UNICASTIPADDRESS_ROW row, MIB_NOTIFICATION_TYPE) {
+    static_cast<TunnelRouteCache*>(context)->Changed(row ? row->InterfaceIndex : 0);
+}
+
+VOID CALLBACK TunnelRouteCache::InterfaceChanged(PVOID context, PMIB_IPINTERFACE_ROW row, MIB_NOTIFICATION_TYPE) {
+    static_cast<TunnelRouteCache*>(context)->Changed(row ? row->InterfaceIndex : 0);
 }

@@ -88,6 +88,8 @@ void SyntheticDnsResolver::Stop() {
     socket_ = INVALID_SOCKET;
     port_ = 0;
     listeners_ = 0;
+    speculative_.clear();
+    revision_ = 0;
     retired_.clear();
     retirement_.Clear();
     version_ = 0;
@@ -117,19 +119,38 @@ bool SyntheticDnsResolver::Configure(const Configuration& config) {
         pending_.clear();
         lookups_.clear();
         cache_.clear();
-        contexts_.clear();
+        if (!enabled) contexts_.clear();
         wakeups_.clear();
         listeners_ = 0;
     }
     return enabled;
 }
 
-void SyntheticDnsResolver::SetNetworkRevision(uint64_t revision) {
+void SyntheticDnsResolver::SetNetworkRevision(const TunnelRouteCache& routes) {
+    const auto revision = routes.Revision();
     if (revision_ == revision) return;
-    revision_ = revision;
-    // No further use of old resolver addresses until a client confirms the zone again.
-    version_ = 0;
-    contexts_.clear();
+    const auto previous = std::exchange(revision_, revision);
+    if (!previous) return;
+    // Preserve bindings across unrelated interface notifications. Invalidate
+    // only the affected zones, including pending replies and warm answers.
+    std::unordered_map<uint32_t, bool> changed;
+    const auto affected = [&](uint32_t index) {
+        auto [entry, inserted] = changed.try_emplace(index);
+        if (inserted) entry->second = routes.InterfaceChangedSince(index, previous);
+        return entry->second;
+    };
+    std::erase_if(contexts_, [&](const auto& item) { return affected(item.second.interfaceIndex); });
+    std::erase_if(cache_, [&](const auto& item) { return affected(item.first.interfaceIndex); });
+    std::erase_if(lookups_, [&](const auto& item) {
+        if (!affected(item.first.interfaceIndex)) return false;
+        listeners_ -= item.second.listeners.size();
+        return true;
+    });
+    const auto now = Clock::now();
+    for (auto it = queries_.begin(); it != queries_.end();) {
+        const auto current = it++;
+        if (affected(current->second.key.interfaceIndex)) Retire(current->first, now);
+    }
 }
 
 std::optional<uint32_t> SyntheticDnsResolver::Allocate(const Key& key) {
@@ -141,6 +162,7 @@ std::optional<uint32_t> SyntheticDnsResolver::Allocate(const Key& key) {
 }
 
 void SyntheticDnsResolver::Retire(uint16_t id, Clock::time_point now) {
+    speculative_.erase(id);
     pending_.erase(queries_.at(id).key);
     deadlines_.Erase(id);
     queries_.erase(id);
@@ -198,10 +220,15 @@ bool SyntheticDnsResolver::StartQuery(const Key& key, const Packet& origin, Pack
     Clock::time_point now, Outputs& outputs, uint32_t wakeAddress, bool clientQuery) {
     if (!key.upstream || !key.source) return false;
     if (const auto pending = pending_.find(key); pending != pending_.end()) {
+        speculative_.erase(pending->second);
         auto& state = queries_.at(pending->second);
         if (wakeAddress) state.wakeAddress = wakeAddress;
         return true;
     }
+    // An early positive reply leaves optional work for later connections.
+    // Reclaim it before refusing fresh traffic or a route waiting on DNS.
+    if (queries_.size() >= maxQueries && !speculative_.empty())
+        Retire(*speculative_.begin(), now);
     if (queries_.size() >= maxQueries) return false;
     uint16_t id = 0;
     for (size_t attempt = 0; attempt < 16; ++attempt) {
@@ -256,9 +283,15 @@ void SyntheticDnsResolver::FailClient(const Packet& query, PacketBufferPool& buf
 }
 
 void SyntheticDnsResolver::Complete(const Key& key, const Answer* answer, PacketBufferPool& buffers, Outputs& outputs) {
-    auto found = lookups_.find(key);
-    if (found == lookups_.end() && key.server)
-        found = lookups_.find({key.name, 0, key.upstream, key.source, key.interfaceIndex});
+    // An assigned process and the system resolver can share an upstream
+    // transaction, but never the set of exits allowed to answer each client.
+    if (key.server) CompleteLookup(key, key, answer, buffers, outputs);
+    CompleteLookup({key.name, 0, key.upstream, key.source, key.interfaceIndex}, key, answer, buffers, outputs);
+}
+
+void SyntheticDnsResolver::CompleteLookup(const Key& lookupKey, const Key& key, const Answer* answer,
+    PacketBufferPool& buffers, Outputs& outputs) {
+    auto found = lookups_.find(lookupKey);
     if (found == lookups_.end()) return;
     auto& lookup = found->second;
     if (!lookup.pendingServers.erase(key.server)) return;
@@ -266,6 +299,14 @@ void SyntheticDnsResolver::Complete(const Key& key, const Answer* answer, Packet
     std::optional<uint32_t> address;
     uint32_t ttl = 0;
     if (answer && !answer->addresses.empty()) {
+        for (auto server : lookup.pendingServers) {
+            if (!server) continue;
+            auto helper = key;
+            helper.server = server;
+            const auto pending = pending_.find(helper);
+            if (pending != pending_.end() && !queries_.at(pending->second).wakeAddress && !lookups_.contains(helper))
+                speculative_.insert(pending->second);
+        }
         address = Allocate(key);
         lookup.responseCode = address ? 0 : 2;
         ttl = answer->ttl;
@@ -304,7 +345,7 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
     const auto* domain = config.Domain(*normalized);
     // Other applications' process rules do not make a domain public. A
     // competing static IP rule still requires the original direct lookup.
-    const bool exclusive = domain && !config.NeedsDirectLookup(domain);
+    const bool exclusive = replyServer || (domain && !config.NeedsDirectLookup(domain));
     if (exclusive) key.server = replyServer ? replyServer : domain->transport->id;
     const auto [found, inserted] = lookups_.try_emplace(key);
     auto& lookup = found->second;
@@ -329,10 +370,8 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
             }
             start(key.server);
         } else {
-            start(replyServer);
-            if (replyServer) start(0);
-            for (const auto& server : config.servers)
-                if (server.transport->id != replyServer) start(server.transport->id);
+            start(0);
+            for (const auto& server : config.servers) start(server.transport->id);
         }
         if (lookup.pendingServers.empty()) {
             lookups_.erase(found);

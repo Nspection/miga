@@ -22,7 +22,7 @@ public:
     std::optional<uint32_t> Preflight(bool enabled);
     uint32_t LastAllocated() const { return store_.LastAllocated(); }
     void Stop();
-    void SetNetworkRevision(uint64_t revision);
+    void SetNetworkRevision(const TunnelRouteCache& routes);
     void Failed(const std::shared_ptr<const Ticket>& ticket, PacketBufferPool& buffers, Outputs& outputs,
         Clock::time_point now);
     std::vector<uint32_t> TakeWakeups() { return std::exchange(wakeups_, {}); }
@@ -79,6 +79,7 @@ private:
     void Reply(const Packet& query, std::span<const uint8_t> wire, PacketBufferPool& buffers, Outputs& outputs);
     void FailClient(const Packet& query, PacketBufferPool& buffers, Outputs& outputs);
     void Complete(const Key& key, const Answer* answer, PacketBufferPool& buffers, Outputs& outputs);
+    void CompleteLookup(const Key& lookupKey, const Key& key, const Answer* answer, PacketBufferPool& buffers, Outputs& outputs);
     void Retire(uint16_t id, Clock::time_point now);
     bool Configure(const Configuration& config);
     void Start();
@@ -86,6 +87,7 @@ private:
     SyntheticDnsStore store_;
     std::unordered_map<uint16_t, QueryState> queries_;
     DeadlineIndex<uint16_t> deadlines_;
+    std::unordered_set<uint16_t> speculative_;
     std::unordered_map<Key, uint16_t, KeyHash> pending_;
     std::unordered_map<Key, Lookup, KeyHash> lookups_;
     std::unordered_map<Key, Answer, KeyHash> cache_;

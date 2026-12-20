@@ -184,6 +184,26 @@ void DnsReuseTests() {
     config.Index();
     auto now = Clock::now();
     auto packet = DnsPacket(1234, false);
+    {
+        DnsClassifier fast;
+        for (uint32_t i = 0; i < 65536; ++i) {
+            auto request = fast.Query(packet, config, {}, pool, now);
+            assert(request.size() == 1 && request.front().ticket && request.front().ticket->id == i);
+            if (i == 1) {
+                ++config.version;
+                fast.Reconfigure(config);
+            } else if (i == 2) {
+                assert(fast.Failed(request.front().ticket));
+            } else assert(fast.Response(DnsPacket(uint16_t(i), true), 1, config, now));
+        }
+        auto same = DnsPacket(4321, false);
+        auto exhausted = fast.Query(same, config, {}, pool, now);
+        assert(exhausted.size() == 1 && !exhausted.front().ticket && !exhausted.front().packet.address.Outbound);
+        for (uint16_t id : {0, 1, 2}) assert(!fast.Response(DnsPacket(id, true), 1, config, now));
+        auto resumed = fast.Query(same, config, {}, pool, now + std::chrono::seconds(31));
+        assert(resumed.front().ticket && resumed.front().ticket->id == 0);
+        fprintf(stderr, "MIGA-28 65536 wire IDs quarantined through success, reload and failure; recovery at 31s passed\n");
+    }
     // Exhaust the FIFO once, retiring each transaction before its ID can be reused.
     for (uint32_t i = 0; i < 65536; ++i) {
         const auto request = dns.Query(packet, config, "unrelated.exe", pool, now);
@@ -279,6 +299,10 @@ void DnsTests() {
     otherRules.ipRanges.front().startIP = 9;
     boundaries.Index();
     assert(boundaries.Static(9) == boundaries.ById(1) && boundaries.Static(11) == boundaries.ById(2));
+    auto assigned = dns.Query(DnsPacket(1234, false), config, "chrome.exe", pool, now);
+    assert(assigned.size() == 1 && assigned.front().route.serverId == 1);
+    config.servers[1].rules.staticIPRule.ipRanges = {{0xcb0071fe, 0xcb0071fe}};
+    config.Index();
     auto requests = dns.Query(DnsPacket(1234, false), config, "chrome.exe", pool, now);
     assert(requests.size() == 2);
     auto other = dns.Query(DnsPacket(1234, false), config, "unrelated.exe", pool, now);
@@ -305,6 +329,10 @@ void DnsTests() {
     config.servers[0].rules.wildcardDomainSuffixes.clear();
     config.servers[1].rules.domainRules = {"example.com"};
     config.Index();
+    auto aaaaQuery = DnsPacket(5556, false);
+    Write16(aaaaQuery.bytes->data() + aaaaQuery.view.length - 4, 28);
+    auto aaaaSent = dns.Query(aaaaQuery, config, {}, pool, now);
+    assert(aaaaSent.size() == 1 && aaaaSent.front().route.serverId == 2);
     auto aaaa = DnsPacket(5566, true, {0});
     auto& bytes = *aaaa.bytes;
     const auto rr = bytes.size() - 16;
@@ -385,6 +413,10 @@ struct SyntheticDnsResolverTestAccess {
     }
 };
 }
+
+struct TunnelRouteCacheTestAccess {
+    static void Change(TunnelRouteCache& routes, uint32_t index) { routes.Changed(index); }
+};
 
 struct NetworkRuntimeTests {
 #include "SyntheticDnsNetworkTests.inl"
@@ -1199,6 +1231,9 @@ struct NetworkRuntimeTests {
         auto rules = std::make_shared<Configuration>(*runtime->config);
         ++rules->version;
         rules->servers[1].rules.domainRules.push_back("example.com");
+        // Preserve the two-exit translation fixture with competing IP rules.
+        rules->servers[0].rules.staticIPRule.ipRanges = {{0xcb0071fe, 0xcb0071fe}};
+        rules->servers[1].rules.staticIPRule.ipRanges = {{0xcb0071fd, 0xcb0071fd}};
         rules->Index();
         runtime->config = rules;
         runtime->published.store(rules);

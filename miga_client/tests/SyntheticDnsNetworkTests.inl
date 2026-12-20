@@ -108,6 +108,8 @@
             using namespace std::chrono_literals;
             auto cfg = *runtime->config;
             cfg.version += 100;
+            TunnelRouteCache notifications;
+            runtime->syntheticDns.SetNetworkRevision(notifications);
             cfg.servers[0].rules.domainRules = {"zone.example"};
             cfg.Index();
             auto& r = runtime->syntheticDns;
@@ -117,8 +119,9 @@
             uint32_t wake = 0;
             auto request = [&](uint32_t upstream, const char* name = "zone.example") {
                 out.clear();
-                assert(r.Query(dns(BuildSyntheticDnsQuery(name, 1, 321), {17, 0xc0000201, 53000, upstream, 53}, true),
-                    cfg, pool, now, out));
+                auto client = dns(BuildSyntheticDnsQuery(name, 1, 321), {17, 0xc0000201, 53000, upstream, 53}, true);
+                client.address.Network.IfIdx = 7;
+                assert(r.Query(client, cfg, pool, now, out));
             };
             auto issue = [&](uint32_t upstream, uint32_t ip) {
                 request(upstream);
@@ -133,6 +136,7 @@
             auto connect = [&](uint32_t fake, int second) {
                 out.clear();
                 auto syn = MakePacket(true, uint16_t(53210 + second));
+                syn.address.Network.IfIdx = 7;
                 Write32(syn.bytes->data() + 16, fake);
                 readPacket(syn);
                 RouteDecision decision;
@@ -194,7 +198,17 @@
             r.Cleanup(now + 800ms, cfg, pool, out);
             assert(out.size() == 3 && (out.back().packet.bytes->at(31) & 15) == 3);
             cfg.servers = saved;
-            r.SetNetworkRevision(123);
+            ++cfg.version;
+            TunnelRouteCacheTestAccess::Change(notifications, 8);
+            r.SetNetworkRevision(notifications);
+            connect(x, 34);
+            assert(out.size() == 1 && out.front().packet.view.tuple.remoteIp == resolver && out.front().route.serverId == 1);
+            auto delayed = answer(*out.front().packet.bytes, shared);
+            TunnelRouteCacheTestAccess::Change(notifications, 7);
+            r.SetNetworkRevision(notifications);
+            out.clear();
+            r.Response(delayed, 1, cfg, pool, now + 34s, out, wake);
+            assert(out.empty());
             assert(connect(x, 34) == 0 && out.empty());
             // Saturate the listener limit with one coalesced transaction.
             for (int i = 0; i < 512; ++i) {
@@ -238,6 +252,29 @@
             out.clear();
             r.Cleanup(now + 5s, cfg, pool, out);
             assert(!r.Pending() && out.size() == 410);
+            ++cfg.version;
+            Server fifth;
+            fifth.transport = std::make_shared<Transport>();
+            fifth.transport->id = 5;
+            fifth.transport->session = std::make_shared<miga::v2::V2Transport>(miga::v2::Invitation{}, 0, INVALID_SOCKET);
+            miga::v2::ProtocolV2SessionTestAccess::Ready(Native(fifth.transport->session), 20005);
+            cfg.servers.push_back(fifth);
+            cfg.Index();
+            for (int i = 0; i < 1024; ++i) {
+                out.clear();
+                auto request = dns(BuildSyntheticDnsQuery("direct" + std::to_string(i) + ".example", 1, 789),
+                    {17, 0xc0000201, 53000, resolver, 53}, true);
+                assert(r.Query(request, cfg, pool, now, out));
+                assert(out.front().packet.address.Outbound && !out.front().route.serverId);
+                uint32_t wake = 0;
+                r.Response(answer(*out.front().packet.bytes, shared), 0, cfg, pool, now, out, wake);
+                DnsMessage response;
+                assert(response.Read(out.back().packet) && response.response && !response.addresses.empty());
+            }
+            out.clear();
+            r.Cleanup(now + 5s, cfg, pool, out);
+            assert(!r.Pending() && out.empty());
+            fprintf(stderr, "MIGA-28 1024 direct A with four silent helpers passed\n");
             fprintf(stderr, "MIGA-28 synthetic 2048 and listeners 512 drained, 750ms auxiliary deadline passed\n");
         }
 
@@ -365,18 +402,31 @@
         before = submissions.size();
         auto tunnelDns = dns(BuildSyntheticDnsQuery(tunnelName, 1, 1001), {17, 0xc0000201, 53001, resolver, 53}, true);
         observe(tunnelDns, 110, "chrome.exe");
+        auto& assignedSession = split->servers[0].transport->session;
+        auto savedSession = std::exchange(assignedSession, {});
         receive(tunnelDns);
-        assert(submissions.size() == before + 3);
+        assert(submissions.size() == before + 1 && !lastSubmissionOutbound &&
+            (submissions.back()[31] & 15) == 2 && Read16(submissions.back().data() + 28) == 1001);
+        assignedSession = savedSession;
+        before = submissions.size();
+        receive(tunnelDns);
+        assert(submissions.size() == before + 1);
         const auto firstQuery = unwrap(submissions[before], 1);
-        const auto directQuery = submissions[before + 1];
-        const auto lateQuery = unwrap(submissions[before + 2], 2);
         fromServer(answer(firstQuery, shared), 2);
-        assert(submissions.size() == before + 3);
-        receive(answer(directQuery, 0xcb007180, 20));
-        assert(submissions.size() == before + 4);
+        assert(submissions.size() == before + 1);
         fromServer(answer(firstQuery, shared, 120), 1);
-        assert(submissions.size() == before + 4);
-        const auto tunnelIp = dnsAddress(1001, 53001, 20);
+        assert(submissions.size() == before + 2);
+        const auto tunnelIp = dnsAddress(1001, 53001, 120);
+
+        // A separate unassigned client can learn the direct answer independently.
+        before = submissions.size();
+        receive(dns(BuildSyntheticDnsQuery(tunnelName, 1, 1002), {17, 0xc0000201, 53002, resolver, 53}, true));
+        assert(submissions.size() == before + 3);
+        const auto directQuery = submissions[before];
+        const auto lateQuery = unwrap(submissions[before + 2], 2);
+        receive(answer(directQuery, 0xcb007180, 20));
+        assert(submissions.size() == before + 4 && dnsAddress(1002, 53002, 20) == tunnelIp);
+        fromServer(answer(unwrap(submissions[before + 1], 1), shared, 120), 1);
         assert(directIp != tunnelIp);
 
         const uint32_t local = 0xc0000201, real = 0xcb007180;

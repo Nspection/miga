@@ -591,7 +591,7 @@ DWORD NetworkRuntime::Impl::DnsWait() {
         const auto current = published.load();
         if (!current) return INFINITE;
         SyntheticDnsResolver::Outputs output;
-        syntheticDns.SetNetworkRevision(windowsRoutes.Revision());
+        syntheticDns.SetNetworkRevision(windowsRoutes);
         syntheticDns.Cleanup(now, *current, buffers, output);
         if (now >= nextDnsPoll) {
             nextDnsPoll = now + std::chrono::milliseconds(250);
@@ -840,7 +840,7 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
             return;
         }
         const auto now = Clock::now();
-        syntheticDns.SetNetworkRevision(windowsRoutes.Revision());
+        syntheticDns.SetNetworkRevision(windowsRoutes);
         const bool synthetic = SyntheticDnsResolver::Contains(*current, packet.view.tuple.remoteIp);
         const bool directOnly = DirectIp::EchoProtocol(packet.view.tuple.protocol);
         auto owner = directOnly ? OwnerRecord{} : directory.Find(packet.view.tuple, packet.address.Timestamp, packet.view.syn, now);
@@ -1520,7 +1520,7 @@ void NetworkRuntime::Impl::SyntheticResponse(uint8_t* bytes, const WINDIVERT_ADD
         if (active != current) return;
         SyntheticDnsResolver::Outputs output;
         uint32_t wakeAddress = 0;
-        syntheticDns.SetNetworkRevision(windowsRoutes.Revision());
+        syntheticDns.SetNetworkRevision(windowsRoutes);
         syntheticDns.Response(packet, server, *current, buffers, Clock::now(), output, wakeAddress);
         if (server && !output.empty()) {
             output.back().packet.captured = packet.captured;
@@ -1554,7 +1554,7 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
             const auto now = Clock::now();
             const auto owner = directory.Find(packet.view.tuple, packet.address.Timestamp, false, now);
             const auto* server = owner ? current->Process(owner->owner->process->Name()) : nullptr;
-            syntheticDns.SetNetworkRevision(windowsRoutes.Revision());
+            syntheticDns.SetNetworkRevision(windowsRoutes);
             const auto handled = syntheticDns.Query(packet, *current, buffers, now, output,
                 server ? server->transport->id : 0);
             FlushDns(current, {});
