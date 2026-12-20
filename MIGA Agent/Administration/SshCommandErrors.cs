@@ -63,6 +63,7 @@ public sealed class SshCommandFailure : IOException
     {
         string details = SafeDiagnostic(diagnostic);
         string? serverMessage = ServerMessage(serverErrorCode);
+        if (serverMessage != null) serverMessage += " reason=" + serverErrorCode;
         string message = serverMessage == null
             ? (details.Length == 0 ? "Команда на сервере завершилась с ошибкой." : details)
             : (details.Length == 0 ? serverMessage : serverMessage + " " + details);
@@ -127,6 +128,9 @@ public sealed class SshCommandFailure : IOException
         catch (JsonException) { return default; }
     }
 
+    internal string InvitationMessage => ServerMessage(ServerErrorCode) ??
+        "Сервер не выполнил команду. Проверьте подключение и права управления.";
+
     private static string? ServerMessage(string? code)
     {
         string? message = code switch
@@ -176,12 +180,15 @@ public sealed class SshCommandFailure : IOException
             "unsupported_time_service" => "Для активной службы NTP запуск синхронизации из MIGA недоступен.",
             _ => null
         };
-        return message == null ? null : message + " reason=" + code;
+        return message;
     }
 }
 
 public static class SshCommandErrors
 {
+    internal static string InvitationMessage(Exception error) => error is SshCommandFailure failure
+        ? failure.InvitationMessage : UserMessage(error);
+
     public static string UserMessage(Exception error) => UserMessage(error, useSshFallback: true);
 
     internal static string UserMessage(Exception error, bool useSshFallback) => error switch

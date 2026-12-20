@@ -56,7 +56,7 @@ public sealed partial class ServerClientsWindow
         try { status = await channel(Guid.Empty, "access", "status", null); }
         catch (Exception ex) when (Recoverable(ex))
         {
-            throw new ServerAdminAccessException($"{label} · не удалось проверить настройки. {SshCommandErrors.UserMessage(ex)}");
+            throw new ServerAdminAccessException($"{label} · не удалось проверить настройки. {SshCommandErrors.InvitationMessage(ex)}");
         }
         if (status.TryGetProperty("paused", out var paused) && paused.ValueKind == JsonValueKind.True)
             throw new ServerAdminAccessException($"{label} · VPN приостановлен. Включите его перед выдачей.");
@@ -132,14 +132,23 @@ public sealed partial class ServerClientsWindow
         catch (Exception ex) when (Recoverable(ex))
         {
             showList?.Invoke();
-            notifications.Show("Приглашения", "Изменение не подтверждено. " + SshCommandErrors.UserMessage(ex), NotificationKind.Warning);
+            notifications.Show("Приглашения", "Изменение не подтверждено. " + SshCommandErrors.InvitationMessage(ex), NotificationKind.Warning);
             await RefreshClientsOnlyAsync();
             return;
         }
 
         showList?.Invoke();
-        if (attempt?.Create.ToString("N") == route.Id) ForgetAttempt();
-        bool confirmed = peer == null || await SyncRouteAsync(route);
+        bool confirmed;
+        if (attempt is { } saved && saved.Create.ToString("N") == route.Id && !route.Issued && saved.Draft.MirrorId != null)
+        {
+            QueueMirrorCheck(saved);
+            confirmed = await FinishMirrorCheckAsync(saved);
+        }
+        else
+        {
+            if (attempt?.Create.ToString("N") == route.Id) ForgetAttempt();
+            confirmed = peer == null || await SyncRouteAsync(route);
+        }
         string done = !route.Issued ? "Настройка отменена" : route.Target != null ? "Транзит закрыт" : "Доступ отозван";
         notifications.Show("Приглашения", confirmed ? done + (peer == null ? "." : ". Оба сервера подтвердили очистку.") :
             $"{done} на этом сервере. {peer} не подтвердил очистку. Синхронизация продолжится автоматически после восстановления связи.",
@@ -159,10 +168,10 @@ public sealed partial class ServerClientsWindow
         return true;
     }
 
-    private async Task<bool> SyncRouteAsync(Route route, string? cancelledMirrorId = null)
+    private async Task<bool> SyncRouteAsync(Route route)
     {
         var options = Mirrors.Where(m => m.Host == (route.Target ?? route.EntryIp)).Take(2).ToArray();
-        if (options.Length != 1 || MirrorChannel == null || cancelledMirrorId != null && options[0].Id != cancelledMirrorId) return false;
+        if (options.Length != 1 || MirrorChannel == null) return false;
         try
         {
             var peer = await MirrorChannel(options[0]);
@@ -172,11 +181,6 @@ public sealed partial class ServerClientsWindow
             if (route.Binding is { Length: 64 })
             {
                 var other = await peer(Guid.Empty, "access", "inspect", key);
-                if (cancelledMirrorId != null)
-                {
-                    if (!other.GetProperty("found").GetBoolean()) return true;
-                    if (other.GetProperty("issued").GetBoolean()) return false;
-                }
                 if (!MatchesPeer(other, route.Id, route.Binding, route.Target == null)) return false;
                 if (!Flag(other, "revoked"))
                 {

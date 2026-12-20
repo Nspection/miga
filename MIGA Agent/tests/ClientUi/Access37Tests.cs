@@ -156,6 +156,13 @@ internal static class Access37Tests
         Guid reserveId = Guid.Empty, commitId = Guid.Empty;
         string routeId = "";
         bool inspectMirror = false;
+        foreach (string reason in new[] { "permission_denied", "vpn_paused" })
+        {
+            var failure = new SshCommandFailure(JsonSerializer.Serialize(new { error=reason }), 42);
+            Assert(failure.Message.Contains("reason=" + reason) && failure.Message.Contains("Код завершения 42"));
+            string message = SshCommandErrors.InvitationMessage(failure);
+            Assert(!message.Contains(reason) && !message.Contains("Код завершения") && !message.Contains("reason="));
+        }
         string scenario = "zero";
         bool peerStatus = false;
         var request = ServerAdministration.ViaVpn((id, command) =>
@@ -185,7 +192,7 @@ internal static class Access37Tests
                 if (peer && scenario is "denied" or "uncertain" or "already-issued")
                     throw new SshCommandFailure("""{"error":"permission_denied"}""");
                 return Task.FromResult(JsonSerializer.SerializeToElement(new { found = !peer || scenario == "lost",
-                    mode = peer ? "mirror" : "target", id = routeId, issued = commitId != Guid.Empty || scenario == "already-issued", revoked = scenario == "recovered" ? 1 : 0, revision = 2, binding }));
+                    mode = peer ? "mirror" : "target", id = routeId, issued = commitId != Guid.Empty || scenario == "already-issued", revoked = scenario == "recovered" ? 1 : 0, revision = 2, binding, target_ip="192.0.2.10", mirror_ip=host, pending=0 }));
             }
             if (operation == "cancel")
             {
@@ -253,12 +260,12 @@ internal static class Access37Tests
         calls.Clear();
         scenario = "paused";
         try { await Create(); throw new Exception(); }
-        catch (ServerAdminAccessException ex) { Assert(ex.Message.Contains("приостановлен") && ex.Message.Contains("отменена")); }
+        catch (ServerAdminAccessException ex) { Assert(!ex.Message.Contains("reason=") && !ex.Message.Contains("Код завершения") && ex.Message.Contains("приостановлен") && ex.Message.Contains("отменена")); }
         Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","cancel" }));
         calls.Clear();
         scenario = "denied";
         try { await Create(); throw new Exception(); }
-        catch (ServerAdminAccessException ex) { Assert(ex.Message.Contains("отменена на целевом сервере") && ex.Message.Contains("не подтверждена")); }
+        catch (ServerAdminAccessException ex) { Assert(!ex.Message.Contains("reason=") && !ex.Message.Contains("Код завершения") && ex.Message.Contains("отменена на целевом сервере") && ex.Message.Contains("не подтверждена")); }
         Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","cancel" }));
         calls.Clear();
         scenario = "recovered";
@@ -305,6 +312,84 @@ internal static class Access37Tests
         Assert(routeId == previousId && calls.SequenceEqual(new[] { "inspect","inspect","create","reserve","commit" }));
         type.GetMethod("ForgetAttempt",flags)!.Invoke(resume,null);
         resume.Close();
+
+        // reserve succeeds but its response is lost. Cancellation on the target must survive
+        // loss of access to the mirror, a restart and a confirm that leaves pending=1.
+        string cancelledId = "", serverKey = Guid.NewGuid().ToString("N");
+        bool localCancelled = false, peerCancelled = false, peerPending = false, reachable = false;
+        int confirms = 0, inspections = 0;
+        string actualBinding = new string('b',64);
+        Task<JsonElement> Cleanup(bool peer, Guid id, string scope, string op, IReadOnlyDictionary<string, object?>? fields)
+        {
+            Task<JsonElement> Reply(object payload) => Task.FromResult(JsonSerializer.SerializeToElement(payload));
+            if (scope == "client") return Reply(Array.Empty<object>());
+            if (op == "status") return Reply(new { preflight_v1=true, max_sessions=10 });
+            if (op == "preflight") return Reply(new { ok=true, effective_limit=1, max_sessions=10, server_time=serverTime });
+            if (op == "create") { cancelledId = id.ToString("N"); return Reply(new { route_id=cancelledId }); }
+            if (op == "reserve") throw new TimeoutException();
+            if (op == "list")
+            {
+                object row = new { id=cancelledId, name="Test", protocol="miga", role="user", disabled=0,
+                    issued=false, pending=0, revoked=0, mirror_ip=host, revision=3, limit=1, expires_at=0, binding };
+                return Reply(new { rows = localCancelled ? Array.Empty<object>() : new[] { row }, next=(string?)null });
+            }
+            if (peer && !reachable) throw new SshCommandFailure("""{"error":"permission_denied"}""");
+            Assert((string?)fields!["id"] == cancelledId);
+            if (op == "inspect")
+            {
+                inspections++;
+                return Reply(new { found=true, id=cancelledId, mode=peer ? "mirror" : "target", issued=false,
+                    binding=peer ? actualBinding : binding, target_ip="192.0.2.10", mirror_ip=host,
+                    revoked=peer ? peerCancelled : localCancelled, pending=peer && peerPending ? 1 : 0,
+                    proof=peer ? "mirror-proof" : "target-proof", revision=peer ? 4 : 3 });
+            }
+            if (op == "cancel")
+            {
+                Assert((ulong)fields["revision"]! == (peer ? 4UL : 3UL));
+                if (peer)
+                {
+                    peerPending = peerCancelled = true;
+                    throw new SshCommandFailure("""{"error":"mirror_cleanup_pending"}""");
+                }
+                localCancelled = true;
+                return Reply(new { ok=true });
+            }
+            Assert(peer && op == "confirm" && (string?)fields["proof"] == "target-proof");
+            if (++confirms == 2) peerPending = false;
+            return Reply(new { ok=true });
+        }
+        ServerAdminRequest mirrorChannel = (id, scope, op, data) => Cleanup(true,id,scope,op,data);
+        ServerClientsWindow Open() => new((id,scope,op,data) => Cleanup(false,id,scope,op,data), _ => Task.CompletedTask, managedByCard:true)
+        {
+            TargetIdentity=serverKey, Mirrors=[option], MirrorChannel=_ => Task.FromResult(mirrorChannel),
+            ConfirmRemoval=(_,_) => true
+        };
+        var interrupted = Open();
+        type.GetField("supportsAccess",flags)!.SetValue(interrupted,true);
+        ((Action)type.GetField("showNew",flags)!.GetValue(interrupted)!)();
+        ((MirrorPicker)type.GetField("via",flags)!.GetValue(interrupted)!).Configure([option],option.Id);
+        try { await (Task<JsonElement>)issue.Invoke(interrupted,[new Dictionary<string,object?> { ["name"]="Test", ["limit"]=1 }])!; throw new Exception(); }
+        catch (ServerAdminAccessException) { Assert(!localCancelled); }
+        await (Task)type.GetMethod("RefreshClientsOnlyAsync",flags)!.Invoke(interrupted,null)!;
+        var pendingRows = (ListBox)type.GetField("clients",flags)!.GetValue(interrupted)!;
+        await (Task)type.GetMethod("RemoveRouteAsync",flags)!.Invoke(interrupted,[pendingRows.Items[0]])!;
+        Assert(localCancelled && !peerCancelled);
+        interrupted.Close();
+        var restored = Open();
+        Task Sweep() => (Task)type.GetMethod("CheckCancelledMirrorsAsync",flags)!.Invoke(restored,null)!;
+        reachable = true;
+        await Sweep();
+        Assert(!peerCancelled && confirms == 0);
+        actualBinding = binding;
+        await Sweep();
+        Assert(peerCancelled && peerPending && confirms == 1);
+        await Sweep();
+        Assert(!peerPending && confirms == 2);
+        int before = inspections;
+        await Sweep();
+        Assert(inspections == before);
+        restored.Close();
+        Console.WriteLine("MIGA-39: clean invitation messages and deferred mirror proof after restart passed");
 
         var admin = new ServerClientsWindow((_,scope,op,data) =>
         {

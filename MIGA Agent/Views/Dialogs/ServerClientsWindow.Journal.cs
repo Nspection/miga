@@ -75,24 +75,60 @@ public sealed partial class ServerClientsWindow
             }
         }
         foreach (var saved in pendingMirrorChecks.Values.ToArray())
-        {
-            try
-            {
-                var id = saved.Create.ToString("N");
-                var state = await request(Guid.Empty, "access", "inspect", new Dictionary<string,object?> { ["id"] = id });
-                if (!Flag(state, "found") || !Flag(state, "revoked") || state.GetProperty("issued").GetBoolean() ||
-                    state.GetProperty("mode").GetString() != "target" || state.GetProperty("id").GetString() != id ||
-                    state.GetProperty("binding").GetString() is not { Length:64 } binding) continue;
-                var route = new Route(id, saved.Draft.Protocol, saved.Draft.Host, false, false, true, true,
-                    saved.Draft.Host, false, Binding: binding);
-                if (!await SyncRouteAsync(route, saved.Draft.MirrorId)) continue;
-                if (TargetIdentity != null) File.Delete(JournalPath + ".cancel-" + id);
-                pendingMirrorChecks.Remove(saved.Create);
+            if (await FinishMirrorCheckAsync(saved))
                 notifications.Show("Приглашения", "Проверка завершена. На зеркале нет активного резерва.", NotificationKind.Information);
-            }
-            catch (Exception ex) when (Recoverable(ex)) { }
-        }
         if (pendingMirrorChecks.Count != 0) ScheduleRefresh();
+    }
+
+    private async Task<bool> FinishMirrorCheckAsync(Attempt saved)
+    {
+        var mirror = Mirrors.SingleOrDefault(option => option.Id == saved.Draft.MirrorId && option.Host == saved.Draft.Host);
+        if (mirror == null || MirrorChannel == null) return false;
+        string id = saved.Create.ToString("N");
+        var key = new Dictionary<string, object?> { ["id"] = id };
+        try
+        {
+            var target = await request(Guid.Empty, "access", "inspect", key);
+            if (!Flag(target, "found") || !Flag(target, "revoked") || target.GetProperty("issued").GetBoolean() ||
+                target.GetProperty("binding").GetString() is not { Length:64 } binding ||
+                target.GetProperty("target_ip").GetString() is not { Length: > 0 } address) return false;
+
+            bool Matches(JsonElement state, bool transit) =>
+                MatchesPeer(state, id, binding, transit) && !state.GetProperty("issued").GetBoolean() &&
+                state.GetProperty("target_ip").GetString() == address && state.GetProperty("mirror_ip").GetString() == mirror.Host;
+            static bool Complete(JsonElement state) => Flag(state, "revoked") &&
+                state.GetProperty("pending").ToString() is "False" or "0";
+
+            if (!Matches(target, false)) return false;
+            var relay = await MirrorChannel(mirror);
+            var peer = await relay(Guid.Empty, "access", "inspect", key);
+            if (!peer.GetProperty("found").GetBoolean())
+            {
+                if (!Complete(target)) return false;
+            }
+            else
+            {
+                if (!Matches(peer, true)) return false;
+                if (!Flag(peer, "revoked"))
+                {
+                    var cancel = new Dictionary<string, object?>(key) { ["revision"] = peer.GetProperty("revision").GetUInt64() };
+                    try { await relay(Guid.NewGuid(), "access", "cancel", cancel); }
+                    catch (SshCommandFailure ex) when (ex.ServerErrorCode == "mirror_cleanup_pending") { }
+                    peer = await relay(Guid.Empty, "access", "inspect", key);
+                }
+                if (!Matches(peer, true) || !Flag(peer, "revoked")) return false;
+                if (!await ConfirmProofAsync(relay, id, peer, target) || !await ConfirmProofAsync(request, id, target, peer)) return false;
+
+                // A successful confirm response alone cannot release this journal entry.
+                target = await request(Guid.Empty, "access", "inspect", key);
+                peer = await relay(Guid.Empty, "access", "inspect", key);
+                if (!Matches(target, false) || !Matches(peer, true) || !Complete(target) || !Complete(peer)) return false;
+            }
+            if (TargetIdentity != null) File.Delete(JournalPath + ".cancel-" + id);
+            pendingMirrorChecks.Remove(saved.Create);
+            return true;
+        }
+        catch (Exception ex) when (Recoverable(ex)) { return false; }
     }
 
     private async Task RestoreAttemptAsync()

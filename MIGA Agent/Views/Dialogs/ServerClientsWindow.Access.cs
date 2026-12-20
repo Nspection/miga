@@ -205,7 +205,8 @@ public sealed partial class ServerClientsWindow
                     if (!route.Issued && attempt.Draft.MirrorId != null) QueueMirrorCheck(attempt);
                     else ForgetAttempt();
                 }
-                if (retries++ < 3 && await SyncRouteAsync(route)) continue;
+                bool queued = Guid.TryParseExact(route.Id, "N", out var queuedId) && pendingMirrorChecks.ContainsKey(queuedId);
+                if (!queued && retries++ < 3 && await SyncRouteAsync(route)) continue;
                 ScheduleRefresh();
             }
             if (route.Target != null)

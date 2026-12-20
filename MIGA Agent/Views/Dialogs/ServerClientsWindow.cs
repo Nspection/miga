@@ -459,7 +459,7 @@ public sealed partial class ServerClientsWindow : Window
         try { await action(); }
         catch (Exception error)
         {
-            var message = SshCommandErrors.UserMessage(error);
+            var message = SshCommandErrors.InvitationMessage(error);
             if (editing && clients.SelectedItem == null)
             {
                 clientIdentity.Text = message + (attempt == null ? "" :

@@ -32,7 +32,7 @@ public sealed partial class ServerClientsWindow
             }
             catch (Exception ex) when (ex is not ServerAdminAccessException && Recoverable(ex))
             {
-                throw new ServerAdminAccessException($"{label} · проверка не пройдена. {SshCommandErrors.UserMessage(ex)}");
+                throw new ServerAdminAccessException($"{label} · проверка не пройдена. {SshCommandErrors.InvitationMessage(ex)}");
             }
         }
 
@@ -113,17 +113,13 @@ public sealed partial class ServerClientsWindow
             {
                 throw new ServerAdminAccessException("Не удалось подтвердить отмену на целевом сервере. Попытка сохранена для сверки.");
             }
-            if (mirrorFound)
-            {
-                try { complete &= await Cancel(relay!, peer); }
-                catch (Exception ex) when (Recoverable(ex)) { complete = false; }
-            }
-            if (!peerKnown || !complete)
+            if (!peerKnown || mirrorFound || !complete)
             {
                 QueueMirrorCheck(action);
-                throw new ServerAdminAccessException("Заготовка отменена на целевом сервере. Очистка зеркала не подтверждена. После восстановления управления проверим её автоматически.");
+                if (!peerKnown || !await FinishMirrorCheckAsync(action))
+                    throw new ServerAdminAccessException("Заготовка отменена на целевом сервере. Очистка зеркала не подтверждена. После восстановления управления проверим её автоматически.");
             }
-            ForgetAttempt();
+            else ForgetAttempt();
             throw new ServerAdminAccessException("Выдача не состоялась. Незавершённая настройка отменена.");
         }
 
@@ -143,7 +139,7 @@ public sealed partial class ServerClientsWindow
                     try { await Reconcile(rejected); }
                     catch (ServerAdminAccessException reason) when (rejected)
                     {
-                        throw new ServerAdminAccessException($"{SshCommandErrors.UserMessage(ex)} {reason.Message}");
+                        throw new ServerAdminAccessException($"{SshCommandErrors.InvitationMessage(ex)} {reason.Message}");
                     }
                     if (retry != 0) throw;
                 }
