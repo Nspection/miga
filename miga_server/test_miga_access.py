@@ -261,6 +261,60 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_client["id"], rid)
         self.assertTrue(by_client["revoked"])
 
+    async def test_lost_reserve_then_mirror_admin_revoked(self):
+        actor = secrets.token_bytes(16)
+        with self.mirror.db:
+            self.mirror.sql("INSERT INTO clients(id,role,pending_claim,expires_at) VALUES(?,'admin',0,0)",
+                            (actor,))
+        offer = await self.target.execute(request("create", dict(name="lost", protocol="awg31",
+                                                                mirror_ip="127.0.0.3")))
+        rid = offer["route_id"]
+        binding = hashlib.sha256(base64.b64decode(offer["cert"])).hexdigest()
+        reserve = request("reserve", offer, actor.hex())
+        await self.mirror.execute(reserve)  # response never reaches the caller
+        self.assertNotIn("peer", self.target.route(rid))
+        self.assertFalse(self.mirror.links[rid].writer)
+        with self.mirror.db:
+            self.mirror.sql("UPDATE clients SET revoked=1 WHERE id=?", (actor,))
+        with self.assertRaisesRegex(api.Error, "permission_denied"):
+            await self.mirror.execute(request("inspect", dict(id=rid), actor.hex()))
+        with patch.object(api.awg, "retire"):
+            await self.target.execute(request("cancel", dict(id=rid, revision=0)))
+        await self.target.close()
+        self.target = api.Access(self.target.directory)
+        await self.target.reconcile()
+        target = await self.target.execute(request("inspect", dict(id=rid)))
+        self.assertTrue(target["revoked"] and not target["pending"] and target["proof"])
+        self.assertFalse((self.target.root / rid).exists())
+        # The owner can still see the live reservation. Local success on
+        # the target alone is insufficient to discard the client journal.
+        mirror = await self.mirror.execute(request("inspect", dict(id=rid)))
+        self.assertFalse(mirror["revoked"] or mirror["issued"])
+        for state, mode in ((target, "target"), (mirror, "mirror")):
+            self.assertEqual((state["id"], state["mode"], state["target_ip"], state["mirror_ip"],
+                              state["binding"]), (rid, mode, "127.0.0.2", "127.0.0.3", binding))
+        with self.assertRaisesRegex(api.Error, "mirror_cleanup_pending"):
+            await self.mirror.execute(request("cancel", dict(id=rid, revision=mirror["revision"])))
+        await self.mirror.close()
+        self.mirror = api.Access(self.mirror.directory)
+        await self.mirror.reconcile()
+        pending = await self.mirror.execute(request("inspect", dict(id=rid)))
+        self.assertTrue(pending["revoked"] and pending["pending"])
+        self.assertEqual(pending["binding"], binding)
+        self.assertIsNone(self.mirror.links[rid].entry)
+        params = dict(id=rid, proof=target["proof"])
+        with self.assertRaisesRegex(api.Error, "permission_denied"):
+            await self.mirror.execute(request("confirm", params, actor.hex()))
+        await self.mirror.execute(request("confirm", params))
+        for service in (self.target, self.mirror):
+            final = await service.execute(request("inspect", dict(id=rid)))
+            self.assertTrue(final["found"] and final["revoked"] and not final["pending"])
+            self.assertEqual(final["binding"], binding)
+            self.assertNotIn(rid, service.links)
+            self.assertEqual((await service.execute(request("list", {})))["rows"], [])
+        with self.assertRaisesRegex(api.Error, "permission_denied"):
+            await self.mirror.execute(reserve)
+
     async def test_precommit_cancel_proof(self):
         offer = await self.target.execute(request("create", dict(name="test", protocol="miga",
                                                                 mirror_ip="127.0.0.3")))
