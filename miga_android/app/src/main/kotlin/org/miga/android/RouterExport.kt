@@ -81,8 +81,11 @@ private enum class Output { FILE, TEXT, QR, COPY, REFRESH }
 
 internal class RouterExport(
     val route: String, val protocol: String, val host: String, val owner: String, val name: String,
-    val via: String?, val old: String? = null, val title: String = "", val initialPort: Int? = null
+    val via: String?, val old: String? = null, val title: String = "", val initialPort: Int? = null,
+    val targetLabel: String = host, val mirrorLabel: String? = via
 ) {
+    val routeLabel get() = if (via == null) "Напрямую · $targetLabel" else "$mirrorLabel → $targetLabel"
+    var previousKey by mutableStateOf("")
     var selected by mutableStateOf(false)
     var closing by mutableStateOf(false)
     var revoke by mutableStateOf(false)
@@ -129,9 +132,13 @@ internal class RouterCoordinator(
         readAccessPages(route) { op, args -> command(op, args) }
 
     fun sameOwner() = owner() == state.owner
+    private fun requireOwner() {
+        val current = owner() ?: throw AdministrationError("admin_route_unavailable")
+        if (current != state.owner) throw AdministrationError("admin_route_changed")
+    }
     private suspend fun command(op: String, args: JSONObject = JSONObject()): JSONObject {
-        check(owner() == state.owner)
-        return request(op, args, null).also { check(owner() == state.owner) }
+        requireOwner()
+        return request(op, args, null).also { requireOwner() }
     }
     suspend fun confirmManualReview() {
         check(state.legacyUnknown)
@@ -151,40 +158,85 @@ internal class RouterCoordinator(
         state.pending = true
     }
 
+    private fun verifiedDevice(devices: List<JSONObject>, id: String, revoked: Boolean): JSONObject {
+        val row = devices.singleOrNull { it.opt("id") == id }
+        val actual = when (row?.opt("revoked")) {
+            true, 1 -> true
+            false, 0 -> false
+            else -> null
+        }
+        if (row == null || row.opt("kind") != "router" || actual != revoked)
+            throw AdministrationError("router_state_conflict")
+        return row
+    }
+
+    private fun verifyPrevious(devices: List<JSONObject>, id: String, revoked: Boolean) {
+        verifiedDevice(devices, id, revoked)
+        state.previousKey = if (revoked) "Прежний ключ отозван · ID $id."
+            else "Прежний ключ не отозван · ID $id."
+    }
+
     suspend fun prepare() = with(state) {
         if (config != null || terminal || lost) return
         val previous = withContext(Dispatchers.IO) { readAttempt() }
         if (previous != null) {
             pending = true
+            val args = previous.getJSONObject("params")
+            val operation = previous.getString("operation")
+            check(args.getString("id") == route && operation in setOf("router", "reissue"))
+            // Only reject names which Linux could never have committed. A stricter
+            // client-side validation rule is not proof that a request failed.
+            if (operation == "router") {
+                val original = args.get("name") as String
+                if (original.encodeToByteArray().size > 256 || '\u0000' in original || original.isEmpty()) {
+                    clear()
+                    discard("Сервер не мог принять прежнее имя. Закройте окно и исправьте имя устройства в карточке.")
+                    return
+                }
+            }
             if (!previous.flag("modern")) {
                 message = "Сервер не поддерживает сверку. Проверьте ID устройства в карточке. Операция " + previous.getString("request")
                 lost = true
                 legacyUnknown = true
                 return
             }
-            val args = previous.getJSONObject("params")
-            val request = JSONObject(args.toString()).put("operation", previous.getString("operation"))
+            val query = JSONObject(args.toString()).put("operation", operation)
                 .put("request", previous.getString("request"))
-            val reply = command("router_status", request)
+            val reply = command("router_status", query)
             check(reply.getString("id") == route)
-            when (reply.getString("state")) {
-                "absent" -> { clear(); message = "Выдача не выполнена. Повторите действие." }
-                "revoked" -> { discard("Устройство отозвано."); clear() }
-                "issued" -> {
-                    check(reply.getString("kind") == "router" &&
-                        (args.isNull("device_id") || reply.getString("old_device_id") == args.getString("device_id")))
-                    check(reply.getString("protocol") == protocol && reply.getString("entry_ip") == host)
-                    val id = reply.getString("device_id")
-                    device = rows(route).single { it.getString("id") == id && it.getString("kind") == "router" }
-                    lost = true
-                    message = "Копия ключа недоступна. Для получения новой копии подтвердите перевыпуск этого ID в карточке устройства."
-                    clear()
-                }
-                else -> error("unknown")
+            val result = reply.getString("state")
+            check(result in setOf("issued", "revoked", "absent"))
+            val replaced = if (operation == "reissue") args.getString("device_id") else null
+            val devices = if (result != "absent" || replaced != null) rows(route) else emptyList()
+            if (replaced != null) {
+                val revoked = reply.opt("old_revoked") as? Boolean
+                if (reply.opt("old_device_id") != replaced || revoked == null ||
+                    result != "absent" && !revoked || reply.opt("device_id") == replaced)
+                    throw AdministrationError("router_state_conflict")
+                verifyPrevious(devices, replaced, revoked)
             }
+            if (result == "absent") {
+                clear()
+                if (replaced == null) message = "Выдача не выполнена. Повторите действие."
+                else discard("Перевыпуск не выполнен. Проверьте устройство в карточке.")
+                return
+            }
+            check(reply.getString("kind") == "router" && reply.getString("protocol") == protocol &&
+                reply.getString("entry_ip") == host)
+            val id = reply.getString("device_id")
+            val confirmed = verifiedDevice(devices, id, result == "revoked")
+            check(confirmed.getString("address") == reply.getString("address"))
+            device = confirmed
+            if (result == "revoked") discard("Устройство отозвано.")
+            else {
+                lost = true
+                message = "Копия ключа недоступна. Для получения новой копии подтвердите перевыпуск этого ID в карточке устройства."
+            }
+            clear()
             return
         }
         if (recovery || pending) { recovery = false; pending = false; return }
+        if (old == null && invitationNameError(name) != null) throw AdministrationError("invalid_router_name")
         val status = command("status")
         val modern = status.flag("export_v1")
         val row = rows().single { !it.isTransit && it.getString("id") == route }
@@ -193,10 +245,8 @@ internal class RouterCoordinator(
         if (status.flag("paused") || row.flag("disabled")) throw AdministrationError("vpn_paused")
         if (row.optLong("expires_at") in 1..status.getLong("server_time")) throw AdministrationError("expired")
         if (modern) check(row.getString("entry_ip") == host)
-        check(owner() == state.owner)
-        if (old != null) check(rows(route).single { it.getString("id") == old }.let {
-            it.getString("kind") == "router" && !it.flag("revoked")
-        })
+        requireOwner()
+        if (old != null) verifiedDevice(rows(route), old, false)
         port = when {
             modern -> row.getInt("entry_port")
             via == null -> command("ports").getInt(protocol)
@@ -211,7 +261,7 @@ internal class RouterCoordinator(
         val attempt = JSONObject().put("modern", modern).put("operation", operation)
             .put("request", id.toString().replace("-", "")).put("params", args)
         remember(attempt)
-        check(owner() == state.owner)
+        requireOwner()
         val reply = try { request(operation, args, id) }
         catch (failure: AdministrationError) {
             if (failure.code in setOf("address_unavailable","permission_denied","awg_address_limit","address_limit","awg_ip_limit",
@@ -219,41 +269,40 @@ internal class RouterCoordinator(
                     "device_revoked","response_too_large","router_required","awg_unavailable","route_limit")) clear()
             throw failure
         }
-        check(owner() == state.owner)
+        requireOwner()
         val did = reply.getString("device_id")
         check(did.matches(Regex("[a-f0-9]{32}")) && old != did)
         if (modern) check(reply.getString("id") == route && reply.getString("protocol") == protocol &&
             reply.getString("entry_ip") == host && reply.getInt("entry_port") == port)
         val text = reply.getString("config")
-        val address = if (modern) reply.getString("address") else
-            rows(route).single { it.getString("id") == did && it.getString("kind") == "router" &&
-                !it.flag("revoked") }.getString("address")
+        val devices = if (!modern || old != null) rows(route) else null
+        val confirmed = devices?.let { verifiedDevice(it, did, false) }
+        val address = if (modern) reply.getString("address") else checkNotNull(confirmed).getString("address")
+        if (confirmed != null) check(confirmed.getString("address") == address)
+        if (old != null) verifyPrevious(checkNotNull(devices), old, true)
         validateRouter(text, protocol, host, port, address)
-        device = JSONObject().put("kind", "router").put("name", name).put("id", did).put("address", address)
+        device = confirmed ?: JSONObject().put("kind", "router").put("name", name).put("id", did).put("address", address)
         config = text
         pending = false
     }
 
     suspend fun checkCopy() = with(state) {
+        if (terminal) return
         val d = checkNotNull(device)
         val id = d.getString("id")
         validateRouter(checkNotNull(config), protocol, host, port, d.getString("address"))
         warning = ""
         try {
-            if (owner() != null && owner() != state.owner) {
-                discard("Канал управления изменился. Проверьте устройство в карточке.")
-                return
-            }
-            check(owner() == state.owner)
+            requireOwner()
             val current = rows(route).singleOrNull { it.getString("id") == id }
             if (current == null || current.flag("revoked") || current.getString("kind") != "router" ||
                 current.getString("address") != d.getString("address")) {
                 discard("Устройство отозвано или заменено. Прежняя копия недоступна.")
                 return
             }
-            check(owner() == state.owner)
+            requireOwner()
             val row = rows().singleOrNull { !it.isTransit && it.getString("id") == route }
-            check(owner() == state.owner)
+            requireOwner()
             if (row == null || row.flag("revoked")) { discard("Приглашение отозвано."); return }
             val actual = if (row.has("entry_port")) row.optInt("entry_port", -1)
                 else if (via == null) command("ports").getInt(protocol) else initialPort
@@ -269,13 +318,20 @@ internal class RouterCoordinator(
             if (row.flag("disabled") || status.flag("paused")) warning = "Приглашение временно отключено."
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            if (e is org.json.JSONException) {
-                discard("Не удалось проверить данные профиля. Проверьте устройство в карточке.")
-                return
-            }
-            when ((e as? AdministrationError)?.code) {
-                "device_revoked","route_not_found","client_revoked","permission_denied" -> discard(adminMessage(e))
-                else -> warning = "Нет связи с сервером. Актуальность конфигурации не проверена"
+            val code = (e as? AdministrationError)?.code
+            when {
+                code == "identity_changed" || e is VpsAccess.HostKeyChanged ->
+                    discard("Ключ сервера изменился. Проверьте VPS.")
+                code == "admin_route_changed" || code == "identity_unavailable" ->
+                    discard("Не удалось подтвердить привязку канала управления. Проверьте VPS.")
+                code in setOf("device_revoked","route_not_found","client_revoked","permission_denied") ->
+                    discard(adminMessage(e))
+                e is java.io.IOException || e is com.jcraft.jsch.JSchException ||
+                    code in setOf("admin_route_unavailable","admin_timeout","admin_connection_unavailable",
+                        "admin_socket_unavailable","admin_send_failed","operation_outcome_unknown",
+                        "session_not_ready","server_unavailable","server_not_running","admin_response_unavailable") ->
+                    warning = "Нет связи с сервером. Актуальность конфигурации не проверена"
+                else -> discard("Не удалось проверить данные профиля. Проверьте устройство в карточке.")
             }
         }
     }
@@ -369,7 +425,7 @@ internal fun RouterPane(state: RouterExport, coordinator: RouterCoordinator, con
         VpsButton(finish, enabled, full) { Text("Закрыть без сохранения") }
         VpsButton({ revoke = true }, enabled, full) { Text("Отозвать устройство") }
     } else {
-        VpsHint(listOf(title, protocolTitle(protocol), via?.let { "Через зеркало · $it" } ?: "Напрямую")
+        VpsHint(listOf(title, protocolTitle(protocol), routeLabel)
             .filter(String::isNotEmpty).joinToString(" · "))
         VpsTitle("$name · для роутера или клиента AmneziaWG")
         VpsWarning("Профиль содержит закрытый ключ. Все форматы дают один доступ. Подключив MIGA и роутер одновременно, вы займёте два места.")
@@ -384,6 +440,7 @@ internal fun RouterPane(state: RouterExport, coordinator: RouterCoordinator, con
         if (legacyUnknown) VpsButton({ performRouterAction { coordinator.confirmManualReview(); finish() } }, enabled, full) {
             Text("Устройства сверены вручную")
         }
+        if (previousKey.isNotEmpty()) VpsHint(previousKey)
         if (busy) VpsHint("Проверяем выдачу…")
         if (warning.isNotEmpty()) VpsWarning(warning)
         if (message.isNotEmpty()) VpsHint(message)

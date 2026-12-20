@@ -769,7 +769,8 @@ internal object VpsAccess {
                         callback(JSONObject(content.decodeToString(endIndex = end)))
                     }
                 } else if (channel.isClosed) break
-                check(android.os.SystemClock.elapsedRealtime() < stop) { "Истекло время проверки VPS" }
+                if (android.os.SystemClock.elapsedRealtime() >= stop)
+                    throw java.net.SocketTimeoutException("Истекло время проверки VPS")
                 kotlinx.coroutines.delay(25)
             }
             check(channel.exitStatus == 0) { "VPS отклонил операцию. Проверьте службу, права и версию сервера." }

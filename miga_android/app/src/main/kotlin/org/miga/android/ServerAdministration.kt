@@ -221,6 +221,7 @@ internal fun adminMessage(error: Throwable): String = when ((error as? Administr
     "session_admin_unsupported", "invalid_request" -> "Для этой команды нужна поддержка администрирования в текущем сеансе."
     "admin_retry_mismatch" -> "Исход предыдущей команды неизвестен. Для повтора восстановите её исходный канал, учётную запись и параметры."
     "admin_route_unavailable", "admin_route_changed" -> "Дождитесь подтверждения доступа через текущий канал."
+    "identity_unavailable" -> "Не удалось подтвердить ключ сервера. Проверьте VPS."
     "identity_changed" -> "Ключ сервера изменился. Проверьте VPS."
     "server_not_running" -> "Служба MIGA остановлена."
     "admin_response_unavailable", "admin_connection_unavailable", "admin_send_failed" -> "Служба недоступна по текущему каналу."
@@ -235,6 +236,8 @@ internal fun adminMessage(error: Throwable): String = when ((error as? Administr
     "recovery_required" -> "Обновите MIGA на цели и зеркале. Резервирование не начато."
     "certificate_invalid", "certificate_expired" -> "Проверка сертификата не пройдена. Проверьте службу MIGA."
     "clock_skew" -> "Время серверов расходится. Проверьте синхронизацию времени."
+    "invalid_router_name" -> "Укажите имя устройства до 256 байт UTF-8 без управляющих символов."
+    "router_state_conflict" -> "Состояния устройств не согласованы. Не выдавайте новый ключ. Повторите сверку."
     "device_revoked" -> "Устройство отозвано или заменено. Обновите список."
     "address_unavailable" -> "Нет свободных IP-адресов AmneziaWG. Отзовите ненужное устройство и повторите выдачу."
     "expired" -> "Срок истёк. Создайте новое приглашение."
@@ -373,6 +376,10 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                         model: MigaViewModel, saved: SavedSettings, isCurrent: (AdministrationRoute) -> Boolean, cards: List<AdministrationCard>, onClose: () -> Unit) {
     val context = LocalContext.current
     val latestAccess by rememberUpdatedState(access)
+    fun mirrorLabel(address: String?) = address?.let { ip ->
+        cards.singleOrNull { it.address == ip }?.let { "${it.name} ($ip)" } ?: ip
+    }
+    val targetLabel = "${card.name} (${card.address})"
     val latestProfiles by rememberUpdatedState(card.profiles)
     val liveRoute by rememberUpdatedState(isCurrent)
     val controller = remember(card.id) {
@@ -877,7 +884,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                 check(qr.awg && qr.protocol == form.protocol && qr.clientId == id && reply.getString("id") == id &&
                                     qr.pinned == (via != null) && qr.address == (via ?: card.address))
                                 config = RouterExport(id, form.protocol, qr.address, checkNotNull(access.route).initiator,
-                                    "Keenetic", via, title = name, initialPort = qr.firstPort)
+                                    "Keenetic", via, title = name, initialPort = qr.firstPort,
+                                    targetLabel = targetLabel, mirrorLabel = mirrorLabel(via))
                             }
                             issued = invitation
                             if (form.attempt != null) {
@@ -944,19 +952,23 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                         val via = row.opt("mirror_ip") as? String
                                         config = RouterExport(id, form.protocol, via ?: card.address, owner,
                                             pending.getJSONObject("params").optString("name", "Keenetic"), via,
-                                            title = name).also { it.selected = true; it.recovery = true }
+                                            title = row.getString("name"), targetLabel = targetLabel,
+                                            mirrorLabel = mirrorLabel(via)).also { it.selected = true; it.recovery = true }
                                     }
                                 } },
                                     enabled = !busy) { Text("Роутер / AmneziaWG") }
                                 if (form.router) {
                                     VpsInput("Имя устройства", form.deviceName, !busy) { form.deviceName = it }
+                                    val nameError = invitationNameError(form.deviceName)
+                                    if (nameError != null) VpsWarning(nameError)
                                     fun openRouter(device: JSONObject? = null) {
                                         val via = row.opt("mirror_ip") as? String
                                         config = RouterExport(id, form.protocol, via ?: card.address,
                                             checkNotNull(access.route).initiator, device?.getString("name") ?: form.deviceName,
-                                            via, device?.getString("id"), name).also { it.selected = true }
+                                            via, device?.getString("id"), row.getString("name"), targetLabel = targetLabel,
+                                            mirrorLabel = mirrorLabel(via)).also { it.selected = true }
                                     }
-                                    VpsButton({ openRouter() }, enabled = !busy && !expired && !disabled && form.deviceName.isNotBlank()) { Text("Выдать конфигурацию") }
+                                    VpsButton({ openRouter() }, enabled = !busy && !expired && !disabled && nameError == null) { Text("Выдать конфигурацию") }
                                     form.devices.orEmpty().filter { it.optInt("revoked") == 0 }.forEach { device ->
                                         VpsTitle(device.getString("name"))
                                         VpsHint((if (device.optString("kind") == "router") "Роутер" else "Приложение") +
@@ -1282,8 +1294,13 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     val router = config
     if (issued != null || router != null) {
+        LaunchedEffect(router, access.bindingFailure) {
+            if (router?.config != null && access.bindingFailure != null)
+                router.discard(adminMessage(AdministrationError(access.bindingFailure)))
+        }
         val coordinator = router?.let {
             RouterCoordinator(controller, AccessJournal(context.applicationContext, "router/${card.id}/${it.owner}/${it.route}"), it) {
+                latestAccess.bindingFailure?.let { code -> throw AdministrationError(code) }
                 latestAccess.route?.initiator
             }
         }

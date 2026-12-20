@@ -295,6 +295,7 @@ internal data class AdministrationAccess(
     val removalReceipt: Boolean = false,
     val sessionId: String? = null,
     val sessionSelf: Boolean = false,
+    val bindingFailure: String? = null,
 ) {
     val description get() = when {
         channel == "Недоступен" -> "Управление не подключено"
@@ -333,7 +334,9 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
     val sshActive = endpoint != null && connection?.connected == true
     val ssh = if (endpoint != null && connection?.connected == true && identity != null && connection.identity == identity && endpoint.confirmedIdentity == identity)
         AdministrationRoute.Ssh(endpoint, checkNotNull(connection), identity) else null
-    if (sshActive && ssh == null) return AdministrationAccess(channel = "SSH", reason = checkNotNull(connection).status)
+    if (sshActive && ssh == null) return AdministrationAccess(channel = "SSH", reason = checkNotNull(connection).status,
+        bindingFailure = if (identity != null && connection.identity != null && connection.identity != identity)
+            "identity_changed" else null)
     val service = MigaVpnService.current
     // A failed mirrored SSH connection must not trigger an implicit capabilities request over another route.
     val vpn = if (identity == null || service == null) emptyList() else card.grants.mapNotNull {
@@ -368,6 +371,8 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
             return AdministrationAccess(channel = route.label, legacy = true,
                 reason = "Установленная служба не поддерживает управление сервером.")
         val code = reply.optString("error")
+        if (code in setOf("identity_changed", "identity_unavailable", "admin_route_changed"))
+            return AdministrationAccess(channel = route.label, reason = adminMessage(AdministrationError(code)), bindingFailure = code)
         val reason = when (code) {
             "permission_denied" -> if (route is AdministrationRoute.Ssh) "Для управления нужны права root через SSH"
                 else "Нужна роль администратора"

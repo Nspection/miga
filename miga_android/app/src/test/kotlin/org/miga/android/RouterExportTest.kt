@@ -178,11 +178,11 @@ class RouterExportTest {
                     assertEquals(request, args.getString("request"))
                     assertEquals(actor, args.getString("initiator"))
                     assertEquals(route, args.getString("id"))
-                    base.put("device_id", id).put("state", "issued").put("kind", "router")
+                    base.put("device_id", id).put("state", "issued").put("kind", "router").put("address", "10.1.2.4")
                 }
                 "devices" -> JSONObject().put("rows", JSONArray().apply {
                     for (did in listOf("c".repeat(32), id)) put(JSONObject().put("kind", "router")
-                        .put("id", did).put("name", "Keenetic"))
+                        .put("id", did).put("name", "Keenetic").put("address", "10.1.2.4").put("revoked", 0))
                 })
                 else -> error(op)
             }
@@ -218,6 +218,116 @@ class RouterExportTest {
         coordinator.checkCopy()
         assertNull(state.config)
         assertTrue(state.terminal)
+    }
+
+    @Test fun rejectOversizedNameAndRecoverOnlyProvablyInvalidJournal() = runBlocking {
+        val valid = "я".repeat(128)
+        val invalid = valid + "я"
+        fun state(name: String) = RouterExport("route", "awg2", "192.0.2.7", "owner", name, null)
+        var record: JSONObject? = null
+        val requests = mutableSetOf<String>()
+        fun coordinator(view: RouterExport) = RouterCoordinator(view, { "owner" }, { record }, { record = it }) { op, args, id ->
+            when (op) {
+                "status" -> JSONObject().put("server_time", 100).put("export_v1", true)
+                "list" -> JSONObject().put("rows", JSONArray().put(JSONObject().put("id", "route").put("protocol", "awg2")
+                    .put("issued", true).put("entry_ip", "192.0.2.7").put("entry_port", 51820)))
+                "router" -> {
+                    assertEquals(valid, args.getString("name"))
+                    requests.add(checkNotNull(id).toString())
+                    throw AdministrationError("invalid_request")
+                }
+                "router_status" -> JSONObject().put("id", "route").put("state", "absent")
+                else -> error(op)
+            }
+        }
+        val failure = runCatching { coordinator(state(invalid)).prepare() }.exceptionOrNull()
+        assertEquals("invalid_router_name", (failure as AdministrationError).code)
+        assertNull(record)
+        assertTrue(requests.isEmpty())
+        record = JSONObject().put("operation", "router").put("modern", true)
+            .put("params", JSONObject().put("id", "route").put("name", invalid))
+        coordinator(state(valid)).prepare()
+        assertNull(record)
+        assertTrue(requests.isEmpty())
+        assertTrue(runCatching { coordinator(state(valid)).prepare() }.isFailure)
+        assertNotNull(record)
+        coordinator(state(valid)).prepare()
+        assertNull(record)
+        assertTrue(runCatching { coordinator(state(valid)).prepare() }.isFailure)
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun changedBindingAlwaysBlocksCopyAndTimeoutDoesNot() = runBlocking {
+        for (code in listOf("identity_changed", "admin_route_changed", "identity_unavailable", "admin_timeout")) {
+            val state = RouterExport("route", "awg2", "192.0.2.7", "owner", "Keenetic", null)
+            state.config = profile(false)
+            state.port = 51820
+            state.device = JSONObject().put("id", "device").put("address", "10.1.2.4")
+            RouterCoordinator(state, { "owner" }, { null }, { }) { _, _, _ ->
+                throw AdministrationPreflightError(code)
+            }.checkCopy()
+            assertEquals(code == "admin_timeout", state.config != null)
+            assertEquals(code == "admin_timeout", state.warning.startsWith("Нет связи"))
+        }
+    }
+
+    @Test fun reissueChecksBothIdsRevocationFlagsAndExactName() = runBlocking {
+        val old = "a".repeat(32)
+        val new = "b".repeat(32)
+        val name = " Keenetic "
+        for (mode in listOf("success", "lost", "wrongId", "oldActive", "oldRowActive", "newRevoked")) {
+            val view = RouterExport("route", "awg2", "192.0.2.7", "owner", name, "192.0.2.7", old,
+                title = "Дом", targetLabel = "NewYork (192.0.2.8)", mirrorLabel = "Finland (192.0.2.7)")
+            assertEquals("Finland (192.0.2.7) → NewYork (192.0.2.8)", view.routeLabel)
+            var journal: JSONObject? = null
+            var writes = 0
+            fun device(id: String, revoked: Boolean) = JSONObject().put("kind", "router").put("name", name)
+                .put("id", id).put("revoked", if (revoked) 1 else 0).put("address", "10.1.2.4")
+            val coordinator = RouterCoordinator(view, { "owner" }, { journal }, { journal = it }) { op, args, _ ->
+                val base = JSONObject().put("protocol", "awg2").put("entry_ip", view.host)
+                    .put("id", view.route).put("mirror_ip", view.host).put("entry_port", 51820)
+                    .put("issued", true).put("address", "10.1.2.4").put("device_id", new)
+                when (op) {
+                    "status" -> JSONObject().put("server_time", 100).put("export_v1", true)
+                    "list" -> JSONObject().put("rows", JSONArray().put(base))
+                    "devices" -> JSONObject().put("rows", JSONArray()
+                        .put(device("c".repeat(32), false)).put(device(old, writes > 0 && mode != "oldRowActive"))
+                        .put(device(new, mode == "newRevoked")))
+                    "reissue" -> {
+                        assertEquals(old, args.getString("device_id"))
+                        assertFalse(args.has("name"))
+                        writes++
+                        if (mode != "success") throw AdministrationError("admin_timeout")
+                        base.put("config", profile(false))
+                    }
+                    "router_status" -> base.put("kind", "router").put("state", "issued")
+                        .put("old_device_id", if (mode == "wrongId") new else old).put("old_revoked", mode != "oldActive")
+                    else -> error(op)
+                }
+            }
+            val first = runCatching { coordinator.prepare() }
+            if (mode == "success") {
+                first.getOrThrow()
+                assertNotNull(view.config)
+                coordinator.finish()
+            } else {
+                assertTrue(first.isFailure)
+                val recovery = runCatching { coordinator.prepare() }
+                assertNull(view.config)
+                if (mode == "lost") recovery.getOrThrow() else {
+                    assertTrue(recovery.isFailure)
+                    assertTrue(view.pending)
+                    assertNotNull(journal)
+                }
+            }
+            assertEquals(1, writes)
+            if (mode == "success" || mode == "lost") {
+                assertNull(journal)
+                assertEquals(new, view.device?.getString("id"))
+                assertEquals(name, view.device?.getString("name"))
+                assertTrue(view.previousKey.contains(old) && view.previousKey.contains("отозван"))
+            }
+        }
     }
 
     @Test fun statusSupportedBySshWithoutSecretsOnCommandLine() {

@@ -472,7 +472,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             card.grants.any { it.id == route.target.profileId }
         }
         val changedHost = card.ssh.firstNotNullOfOrNull { SshSessionService.changedHost(context, it.id) }
-        val access = if (changedHost != null) AdministrationAccess(reason =
+        val access = if (changedHost != null) AdministrationAccess(bindingFailure = "identity_changed", reason =
             "Ключ SSH изменился. Автоматический вход заблокирован до сверки отпечатка.")
         else if (detached && ssh.connection == null && !ssh.checking) AdministrationAccess(reason = "Сеанс управления закрыт")
         else rememberAdministrationAccess(card, ssh, status, direct, ::isCurrent)
