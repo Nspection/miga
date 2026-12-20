@@ -182,8 +182,10 @@ internal static class Access37Tests
                 bool peer = inspectMirror;
                 inspectMirror = !peer;
                 Assert(data.GetProperty("id").GetString() == routeId);
+                if (peer && scenario is "denied" or "uncertain" or "already-issued")
+                    throw new SshCommandFailure("""{"error":"permission_denied"}""");
                 return Task.FromResult(JsonSerializer.SerializeToElement(new { found = !peer || scenario == "lost",
-                    mode = peer ? "mirror" : "target", id = routeId, issued = commitId != Guid.Empty, revoked = 0, revision = 2, binding }));
+                    mode = peer ? "mirror" : "target", id = routeId, issued = commitId != Guid.Empty || scenario == "already-issued", revoked = scenario == "recovered" ? 1 : 0, revision = 2, binding }));
             }
             if (operation == "cancel")
             {
@@ -198,6 +200,9 @@ internal static class Access37Tests
             }
             if (operation == "reserve")
             {
+                if (scenario == "paused") throw new SshCommandFailure("""{"error":"vpn_paused"}""");
+                if (scenario is "denied" or "already-issued") throw new SshCommandFailure("""{"error":"permission_denied"}""");
+                if (scenario == "uncertain") throw new TimeoutException();
                 if (scenario == "rejected") throw new SshCommandFailure("""{"error":"mirror_limit"}""");
                 if (reserveId == Guid.Empty) { reserveId = id; throw new TimeoutException(); }
                 Assert(id == reserveId);
@@ -246,9 +251,37 @@ internal static class Access37Tests
         try { await Create(); throw new Exception(); } catch (ServerAdminAccessException) { }
         Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","cancel" }));
         calls.Clear();
+        scenario = "paused";
+        try { await Create(); throw new Exception(); }
+        catch (ServerAdminAccessException ex) { Assert(ex.Message.Contains("приостановлен") && ex.Message.Contains("отменена")); }
+        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","cancel" }));
+        calls.Clear();
+        scenario = "denied";
+        try { await Create(); throw new Exception(); }
+        catch (ServerAdminAccessException ex) { Assert(ex.Message.Contains("отменена на целевом сервере") && ex.Message.Contains("не подтверждена")); }
+        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","cancel" }));
+        calls.Clear();
+        scenario = "recovered";
+        var reopened = new ServerClientsWindow(request, _ => Task.CompletedTask)
+        {
+            TargetIdentity = targetKey, Mirrors = [option], MirrorChannel = _ => Task.FromResult(request)
+        };
+        await (Task)type.GetMethod("CheckCancelledMirrorsAsync",flags)!.Invoke(reopened,null)!;
+        await (Task)type.GetMethod("CheckCancelledMirrorsAsync",flags)!.Invoke(reopened,null)!;
+        Assert(calls.SequenceEqual(new[] { "inspect","inspect" }));
+        reopened.Close();
+        calls.Clear();
+        scenario = "uncertain";
+        try { await Create(); throw new Exception(); } catch (ServerAdminAccessException) { }
+        Assert(!calls.Contains("cancel") && type.GetField("attempt",flags)!.GetValue(window) != null);
+        calls.Clear();
+        scenario = "already-issued";
+        try { await Create(); throw new Exception(); } catch (ServerAdminAccessException) { }
+        Assert(calls.SequenceEqual(new[] { "inspect","inspect" }) && type.GetField("attempt",flags)!.GetValue(window) != null);
+        calls.Clear();
         scenario = "lost";
         await Create();
-        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","reserve","commit","inspect","inspect","commit" }));
+        Assert(calls.SequenceEqual(new[] { "inspect","inspect","create","reserve","inspect","inspect","reserve","commit","inspect","inspect","commit" }));
         window.Close();
         calls.Clear();
         var previousId = routeId;

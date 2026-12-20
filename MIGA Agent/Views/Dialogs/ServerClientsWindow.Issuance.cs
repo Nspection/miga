@@ -62,26 +62,43 @@ public sealed partial class ServerClientsWindow
             return row;
         }
 
-        async Task Cancel(ServerAdminRequest channel, JsonElement state)
+        async Task<bool> Cancel(ServerAdminRequest channel, JsonElement state)
         {
-            if (!Flag(state, "found") || Flag(state, "revoked")) return;
+            if (!Flag(state, "found")) return true;
+            if (Flag(state, "issued")) throw new ServerAdminAccessException("Доступ уже выдан. Отмена не выполнялась.");
+            if (Flag(state, "revoked")) return !Flag(state, "pending");
             try
             {
-                await channel(Guid.NewGuid(), "access", "cancel", new Dictionary<string,object?>(key)
+                var response = await channel(Guid.NewGuid(), "access", "cancel", new Dictionary<string,object?>(key)
                     { ["revision"] = state.GetProperty("revision").GetUInt64() });
+                if (!Flag(response, "ok")) throw new InvalidDataException();
+                return true;
             }
-            catch (SshCommandFailure ex) when (ex.ServerErrorCode == "mirror_cleanup_pending") { }
+            catch (SshCommandFailure ex) when (ex.ServerErrorCode == "mirror_cleanup_pending") { return false; }
         }
 
         async Task Reconcile(bool rejected)
         {
             var target = await Inspect(request, "target");
-            var peer = relay == null ? default : await Inspect(relay, "mirror");
-            bool mirrorFound = relay != null && Flag(peer, "found");
-            if (mirrorFound && (!target.TryGetProperty("binding", out var cert) ||
-                cert.GetString() is not { Length:64 } binding || !MatchesPeer(peer, routeId, binding, true)))
-                throw new ServerAdminAccessException("Не удалось подтвердить связь записи с зеркалом. Проверьте доступ к обоим серверам.");
-            if (Flag(target, "issued") || mirrorFound && Flag(peer, "issued"))
+            JsonElement peer = default;
+            bool peerKnown = relay == null;
+            if (relay != null)
+            {
+                try
+                {
+                    peer = await Inspect(relay, "mirror");
+                    peerKnown = !Flag(peer, "found") || target.TryGetProperty("binding", out var cert) &&
+                        cert.GetString() is { Length:64 } binding && MatchesPeer(peer, routeId, binding, true);
+                }
+                catch (Exception ex) when (Recoverable(ex)) { }
+            }
+            bool mirrorFound = relay != null && peerKnown && Flag(peer, "found");
+            bool issued = Flag(target, "issued") || mirrorFound && Flag(peer, "issued");
+            if (!peerKnown && issued)
+                throw new ServerAdminAccessException("Целевой сервер подтвердил выдачу. Восстановите управление зеркалом, чтобы получить результат той же операции.");
+            if (!peerKnown && (!rejected || !Flag(target, "found")))
+                throw new ServerAdminAccessException("Не удалось проверить зеркало. Результат выдачи уточним после восстановления управления. Отмена не выполнялась.");
+            if (issued)
             {
                 if (Flag(target, "revoked") || mirrorFound && Flag(peer, "revoked"))
                     throw new ServerAdminAccessException("Доступ отозван. Обновите список приглашений.");
@@ -90,8 +107,22 @@ public sealed partial class ServerClientsWindow
             if (!rejected && !Flag(target, "revoked") && !(mirrorFound && Flag(peer, "revoked"))) return;
 
             // Target first. An activation racing this cancel must win or reject the revision.
-            await Cancel(request, target);
-            if (mirrorFound) await Cancel(relay!, peer);
+            bool complete;
+            try { complete = await Cancel(request, target); }
+            catch (Exception ex) when (Recoverable(ex))
+            {
+                throw new ServerAdminAccessException("Не удалось подтвердить отмену на целевом сервере. Попытка сохранена для сверки.");
+            }
+            if (mirrorFound)
+            {
+                try { complete &= await Cancel(relay!, peer); }
+                catch (Exception ex) when (Recoverable(ex)) { complete = false; }
+            }
+            if (!peerKnown || !complete)
+            {
+                QueueMirrorCheck(action);
+                throw new ServerAdminAccessException("Заготовка отменена на целевом сервере. Очистка зеркала не подтверждена. После восстановления управления проверим её автоматически.");
+            }
             ForgetAttempt();
             throw new ServerAdminAccessException("Выдача не состоялась. Незавершённая настройка отменена.");
         }
@@ -106,6 +137,8 @@ public sealed partial class ServerClientsWindow
                     bool rejected = ex is SshCommandFailure { ServerErrorCode: "invalid_expiry" or "invalid_role" or
                         "invalid_limit" or "invalid_name" or "route_limit" or "route_cycle" or "mirror_limit" or
                         "port_in_use" or "certificate_invalid" or "certificate_expired" or "clock_skew" or "unsupported_protocol" };
+                    if (op == "reserve" && ex is SshCommandFailure { ServerErrorCode: "vpn_paused" or "permission_denied" } or ServerAdminAccessException)
+                        rejected = true;
                     clientIdentity.Text = "Сверяем результат автоматически. Второй доступ не создаётся.";
                     try { await Reconcile(rejected); }
                     catch (ServerAdminAccessException reason) when (rejected)

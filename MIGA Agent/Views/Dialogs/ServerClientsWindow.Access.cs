@@ -184,6 +184,7 @@ public sealed partial class ServerClientsWindow
             accessSummary.Text = $"Собственные {Count("own")} · Транзитные {Count("transit")} · Всего {Count("total")}";
         }
         catch (Exception ex) when (Recoverable(ex)) { ScheduleRefresh(); }
+        await CheckCancelledMirrorsAsync();
         int retries = 0;
         await foreach (var item in Pages("list"))
         {
@@ -199,7 +200,11 @@ public sealed partial class ServerClientsWindow
                     expiry.ValueKind == JsonValueKind.Number ? expiry.GetInt64() : 0);
             if (route.Revoked)
             {
-                if (attempt?.Create.ToString("N") == route.Id) ForgetAttempt();
+                if (attempt?.Create.ToString("N") == route.Id)
+                {
+                    if (!route.Issued && attempt.Draft.MirrorId != null) QueueMirrorCheck(attempt);
+                    else ForgetAttempt();
+                }
                 if (retries++ < 3 && await SyncRouteAsync(route)) continue;
                 ScheduleRefresh();
             }

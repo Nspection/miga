@@ -44,6 +44,57 @@ public sealed partial class ServerClientsWindow
         attempt = null;
     }
 
+    private readonly Dictionary<Guid, Attempt> pendingMirrorChecks = new();
+
+    private void QueueMirrorCheck(Attempt cancelled)
+    {
+        if (TargetIdentity != null)
+            File.Move(JournalPath, JournalPath + ".cancel-" + cancelled.Create.ToString("N"));
+        pendingMirrorChecks[cancelled.Create] = cancelled;
+        attempt = null;
+        ScheduleRefresh();
+    }
+
+    private async Task CheckCancelledMirrorsAsync()
+    {
+        if (TargetIdentity != null && Directory.Exists(Path.GetDirectoryName(JournalPath)))
+        {
+            foreach (var path in Directory.EnumerateFiles(Path.GetDirectoryName(JournalPath)!, Path.GetFileName(JournalPath) + ".cancel-*"))
+            {
+                if (!Guid.TryParseExact(path[^32..], "N", out var id) || pendingMirrorChecks.ContainsKey(id)) continue;
+                try
+                {
+                    var saved = JsonSerializer.Deserialize<Attempt>(ProtectedData.Unprotect(File.ReadAllBytes(path), Purpose,
+                        DataProtectionScope.CurrentUser));
+                    if (saved?.Create == id) pendingMirrorChecks[id] = saved;
+                }
+                catch (Exception ex) when (ex is CryptographicException or IOException or JsonException or UnauthorizedAccessException)
+                {
+                    notifications.Show("Приглашения", "Не удалось прочитать отложенную проверку зеркала.", NotificationKind.Warning);
+                }
+            }
+        }
+        foreach (var saved in pendingMirrorChecks.Values.ToArray())
+        {
+            try
+            {
+                var id = saved.Create.ToString("N");
+                var state = await request(Guid.Empty, "access", "inspect", new Dictionary<string,object?> { ["id"] = id });
+                if (!Flag(state, "found") || !Flag(state, "revoked") || state.GetProperty("issued").GetBoolean() ||
+                    state.GetProperty("mode").GetString() != "target" || state.GetProperty("id").GetString() != id ||
+                    state.GetProperty("binding").GetString() is not { Length:64 } binding) continue;
+                var route = new Route(id, saved.Draft.Protocol, saved.Draft.Host, false, false, true, true,
+                    saved.Draft.Host, false, Binding: binding);
+                if (!await SyncRouteAsync(route, saved.Draft.MirrorId)) continue;
+                if (TargetIdentity != null) File.Delete(JournalPath + ".cancel-" + id);
+                pendingMirrorChecks.Remove(saved.Create);
+                notifications.Show("Приглашения", "Проверка завершена. На зеркале нет активного резерва.", NotificationKind.Information);
+            }
+            catch (Exception ex) when (Recoverable(ex)) { }
+        }
+        if (pendingMirrorChecks.Count != 0) ScheduleRefresh();
+    }
+
     private async Task RestoreAttemptAsync()
     {
         if (TargetIdentity == null || !File.Exists(JournalPath)) return;
@@ -59,8 +110,9 @@ public sealed partial class ServerClientsWindow
             issued = Flag(state, "found") && Flag(state, "issued");
             if (Flag(state, "found") && Flag(state, "revoked"))
             {
-                ForgetAttempt();
-                notifications.Show("Приглашения", "Предыдущая выдача отменена.", NotificationKind.Information);
+                if (!issued && previous.Draft.MirrorId != null) QueueMirrorCheck(previous);
+                else ForgetAttempt();
+                notifications.Show("Приглашения", "Предыдущая выдача отменена на целевом сервере.", NotificationKind.Information);
                 return;
             }
         }

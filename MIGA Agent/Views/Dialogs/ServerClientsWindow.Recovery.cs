@@ -23,7 +23,13 @@ public sealed partial class ServerClientsWindow
         refreshDelay = Math.Min(60, refreshDelay * 2);
         refreshScheduled = false;
         if (closed || !root.IsLoaded) return;
-        if (editing || running || !root.IsVisible) { ScheduleRefresh(); return; }
+        if (running || !root.IsVisible) { ScheduleRefresh(); return; }
+        if (editing)
+        {
+            if (pendingMirrorChecks.Count != 0) await RunAsync(CheckCancelledMirrorsAsync);
+            ScheduleRefresh();
+            return;
+        }
         await RunAsync(RefreshClientsOnlyAsync);
     }
 
@@ -153,10 +159,10 @@ public sealed partial class ServerClientsWindow
         return true;
     }
 
-    private async Task<bool> SyncRouteAsync(Route route)
+    private async Task<bool> SyncRouteAsync(Route route, string? cancelledMirrorId = null)
     {
         var options = Mirrors.Where(m => m.Host == (route.Target ?? route.EntryIp)).Take(2).ToArray();
-        if (options.Length != 1 || MirrorChannel == null) return false;
+        if (options.Length != 1 || MirrorChannel == null || cancelledMirrorId != null && options[0].Id != cancelledMirrorId) return false;
         try
         {
             var peer = await MirrorChannel(options[0]);
@@ -166,6 +172,11 @@ public sealed partial class ServerClientsWindow
             if (route.Binding is { Length: 64 })
             {
                 var other = await peer(Guid.Empty, "access", "inspect", key);
+                if (cancelledMirrorId != null)
+                {
+                    if (!other.GetProperty("found").GetBoolean()) return true;
+                    if (other.GetProperty("issued").GetBoolean()) return false;
+                }
                 if (!MatchesPeer(other, route.Id, route.Binding, route.Target == null)) return false;
                 if (!Flag(other, "revoked"))
                 {

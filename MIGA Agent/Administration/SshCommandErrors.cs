@@ -152,6 +152,7 @@ public sealed class SshCommandFailure : IOException
             "client_add_failed" or "client_update_failed" or "client_revoke_failed" or "database_unavailable" => "Сервер не смог записать данные клиентов. Проверьте доступность базы и свободное место на сервере.",
             "config_read_failed" or "config_write_failed" or "config_sync_failed" => "Сервер не смог сохранить настройки. Проверьте права и свободное место на сервере.",
             "invalid_request" or "unknown_operation" or "unknown_scope" => "Сервер не поддерживает запрос. Обновите приложение и службу до совместимых версий.",
+            "vpn_paused" => "VPN приостановлен. Включите его перед выдачей приглашения.",
             "permission_denied" => "Для управления нужна действующая роль администратора сервера.",
             "admin_identity_changed" => "Идентичность выбранного подключения изменилась. Проверьте сервер и права перед командой.",
             "revision_conflict" => "Данные на сервере изменились. Обновите их перед повторным редактированием.",
