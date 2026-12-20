@@ -467,6 +467,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     override fun encode(packet: ByteArray, port: Int): ByteArray? = synchronized(lock) {
         active3?.let { return@synchronized if (port != 0 && port == confirmedPort()) it.encode(packet) else null }
         if (handle == 0L) return@synchronized null
+        if (refusal() != null) return@synchronized false
         if (ProtocolV2Native.sendStale(handle)) throw SocketException("Tunnel send activity expired")
         val encoded = ProtocolV2Native.encode(handle, packet, port)
         if (encoded != null && encodedDatagrams < 3) {
@@ -559,7 +560,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         val path = currentPath()
         health.usePath(path)
         if (path != 0L && path != initialProbePath && confirmedPort() != 0 &&
-            ProtocolV2Native.ready(handle) && ProtocolV2Native.sendProbe(handle, path, serverIp)) {
+            ProtocolV2Native.ready(handle) && !ProtocolV2Native.legacyPath(handle, path)) {
+            if (!ProtocolV2Native.sendProbe(handle, path, serverIp))
+                return@synchronized health.probeBlocked(now)
+            health.replied()
             initialProbePath = path
             health.sent(now)
             return@synchronized false
