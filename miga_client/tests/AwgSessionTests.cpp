@@ -38,7 +38,7 @@ void Run(bool v31){
         std::string cfg="[Interface]\nPrivateKey = "+key(secret[i])+"\nAddress = 10.212.0."+std::to_string(i+2)+
             "/32\nDNS = 1.1.1.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 80\nS1 = 32\nS2 = 24\nS3 = 16\nS4 = 12\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n"+
             (v31?"HeaderProtectionKey = "+key(header)+"\n":"")+
-            "\n[Peer]\nPublicKey = "+key(pub[1-i])+"\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:"+std::to_string(port)+"\nPersistentKeepalive = 25\n";
+            "\n[Peer]\nPublicKey = "+key(pub[1-i])+"\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:"+std::to_string(port)+(i?"\nPersistentKeepalive = 0\n":"\nPersistentKeepalive = 25\n");
         miga::access::Json json={{"config",cfg},{"protocol",v31?"awg31":"awg2"},{"port",port},
             {"pinned",false},{"host","127.0.0.1"},{"id",std::string(32,'1')},{"activation",key(header)},{"certificate_sha256",std::string(64,'e')}};
         assert(miga::access::Awg(json));
@@ -48,6 +48,9 @@ void Run(bool v31){
         session[i]->onPacket=[&,i](Buffer b){if(b.size()==28 && b[16]==127 && b[19]==1) received|=(1<<i);};
         assert(session[i]->Start(INADDR_LOOPBACK));
     }
+    // Neither peer has received a single UDP datagram yet.
+    std::this_thread::sleep_for(300ms);
+    for (const auto& s:session) assert(s->Status()=="connecting");
     TunnelDatagram builder;
     uint16_t id=0;
     DatagramOutput out{builder,0,0,0,id,1500,false,nullptr,[](void*){},nullptr};
@@ -67,6 +70,7 @@ void Run(bool v31){
         std::this_thread::sleep_for(10ms);
     }
     assert(received==3);
+    for(const auto& s:session) assert(s->Status()=="ready");
     for(int i=0;i<2;i++){session[i].reset();closesocket(fd[i]);}
     std::cout<<"PASS Windows loopback "<<(v31?"3.1":"2.0")<<std::endl;
 }

@@ -445,7 +445,10 @@ void ProtocolProfiles::Serve(bool storage) {
             try {
                 auto request = nlohmann::json::parse(line);
                 const auto operation = request.value("operation", "");
-                if (storage && operation == "save_config") {
+                if (operation == "capabilities") {
+                    // Side-effect free, before an invitation consumes a remote device.
+                    response = {{"ok", true}, {"awg_activation_v1", true}};
+                } else if (storage && operation == "save_config") {
                     bool conflict = false;
                     const bool saved = SaveConfig(pipe, request, conflict);
                     response = {{"ok", saved}, {"conflict", conflict}};

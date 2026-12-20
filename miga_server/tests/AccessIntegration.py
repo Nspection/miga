@@ -85,12 +85,15 @@ async def ping(protocol, config, blocked=False):
         await adapter.wait()
 
 
-async def execute(op, params, request=None):
+async def execute(op, params, request=None, expected_error=None):
     proc = await asyncio.create_subprocess_exec("./miga_server-linux", "access", op, "--request-id",
                   request or secrets.token_hex(16), "--json", "--config", "config.json",
                   stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     raw, _ = await asyncio.wait_for(proc.communicate(json.dumps(params).encode()), 12)
     answer = json.loads(raw)
+    if expected_error:
+        assert proc.returncode and answer.get("error") == expected_error, (op, answer.get("error"))
+        return
     assert not proc.returncode and "error" not in answer, (op, answer.get("error"))
     return answer
 
@@ -191,10 +194,21 @@ async def test():
                         selected = dict(awg2=old["awg2"], awg31=old["awg31"])
                         selected[protocol] = 49461 if protocol == "awg2" else 49462
                         checked = await execute("check_ports", selected)
-                        assert checked["affected"] == 1
-                        changed = await execute("set_ports", dict(selected, expected_awg2=old["awg2"],
-                                                                    expected_awg31=old["awg31"]))
-                        assert changed == checked
+                        assert checked["affected"] == checked["invitations"] == 1
+                        assert len(checked["impact_token"]) == 64
+                        change = dict(selected, expected_awg2=old["awg2"], expected_awg31=old["awg31"])
+                        if protocol == "awg2":
+                            change["expected_impact"] = checked["impact_token"]
+                            other = await execute("router", dict(id=key, name="other"))
+                            await execute("set_ports", change, expected_error="revision_conflict")
+                            assert await execute("ports", {}) == old
+                            await execute("revoke_device", dict(id=key, device_id=other["device_id"]))
+                            checked = await execute("check_ports", selected)
+                            assert checked["affected"] == checked["invitations"] == 1
+                            change["expected_impact"] = checked["impact_token"]
+                        # Exercise the legacy request without a preview token on awg31.
+                        changed = await execute("set_ports", change)
+                        assert changed == dict(selected, affected=1)
                         await ping(protocol, reply["config"], True)
                         reply["config"] = reply["config"].replace(":" + str(old[protocol]) + "\n",
                                                                   ":" + str(selected[protocol]) + "\n")
@@ -202,7 +216,14 @@ async def test():
                         print("PASS port change with same keys", protocol, flush=True)
                     await execute("revoke_device", dict(id=key, device_id=reply["device_id"]))
                     await ping(protocol, reply["config"], True)
-                await execute("revoke", dict(id=key, revision=revision))
+                revoke_id = secrets.token_hex(16)
+                for _ in range(2):
+                    await execute("revoke", dict(id=key, revision=revision), revoke_id)
+                assert all(row["id"] != key for row in (await execute("list", {}))["rows"])
+                for directory in ([target, mirror] if pinned else [target]):
+                    with sqlite3.connect(directory / "clients.sqlite3") as db:
+                        state = db.execute("SELECT revoked,pending FROM access_routes WHERE id=?", (key,)).fetchone()
+                        assert state == (1, 0), (protocol, directory.name, state)
                 print("PASS", protocol, "pinned" if pinned else "direct", flush=True)
     finally:
         ticker.cancel()

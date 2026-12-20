@@ -48,8 +48,10 @@ class AwgSession final : public ClientSession {
         if(!InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&bytes)){cleanup();return false;}
         HANDLE list[]={in,out};
         PROCESS_INFORMATION pi{};
+        // lpApplicationName selects the pinned adjacent helper. No credentials on the command line.
+        wchar_t command[]=L"migaawg --confirm-handshake";
         bool ok=UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,list,sizeof(list),nullptr,nullptr) &&
-            CreateProcessW(exe.c_str(),nullptr,nullptr,nullptr,TRUE,CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,
+            CreateProcessW(exe.c_str(),command,nullptr,nullptr,TRUE,CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,
                            nullptr,exe.parent_path().c_str(),&si.StartupInfo,&pi);
         DeleteProcThreadAttributeList(si.lpAttributeList);
         cleanup();
@@ -92,7 +94,10 @@ class AwgSession final : public ClientSession {
         uint8_t h[3];
         while(!stopped_ && Read(h,3)){
             const auto n=unsigned(h[1])*256+h[2];
-            if(!h[0]&&!n){ ready_=true; continue; }
+            if(h[0]==3 && !n){ ready_=true; continue; }
+            // A legacy helper's startup notification is not proof of a handshake.
+            // Authenticated inbound payload still proves connectivity on a mixed installation.
+            if(!h[0]&&!n) continue;
             if(!n||n>4096) break;
             Buffer b(n);
             if(!Read(b.data(),n))break;
@@ -100,6 +105,7 @@ class AwgSession final : public ClientSession {
                 sendto(fd_,reinterpret_cast<const char*>(b.data()),int(n),0,reinterpret_cast<sockaddr*>(&peer_),sizeof(peer_));
             } else if(h[0]==1 && n>=20 && (b[0]>>4)==4 &&
                       v2::TranslateAddress(b.data(),b.size(),assigned_,local_,false) && onPacket){
+                ready_=true;
                 onPacket(std::move(b));
             }
         }
@@ -149,7 +155,8 @@ public:
     }
     const char* Send(uint8_t* p,size_t n,uint32_t local,DatagramOutput& out,Buffer& icmp,bool& pending)override{
         if(stopped_)return "awg_stopped";
-        if(!ready_){pending=true;return nullptr;}
+        // Allow the helper to initiate its handshake with queued VPN traffic.
+        // Waiting here would deadlock profiles without an initial keepalive.
         if(n<20||(p[0]>>4)!=4||local!=local_)return "awg_address";
         out.prepare(out.context);
         auto send=[&](uint8_t* bytes,size_t size){

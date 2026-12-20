@@ -98,9 +98,16 @@ try {
     $clientOutput = Join-Path $env:MigaOutputRoot 'miga_client\bin\x64\Release'
     Copy-Item -LiteralPath (Join-Path $clientOutput 'miga_client.exe') -Destination $payload
     $packetDir = Join-Path $repoRoot 'Build\awg-client\windows'
-    if (!(Test-Path "$packetDir\migaawg20.exe") -or !(Test-Path "$packetDir\migaawg31.exe")) {
+    # A cached helper from an older release may signal startup before a handshake.
+    $packetInputs = @('Shared\AwgPacket.go.in','tools\build-awg-client.py','miga_server\build-awg.py')
+    $packetStamp = Join-Path $packetDir 'inputs.sha256'
+    $packetHash = ($packetInputs | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $repoRoot $_) -Algorithm SHA256).Hash }) -join ':'
+    if (!(Test-Path "$packetDir\migaawg20.exe") -or !(Test-Path "$packetDir\migaawg31.exe") -or
+        !(Test-Path -LiteralPath $packetStamp) -or ([string](Get-Content -LiteralPath $packetStamp -Raw)).Trim() -ne $packetHash) {
+        if (Test-Path -LiteralPath $packetStamp) { Set-Content -LiteralPath $packetStamp -Value pending -Encoding ascii }
         & python (Join-Path $repoRoot 'tools\build-awg-client.py') --platform windows --out $packetDir
         if ($LASTEXITCODE) { throw 'AmneziaWG packet adapter build failed.' }
+        Set-Content -LiteralPath $packetStamp -Value $packetHash -Encoding ascii
     }
     foreach ($suffix in @('20','31')) {
         Copy-Item -LiteralPath "$packetDir\migaawg$suffix.exe" -Destination $payload
