@@ -116,6 +116,32 @@ def check_network(network):
             raise RuntimeError("awg_network_conflict")
 
 
+def preflight(version, pinned, excluded):
+    """Read-only capacity check. Actual allocation repeats the checks under lock."""
+    path = STATE / "engines.sqlite3"
+    slots, ports, direct = set(), set(), None
+    if path.is_file():
+        with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            columns = {col[1] for col in db.execute("PRAGMA table_info(engines)")}
+            field = "port" if "port" in columns else "49200+slot"
+            for ver, route, slot, port in db.execute("SELECT version,route,slot," + field + " FROM engines"):
+                slots.add(slot)
+                ports.add(port)
+                if not route and ver == version:
+                    direct = port
+    slot = 0 if version == "2.0" else 1
+    if pinned:
+        slot = next((n for n in range(2, 256) if n not in slots), None)
+        if slot is None:
+            raise RuntimeError("awg_slot_limit")
+    candidates = [direct] if not pinned and direct else [
+        n for n in range(49200 + (2 if pinned else slot), 49456)
+        if n not in ports and (n >= 49202 or n == 49200 + slot)]
+    if not any(n not in excluded and port_free(n) for n in candidates):
+        raise PortConflict()
+    check_network("10.212.%d.0/24" % slot)
+
+
 def engine_for(version, route_id=None, excluded=(), inspect_only=False):
     """Slots survive restarts. Never silently fall back to the direct engine."""
     if version not in VERSIONS or (route_id is not None and

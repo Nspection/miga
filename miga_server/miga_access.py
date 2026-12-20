@@ -142,6 +142,7 @@ class Access:
         self.engine_errors = {}
         self.last_status = None
         self.deliveries = {}
+        self.boot = secrets.token_hex(16)
         self.interrupted = self.sql(
             "SELECT id, mode FROM access_routes WHERE revoked=1 AND pending=0").fetchall()
 
@@ -587,7 +588,7 @@ class Access:
                            (mode == "mirror" and r["expires_at"] and r["expires_at"] <= time.time()))
             c = dict(route_id=rid, protocol=r["protocol"], target_ip=r["target_ip"],
                      target_port=r["target_port"], expires_at=r["expires_at"], control_only=closing,
-                     limit=r["limit"] or self.status()["max_sessions"], runtime=str(self.runtime))
+                     limit=r.get("effective_limit") or r["limit"] or self.status()["max_sessions"], runtime=str(self.runtime))
             if mode == "mirror":
                 c.update(entry_ip=r["entry_ip"], entry_port=r["entry_port"])
             else:
@@ -614,6 +615,34 @@ class Access:
             self.links[rid].config["name"] = r["name"]
         return self.links[rid]
 
+    def preflight(self, p):
+        require(set(p) <= {"protocol", "limit", "mirror_ip", "transit"})
+        status = self.status()
+        require(not status["paused"], "vpn_paused")
+        protocol = p["protocol"]
+        require(protocol in ("miga", *VERSIONS), "unsupported_protocol")
+        relaying = p.get("transit", False)
+        pinned = "mirror_ip" in p
+        require(type(relaying) is bool and not (pinned and relaying))
+        limit = quantity(p["limit"]) or status["max_sessions"]
+        require(limit <= status["max_sessions"], "mirror_limit" if relaying else "invalid_limit")
+        if pinned:
+            require(str(address(p["mirror_ip"])) != status["ip"], "route_cycle")
+        if relaying or pinned:
+            self.port()
+        if not relaying and protocol in VERSIONS:
+            version = VERSIONS[protocol]
+            engine = self.engines.get((version, None))
+            if pinned or not engine or not engine.ready():
+                awg.preflight(version, pinned, self.reserved())
+        if pinned or relaying or protocol in VERSIONS:
+            try:
+                transit.self_test()
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise Error("certificate_invalid") from exc
+        return dict(ok=True, effective_limit=limit, server_time=int(time.time()),
+                    max_sessions=status["max_sessions"])
+
     def prepare(self, rid, actor, p, status):
         require(set(p) <= {"name", "protocol", "limit", "expires_at", "role", "mirror_ip"})
         if self.sql("SELECT 1 FROM access_routes WHERE id=?", (rid,)).fetchone():
@@ -624,6 +653,8 @@ class Access:
         r.update(name=name(p["name"]), role=p.get("role", "user"), target_ip=status["ip"])
         require(r["role"] == "user" or r["role"] == "admin" and r["protocol"] == "miga", "invalid_role")
         if "mirror_ip" in p:
+            r["effective_limit"] = r["limit"] or status["max_sessions"]
+            require(r["effective_limit"] <= status["max_sessions"], "invalid_limit")
             mirror = str(address(p["mirror_ip"]))
             require(mirror != status["ip"], "route_cycle")
             used = {json.loads(row[0]).get("source_ip") for row in self.sql(
@@ -658,17 +689,17 @@ class Access:
                 self.save(r)
         try:
             await self.link(r)
-        except FAILURES:
+            result = dict(route_id=rid, entry_ip=r["entry_ip"], entry_port=r["entry_port"],
+                          cert=certificate(rid, self.root))
+        except (Error,) + FAILURES:
             if not r["issued"]:
                 await self.abort_setup(r)
             raise
-        result = dict(route_id=rid, entry_ip=r["entry_ip"], entry_port=r["entry_port"],
-                      cert=certificate(rid, self.root))
         if r.get("receipt"):
             result["cleanup_hash"] = hashlib.sha256(bytes.fromhex(r["receipt"])).hexdigest()
         return result
 
-    async def commit(self, actor, p):
+    async def commit(self, actor, p, request):
         require(set(p) - {"cleanup_hash"} == {"route_id", "entry_ip", "entry_port", "cert"})
         if "cleanup_hash" in p:
             require(re.fullmatch("[0-9a-f]{64}", p["cleanup_hash"]))
@@ -683,8 +714,10 @@ class Access:
         try:
             check_peer(r["id"], p["cert"])
             link = await self.link(r)
-            require(await link.check(), "mirror_unavailable")
-            result = await self.issue(r)
+            require(await link.check() and not link.peer_revoked, "mirror_unavailable")
+            if link.recovery and not r["issued"]:
+                require(link.peer_limit and link.config["limit"] <= link.peer_limit, "mirror_limit")
+            result = await self.issue(r, request)
         except (Error,) + FAILURES:
             if not self.route(r["id"])["issued"]:
                 await self.abort_setup(r)
@@ -695,7 +728,7 @@ class Access:
                 if link.peer_issued or not link.writer:
                     break
                 await asyncio.sleep(.05)
-            require(link.peer_issued and not link.peer_revoked, "mirror_unavailable")
+            require(link.writer and link.peer_issued and not link.peer_revoked, "mirror_unavailable")
         return result
 
     async def abort_setup(self, r):
@@ -708,7 +741,12 @@ class Access:
         if not r["pending"]:
             await self.cleanup(r["id"])
 
-    async def issue(self, r):
+    def result_cipher(self):
+        identity = (self.directory / "identity").read_bytes()
+        require(len(identity) == 96, "identity_unavailable")
+        return AESGCM(hashlib.sha256(b"miga/issue-result/1" + identity).digest())
+
+    async def issue(self, r, request):
         self.authorize(r["actor"])
         status = self.status()
         rid = r["id"]
@@ -716,6 +754,16 @@ class Access:
         host = r.get("mirror_ip", status["ip"])
         if r["protocol"] in VERSIONS:
             pin = await self.bootstrap(r)
+        if r["issued"] and r.get("issued_result"):
+            require(not r["pending"], "access_update_pending")
+            if r["protocol"] == "miga":
+                current = self.client(r)
+                require(current and current["id"].hex() == r["client"] and valid(current), "client_revoked")
+            else:
+                require(pin == r["certificate_sha256"], "certificate_invalid")
+            sealed = bytes.fromhex(r["issued_result"])
+            invitation = self.result_cipher().decrypt(sealed[:12], sealed[12:], rid.encode()).decode()
+            return dict(id=rid, invitation=invitation, versioned_invitation=invitation)
         with self.db:
             self.sql("BEGIN IMMEDIATE")
             if r["protocol"] == "miga":
@@ -748,9 +796,13 @@ class Access:
                 r["certificate_sha256"] = pin
                 body = dict(protocol=r["protocol"], id=rid, host=host, port=r.get("entry_port", engine.port),
                             pinned=bool(r.get("mirror_ip")), activation=r["activation"], certificate_sha256=pin)
-            r["issued"] = True
+            invitation = (normal if r["protocol"] == "miga" and not r.get("mirror_ip")
+                          else "miga37:" + encode(dump(body).encode()))
+            nonce = secrets.token_bytes(12)
+            r["issued_result"] = (nonce + self.result_cipher().encrypt(
+                nonce, invitation.encode(), rid.encode())).hex()
+            r.update(issued=True, issue_request=request)
             self.save(r)
-        invitation = normal if r["protocol"] == "miga" and not r.get("mirror_ip") else "miga37:" + encode(dump(body).encode())
         return dict(id=rid, invitation=invitation, versioned_invitation=invitation)
 
 
@@ -846,6 +898,28 @@ class Access:
                         (SELECT id FROM access_routes WHERE revoked=1
                          OR (expires_at>0 AND expires_at<=?))""", (int(time.time()),))
 
+    async def sync_capacity(self, r, link, limit):
+        # A change to the global default must not suspend a working route.
+        rid = r["id"]
+        try:
+            ok = await link.update(limit, r["expires_at"], False)
+            async with self.lock:
+                current = self.route(rid)
+                if (self.links.get(rid) is not link or current["revision"] != r["revision"]
+                        or current["revoked"] or current["pending"]):
+                    return
+                if ok:
+                    current["effective_limit"] = limit
+                    with self.db:
+                        self.save(current)
+                    self.engine_errors.pop(rid, None)
+                elif link.policy_denied:
+                    self.engine_errors[rid] = "mirror_limit"
+        except (Error,) + FAILURES:
+            pass
+        finally:
+            self.deliveries.pop(rid, None)
+
     async def deliver(self, r, link):
         # Background retries wait for an ACK without holding the RPC lock.
         rid = r["id"]
@@ -906,13 +980,23 @@ class Access:
                 elif not r["issued"] and time.time() - r["created"] > 900:
                     await self.abort_setup(r)
                     continue
-                elif (link and link.writer and r["issued"] and not r["pending"] and not r["limit"]
-                      and status.get("max_sessions") and
-                      (status["max_sessions"] != link.config["limit"] or
-                       link.remote_limit not in (None, status["max_sessions"]))):
-                    r["pending"] = 1
-                    with self.db:
-                        self.save(r)
+                elif (link and link.writer and r["issued"] and not r["pending"]
+                      and status.get("max_sessions") and rid not in self.deliveries):
+                    if r.get("proposal"):
+                        try:
+                            self.resolve_proposal(r, link)
+                        except (Error,) + FAILURES:
+                            self.engine_errors[rid] = "access_update_pending"
+                        r = self.route(rid)
+                    if (not r["limit"] and not r.get("proposal") and link.remote_limit
+                            and link.config["limit"] != status["max_sessions"]):
+                        desired = status["max_sessions"]
+                        if not link.recovery:
+                            self.engine_errors[rid] = "mirror_update_required"
+                        elif link.peer_limit and desired > link.peer_limit:
+                            self.engine_errors[rid] = "mirror_limit"
+                        elif link.peer_limit:
+                            self.deliveries[rid] = asyncio.create_task(self.sync_capacity(r, link, desired))
             if r["mode"] == "target" and r["protocol"] == "miga" and r["issued"]:
                 row = self.client(r)
                 if not row and not r["revoked"]:
@@ -1033,7 +1117,65 @@ class Access:
             pass
         return False
 
-    def apply_change(self, op, p, actor, request):
+    def resolve_proposal(self, r, link, accepted=None):
+        proposal = r["proposal"]
+        desired = (proposal["effective"], proposal["expiry"])
+        if accepted is None:
+            if not link.writer or (link.beats <= proposal["after"] and proposal["boot"] == self.boot):
+                return
+            if link.remote_limit is None:
+                return
+            accepted = (link.remote_limit, link.remote_expiry) == desired
+        with self.db:
+            self.sql("BEGIN IMMEDIATE")
+            r.pop("proposal")
+            self.save(r)
+            if accepted:
+                changed = self.apply_change("update", proposal["params"], proposal["actor"],
+                                            proposal["request"], agreed=True)
+                changed.update(effective_limit=desired[0], pending=0)
+                self.save(changed)
+                if link._policy() != desired:
+                    link._apply(*desired, False)
+
+    async def propose_limit(self, r, p, actor, request):
+        rid = r["id"]
+        link = self.links.get(rid)
+        require(link and link.writer, "mirror_unavailable")
+        require(link.recovery, "mirror_update_required")
+        require(rid not in self.deliveries and not link.pending, "access_update_pending")
+        if r.get("proposal"):
+            self.resolve_proposal(r, link)
+            r = self.route(rid)
+            require(not r.get("proposal"), "access_update_pending")
+            if r.get("last_request") == request:
+                return
+        # Validate every field, including the active count, without publishing
+        # provisional values to native sessions or holding SQLite across I/O.
+        self.sql("BEGIN IMMEDIATE")
+        try:
+            trial = self.apply_change("update", p, actor, request)
+        finally:
+            self.db.rollback()
+        limit = trial["limit"] or self.status()["max_sessions"]
+        r["proposal"] = dict(params=p, actor=actor, request=request, effective=limit,
+                             expiry=trial["expires_at"], boot=self.boot, after=link.beats)
+        with self.db:
+            self.save(r)
+        ok = await link.update(limit, trial["expires_at"], False)
+        if not ok and not link.policy_denied:
+            # Only a heartbeat received after the ambiguous operation can
+            # resolve it. Ignore any earlier reports buffered before the ACK.
+            r["proposal"]["after"] = link.beats
+            with self.db:
+                self.save(r)
+        if ok or link.policy_denied:
+            self.resolve_proposal(r, link, ok)
+            require(ok, "mirror_limit")
+        else:
+            raise Error("access_update_pending")
+
+    def apply_change(self, op, p, actor, request, agreed=False):
         row = self.sql("SELECT mode FROM access_routes WHERE id=?", (identifier(p["id"]),)).fetchone()
         require(row, "access_not_found")
         r = self.route(p["id"], row["mode"])
@@ -1049,6 +1191,7 @@ class Access:
             else:
                 require(not r["expires_at"] or r["expires_at"] > time.time(), "access_expired")
                 require(r["issued"] and not r["pending"], "access_update_pending")
+                require(not r.get("proposal") and r["id"] not in self.deliveries, "access_update_pending")
                 if "enabled" in p:
                     require(type(p["enabled"]) is bool)
                     r["disabled"] = int(not p["enabled"])
@@ -1056,7 +1199,7 @@ class Access:
                     r["expires_at"] = expiry(p["expires_at"])
                 if "limit" in p:
                     link = self.links.get(r["id"])
-                    if link and link.recovery:
+                    if link and link.recovery and not agreed:
                         require(link.writer and link.peer_limit, "mirror_unavailable")
                         require((quantity(p["limit"]) or self.status()["max_sessions"]) <= link.peer_limit,
                                 "mirror_limit")
@@ -1066,7 +1209,7 @@ class Access:
                         current = self.client(r)
                         require(current, "client_revoked")
                         count = self.status()["devices"].get(current["id"].hex(), 0)
-                    require(count <= (r["limit"] or self.status()["max_sessions"]), "active_limit_conflict")
+                    require(agreed or count <= (r["limit"] or self.status()["max_sessions"]), "active_limit_conflict")
                 if "name" in p:
                     r["name"] = name(p["name"])
             r.update(revision=r["revision"] + 1, last_request=request,
@@ -1095,6 +1238,10 @@ class Access:
         return r
 
     async def change(self, op, p, actor, request):
+        if op == "update" and "limit" in p:
+            current = self.route(p["id"])
+            if current.get("peer") and current.get("last_request") != request:
+                await self.propose_limit(current, p, actor, request)
         with self.db:
             self.sql("BEGIN IMMEDIATE")
             self.authorize(actor)
@@ -1164,7 +1311,7 @@ class Access:
             links = [link.stats()["active"] for link in self.links.values() if not link.target]
             own = doc["sessions"] + sum(self.active.values())
             relayed = sum(links) if None not in links else None
-            return dict(recovery_v1=True, server_time=int(time.time()), own=own, transit=relayed, total=None if relayed is None else own + relayed,
+            return dict(recovery_v1=True, preflight_v1=True, server_time=int(time.time()), own=own, transit=relayed, total=None if relayed is None else own + relayed,
                         max_sessions=doc["max_sessions"], paused=doc["paused"])
         after = identifier(p["after"]) if "after" in p else ""
         if op == "devices":
@@ -1213,6 +1360,8 @@ class Access:
             require(op == "device" and actor[7:] == p["id"], "permission_denied")
         maximum = req["maximum"]
         require(isinstance(p, dict))
+        if op == "preflight":
+            return self.preflight(p)
         if op in ("ports", "check_ports"):
             return await self.port_settings(op, p, actor)
         require(op in {"set_ports", "inspect", "list", "devices", "status", "receipt", "confirm", "update", "revoke", "cancel", "revoke_device",
@@ -1292,9 +1441,9 @@ class Access:
                     cert = certificate(request, self.root)
                     check_peer(request, cert)
                     return dict(route_id=request, target_ip=r["target_ip"], target_port=r["target_port"],
-                                protocol=r["protocol"], limit=r["limit"] or status["max_sessions"],
+                                protocol=r["protocol"], limit=r.get("effective_limit") or r["limit"] or status["max_sessions"],
                                 expires_at=r["expires_at"], cert=cert, management=r["role"] == "admin")
-                return await self.issue(r)
+                return await self.issue(r, request)
             except (Error,) + FAILURES:
                 if not r["issued"]:
                     await self.abort_setup(r)
@@ -1304,7 +1453,7 @@ class Access:
             require(not status["paused"], "vpn_paused")
             return await self.reserve(actor, p, status)
         elif op == "commit":
-            return await self.commit(actor, p)
+            return await self.commit(actor, p, request)
         else:
             raise Error("unknown_operation")
         with self.db:

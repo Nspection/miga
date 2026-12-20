@@ -240,7 +240,9 @@ class Relay(unittest.IsolatedAsyncioTestCase):
         await self.start()
         self.assertFalse(await self.target.update(2, 0, False))
         await asyncio.sleep(.65)
-        await self.blocked()
+        self.assertTrue(self.target.policy_denied)
+        self.assertEqual(self.target.config["limit"], 1)
+        await self.exchange()
 
     async def test_identity(self):
         with self.assertRaises(ValueError):

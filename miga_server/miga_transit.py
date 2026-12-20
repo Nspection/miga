@@ -227,7 +227,8 @@ class Transit:
         self.recovery = False
         self.peer_revoked = False
         self.peer_limit = None
-        self.remote_limit = None
+        self.remote_limit = self.remote_expiry = None
+        self.policy_denied = False
         self.peer_issued = False
         self.revoked = False
         self.pending = None
@@ -248,7 +249,7 @@ class Transit:
                 and (not end or end > time.time()))
 
     def _ready(self):
-        return bool(self._allowed() and not self.pending and self.writer and self.local_ready and self.remote_ready
+        return bool(self._allowed() and self.writer and self.local_ready and self.remote_ready
                     and time.monotonic() - self.last < TIMEOUT)
 
     def stats(self):
@@ -418,14 +419,19 @@ class Transit:
         _int(expires_at, 0, 2**63-1)
         if not self.target or type(revoked) is not bool or self.pending or self.revoked:
             return False
-        self._apply(limit, expires_at, revoked)
+        self.policy_denied = False
+        if revoked:
+            self._apply(limit, expires_at, True)
         if not self.writer:
             return False
         self.serial += 1
         self.pending = asyncio.get_running_loop().create_future()
         try:
             self._send(0, 1, CHANGE.pack(self.serial, revoked, limit, expires_at))
-            return await asyncio.wait_for(self.pending, TIMEOUT)
+            accepted = await asyncio.wait_for(self.pending, TIMEOUT)
+            if accepted and not revoked:
+                self._apply(limit, expires_at, False)
+            return accepted
         except asyncio.TimeoutError:
             return False
         finally:
@@ -598,6 +604,7 @@ class Transit:
             self.recovery = writer.get_extra_info("ssl_object").selected_alpn_protocol() == "miga-access/1"
             self.peer_issued = False
             self.peer_limit = None
+            self.remote_limit = self.remote_expiry = None
             self.writer = writer
             self.last = time.monotonic()
             self._report()
@@ -633,10 +640,11 @@ class Transit:
                 elif port == 2 and size == RECEIPT.size and self.target:
                     serial, accepted = RECEIPT.unpack(data)
                     if serial == self.serial and self.pending and not self.pending.done():
+                        self.policy_denied = not accepted
                         self.pending.set_result(accepted)
                 elif port == 0 and size == HEALTH.size:
                     ready, count, limit, expires, self.remote_paused, self.remote_capacity = HEALTH.unpack(data)
-                    self.remote_limit = limit
+                    self.remote_limit, self.remote_expiry = limit, expires
                     self.remote_ready = ready == 1 and (limit, expires) == self._policy()
                     if not self.target:
                         self.active = count if count >= 0 else None

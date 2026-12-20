@@ -104,6 +104,106 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(0, self.mirror.sql("SELECT count(*) FROM clients").fetchone()[0])
         return result
 
+    async def test_preflight_reserves_nothing(self):
+        p = dict(protocol="miga", limit=0, mirror_ip="127.0.0.3")
+        self.target.runtime.write_text(json.dumps(dict(self.target.status(), max_sessions=10)))
+        result = await self.target.execute(request("preflight", p))
+        self.assertEqual(result["effective_limit"], 10)
+        transit = dict(protocol="miga", limit=result["effective_limit"], transit=True)
+        with self.assertRaisesRegex(api.Error, "mirror_limit"):
+            await self.mirror.execute(request("preflight", transit))
+        with patch.object(api.awg, "port_free", return_value=False):
+            with self.assertRaisesRegex(api.Error, "port_in_use"):
+                await self.mirror.execute(request("preflight", dict(transit, limit=1)))
+        for service in (self.target, self.mirror):
+            self.assertFalse(service.links)
+            self.assertFalse(service.sql("SELECT 1 FROM access_routes").fetchone())
+            self.assertFalse(service.sql("SELECT 1 FROM access_ops").fetchone())
+
+    async def test_commit_response_recovery(self):
+        create = request("create", dict(name="recover", protocol="miga", limit=0, mirror_ip="127.0.0.3"))
+        offer = await self.target.execute(create)
+        reserve = request("reserve", offer)
+        reply = await self.mirror.execute(reserve)
+        commit = request("commit", reply)
+        rid = offer["route_id"]
+        original = self.target.issue
+        captured = []
+        async def interrupted(r, key):
+            captured.append(await original(r, key))
+            raise OSError("lost after commit")
+        with patch.object(self.target, "issue", interrupted):
+            with self.assertRaises(OSError):
+                await self.target.execute(commit)
+        self.assertTrue(self.target.route(rid)["issued"])
+        self.assertNotIn("miga37:", self.target.sql("SELECT data FROM access_routes").fetchone()[0])
+        await self.target.close()
+        self.target = api.Access(self.target.directory)
+        self.target.runtime.write_text(json.dumps(dict(self.target.status(), max_sessions=8)))
+        self.assertEqual(await self.target.execute(create), offer)
+        self.assertEqual(await self.mirror.execute(reserve), reply)
+        self.assertEqual(await self.target.execute(commit), captured[0])
+        self.assertTrue(self.mirror.route(rid, "mirror")["issued"])
+        self.assertEqual(self.target.sql("SELECT COUNT(*) FROM clients").fetchone()[0], 1)
+
+    async def test_rejected_limit_preserves_policy(self):
+        rid = (await self.route("miga"))["id"]
+        link = self.target.links[rid]
+        params = dict(id=rid, limit=4, revision=0)
+        self.mirror.runtime.write_text(json.dumps(dict(self.mirror.status(), max_sessions=2)))
+        with patch.object(link, "_clear", wraps=link._clear) as clear:
+            with self.assertRaisesRegex(api.Error, "mirror_limit"):
+                await self.target.execute(request("update", params))
+            clear.assert_not_called()
+        self.assertTrue(await link.check())
+        self.assertEqual(self.target.route(rid)["revision"], 0)
+        self.assertEqual(self.target.route(rid)["limit"], 1)
+        self.assertEqual(self.target.route(rid)["pending"], 0)
+        self.assertEqual(self.mirror.route(rid, "mirror")["limit"], 1)
+        with patch.object(link, "recovery", False):
+            with self.assertRaisesRegex(api.Error, "mirror_update_required"):
+                await self.target.execute(request("update", dict(params, limit=2)))
+        self.assertTrue((await self.target.execute(request("update", dict(params, limit=2))))["ok"])
+        self.assertEqual(self.target.route(rid)["limit"], 2)
+
+    async def test_lost_limit_ack(self):
+        rid = (await self.route("miga"))["id"]
+        link = self.target.links[rid]
+        req = request("update", dict(id=rid, limit=3, revision=0))
+        original = link.update
+        async def lost(*args):
+            self.assertTrue(await original(*args))
+            return False
+        with patch.object(link, "update", lost):
+            with self.assertRaisesRegex(api.Error, "access_update_pending"):
+                await self.target.execute(req)
+        self.assertEqual(self.target.route(rid)["limit"], 1)
+        self.assertTrue(await link.check())
+        await self.target.reconcile()
+        self.assertEqual(self.target.route(rid)["limit"], 3)
+        self.assertEqual(self.mirror.route(rid, "mirror")["limit"], 3)
+        self.assertEqual((await self.target.execute(req))["revision"], 1)
+
+    async def test_zero_limit_keeps_last_agreement(self):
+        create = request("create", dict(name="shared", protocol="miga", limit=0, mirror_ip="127.0.0.3"))
+        offer = await self.target.execute(create)
+        reply = await self.mirror.execute(request("reserve", offer))
+        rid = (await self.target.execute(request("commit", reply)))["id"]
+        self.target.runtime.write_text(json.dumps(dict(self.target.status(), max_sessions=8)))
+        await self.target.reconcile()
+        self.assertFalse(self.target.route(rid)["pending"])
+        self.assertTrue(await self.target.links[rid].check())
+        self.assertEqual(self.target.links[rid].config["limit"], 5)
+        self.mirror.runtime.write_text(json.dumps(dict(self.mirror.status(), max_sessions=8)))
+        for _ in range(30):
+            await asyncio.sleep(.1)
+            await self.target.reconcile()
+            if self.target.route(rid)["effective_limit"] == 8:
+                break
+        self.assertEqual(self.target.route(rid)["limit"], 0)
+        self.assertEqual(self.target.route(rid)["effective_limit"], 8)
+        self.assertEqual(self.mirror.route(rid, "mirror")["limit"], 8)
+
     async def test_short_status_read_failure_and_expiry(self):
         status = self.target.status()
         with patch.object(Path, "read_bytes", side_effect=OSError()):
