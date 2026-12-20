@@ -599,6 +599,10 @@ class Access:
             self.save(r)
         return True
 
+    def agreed_limit(self, r):
+        # Zero follows the server default only after the mirror has accepted it.
+        return r.get("effective_limit") or r["limit"] or self.status()["max_sessions"]
+
     async def link(self, r):
         rid, mode = r["id"], r["mode"]
         if rid not in self.links:
@@ -606,7 +610,7 @@ class Access:
                            (mode == "mirror" and r["expires_at"] and r["expires_at"] <= time.time()))
             c = dict(route_id=rid, protocol=r["protocol"], target_ip=r["target_ip"],
                      target_port=r["target_port"], expires_at=r["expires_at"], control_only=closing,
-                     limit=r.get("effective_limit") or r["limit"] or self.status()["max_sessions"], runtime=str(self.runtime))
+                     limit=self.agreed_limit(r), runtime=str(self.runtime))
             if mode == "mirror":
                 c.update(entry_ip=r["entry_ip"], entry_port=r["entry_port"])
             else:
@@ -942,12 +946,21 @@ class Access:
         # Background retries wait for an ACK without holding the RPC lock.
         rid = r["id"]
         try:
-            ok = await link.update(r["limit"] or self.status()["max_sessions"],
-                                   r["expires_at"], bool(r["revoked"]))
+            queued = r.get("queued_expiry") if not r["revoked"] else None
+            end = queued["expiry"] if queued else r["expires_at"]
+            ok = await link.update(self.agreed_limit(r), end, bool(r["revoked"]))
             async with self.lock:
                 current = self.route(rid)
                 if (self.links.get(rid) is not link or not current["pending"]
                         or current["revision"] != r["revision"] or current["revoked"] != r["revoked"]):
+                    return
+                if queued:
+                    if ok or link.policy_denied:
+                        current["pending"] = 0
+                        current["proposal"] = current.pop("queued_expiry")
+                        self.resolve_proposal(current, link, ok)
+                        if not ok:
+                            self.engine_errors[rid] = "mirror_limit"
                     return
                 if ok:
                     current["pending"] = 0
@@ -1030,7 +1043,7 @@ class Access:
                     link = None
             if r["pending"] and r.get("peer"):
                 if r["mode"] == "target":
-                    if rid == foreground and rid not in self.deliveries:
+                    if rid == foreground and rid not in self.deliveries and not r.get("queued_expiry"):
                         await self.propagate(r)
                     elif rid not in self.deliveries:
                         try:
@@ -1074,7 +1087,7 @@ class Access:
                 except (Error,) + FAILURES:
                     continue
             if (r["mode"] == "target" and not r["disabled"] and r["issued"] and r["protocol"] in VERSIONS
-                    and not status["paused"] and not r["pending"]):
+                    and not status["paused"] and (not r["pending"] or r.get("queued_expiry"))):
                 try:
                     pin = await self.bootstrap(r)
                     if "certificate_sha256" not in r:
@@ -1123,7 +1136,7 @@ class Access:
                 if r["revoked"]:
                     link.config["authorize"] = lambda: False
                 return False
-            ok = await link.update(r["limit"] or self.status()["max_sessions"], r["expires_at"], bool(r["revoked"]))
+            ok = await link.update(self.agreed_limit(r), r["expires_at"], bool(r["revoked"]))
             if not ok and r["revoked"]:
                 await self.links.pop(r["id"]).close()
             if ok:
@@ -1156,13 +1169,15 @@ class Access:
                 if link._policy() != desired:
                     link._apply(*desired, False)
 
-    async def propose_limit(self, r, p, actor, request):
+    async def propose_policy(self, r, p, actor, request):
         rid = r["id"]
         link = self.links.get(rid)
-        require(link and link.writer, "mirror_unavailable")
-        require(link.recovery, "mirror_update_required")
-        require(rid not in self.deliveries and not link.pending, "access_update_pending")
+        if "limit" in p:
+            require(link and link.writer, "mirror_unavailable")
+            require(link.recovery, "mirror_update_required")
+        require(rid not in self.deliveries and not (link and link.pending), "access_update_pending")
         if r.get("proposal"):
+            require(link and link.writer, "mirror_unavailable")
             self.resolve_proposal(r, link)
             r = self.route(rid)
             require(not r.get("proposal"), "access_update_pending")
@@ -1175,9 +1190,15 @@ class Access:
             trial = self.apply_change("update", p, actor, request)
         finally:
             self.db.rollback()
-        limit = trial["limit"] or self.status()["max_sessions"]
-        r["proposal"] = dict(params=p, actor=actor, request=request, effective=limit,
-                             expiry=trial["expires_at"], boot=self.boot, after=link.beats)
+        limit = (trial["limit"] or self.status()["max_sessions"]) if "limit" in p else self.agreed_limit(r)
+        proposal = dict(params=p, actor=actor, request=request, effective=limit,
+                        expiry=trial["expires_at"], boot=self.boot, after=link.beats if link else 0)
+        if not link or not link.writer:
+            r.update(queued_expiry=proposal, pending=1)
+            with self.db:
+                self.save(r)
+            raise Error("mirror_cleanup_pending")
+        r["proposal"] = proposal
         with self.db:
             self.save(r)
         ok = await link.update(limit, trial["expires_at"], False)
@@ -1205,11 +1226,12 @@ class Access:
             if op in ("revoke", "cancel"):
                 require(set(p) == {"id", "revision"})
                 require(op != "cancel" or not r["issued"], "revision_conflict")
+                r.pop("queued_expiry", None)
                 r.update(revoked=1)
             else:
                 require(not r["expires_at"] or r["expires_at"] > time.time(), "access_expired")
                 require(r["issued"] and not r["pending"], "access_update_pending")
-                require(not r.get("proposal") and r["id"] not in self.deliveries, "access_update_pending")
+                require(not r.get("proposal") and (agreed or r["id"] not in self.deliveries), "access_update_pending")
                 if "enabled" in p:
                     require(type(p["enabled"]) is bool)
                     r["disabled"] = int(not p["enabled"])
@@ -1256,10 +1278,18 @@ class Access:
         return r
 
     async def change(self, op, p, actor, request):
-        if op == "update" and "limit" in p:
+        if op == "update" and ("limit" in p or "expires_at" in p):
             current = self.route(p["id"])
             if current.get("peer") and current.get("last_request") != request:
-                await self.propose_limit(current, p, actor, request)
+                # Full forms also submit unchanged values. They must not initiate
+                # a new default-limit negotiation or require a newer mirror.
+                p = dict(p)
+                if "limit" in p and quantity(p["limit"]) == current["limit"]:
+                    del p["limit"]
+                if "expires_at" in p and expiry(p["expires_at"]) == current["expires_at"]:
+                    del p["expires_at"]
+                if "limit" in p or "expires_at" in p:
+                    await self.propose_policy(current, p, actor, request)
         with self.db:
             self.sql("BEGIN IMMEDIATE")
             self.authorize(actor)

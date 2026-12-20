@@ -232,6 +232,7 @@ class Transit:
         self.peer_issued = False
         self.revoked = False
         self.pending = None
+        self.pending_policy = self.previous_policy = None
         self.serial = 0
         self.beats = 0
         self.last = 0
@@ -244,6 +245,10 @@ class Transit:
 
     def _allowed(self):
         end = self.config["expires_at"]
+        if self.previous_policy:
+            previous_end, deadline = self.previous_policy
+            if time.monotonic() >= deadline or (previous_end and previous_end <= time.time()):
+                return False
         return (not self.closed and not self.revoked and not self.peer_revoked and not self.config.get("control_only")
                 and not self.config.get("disabled")
                 and (not end or end > time.time()))
@@ -407,8 +412,18 @@ class Transit:
                                      self.local_paused, self.local_capacity))
 
     def _apply(self, limit, expires, revoked):
+        # Changing only the deadline does not change the data path or leases.
+        # In-flight heartbeats from the target may still carry its prior deadline.
+        old_limit, old_end = self._policy()
+        keep = not revoked and limit == old_limit and self._ready()
         self.revoked = revoked
         self.config.update(limit=limit, expires_at=expires)
+        if keep:
+            if not self.target and old_end != expires:
+                self.previous_policy = (old_end, time.monotonic() + TIMEOUT)
+            if self._allowed():
+                return
+        self.previous_policy = None
         self.capacity = min(4096, max(32, limit * (24 if self.miga else 4)))
         self.remote_ready = False
         self._clear()
@@ -426,16 +441,14 @@ class Transit:
             return False
         self.serial += 1
         self.pending = asyncio.get_running_loop().create_future()
+        self.pending_policy = None if revoked else (limit, expires_at)
         try:
             self._send(0, 1, CHANGE.pack(self.serial, revoked, limit, expires_at))
-            accepted = await asyncio.wait_for(self.pending, TIMEOUT)
-            if accepted and not revoked:
-                self._apply(limit, expires_at, False)
-            return accepted
+            return await asyncio.wait_for(self.pending, TIMEOUT)
         except asyncio.TimeoutError:
             return False
         finally:
-            self.pending = None
+            self.pending = self.pending_policy = None
 
     def _change(self, data):
         serial, revoked, limit, expires = CHANGE.unpack(data)
@@ -640,12 +653,21 @@ class Transit:
                 elif port == 2 and size == RECEIPT.size and self.target:
                     serial, accepted = RECEIPT.unpack(data)
                     if serial == self.serial and self.pending and not self.pending.done():
+                        # Commit before reading a new-policy heartbeat from the same TLS buffer.
+                        if accepted and self.pending_policy:
+                            self._apply(*self.pending_policy, False)
+                            self._report()
                         self.policy_denied = not accepted
                         self.pending.set_result(accepted)
                 elif port == 0 and size == HEALTH.size:
                     ready, count, limit, expires, self.remote_paused, self.remote_capacity = HEALTH.unpack(data)
                     self.remote_limit, self.remote_expiry = limit, expires
-                    self.remote_ready = ready == 1 and (limit, expires) == self._policy()
+                    matches = (limit, expires) == self._policy()
+                    if matches:
+                        self.previous_policy = None
+                    elif self.previous_policy and self._allowed():
+                        matches = (limit, expires) == (self.config["limit"], self.previous_policy[0])
+                    self.remote_ready = ready == 1 and matches
                     if not self.target:
                         self.active = count if count >= 0 else None
                     self.beats += 1
@@ -663,6 +685,7 @@ class Transit:
                 self._drop_slots()
                 self.sent_name = None
                 self.writer = None
+                self.previous_policy = None
                 self.remote_ready = False
                 self._clear()
             writer.close()

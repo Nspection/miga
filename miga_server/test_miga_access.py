@@ -408,6 +408,44 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.mirror.route(rid, "mirror")["revoked"])
             retire.assert_called_once_with("3.1", rid)
 
+    async def test_zero_limit_expiry_uses_agreed_capacity(self):
+        add = request("create", dict(name="shared", protocol="awg31", limit=0, mirror_ip="127.0.0.3"))
+        offer = await self.target.execute(add)
+        reply = await self.mirror.execute(request("reserve", offer))
+        rid = (await self.target.execute(request("commit", reply)))["id"]
+        await self.target.execute(request("router", dict(id=rid, name="router")))
+        keys = self.engine.peers.copy()
+        self.assertTrue(keys)
+        self.target.runtime.write_text(json.dumps(dict(self.target.status(), max_sessions=8)))
+        until = int(time.time()) + 600
+        await self.target.execute(request("update", dict(id=rid, revision=0, expires_at=until)))
+        self.assertEqual(self.mirror.route(rid, "mirror")["expires_at"], until)
+        await self.target.close()
+        self.target = api.Access(self.target.directory)
+        await self.target.reconcile()
+        link = self.target.links[rid]
+        self.assertTrue(await link.check())
+        self.assertEqual(self.engine.peers, keys)
+        full = dict(id=rid, name="shared", revision=1, enabled=True, expires_at=until + 60, limit=0)
+        with patch.object(self.mirror.links[rid], "_change", wraps=self.mirror.links[rid]._change) as change:
+            with patch.dict(self.mirror.links[rid].config, update=lambda *args: False):
+                with self.assertRaisesRegex(api.Error, "mirror_limit"):
+                    await self.target.execute(request("update", full))
+            self.assertTrue(change.called)
+        await self.target.reconcile()
+        self.assertEqual(self.engine.peers, keys)
+        self.assertEqual(self.target.route(rid)["expires_at"], until)
+        self.assertFalse(self.target.route(rid)["pending"])
+        # A legacy peer has the normal CHANGE frame but no recovery ALPN.
+        with patch.object(link, "recovery", False), patch.object(self.mirror.links[rid], "recovery", False):
+            result = await self.target.execute(request("update", full))
+        self.assertEqual(result["revision"], 2)
+        self.assertEqual(self.engine.peers, keys)
+        self.assertEqual(self.mirror.route(rid, "mirror")["expires_at"], until + 60)
+        self.assertEqual(self.mirror.route(rid, "mirror")["limit"], 5)
+        self.assertEqual(self.target.route(rid)["effective_limit"], 5)
+        self.assertEqual(self.target.route(rid)["limit"], 0)
+
     async def test_late_delivery_of_extension(self):
         rid = (await self.route("miga"))["id"]
         await self.mirror.reconcile()

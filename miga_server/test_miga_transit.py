@@ -222,6 +222,24 @@ class Relay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.mirror.stats()["drops"], 1)
         await self.exchange()
 
+    async def test_expiry_keeps_awg_flow_and_lease(self):
+        from unittest.mock import Mock
+        await self.start("awg31")
+        self.mirror.config["update"] = lambda *args: True
+        reservation, client = Mock(), Mock()
+        self.mirror.config["reserve"] = lambda: reservation
+        token = bytes(range(16))
+        self.assertTrue(await self.target.acquire(token, client))
+        addr = await self.exchange()
+        self.assertTrue(await self.target.update(1, int(time.time()) + 600, False))
+        self.assertEqual(addr, await self.exchange())
+        await asyncio.sleep(.65)
+        self.assertEqual(addr, await self.exchange())
+        self.assertIs(self.mirror.reserved[token], reservation)
+        self.assertIs(self.target.granted[token], client)
+        client.close.assert_not_called()
+        reservation.close.assert_not_called()
+
     async def test_policy(self):
         await self.start("awg2")
         self.target.config["active"] = lambda: 1
