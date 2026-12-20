@@ -45,13 +45,20 @@ bool Transport::Suspended() const {
 
 void Transport::Transmit(const Bytes& bytes) {
     if (bytes.empty()) return;
-    if (legacy_ && legacy_->relay) { legacy_->relay->Transmit(true, port_.load(), bytes); return; }
+    if (legacy_ && legacy_->relay) {
+        lastSendError_ = legacy_->relay->Transmit(true, port_.load(), bytes) ? 0 : -1;
+        return;
+    }
     sockaddr_in target{};
     target.sin_family = AF_INET;
     target.sin_addr.s_addr = server_;
     target.sin_port = htons(port_.load());
-    sendto(socket_, reinterpret_cast<const char*>(bytes.data()), static_cast<int>(bytes.size()), 0,
-           reinterpret_cast<const sockaddr*>(&target), sizeof(target));
+    const int length = static_cast<int>(bytes.size());
+    const int sent = sendto(socket_, reinterpret_cast<const char*>(bytes.data()), length, 0,
+        reinterpret_cast<const sockaddr*>(&target), sizeof(target));
+    // Poll already owns the retry budget. Never retry inline or treat local
+    // backpressure as a server rejection.
+    lastSendError_ = sent == SOCKET_ERROR ? WSAGetLastError() : sent == length ? 0 : WSAEMSGSIZE;
 }
 
 void Transport::Run() {
@@ -214,6 +221,7 @@ runtime::DecodedPacket Transport::Decode(const uint8_t* input, size_t size, uint
     if (!client_ || port != port_ || stop_) return {};
     const auto now = Clock::now();
     auto event = client_->Receive(input, size, now, decoded);
+    if (event != Client::Event::Ignored) lastSendError_ = 0;
     if (event == Client::Event::Ignored && candidate_) {
         event = candidate_->Receive(input, size, now, decoded);
         if (event == Client::Event::Ready) {
@@ -263,8 +271,15 @@ runtime::SessionStatus Transport::Details() const {
     static constexpr const char* phases[] = {"idle", "challenge", "allocate", "channel_bind", "noise", "bind",
         "probe", "commit", "status", "ready", "failed", "uncertain", "closed"};
     const auto phase = (candidate_ ? candidate_ : client_)->Phase();
+    auto reason = candidate_ ? candidate_->Error() : client_->Error();
+    const auto error = lastSendError_.load();
+    if (error == -1) reason = "local_relay_send_failed";
+    else if (error) {
+        const bool busy = error == WSAEWOULDBLOCK || error == WSAENOBUFS;
+        reason = (busy ? "local_send_busy_" : "local_send_failed_") + std::to_string(error);
+    }
     return {candidate_ ? "recovering" : state ? "ready" : client_->Error().empty() ? "connecting" : "unavailable",
-        candidate_ ? candidate_->Error() : client_->Error(), 0, "3.0",
+        reason, 0, "3.0",
         state && (state->capabilities & Administration) && admin_.load() && !candidate_,
         state ? state->path.generation : 0, state && (state->capabilities & Ipv6), phases[size_t(phase)]};
 }

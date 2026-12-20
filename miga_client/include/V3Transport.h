@@ -42,6 +42,7 @@ private:
     std::atomic<bool> active_{false}, stop_{false}, admin_{true};
     std::atomic<uint16_t> port_{0}, localPort_{0};
     std::atomic<size_t> maximum_{1472};
+    std::atomic<int> lastSendError_{0};
     mutable std::mutex lock_;
     std::condition_variable wake_;
     std::thread worker_;
