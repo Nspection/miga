@@ -22,7 +22,7 @@
       serviceEnabled: true,
       serviceNotice: null,
       updates: { available: false, installed: '1.4.12', version: '1.4.13', detail: 'Обновлений нет · проверено сегодня в 11:53', dialog: null, noticeVisible: false, error: '',
-        sourceUrl: 'https://updates.example.test/miga', sourceDraft: 'https://updates.example.test/miga', sourceName: 'example.test', sourceChannel: 'stable', sourceOriginKind: 'Источник по умолчанию.', sourceEditing: false, sourceError: '' },
+        sourceUrl: 'https://updates.example.test/miga', sourceDraft: 'https://updates.example.test/miga', sourceName: 'Сайт обновлений', isOfficial: true, sourceChannel: 'stable', sourceOriginKind: 'Источник по умолчанию.', sourceEditing: false, sourceError: '' },
       rulesUrl: DEFAULT_RULES, rulesDraft: DEFAULT_RULES, defaultRulesUrl: DEFAULT_RULES_SOURCE, sourceStatus: '', sourceError: '',
       mss: '1400', protocol: 'auto', dns: true, logLevel: 'none',
       saved: { mss: '1400', protocol: 'auto', dns: true, logLevel: 'none' },
@@ -250,13 +250,29 @@
       const u = p.updates, parsed = sourceOrigin(u.sourceDraft);
       if (!u.sourceEditing || u.check?.status !== 'done' || !parsed.origin || u.check.origin !== parsed.origin) return true;
       u.sourceUrl = parsed.origin;
-      u.sourceName = parsed.host;
+      u.sourceName = 'Сайт владельца: ' + parsed.host;
+      u.isOfficial = false;
       u.sourceOriginKind = 'Источник выбран вручную.';
       u.sourceEditing = false;
       u.sourceError = '';
       return true;
     }
-    if (action === '1412-pref-update-source-reset') { const u = p.updates; u.sourceUrl = 'https://updates.example.test/miga'; u.sourceName = 'example.test'; u.sourceOriginKind = 'Источник по умолчанию.'; u.sourceDraft = u.sourceUrl; u.sourceEditing = false; u.sourceError = ''; return true; }
+    if (action === '1412-pref-update-source-reset') {
+      if (!p.updates.isOfficial) p.updates.confirmReset = true;
+      return true;
+    }
+    if (action === '1412-pref-update-source-reset-cancel') { p.updates.confirmReset = false; return true; }
+    if (action === '1412-pref-update-source-reset-confirm' && p.updates.confirmReset) {
+      const u = p.updates;
+      u.confirmReset = false;
+      u.isOfficial = true;
+      u.sourceUrl = 'https://updates.example.test/miga';
+      u.sourceName = 'Сайт обновлений';
+      u.sourceOriginKind = 'Источник по умолчанию.';
+      u.sourceDraft = u.sourceUrl;
+      u.sourceError = '';
+      return true;
+    }
     if (action === '1412-pref-update-install') { installUpdate(state); return true; }
     if (action === '1412-pref-update-confirm') { confirmUpdate(state); return true; }
     if (action === '1412-pref-update-cancel-progress') { cancelUpdate(state); return true; }
@@ -302,6 +318,7 @@
   function handleKey(state, key) {
     const p = state.preferences; if (!p || key !== 'Escape') return false;
     if (p.modal) { p.modal = null; return true; }
+    if (p.updates.confirmReset) return handleAction(state, '1412-pref-update-source-reset-cancel');
     if (p.updates.sourceEditing) return handleAction(state, '1412-pref-update-source-cancel');
     if (p.updates.dialog) { if (p.updates.dialog.mode === 'progress' && p.updates.job) return true; p.updates.dialog = null; return true; }
     if (p.help) { p.help = null; return true; }

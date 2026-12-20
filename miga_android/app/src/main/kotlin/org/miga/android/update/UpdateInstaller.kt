@@ -152,6 +152,8 @@ internal class UpdatePending(context: Context) {
         if (!saved) updateFailure(UpdateCodes.STORAGE, "cannot persist update")
     }
 
+    fun artifactPath() = preferences.getString("artifact", null)?.let(::File)
+
     fun hasRecord() = preferences.contains("artifact")
 
     fun load(): Record? {

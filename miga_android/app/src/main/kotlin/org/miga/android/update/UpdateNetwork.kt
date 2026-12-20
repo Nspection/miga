@@ -78,8 +78,6 @@ internal object UpdateNetwork {
     ): File = withContext(Dispatchers.IO) {
         requireAllowedUrl(release.url)
         if (release.size > UpdateDefaults.MAX_ARTIFACT_BYTES) updateFailure(UpdateCodes.SIZE, "artifact size is out of range")
-        destination.parentFile?.mkdirs()
-        val temporary = File.createTempFile(destination.name + "-", ".part", destination.parentFile)
         try {
             val connection = open(release.url, UpdateDefaults.DOWNLOAD_TIMEOUT_MS)
             try {
@@ -90,7 +88,7 @@ internal object UpdateNetwork {
                 val digest = MessageDigest.getInstance("SHA-256")
                 var total = 0L
                 connection.inputStream.use { input ->
-                    temporary.outputStream().use { output ->
+                    destination.outputStream().use { output ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
                             ensureActive()
@@ -104,6 +102,7 @@ internal object UpdateNetwork {
                             output.write(buffer, 0, read)
                             onProgress(total, release.size)
                         }
+                        output.fd.sync()
                     }
                 }
                 if (total != release.size) updateFailure(UpdateCodes.SIZE, "downloaded size does not match the manifest")
@@ -113,8 +112,6 @@ internal object UpdateNetwork {
                 connection.disconnect()
             }
             ensureActive()
-            if (destination.exists() && !destination.delete()) updateFailure(UpdateCodes.STORAGE, "previous artifact is locked")
-            if (!temporary.renameTo(destination)) updateFailure(UpdateCodes.STORAGE, "artifact could not be stored")
             destination
         } catch (exception: CancellationException) {
             throw exception
@@ -122,8 +119,6 @@ internal object UpdateNetwork {
             throw exception
         } catch (exception: Exception) {
             updateFailure(UpdateCodes.SOURCE_UNREACHABLE, exception.message ?: "artifact download failed")
-        } finally {
-            temporary.delete()
         }
     }
 

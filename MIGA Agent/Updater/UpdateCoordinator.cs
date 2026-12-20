@@ -141,7 +141,13 @@ namespace MIGA_Agent.Updater
 
         public bool TryBeginInstallOperation() => Interlocked.CompareExchange(ref installOperationBusy, 1, 0) == 0;
 
-        public void EndInstallOperation() => Interlocked.Exchange(ref installOperationBusy, 0);
+        private FileStream? packageLease;
+
+        public void EndInstallOperation()
+        {
+            Interlocked.Exchange(ref packageLease, null)?.Dispose();
+            Interlocked.Exchange(ref installOperationBusy, 0);
+        }
 
         private long SourceGeneration
         {
@@ -236,7 +242,7 @@ namespace MIGA_Agent.Updater
             RefreshSource("user");
         }
 
-        /// <summary>«Вернуть официальный» writes an explicit `official` choice: the seed stops applying.</summary>
+        /// <summary>«Вернуть по умолчанию» writes an explicit `official` choice: the seed stops applying.</summary>
         public void SaveOfficialSource()
         {
             sourceStore.SaveOfficial();
@@ -483,9 +489,16 @@ namespace MIGA_Agent.Updater
             return text + "\n" + UpdateTexts.SourceNotChanged;
         }
 
-        public Task<DownloadedPackage> DownloadAsync(UpdateCandidate candidate, IProgress<UpdateDownloadProgress>? progress,
-            CancellationToken cancellationToken, bool allowNetworkDownload = true) =>
-            downloader.DownloadAsync(candidate, progress, cancellationToken, allowNetworkDownload);
+        public async Task<DownloadedPackage> DownloadAsync(UpdateCandidate candidate, IProgress<UpdateDownloadProgress>? progress,
+            CancellationToken cancellationToken, bool allowNetworkDownload = true)
+        {
+            if (!IsInstallOperationInProgress)
+                return await downloader.DownloadAsync(candidate, progress, cancellationToken, allowNetworkDownload);
+
+            // Keep the cross-process lease through revalidation, UAC and the installer handshake.
+            packageLease ??= await PackageMaintenance.AcquireAsync(Options, cancellationToken);
+            return await downloader.DownloadLockedAsync(candidate, progress, cancellationToken, allowNetworkDownload);
+        }
 
         /// <summary>Final integrity and package identity check immediately before installation.</summary>
         public void VerifyDownloadedPackage(UpdateCandidate candidate, DownloadedPackage package)

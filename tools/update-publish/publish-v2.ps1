@@ -33,6 +33,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if (($PrimaryMsi -or $PrimaryApk) -and ($NoSiteBundle -or !$PrimaryMsi -or !$PrimaryApk -or
+        $PrimaryMsi -cnotmatch '[.]msi$' -or $PrimaryApk -cnotmatch '[.]apk$')) {
+    throw 'Site publication requires both -PrimaryMsi and -PrimaryApk. Use -NoSiteBundle for mirror releases.'
+}
 if (!(Test-Path -LiteralPath $KeyFile)) { throw "key file not found: $KeyFile" }
 if ($Release -notmatch '^[0-9]{1,5}(\.[0-9]{1,5}){2,3}$') { throw 'Release must be a product version' }
 if ($Channel -notin @('qa', 'stable')) { throw 'Channel must be qa or stable' }
@@ -196,6 +200,15 @@ if (!$NoSiteBundle) {
             size = Get-Size $target; sha256 = Get-Sha256 $target
         }
     }
+    if (!$PrimaryMsi) {
+        # Preserve the legacy signed output in pull mode. Reuse the two shared files in place.
+        foreach ($artifact in $windowsShared, $androidShared) {
+            $installers += [ordered]@{
+                platform = if ($artifact.name.EndsWith('.msi')) { 'windows' } else { 'android' }
+                name = $artifact.name; size = $artifact.size; sha256 = $artifact.sha256
+            }
+        }
+    }
     . (Join-Path $PSScriptRoot 'site-bundle.ps1')
     $siteBundle = New-MigaSiteBundle -Cli $Cli -KeyFile $KeyFile -KeyId $KeyId -Out $out `
         -Channel $Channel -Sequence $Sequence -Release $Release -SiteOrigin $SiteOrigin `
@@ -218,6 +231,15 @@ if ($PrimaryMsi -or $PrimaryApk) {
             platform = $installer.platform; name = $installer.name; release = $Release
             size = $installer.size; sha256 = $installer.sha256
             path = "/update/releases/$Release/site/$($installer.name)"
+        }
+    }
+}
+else {
+    foreach ($artifact in $windowsShared, $androidShared) {
+        $siteState.installers += [ordered]@{
+            platform = if ($artifact.name.EndsWith('.msi')) { 'windows' } else { 'android' }
+            name = $artifact.name; release = $Release; path = $artifact.path
+            size = $artifact.size; sha256 = $artifact.sha256
         }
     }
 }

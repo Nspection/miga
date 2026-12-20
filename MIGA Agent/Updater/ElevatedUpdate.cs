@@ -158,18 +158,23 @@ while ([DateTime]::UtcNow -lt $limit) {
         var envelope = await ReadBlock(pipe, 4 * 1024 * 1024, token);
         var options = new UpdateOptions();
         using var coordinator = new UpdateCoordinator(options);
-        if (coordinator.StateFailure != null || UpdateRecovery.ServiceStartBlockReason(options) != null) return 1;
+        if (coordinator.StateFailure != null) return 1;
+        using var machineLease = await PackageMaintenance.AcquireAsync(options, token);
+        if (UpdateRecovery.ServiceStartBlockReason(options) != null) return 1;
         var installed = coordinator.Installed;
         var candidate = coordinator.Verifier.Verify(envelope, installed, origin);
         if (!coordinator.Preflight.CheckFreeSpace(candidate).Ok) return 1;
         var artifact = candidate.Artifact;
         if (artifact.Kind is not ("msi" or "msp") || artifact.Size <= 0) return 1;
-        string path = Path.Combine(options.UpdatesRoot, Guid.NewGuid().ToString("N") + "." + artifact.Kind);
+        PackageMaintenance.CleanMachineStaging(options);
+        string path = Path.Combine(options.UpdatesRoot, "miga-install-" + artifact.Sha256 + "." + artifact.Kind);
         bool launched = false;
+        string? owned = null;
         try
         {
-            await using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+            await using (var file = new FileStream(path + ".partial", FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
             {
+                owned = path + ".partial";
                 var buffer = new byte[81920];
                 for (long left = artifact.Size; left > 0;)
                 {
@@ -180,6 +185,9 @@ while ([DateTime]::UtcNow -lt $limit) {
                 }
                 file.Flush(true);
             }
+            if (!UpdatePackageCache.IsUsable(owned, candidate)) return 1;
+            File.Move(owned, path);
+            owned = path;
             var package = new DownloadedPackage(path, artifact.Kind, candidate.Windows.ProductVersion,
                 artifact.Size, artifact.Sha256);
             coordinator.VerifyDownloadedPackage(candidate, package);
@@ -188,7 +196,11 @@ while ([DateTime]::UtcNow -lt $limit) {
             if (gui.HasExited || OperatorSid(gui) != sid) return 1;
             coordinator.Installer.OperatorSid = sid;
             var result = coordinator.Installer.Install(package, candidate, installed);
-            if (result.Outcome != InstallLaunchOutcome.Handshake) return 1;
+            if (result.Outcome != InstallLaunchOutcome.Handshake)
+            {
+                launched = result.ExitCode is 3010 or 1641;
+                return 1;
+            }
             launched = true;
             bool accepted = false;
             try
@@ -212,7 +224,14 @@ while ([DateTime]::UtcNow -lt $limit) {
         }
         finally
         {
-            if (!launched) try { File.Delete(path); } catch (IOException) { }
+            if (!launched && owned != null)
+            {
+                try { File.Delete(owned); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    UpdateLog.Warn("machine package cleanup deferred: " + error.Message);
+                }
+            }
         }
     }
 }

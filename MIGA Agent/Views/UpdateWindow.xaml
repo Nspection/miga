@@ -57,9 +57,9 @@
                                 <Button x:Name="ChangeSourceButton" Content="Изменить…" MinWidth="120" MinHeight="32"
                                         Margin="0,0,8,0" Click="ChangeSourceButton_Click"
                                         AutomationProperties.Name="Изменить источник обновлений"/>
-                                <Button x:Name="ResetSourceButton" Content="Вернуть официальный" MinWidth="170"
+                                <Button x:Name="ResetSourceButton" Content="Вернуть по умолчанию" MinWidth="170"
                                         MinHeight="32" Visibility="Collapsed" Click="ResetSourceButton_Click"
-                                        AutomationProperties.Name="Вернуть официальный источник"/>
+                                        AutomationProperties.Name="Вернуть источник по умолчанию"/>
                             </WrapPanel>
                             <Button Grid.Column="1" x:Name="CheckButton" Content="Проверить сейчас" MinWidth="190"
                                     MinHeight="32" FontWeight="SemiBold" Click="CheckButton_Click"

@@ -41,6 +41,11 @@ if (args is [] or ["--profile-import"])
     Console.WriteLine("Profile import responses passed");
     if (args.Length != 0) return;
 }
+if (args is ["--package-cache-only"])
+{
+    await MIGA_Agent.Tests.UpdaterTests.RunCacheTestsAsync();
+    return;
+}
 if (args is [] or ["--updater-only"])
 {
     await MIGA_Agent.Tests.UpdaterTests.RunAsync();

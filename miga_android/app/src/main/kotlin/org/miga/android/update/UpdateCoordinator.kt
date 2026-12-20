@@ -230,7 +230,21 @@ internal class UpdateCoordinator(
     private var activeSessionId: Int? = null
     private val installFlight = SingleFlight()
     private val pending = UpdatePending(context)
+    private val cache = UpdateApkCache(File(context.cacheDir, "update"), { file ->
+        val apk = inspector.inspect(file)
+        val installed = installedApp()
+        apk.packageName == installed.packageName && apk.packageName == UpdateDefaults.PACKAGE_NAME &&
+            apk.signerSha256 == listOf(installed.signerSha256) && file.name == "MIGA-${apk.versionName}.apk"
+    }, { Log.w(TAG, it) })
+
+    private fun cacheJob(block: suspend UpdateApkCache.Transaction.() -> Unit) = scope.launch {
+        cache.serialized(pending::artifactPath, block)
+    }
     private var monitor: Job? = null
+    private fun retryCacheCleanup() {
+        cacheJob { /* The serialized operation always sweeps on exit. */ }
+    }
+
     fun needsInstallPermission() = !installer.canInstallPackages()
 
     private fun watchSession(id: Int) {
@@ -298,6 +312,7 @@ internal class UpdateCoordinator(
     fun discardPending() {
         if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION || job?.isActive == true || !leavePrompt()) return
         invalidateInstall()
+        retryCacheCleanup()
         localManifest = null
         publish { UpdateUiState(installedVersionName = it.installedVersionName, installedVersionCode = it.installedVersionCode) }
     }
@@ -430,8 +445,8 @@ internal class UpdateCoordinator(
         if (gate.manifestSha256 != current.manifestSha256) return false
         val existing = artifact
         val release = gate.release
-        val cached = cacheFile(release)
         return withContext(Dispatchers.IO) {
+            val cached = cache.candidate(release)
             UpdateCachedArtifact.find(existing, cached, release.size, release.sha256, UpdateNetwork::hashFile) != null
         }
     }
@@ -518,7 +533,7 @@ internal class UpdateCoordinator(
     suspend fun saveSiteSource(origin: String): SourceSaveResult =
         selectSource(UpdateSourceKind.SITE, origin) { sourceStore.saveSite(origin) }
 
-    /** «Вернуть официальный» writes an explicit official choice: the installer seed stops applying. */
+    /** «Вернуть по умолчанию» writes an explicit official choice: the installer seed stops applying. */
     suspend fun saveOfficialSource(): SourceSaveResult =
         selectSource(UpdateSourceKind.OFFICIAL, UpdateDefaults.OFFICIAL_ORIGIN) { sourceStore.saveOfficial() }
 
@@ -587,7 +602,7 @@ internal class UpdateCoordinator(
         withContext(Dispatchers.IO) { refreshInstalled() }
         replayMarker()
         loadStoredRevocation()
-        loadPendingInstall()
+        cache.serialized(pending::artifactPath) { loadPendingInstall() }
     }
 
     init {
@@ -617,6 +632,7 @@ internal class UpdateCoordinator(
                     is InstallEvent.Succeeded -> {
                         activeSessionId = null
                         pending.clear()
+                        retryCacheCleanup()
                         acceptedOfferKey = null
                         mutableOffer.value = null
                         val installed = currentInstalled()
@@ -809,17 +825,17 @@ internal class UpdateCoordinator(
                 UpdateStage.WAITING_USER, UpdateStage.NEEDS_PERMISSION, UpdateStage.SUCCEEDED,
             )) return
         acceptedOfferKey = expectedOfferKey
-        job = scope.launch {
+        job = cacheJob {
             var downloading = false
             try {
                 var reason = RevalidationReason.RETRY_CACHED
-                val file = if (local) {
+                val candidate = if (local) {
                     artifact?.takeIf { it.isFile } ?: run {
                         fail(UpdateCodes.LOCAL_SOURCE, "сначала выберите APK из файла")
-                        return@launch
+                        return@cacheJob
                     }
                 } else {
-                    val cached = cacheFile(release)
+                    val cached = cache.candidate(release)
                     UpdateCachedArtifact.resolve(
                         artifact, cached, release.size, release.sha256, UpdateNetwork::hashFile,
                         consent, expectedOfferKey, ::currentKey,
@@ -834,7 +850,7 @@ internal class UpdateCoordinator(
                         publish { it.copy(stage = UpdateStage.DOWNLOADING, busy = true, downloaded = 0, total = release.size, errorCode = null) }
                         downloading = true
                         val downloadedFile = withContext(Dispatchers.IO) {
-                            UpdateNetwork.download(release, cached) { downloaded, total ->
+                            UpdateNetwork.download(release, stage()) { downloaded, total ->
                                 publish { it.copy(downloaded = downloaded, total = total) }
                             }
                         }
@@ -843,7 +859,7 @@ internal class UpdateCoordinator(
                         publish { it.copy(stage = UpdateStage.VERIFYING, downloaded = release.size) }
                         downloadedFile
                     } ?: run {
-                        if (currentKey() != expectedOfferKey) return@launch
+                        if (currentKey() != expectedOfferKey) return@cacheJob
                         // Installation-only consent cannot authorize replacing a lost or corrupt APK.
                         artifact = null
                         acceptedOfferKey = null
@@ -853,13 +869,13 @@ internal class UpdateCoordinator(
                             it.copy(stage = UpdateStage.AVAILABLE, busy = false, artifactReady = false,
                                 downloaded = 0, errorCode = UpdateCodes.MISSING_APK, details = null, failurePhase = null)
                         }
-                        return@launch
+                        return@cacheJob
                     }
                 }
-                val gate = revalidateBeforeInstall(file, reason)
+                val gate = revalidateBeforeInstall(candidate, reason)
                 if (expectedOfferKey != null && mutableOffer.value?.context?.key != expectedOfferKey) {
                     resetHandoff(UpdateCodes.VERIFICATION_STALE, "offer context changed during download")
-                    return@launch
+                    return@cacheJob
                 }
                 // F-04/R2.4: record the sequence only after revalidation and identity passed.
                 // A failed download or hash stays retryable with the same manifest.
@@ -872,6 +888,8 @@ internal class UpdateCoordinator(
                     gate.payload.revokedKeys.toSet(),
                     gate.payload.revokedReleases.toSet(),
                 )
+                currentCoroutineContext().ensureActive()
+                val file = promote(candidate)
                 verified = gate
                 artifact = file
                 handoff.arm(gate, gate.release.sha256)
@@ -889,7 +907,7 @@ internal class UpdateCoordinator(
                 if (!installer.canInstallPackages()) {
                     savePendingInstall(file)
                     publish { it.copy(stage = UpdateStage.NEEDS_PERMISSION, busy = false) }
-                    return@launch
+                    return@cacheJob
                 }
                 beginInstall(file)
             } catch (exception: CancellationException) {
@@ -951,7 +969,7 @@ internal class UpdateCoordinator(
             return
         }
         publish { it.copy(stage = UpdateStage.VERIFYING, busy = true) }
-        job = scope.launch {
+        job = cacheJob {
             try {
                 val gate = revalidateBeforeInstall(file, reason)
                 verified = gate
@@ -977,7 +995,6 @@ internal class UpdateCoordinator(
         job = scope.launch {
             try {
                 download.cancelAndJoin()
-                artifact?.delete()
                 artifact = null
                 handoff.reset()
                 clearPendingInstall()
@@ -1087,26 +1104,25 @@ internal class UpdateCoordinator(
         if (operationInFlight || manifestBytes == null || !canStartCheck(preserveInstallResult = true)) return
         val accepted = verified ?: return
         publish { it.copy(stage = UpdateStage.VERIFYING, busy = true, errorCode = null, details = null) }
-        job = scope.launch { acceptApkFromUri(uri, displayName, accepted) }
+        job = cacheJob { acceptApkFromUri(uri, displayName, accepted) }
     }
 
-    private suspend fun acceptApkFromUri(uri: Uri, displayName: String?, accepted: VerifiedUpdate) {
+    private suspend fun UpdateApkCache.Transaction.acceptApkFromUri(uri: Uri, displayName: String?, accepted: VerifiedUpdate) {
         val release = accepted.release
-        val destination = cacheFile(release)
-        val staged = File(destination.parentFile, "selected.tmp.apk")
         try {
-            val inspected = withContext(Dispatchers.IO) {
-                destination.parentFile?.mkdirs()
+            val staged = stage()
+            withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { input ->
-                    staged.outputStream().use { output -> copySelectedApk(input, output, release.size) }
+                    staged.outputStream().use { output ->
+                        copySelectedApk(input, output, release.size)
+                        output.fd.sync()
+                    }
                 } ?: updateFailure(UpdateCodes.LOCAL_SOURCE, "file could not be opened")
-                if (UpdateNetwork.hashFile(staged) != release.sha256) {
-                    updateFailure(UpdateCodes.HASH, "selected file hash differs from the manifest")
-                }
-                inspector.inspect(staged)
             }
-            ApkIdentityCheck.check(inspected, installedApp(), release, UpdateDefaults.PACKAGE_NAME)
-            if (!staged.renameTo(destination)) updateFailure(UpdateCodes.STORAGE, "cannot save selected APK")
+            val gate = revalidateBeforeInstall(staged, RevalidationReason.RETRY_CACHED)
+            if (gate.manifestSha256 != accepted.manifestSha256) {
+                updateFailure(UpdateCodes.VERIFICATION_STALE, "manifest changed during import")
+            }
             stateStore.write(
                 UpdateDefaults.CHANNEL,
                 accepted.payload.sequence,
@@ -1116,7 +1132,8 @@ internal class UpdateCoordinator(
                 accepted.payload.revokedKeys.toSet(),
                 accepted.payload.revokedReleases.toSet(),
             )
-            artifact = destination
+            currentCoroutineContext().ensureActive()
+            artifact = promote(staged)
             publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName, artifactReady = true, errorCode = null, details = null) }
         } catch (exception: CancellationException) {
             throw exception
@@ -1124,8 +1141,6 @@ internal class UpdateCoordinator(
             fail(exception.code, exception.message)
         } catch (exception: Exception) {
             fail(UpdateCodes.LOCAL_SOURCE, exception.message)
-        } finally {
-            staged.delete()
         }
     }
 
@@ -1202,14 +1217,13 @@ internal class UpdateCoordinator(
         Log.i(TAG, "signed pause recorded seq=${authentic.payload.sequence}; cached install invalidated")
     }
 
-    /** Drops the cached artifact, hand-off, session and pending continuation (not revocation). */
+    /** Drops the artifact reference, hand-off, session and pending continuation (not revocation). */
     private fun invalidateInstall() {
         permissionReturn.consume()
         activeSessionId?.let { installer.abandon(it) }
         activeSessionId = null
         handoff.reset()
         verified = null
-        artifact?.delete()
         artifact = null
         acceptedOfferKey = null
         mutableOffer.value = null
@@ -1291,7 +1305,7 @@ internal class UpdateCoordinator(
      * [UpdateVerifier.MAX_VERIFICATION_AGE_SECONDS], and repeats the APK identity check.
      */
     private suspend fun revalidateBeforeInstall(file: File, reason: RevalidationReason): VerifiedUpdate {
-        if (!file.isFile) updateFailure(UpdateCodes.MISSING_APK, "saved APK is missing")
+        if (!cache.regular(file)) updateFailure(UpdateCodes.MISSING_APK, "saved APK is missing")
         val expectedKey = acceptedOfferKey
         if (expectedKey != null && mutableOffer.value?.context?.key != expectedKey) {
             updateFailure(UpdateCodes.VERIFICATION_STALE, "offer context changed before install")
@@ -1311,9 +1325,8 @@ internal class UpdateCoordinator(
     }
 
     /**
-     * B/R4: a rejected hand-off or a rejected new manifest drops the cached manifest, the
-     * artifact, the PackageInstaller session and the pending permission continuation so
-     * nothing stale can be reused.
+     * B/R4: discard installation authority on rejection. Bytes remain reusable only
+     * against a freshly verified matching offer.
      */
     private fun resetHandoff(code: String, details: String?) {
         invalidateInstall()
@@ -1343,6 +1356,7 @@ internal class UpdateCoordinator(
 
     private fun reportInstallFailure(code: String, details: String?, vpnWasActive: Boolean) {
         activeSessionId = null
+        retryCacheCleanup()
         if (code == UpdateCodes.CANCELLED && pending.hasRecord()) {
             publish { it.copy(tunnelWasActive = vpnWasActive) }
             finishFailedInstall()
@@ -1526,9 +1540,6 @@ internal class UpdateCoordinator(
     private fun currentInstalled(): InstalledApp? = runCatching { inspector.installedApp() }.getOrNull()
 
     private fun installedApp(): InstalledApp = inspector.installedApp()
-
-    private fun cacheFile(release: AndroidRelease): File =
-        File(File(context.cacheDir, "update"), "MIGA-${release.versionName}.apk")
 
     private fun readUri(uri: Uri, limit: Int): ByteArray {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }

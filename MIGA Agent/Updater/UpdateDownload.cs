@@ -253,6 +253,13 @@ namespace MIGA_Agent.Updater
         public async Task<DownloadedPackage> DownloadAsync(UpdateCandidate candidate, IProgress<UpdateDownloadProgress>? progress,
             CancellationToken cancellationToken, bool allowNetworkDownload = true)
         {
+            using var lease = await PackageMaintenance.AcquireAsync(options, cancellationToken).ConfigureAwait(false);
+            return await DownloadLockedAsync(candidate, progress, cancellationToken, allowNetworkDownload).ConfigureAwait(false);
+        }
+
+        internal async Task<DownloadedPackage> DownloadLockedAsync(UpdateCandidate candidate,
+            IProgress<UpdateDownloadProgress>? progress, CancellationToken cancellationToken, bool allowNetworkDownload)
+        {
             var uri = new Uri(candidate.Artifact.Url);
             // The same-origin rule was already enforced by the verifier against the manifest
             // origin; here only the transport shape (https/443/no userinfo/fragment) is checked.
@@ -261,7 +268,10 @@ namespace MIGA_Agent.Updater
             var staging = Path.GetDirectoryName(target)!;
             try
             {
+                FileUpdateStateStore.TrustedDirectory.EnsurePathShape(staging);
                 Directory.CreateDirectory(staging);
+                PackageMaintenance.RejectLink(target);
+                PackageMaintenance.RejectLink(target + ".partial");
                 if (options.HardenDownloadStaging)
                     FileUpdateStateStore.TrustedDirectory.Ensure(staging);
             }
@@ -274,6 +284,7 @@ namespace MIGA_Agent.Updater
 
             if (await UpdatePackageCache.IsUsableAsync(candidate, options, cancellationToken).ConfigureAwait(false))
             {
+                await PackageMaintenance.PublishAsync(options, target, candidate, false, cancellationToken).ConfigureAwait(false);
                 // Verified package from a previous attempt (cancel/busy/failed) is reused:
                 // no HTTP request, so «Повторить обновление» does not download again.
                 UpdateLog.Info($"package cache hit: {target} size={candidate.Artifact.Size} " +
@@ -289,9 +300,10 @@ namespace MIGA_Agent.Updater
                     "cached package is no longer usable and this consent covered installation only");
             }
 
-            Delete(partial);
+            var created = false;
             try
             {
+                PackageMaintenance.RemovePartial(partial);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromMinutes(30));
                 using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
@@ -314,6 +326,7 @@ namespace MIGA_Agent.Updater
                 var lastReport = 0L;
                 await using (var output = OpenPartial(partial))
                 {
+                    created = true;
                     while (true)
                     {
                         int read;
@@ -327,7 +340,7 @@ namespace MIGA_Agent.Updater
                         }
                         if (read == 0) break;
                         received += read;
-                        if (received > options.MaxPackageBytes)
+                        if (received > candidate.Artifact.Size || received > options.MaxPackageBytes)
                             throw new UpdateFailure("UPD_SIZE", UpdateTexts.Corrupt,
                                 $"package exceeds {options.MaxPackageBytes} bytes");
                         hash.AppendData(buffer, 0, read);
@@ -368,7 +381,8 @@ namespace MIGA_Agent.Updater
                         $"downloaded sha256 {digest} differs from manifest");
                 try
                 {
-                    File.Move(partial, target, overwrite: true);
+                    await PackageMaintenance.PublishAsync(options, target, candidate, true, timeout.Token).ConfigureAwait(false);
+                    created = false;
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
@@ -382,13 +396,13 @@ namespace MIGA_Agent.Updater
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                Delete(partial);
+                if (created) Delete(partial);
                 throw new UpdateFailure("UPD_FILE", UpdateTexts.FileWriteFailed,
                     "local package file operation failed: " + error.Message, error);
             }
-            catch (Exception error) when (error is not OperationCanceledException || cancellationToken.IsCancellationRequested)
+            catch (Exception error) when (error is not OperationCanceledException)
             {
-                Delete(partial);
+                if (created) Delete(partial);
                 var mapped = UpdateHttp.Map(error, "UPD_FETCH", UpdateTexts.Network);
                 if (mapped.WireCode == "UPD_HASH") throw new UpdateFailure("UPD_HASH", UpdateTexts.DefenderRemoved,
                     mapped.Message, mapped);
@@ -396,7 +410,7 @@ namespace MIGA_Agent.Updater
             }
             catch (OperationCanceledException)
             {
-                Delete(partial);
+                if (created) Delete(partial);
                 throw;
             }
         }
@@ -423,7 +437,7 @@ namespace MIGA_Agent.Updater
         private static void Delete(string path)
         {
             try { if (File.Exists(path)) File.Delete(path); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { UpdateLog.Warn(error.Message); }
         }
     }
 }

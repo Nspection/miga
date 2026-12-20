@@ -48,7 +48,7 @@ internal data class UpdateSource(
 /**
  * Pure source priority (D4): saved choice > installer seed > official origin. A seed that
  * equals the official origin is NOT a site seed — the shared APK must show «Источник по
- * умолчанию» and no «Вернуть официальный» button (review P2 #1).
+ * умолчанию» and no «Вернуть по умолчанию» button (review P2 #1).
  *
  * MIGA-2 п.18 (parity with Windows `UpdateCoordinator.AdoptSeed`): a personalized APK seeds
  * the owner site, but a later shared APK update no longer carries that seed. Adopting the
@@ -246,7 +246,7 @@ internal object UpdateSourceTexts {
     const val ORIGIN_LOCAL = "Укажите адрес сайта в интернете, а не локальный или служебный адрес."
     const val ORIGIN_TOO_LONG = "Адрес слишком длинный."
     const val ALREADY_SELECTED = "Этот источник уже выбран."
-    const val OFFICIAL_VIA_BUTTON = "Официальный источник выбирается кнопкой «Вернуть официальный»."
+    const val OFFICIAL_VIA_BUTTON = "Источник по умолчанию выбирается кнопкой «Вернуть по умолчанию»."
     const val SAVED = "Источник обновлений сохранён."
     const val CHECKED = "Источник проверен. Можно сохранить."
     const val NOT_RUN = "Проверка ещё не выполнялась."

@@ -73,7 +73,7 @@ server {
         keep = {"MIGA-family-photos.tar.gz", "SHA256SUMS.txt", "MIGA-1.3.31-x64.msi",
                 "other.txt", "MIGA-family.apk"}
         for name in keep | {msi, apk}:
-            (folder / name).touch()
+            (folder / name).write_bytes(b"package")
         backups = self.web / "miga-backups"
         backups.mkdir()
         for name in keep | {msi}:
@@ -82,8 +82,13 @@ server {
             f'<a href="/miga-1332/{msi}">Windows</a><a href="miga-1332/{apk}">Android</a>'
             '<a href="/miga-1332/MIGA-family.apk">Other</a>'
             f'<a href="/miga-backups/{msi}">Backup</a>')
-        nginx.retire_old_downloads()
-        self.assertFalse(self.index.exists())
+        import hashlib
+        records = [dict(path="/miga-1332/" + name, size=7, sha256=hashlib.sha256(b"package").hexdigest())
+                   for name in (msi, apk)]
+        with patch.object(nginx, "legacy", return_value=nginx.PROXY):
+            self.assertEqual([], nginx.retire_old_downloads("8.8.8.8", records,
+                                                           mirror.remove_verified, mirror.MirrorError))
+        self.assertTrue(self.index.exists())
         self.assertEqual(keep, {p.name for p in folder.iterdir()})
         self.assertEqual(keep | {msi}, {p.name for p in backups.iterdir()})
 

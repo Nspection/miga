@@ -209,7 +209,10 @@ def render(state: dict) -> str:
         item = dict(installer)
         if not item.get("url"):
             item["url"] = origin + item["path"]
-        installers.append(item)
+        if item["url"].endswith(".msi" if item.get("platform") == "windows" else ".apk"):
+            installers.append(item)
+    if {item.get("platform") for item in installers} != {"windows", "android"}:
+        installers = []
     windows = _installer({"installers": installers}, "windows")
     android = _installer({"installers": installers}, "android")
     state = dict(state, installers=installers)

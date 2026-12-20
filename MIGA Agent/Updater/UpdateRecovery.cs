@@ -181,7 +181,7 @@ namespace MIGA_Agent.Updater
             return new PostLaunchReport(outcome, title, message, marker.To);
         }
 
-        private static bool BootChanged(UpdateOptions options, UpdateMarker marker)
+        internal static bool BootChanged(UpdateOptions options, UpdateMarker marker)
         {
             // A5: reboot is detected by the 32-bit tick counter written by the recovery
             // script. Wall-clock boot time is only diagnostic; CIM/access failures must

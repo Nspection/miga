@@ -33,6 +33,8 @@ import shutil
 import ssl
 import sys
 import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 import time
 import urllib.error
 import urllib.parse
@@ -85,7 +87,7 @@ RELEASE_DIR = re.compile(r"^[0-9]{1,5}(\.[0-9]{1,5}){2,3}$")
 RETENTION_DAYS = 30
 DEFAULT_KEEP = 2
 CHANNELS = ("qa", "stable")
-MODULE_REVISION = "3.5.0"
+MODULE_REVISION = "3.5.1"
 PORTAL_SCHEMA_REQUIRED = 7
 
 
@@ -122,9 +124,12 @@ def read_bounded(path: Path, limit: int) -> bytes:
     return path.read_bytes()
 
 
+_publication_token = ContextVar("publication_token", default=None)
+
+
 def write_atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name("." + path.name + ".tmp." + os.urandom(6).hex())
+    temporary = path.with_name("." + path.name + ".tmp." + (_publication_token.get() or os.urandom(6).hex()))
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
         with os.fdopen(descriptor, "wb") as stream:
@@ -310,7 +315,7 @@ def verify_site_bundle(bundle_bytes: bytes, keyring: dict, now: datetime, expect
             document["update_manifest_sha256"]):
         raise MirrorError("site_bundle_manifest_hash_invalid")
     installers = document.get("installers")
-    if not isinstance(installers, list) or not 1 <= len(installers) <= 4:
+    if not isinstance(installers, list) or len(installers) != 2:
         raise MirrorError("site_bundle_installers_invalid")
     seen_platforms = set()
     for installer in installers:
@@ -339,6 +344,8 @@ def verify_artifact(path: Path, size: int, sha256: str) -> None:
         actual_size = path.stat().st_size
     except OSError as error:
         raise MirrorError("artifact_missing", str(path)) from error
+    if path.is_symlink() or not path.is_file():
+        raise MirrorError("unsafe_publish_path", path.name)
     if actual_size != size:
         raise MirrorError("artifact_size_mismatch", "%s: %d != %d" % (path.name, actual_size, size))
     if sha256_file(path) != sha256:
@@ -398,82 +405,157 @@ def publication_history(arguments, state: dict) -> dict:
     return records
 
 
+ARTIFACT = re.compile(r"/update/releases/([0-9]{1,5}(?:\.[0-9]{1,5}){2,3})/(site/)?[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:msi|msp|apk)")
+
+
+def checked_path(root, relative):
+    path = root / relative
+    if path.resolve() != path.absolute() or path.is_symlink():
+        raise MirrorError("unsafe_publish_path", relative)
+    return path
+
+
+def file_record(item):
+    return {k: item[k] for k in ("path", "size", "sha256")}
+
+
+def full_pair(items):
+    pair = [item for item in items if not item["path"].endswith(".msp")]
+    if (len(pair) != 2 or {item["platform"] for item in pair} != {"windows", "android"}
+            or any(not ARTIFACT.fullmatch(item["path"]) or
+                   not item["path"].endswith(".msi" if item["platform"] == "windows" else ".apk")
+                   for item in pair)):
+        raise MirrorError("site_bundle_installers_invalid")
+    return pair
+
+
+def remember_files(state, previous):
+    # Only signed files previously published by us may become deletion candidates.
+    known = {item["path"]: item for item in previous.get("managed_files", [])}
+    for snapshot in (previous, state):
+        for item in snapshot.get("installers", []) + snapshot.get("shared", []):
+            known[item["path"]] = file_record(item)
+    state["managed_files"] = list(known.values())
+
+
+def transaction_paths(root, private, plan):
+    return [checked_path(root, "miga/index.html"), state_path(private),
+            checked_path(root, str(published_manifest_path(root, plan["channel"]).relative_to(root))
+                         + ("" if plan["enabled"] else ".disabled"))]
+
+
+def recover_publication(private, root):
+    for committed in (False, True):
+        marker = private / ("publication.done" if committed else "publication.pending")
+        if not marker.exists():
+            continue
+        plan = json.loads(marker.read_text("utf8"))
+        token = plan["token"]
+        if not re.fullmatch("[0-9a-f]{32}", token) or plan["root"] != str(root.absolute()):
+            raise MirrorError("state_invalid", "publication transaction")
+        for path, existed in zip(transaction_paths(root, private, plan), plan["existed"]):
+            backup = path.with_name("." + path.name + "." + token)
+            path.with_name("." + path.name + ".tmp." + token).unlink(missing_ok=True)
+            if not committed:
+                if not existed:
+                    path.unlink(missing_ok=True)
+                elif backup.exists() and (not path.exists() or not backup.samefile(path)):
+                    os.replace(backup, path)
+            backup.unlink(missing_ok=True)
+        for item in plan["created"]:
+            if not ARTIFACT.fullmatch(item["path"]):
+                raise MirrorError("state_invalid")
+            target = checked_path(root, item["path"][1:])
+            target.with_name("." + target.name + "." + token).unlink(missing_ok=True)
+            if not committed:
+                if target.exists():
+                    verify_artifact(target, item["size"], item["sha256"])
+                    target.unlink()
+                prune_empty(target.parent, root / "update/releases")
+        marker.unlink()
+
+
+def prune_empty(directory, stop):
+    while directory != stop and directory.is_dir() and not any(directory.iterdir()):
+        directory.rmdir()
+        directory = directory.parent
+
+
 def publish_release(state_dir: Path, site_root: Path, state: dict, manifest_bytes: bytes,
                     artifacts: dict[str, tuple[Path, int, str]], page_installers: list[dict],
                     mode: str) -> dict:
-    """artifacts maps publish path -> (source file, size, sha256).
+    """Prepare immutable objects before switching links. A private intent survives SIGKILL."""
+    previous = load_state(state_dir)
+    state.update(mode=mode, updated_at=iso(now_utc()), installers=full_pair(page_installers),
+                 manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest())
+    state["publications"] = publications(state)
+    remember_files(state, previous)
+    token = os.urandom(16).hex()
+    plan = dict(token=token, root=str(site_root.absolute()), channel=state["channel"],
+                enabled=state["enabled"], created=[])
+    paths = transaction_paths(site_root, state_dir, plan)
+    plan["existed"] = [path.exists() for path in paths]
+    pending = state_dir / "publication.pending"
 
-    Artifact URLs are immutable. Commit the signed manifest last, restoring
-    the previous page and private state if any of the metadata writes fail.
-    """
-    staging = site_root / (".miga-stage." + os.urandom(6).hex())
-    staging.mkdir(parents=True, exist_ok=False)
-    try:
-        manifest_path = published_manifest_path(site_root, state["channel"])
-        if not state["enabled"]:
-            write_atomic(site_root / ".manifests-disabled", b"")
-            manifest_path = manifest_path.with_suffix(".json.disabled")
-        page_path = site_root / "miga" / "index.html"
-        # The administration service runs with umask 077. New public paths
-        # must still be readable by the separate unprivileged HTTPS service.
-        def public_directory(directory):
-            if directory == site_root:
-                return
+    def public_directory(directory):
+        if directory != site_root:
             public_directory(directory.parent)
-            if not directory.exists():
-                directory.mkdir()
-                directory.chmod(0o755)
+        if not directory.exists():
+            directory.mkdir(parents=True)
+            directory.chmod(0o755)
 
-        public_directory(manifest_path.parent)
-        public_directory(page_path.parent)
-        for target_path, (source, size, sha256) in artifacts.items():
-            relative = target_path.lstrip("/")
-            target = site_root / relative
+    context = _publication_token.set(token)
+    try:
+        for url, (source, size, digest) in artifacts.items():
+            if not ARTIFACT.fullmatch(url):
+                raise MirrorError("manifest_path_invalid", url)
+            target = checked_path(site_root, url[1:])
             if target.exists():
-                verify_artifact(target, size, sha256)
-                continue
-            destination = staging / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
-            verify_artifact(destination, size, sha256)
-            destination.chmod(0o644)
+                verify_artifact(target, size, digest)
+            else:
+                verify_artifact(source, size, digest)
+                plan["created"].append(dict(path=url, size=size, sha256=digest))
+        write_atomic(pending, json.dumps(plan).encode(), 0o600)
+        for path in paths:
+            if path.exists():
+                backup = path.with_name("." + path.name + "." + token)
+                if os.name == "nt":
+                    write_atomic(backup, path.read_bytes(), 0o600)
+                else:
+                    os.link(path, backup)
+        for item in plan["created"]:
+            source, size, digest = artifacts[item["path"]]
+            target = checked_path(site_root, item["path"][1:])
             public_directory(target.parent)
-            os.replace(destination, target)
-        state["mode"] = mode
-        state["updated_at"] = iso(now_utc())
-        state["manifest_sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
-        state["publications"] = publications(state)
-        state["installers"] = page_installers
-        html = page.render(state).encode("utf-8")
-        backups = {}
-        try:
-            for path in (page_path, state_path(state_dir)):
-                saved = None
-                if path.exists():
-                    saved = path.with_name("." + path.name + ".previous." + os.urandom(6).hex())
-                    os.link(path, saved)
-                backups[path] = saved
-            write_atomic(page_path, html)
-            save_state(state_dir, state)
-            write_atomic(manifest_path, manifest_bytes)
-        except BaseException:
-            for path, saved in backups.items():
-                if saved is None:
-                    path.unlink(missing_ok=True)
-                elif not path.exists() or not saved.samefile(path):
-                    os.replace(saved, path)
-            raise
-        finally:
-            for saved in backups.values():
-                if saved is not None:
-                    saved.unlink(missing_ok=True)
+            temp = target.with_name("." + target.name + "." + token)
+            with source.open("rb") as src, temp.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+                dst.flush()
+                os.fsync(dst.fileno())
+            verify_artifact(temp, size, digest)
+            temp.chmod(0o644)
+            if os.name == "nt":
+                temp.rename(target)  # Windows rename refuses to overwrite an existing file.
+            else:
+                os.link(temp, target)
+                temp.unlink()
+        for item in state["installers"]:
+            verify_artifact(checked_path(site_root, item["path"][1:]), item["size"], item["sha256"])
+        page_path, _, manifest_path = paths
+        public_directory(page_path.parent)
+        public_directory(manifest_path.parent)
+        if not state["enabled"] and not (site_root / ".manifests-disabled").exists():
+            write_atomic(site_root / ".manifests-disabled", b"")
+        write_atomic(page_path, page.render(state).encode("utf-8"))
+        save_state(state_dir, state)
+        write_atomic(manifest_path, manifest_bytes)
+        pending.replace(state_dir / "publication.done")
         return state
-    except MirrorError:
-        raise
     except OSError as error:
         raise MirrorError("publish_failed", str(error)) from error
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        _publication_token.reset(context)
+        recover_publication(state_dir, site_root)
 
 
 def page_entries(origin: str, release: str, mode: str, installers: list[dict],
@@ -492,7 +574,7 @@ def page_entries(origin: str, release: str, mode: str, installers: list[dict],
             "path": item["path"],
             "url": origin.rstrip("/") + item["path"],
         })
-    return entries
+    return full_pair(entries)
 
 
 # ---------------------------------------------------------------------------------------
@@ -559,6 +641,7 @@ def op_status(arguments) -> dict:
         "channel": state.get("channel"),
         "source_channel": state.get("source_channel") or state.get("channel"),
         "release_only_supported": True,
+        "cleanup_error": state.get("cleanup_error"),
         "release": state.get("release"),
         "previous_release": state.get("previous_release"),
         "sequence": state.get("sequence"),
@@ -694,6 +777,8 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
     current = load_state(arguments.state_dir)
     records = publication_history(arguments, current)
     previous = records.get(channel, {})
+    if manifest["sequence"] == previous.get("sequence") and previous.get("manifest_sha256") != manifest["manifest_sha256"]:
+        raise MirrorError("published_manifest_mismatch")
     if isinstance(previous.get("sequence"), int) and manifest["sequence"] < previous["sequence"]:
         raise MirrorError("sequence_rolled_back",
                           "%s < %s" % (manifest["sequence"], previous["sequence"]))
@@ -716,13 +801,19 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
                        "path": path, "size": manifest[size_key], "sha256": manifest[sha_key]})
     installers = []
     for installer in bundle["installers"]:
-        extension = ".msi" if installer["platform"] == "windows" else ".apk"
+        common = next((item for item in shared if item["kind"] != "msp" and
+                       all(item[key] == installer[key] for key in ("platform", "name", "size", "sha256"))), None)
+        if common:
+            installers.append(common)
+            continue
         path = "%s/site/%s" % (directory, installer["name"])
         source = staging / path.lstrip("/")
         verify_artifact(source, installer["size"], installer["sha256"])
         artifacts[path] = (source, installer["size"], installer["sha256"])
         installers.append({"platform": installer["platform"], "name": installer["name"],
                            "path": path, "size": installer["size"], "sha256": installer["sha256"]})
+    if all(item in shared for item in installers):
+        mode = "pull"
     portal = (Path(getattr(arguments, "service_dir", DEFAULT_SERVICE_DIR)) / "portal-host").is_file()
     state = {
         "schema": 1,
@@ -730,7 +821,8 @@ def _publish_from_staging(arguments, staging: Path, origin: str, mode: str) -> d
         "host": urllib.parse.urlsplit(origin).hostname,
         "channel": channel,
         "release": release,
-        "previous_release": previous.get("release"),
+        "previous_release": (previous.get("previous_release") if previous.get("release") == release
+                             else previous.get("release")),
         "publications": records,
         "enabled": not current.get("origin") or bool(current.get("enabled")),
         "sequence": manifest["sequence"],
@@ -854,7 +946,7 @@ def op_deploy(arguments) -> dict:
     staging = Path(arguments.staging)
     if not staging.is_dir():
         raise MirrorError("staging_missing", str(staging))
-    with MirrorLock(arguments.lock):
+    with publication_lock(arguments):
         result = _publish_from_staging(arguments, staging, origin, "push")
         result["published"] = True
         if getattr(arguments, "manage_service", False):
@@ -1346,7 +1438,7 @@ def ensure_timer(args):
 
 
 def op_github(args):
-    with MirrorLock(args.lock):
+    with publication_lock(args, cleanup=not args.check_only):
         state = load_state(args.state_dir)
         if args.scheduled:
             if state.get("source") != "github" or not state.get("enabled"):
@@ -1374,7 +1466,7 @@ def op_github(args):
 
 def op_owner_or_remove(args):
     import miga_portal
-    with MirrorLock(args.lock):
+    with publication_lock(args, cleanup=False):
         try:
             if args.operation == "site-owner":
                 return miga_portal.owner_access(args, sys.modules[__name__])
@@ -1451,7 +1543,7 @@ def save_source_locked(args):
 
 
 def op_site_source(args):
-    with MirrorLock(args.lock):
+    with publication_lock(args):
         return save_source_locked(args)
 
 
@@ -1533,7 +1625,7 @@ def op_site_update_check(arguments):
 
 
 def op_site_update(arguments):
-    with MirrorLock(arguments.lock):
+    with publication_lock(arguments):
         state = load_state(arguments.state_dir)
         if not state.get("origin"):
             raise MirrorError("not_configured")
@@ -1597,7 +1689,7 @@ def op_site_owner_check(arguments):
 def op_sync(arguments) -> dict:
     origin = _require_origin(arguments.origin)
     upstream = _require_origin(arguments.upstream)
-    with MirrorLock(arguments.lock):
+    with publication_lock(arguments):
         return sync_locked(arguments, origin, upstream)
 
 
@@ -1608,7 +1700,10 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
     manifest_url = upstream.rstrip("/") + "/update/%s/v2/manifest.json" % channel
     source = {}
     try:
-        staging = Path(tempfile.mkdtemp(prefix="miga-mirror-sync-"))
+        name = "sync-" + os.urandom(16).hex()
+        staging = arguments.state_dir / name
+        write_atomic(arguments.state_dir / "sync.pending", name.encode(), 0o600)
+        staging.mkdir(mode=0o700)
     except OSError as error:
         raise MirrorError("staging_unavailable", "cannot create sync staging directory") from error
     try:
@@ -1742,7 +1837,8 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
             "host": urllib.parse.urlsplit(origin).hostname,
             "channel": channel,
             "release": release,
-            "previous_release": previous.get("release"),
+            "previous_release": (previous.get("previous_release") if previous.get("release") == release
+                             else previous.get("release")),
             "publications": records,
             "enabled": not current.get("origin") or bool(current.get("enabled")),
             "sequence": manifest["sequence"],
@@ -1772,7 +1868,7 @@ def sync_locked(arguments, origin, upstream, github=False, preserve_source=False
         return {"ok": True, "release": release, "sequence": manifest["sequence"], "mode": "pull",
                 "origin": origin, "upstream": upstream, "url": origin.rstrip("/") + "/miga/"}
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        recover_sync(arguments.state_dir)
 
 
 def _release_from_path(path: str) -> str:
@@ -1783,7 +1879,7 @@ def _release_from_path(path: str) -> str:
 
 
 def set_enabled(arguments, enabled: bool) -> dict:
-    with MirrorLock(arguments.lock):
+    with publication_lock(arguments):
         state = load_state(arguments.state_dir)
         if not state.get("origin"):
             raise MirrorError("not_configured")
@@ -1847,29 +1943,153 @@ def op_enable(arguments) -> dict:
     return set_enabled(arguments, True)
 
 
-def op_gc(arguments) -> dict:
-    with MirrorLock(arguments.lock):
-        state = load_state(arguments.state_dir)
-        releases_root = arguments.site_root / "update" / "releases"
-        if not releases_root.is_dir():
-            return {"ok": True, "removed": []}
-        protected = set()
-        for record in publications(state).values():
-            protected.update((record.get("release"), record.get("previous_release")))
-            for item in record.get("shared") or []:
-                protected.add(_release_from_path(item["path"]))
-        keep = max(DEFAULT_KEEP, arguments.keep)
-        candidates = sorted((entry for entry in releases_root.iterdir()
-                             if entry.is_dir() and RELEASE_DIR.fullmatch(entry.name)
-                             and entry.name not in protected),
-                            key=lambda path: [int(part) for part in path.name.split(".")], reverse=True)
-        removed = []
-        for entry in candidates[keep:]:
-            age = now_utc() - datetime.fromtimestamp(entry.stat().st_mtime, timezone.utc)
-            if age < timedelta(days=max(RETENTION_DAYS, arguments.min_age_days)):
+def protected_files(root, state):
+    active = {item["path"] for item in state.get("installers", [])}
+    releases = set()
+    for record in publications(state).values():
+        releases.update((record.get("release"), record.get("previous_release")))
+        active.update(item["path"] for item in record.get("shared") or [])
+    # A disabled channel or an unadopted old manifest can still reference artifacts.
+    # Untrusted metadata can only add protection, never authorize removal.
+    for channel in CHANNELS:
+        for suffix in ("", ".disabled", ".untracked"):
+            path = checked_path(root, "update/%s/v2/manifest.json%s" % (channel, suffix))
+            if not path.exists():
                 continue
-            shutil.rmtree(entry, ignore_errors=True)
-            removed.append(entry.name)
+            raw = read_bounded(path, MAX_MANIFEST_BYTES)
+            if hashlib.sha256(raw).hexdigest() == publications(state).get(channel, {}).get("manifest_sha256"):
+                continue
+            payload = mv.parse_payload(mv.parse_envelope(raw).payload)
+            for platform in (payload.windows, payload.android, (payload.windows or {}).get("msp")):
+                if platform:
+                    active.add(platform["path"])
+    releases.update(_release_from_path(url) for url in active)
+    return active, releases
+
+
+def remove_verified(path, item):
+    if not path.exists():
+        return False
+    if (path.is_symlink() or path.stat().st_nlink != 1 or path.is_mount()
+            or not isinstance(item["sha256"], str) or not HEX64.fullmatch(item["sha256"])
+            or type(item["size"]) is not int or not 0 < item["size"] <= MAX_ARTIFACT_BYTES):
+        raise MirrorError("cleanup_unverified", path.name)
+    verify_artifact(path, item["size"], item["sha256"])
+    path.unlink()
+    return True
+
+
+def cleanup_files(args, state, collect=False):
+    root = args.site_root
+    if not state.get("release"):
+        return []
+    if state.get("portal_links_error"):
+        raise MirrorError("cleanup_waiting_for_portal")
+    pair = full_pair(state["installers"])
+    for item in pair:
+        verify_artifact(checked_path(root, item["path"][1:]), item["size"], item["sha256"])
+    active, protected = protected_files(root, state)
+    releases = checked_path(root, "update/releases")
+    retired = set()
+    if collect:
+        keep = max(DEFAULT_KEEP, args.keep)
+        candidates = sorted((entry for entry in releases.iterdir() if RELEASE_DIR.fullmatch(entry.name)
+                             and entry.name not in protected and not entry.is_symlink() and entry.is_dir()),
+                            key=lambda path: list(map(int, path.name.split("."))), reverse=True)
+        for directory in candidates[keep:]:
+            age = now_utc() - datetime.fromtimestamp(directory.stat().st_mtime, timezone.utc)
+            if age >= timedelta(days=max(RETENTION_DAYS, args.min_age_days)):
+                retired.add(directory.name)
+    records = {item["path"]: item for item in state.get("managed_files", [])}
+    # Optional administrator attestations for pre-registry MIGA installations.
+    import_path = checked_path(args.state_dir, "legacy-downloads.json")
+    legacy = []
+    if import_path.exists():
+        data = json.loads(read_bounded(import_path, 1024 * 1024))
+        if data["origin"] != state["origin"]:
+            raise MirrorError("cleanup_origin_mismatch")
+        for item in data["files"]:
+            if item["path"].startswith("/miga-"):
+                legacy.append(item)
+            else:
+                records.setdefault(item["path"], file_record(item))
+    failed, removed = [], set()
+    for name, item in list(records.items()):
+        match = ARTIFACT.fullmatch(name)
+        if not match or name in active or (not match[2] and match[1] not in retired):
+            continue
+        try:
+            path = checked_path(root, name[1:])
+            if path.parent.is_mount() or (releases / match[1]).is_mount():
+                raise MirrorError("unsafe_publish_path")
+            if remove_verified(path, item):
+                prune_empty(path.parent, releases)
+                if not (releases / match[1]).exists():
+                    removed.add(match[1])
+            del records[name]
+        except (OSError, MirrorError):
+            failed.append(name)
+    if legacy and root == DEFAULT_SITE_ROOT and args.state_dir == DEFAULT_STATE_DIR:
+        failed.extend(nginx.retire_old_downloads(state["host"], legacy, remove_verified, MirrorError))
+    if state.get("managed_files", []) != list(records.values()):
+        state["managed_files"] = list(records.values())
+        save_state(args.state_dir, state)
+    if failed:
+        raise MirrorError("cleanup_incomplete", ", ".join(failed[:4]))
+    return sorted(removed)
+
+
+def retry_cleanup(args, collect=False):
+    state = load_state(args.state_dir)
+    try:
+        removed = cleanup_files(args, state, collect)
+        if state.pop("cleanup_error", None):
+            save_state(args.state_dir, state)
+        return removed
+    except (OSError, KeyError, TypeError, ValueError, MirrorError, mv.VerifyError) as error:
+        code = getattr(error, "code", "cleanup_incomplete")
+        args.cleanup_error = code
+        try:
+            journal(args.state_dir, "cleanup", "%s %s" % (code, str(error)[:512]))
+            state["cleanup_error"] = code
+            save_state(args.state_dir, state)
+        except OSError:
+            pass
+        if collect:
+            raise MirrorError("cleanup_incomplete", code) from error
+        return []
+
+
+@contextmanager
+def publication_lock(args, cleanup=True):
+    with MirrorLock(args.lock):
+        try:
+            recover_publication(args.state_dir, args.site_root)
+            recover_sync(args.state_dir)
+            yield
+            if cleanup:
+                args.cleanup_error = None
+                retry_cleanup(args)
+        except OSError as error:
+            raise MirrorError("publish_failed", str(error)) from error
+
+
+def recover_sync(private):
+    marker = checked_path(private, "sync.pending")
+    if not marker.exists():
+        return
+    name = marker.read_text("ascii")
+    if not re.fullmatch(r"sync-[0-9a-f]{32}", name):
+        raise MirrorError("state_invalid")
+    staging = checked_path(private, name)
+    if staging.exists():
+        shutil.rmtree(staging)
+    marker.unlink()
+
+
+def op_gc(arguments) -> dict:
+    with publication_lock(arguments, cleanup=False):
+        removed = retry_cleanup(arguments, collect=True)
         if removed:
             journal(arguments.state_dir, "gc", "removed=" + ",".join(removed))
         return {"ok": True, "removed": removed}
@@ -1913,7 +2133,7 @@ def activate_site(args, portal):
 
 def op_site(arguments):
     import miga_portal
-    with MirrorLock(arguments.lock):
+    with publication_lock(arguments, cleanup=arguments.operation == "site-mode"):
         try:
             if arguments.operation == "site-activate":
                 return activate_site(arguments, miga_portal)
@@ -2090,6 +2310,8 @@ def main(argv: list[str]) -> int:
         parser.error("--folder requires --release-only")
     try:
         result = arguments.handler(arguments)
+        if getattr(arguments, "cleanup_error", None):
+            result["cleanup_error"] = arguments.cleanup_error
     except MirrorError as error:
         journal_sync_failure(arguments, error.code)
         payload = {"ok": False, "error": error.code, "detail": error.detail}

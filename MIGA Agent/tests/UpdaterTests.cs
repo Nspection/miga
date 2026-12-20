@@ -30,6 +30,13 @@ internal static class UpdaterTests
         Console.WriteLine($"MIGA-22 focused notification run: {cases} case groups passed");
     }
 
+    public static async Task RunCacheTestsAsync()
+    {
+        using var fixture = new Fixture();
+        await DownloaderTestsAsync(fixture);
+        Console.WriteLine("MIGA-23 package cache passed");
+    }
+
     public static async Task RunAsync()
     {
         using var fixture = new Fixture();
@@ -3222,7 +3229,137 @@ internal static class UpdaterTests
         if (File.Exists(blockedTarget + ".partial"))
             throw new Exception("local file failure left a .partial file");
         added++;
-        return added;
+        await RetentionTestsAsync(fixture, candidate);
+        return added + 1;
+    }
+
+    private static async Task RetentionTestsAsync(Fixture fixture, UpdateCandidate template)
+    {
+        var options = fixture.Options(fixture.NewRoot());
+        using var handler = new MutableBytesHandler([]);
+        using var client = new HttpClient(handler);
+        var downloader = new PackageDownloader(options, client);
+        var token = CancellationToken.None;
+
+        UpdateCandidate Offer(int build, string kind = "msi")
+        {
+            var data = handler.Data = Enumerable.Repeat((byte)build, 1000 + build).ToArray();
+            return template with
+            {
+                Windows = template.Windows with { ProductVersion = $"1.3.{build}" },
+                Artifact = template.Artifact with
+                {
+                    Kind = kind, Size = data.Length,
+                    Sha256 = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant()
+                }
+            };
+        }
+        void Inventory(DownloadedPackage expected)
+        {
+            var files = new DirectoryInfo(options.UpdatesRoot).GetFiles("*", SearchOption.AllDirectories)
+                .Where(f => f.Extension is ".msi" or ".msp" or ".partial").ToList();
+            if (files.Count != 1 || files[0].FullName != expected.Path || files[0].Length != expected.Size ||
+                InstalledRelease.HashFile(expected.Path) != expected.Sha256) throw new Exception("invalid cache inventory");
+            Console.WriteLine($"PASS {expected.Version} {expected.Kind} files={files.Count} bytes={expected.Size} sha256={expected.Sha256}");
+        }
+
+        var first = await downloader.DownloadAsync(Offer(36), null, token);
+        Inventory(first);
+        var second = Offer(37, "msp");
+        var parallel = await Task.WhenAll(downloader.DownloadAsync(second, null, token),
+            new PackageDownloader(options, client).DownloadAsync(second, null, token));
+        fixture.Equal(2, handler.Calls, "parallel requests reuse verified bytes");
+        Inventory(parallel[0]);
+        var third = Offer(38);
+        DownloadedPackage latest;
+        using (File.Open(parallel[0].Path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            latest = await downloader.DownloadAsync(third, null, token);
+            if (!File.Exists(parallel[0].Path)) throw new Exception("deleted busy package");
+        }
+        var orphan = first.Path + ".partial";
+        File.WriteAllBytes(orphan, [0xd0, 0xcf, 0x11]);
+        var support = Path.Combine(Path.GetDirectoryName(first.Path)!, "result.json");
+        File.WriteAllText(support, "keep");
+        await PackageMaintenance.RecoverAsync(options, token);
+        Inventory(latest);
+        fixture.Equal("keep", File.ReadAllText(support), "support file");
+        await downloader.DownloadAsync(third, null, token, false);
+        fixture.Equal(3, handler.Calls, "repeat no network");
+
+        var corrupt = Offer(39);
+        handler.Data[0]++;
+        try { await downloader.DownloadAsync(corrupt, null, token); throw new Exception("corrupt accepted"); }
+        catch (UpdateFailure error) when (error.WireCode == "UPD_HASH") { }
+        Inventory(latest);
+        using (var cancel = new CancellationTokenSource())
+        {
+            var next = Offer(40);
+            try { await downloader.DownloadAsync(next, new CancelProgress(cancel), cancel.Token); throw new Exception("cancel ignored"); }
+            catch (OperationCanceledException) { }
+        }
+        Inventory(latest);
+        using (var gate = await PackageMaintenance.AcquireAsync(options, token))
+        using (var cancel = new CancellationTokenSource(50))
+        {
+            try { await downloader.DownloadAsync(third, null, cancel.Token); throw new Exception("lock ignored"); }
+            catch (OperationCanceledException) { }
+        }
+        // The last verified package remains available after a failed installation,
+        // including a retry after rollback. The current manifest still controls reuse.
+        UpdateMarkerStore.Write(options, new UpdateMarker { Package = latest.Path, PackageSha256 = latest.Sha256,
+            To = latest.Version, RecoveryComplete = true, Outcome = UpdateOutcomes.Failed, InstallerExitCode = 1603 });
+        await PackageMaintenance.RecoverAsync(options, token);
+        var beforeRetry = handler.Calls;
+        Inventory(await downloader.DownloadAsync(third, null, token, false));
+        fixture.Equal(beforeRetry, handler.Calls, "rollback retry avoids network");
+        var truncated = Offer(41);
+        handler.Data = handler.Data[..10];
+        try { await downloader.DownloadAsync(truncated, null, token); throw new Exception("truncated accepted"); }
+        catch (UpdateFailure error) when (error.WireCode == "UPD_SIZE") { }
+        Inventory(latest);
+        // Inject ERROR_DISK_FULL at the last progress callback, after the
+        // partial has been written but before commit. Never fill the host drive.
+        try
+        {
+            await downloader.DownloadAsync(Offer(42), new DiskFullProgress(), token);
+            throw new Exception("disk-full error ignored");
+        }
+        catch (UpdateFailure error) when (error.WireCode == "UPD_FILE") { }
+        Inventory(latest);
+        var collision = Offer(43);
+        var collisionPath = UpdatePackageCache.TargetPath(collision, options);
+        Directory.CreateDirectory(Path.GetDirectoryName(collisionPath)!);
+        File.WriteAllText(collisionPath, "unrelated");
+        File.WriteAllText(orphan, "unrelated");
+        try { await downloader.DownloadAsync(collision, null, token); throw new Exception("foreign file replaced"); }
+        catch (UpdateFailure error) when (error.WireCode == "UPD_FILE") { }
+        await PackageMaintenance.RecoverAsync(options, token);
+        fixture.Equal("unrelated", File.ReadAllText(collisionPath), "unknown MSI preserved");
+        fixture.Equal("unrelated", File.ReadAllText(orphan), "unknown partial preserved");
+        fixture.Equal(latest.Sha256, InstalledRelease.HashFile(latest.Path)!, "failed replacement preserves cache");
+        var foreign = Path.Combine(options.UpdatesRoot, Guid.NewGuid().ToString("N") + ".msi");
+        var machine = Path.Combine(options.UpdatesRoot, "miga-install-" + latest.Sha256 + ".msi");
+        File.WriteAllText(foreign, "foreign");
+        File.Copy(latest.Path, machine);
+        UpdateMarkerStore.Write(options, new UpdateMarker { Package = machine });
+        PackageMaintenance.CleanMachineStaging(options);
+        if (!File.Exists(machine)) throw new Exception("removed active machine copy");
+        UpdateMarkerStore.Write(options, new UpdateMarker { Package = machine, RecoveryComplete = true });
+        PackageMaintenance.CleanMachineStaging(options);
+        if (File.Exists(machine) || !File.Exists(foreign)) throw new Exception("machine cleanup ownership");
+        fixture.Equal("Сайт обновлений", UpdateTexts.SourceOfficialName, "default source");
+    }
+
+    private sealed class DiskFullProgress : IProgress<UpdateDownloadProgress>
+    {
+        public void Report(UpdateDownloadProgress value) =>
+            throw new IOException("simulated disk full", unchecked((int)0x80070070));
+    }
+
+    private sealed class CancelProgress(CancellationTokenSource cancel) : IProgress<UpdateDownloadProgress>
+    {
+        public void Report(UpdateDownloadProgress value) => cancel.Cancel();
     }
 
     private sealed class BytesHandler(byte[] data) : HttpMessageHandler

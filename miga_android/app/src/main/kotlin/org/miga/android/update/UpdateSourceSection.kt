@@ -51,7 +51,7 @@ private data class PreflightStep(val title: String, val status: PreflightStatus)
 /**
  * «Источник обновлений» block of the Android «Настройки → Обновления» page (04-UX §3.2).
  * The block never changes the source by itself: «Изменить источник…» opens the preflight
- * screen, «Вернуть официальный» asks for confirmation and writes an explicit official choice.
+ * screen, «Вернуть по умолчанию» asks for confirmation and writes an explicit official choice.
  */
 @Composable
 internal fun UpdateSourcePanel(
@@ -88,7 +88,7 @@ internal fun UpdateSourcePanel(
             Text(UpdateSourceTexts.NOT_RUN, style = MaterialTheme.typography.bodySmall)
         } else {
             Text(
-                if (current.isOfficial) "Официальный сайт MIGA" else "Сайт владельца: ${current.host}",
+                if (current.isOfficial) "Сайт обновлений" else "Сайт владельца: ${current.host}",
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(current.manifestUrl, style = MaterialTheme.typography.bodySmall,
@@ -124,7 +124,7 @@ internal fun UpdateSourcePanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
         VariantRow("Изменить источник…", "Проверить адрес и сохранить", enabled = !resetting, onClick = onOpenChange)
         if (current != null && !current.isOfficial) {
-            VariantRow("Вернуть официальный", "Обновления с официального сайта MIGA",
+            VariantRow("Вернуть по умолчанию", "Сайт обновлений",
                 enabled = !resetting, onClick = { confirmReset = true })
         }
     }
@@ -132,8 +132,8 @@ internal fun UpdateSourcePanel(
     if (confirmReset) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmReset = false },
-            title = { Text("Вернуть официальный источник?") },
-            text = { Text("Обновления снова будут проверяться на официальном сайте MIGA. Сайт владельца будет забыт. Выбор сохранится после перезапуска.") },
+            title = { Text("Вернуть источник по умолчанию?") },
+            text = { Text("Для проверки обновлений снова будет использоваться «Сайт обновлений». Сайт владельца будет забыт. Выбор сохранится после перезапуска.") },
             confirmButton = {
                 TextButton(onClick = {
                     if (resetting || !confirmReset) return@TextButton
@@ -144,7 +144,7 @@ internal fun UpdateSourcePanel(
                             val result = coordinator.saveOfficialSource()
                             currentCoroutineContext().ensureActive()
                             reload()
-                            onMessage(if (result.saved) "Официальный источник обновлений восстановлен."
+                            onMessage(if (result.saved) "Восстановлен источник обновлений по умолчанию."
                                 else result.failureMessage())
                         } finally {
                             resetting = false

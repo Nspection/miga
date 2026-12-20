@@ -38,7 +38,7 @@ namespace MIGA_Agent.Updater
 
         public string DisplayHost => new Uri(Origin, UriKind.Absolute).Host;
 
-        /// <summary>"Официальный сайт MIGA" or "Сайт владельца: host" (DESIGNER §3.3).</summary>
+        /// <summary>"Сайт обновлений" or "Сайт владельца: host" (DESIGNER §3.3).</summary>
         public string DisplayName => IsOfficial ? UpdateTexts.SourceOfficialName : UpdateTexts.SourceOwnerName(DisplayHost);
 
         public string KindText => Priority switch

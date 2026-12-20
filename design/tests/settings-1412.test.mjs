@@ -128,9 +128,14 @@ test('Ошибка проверки обновлений: диалог error, п
   act(s, '1412-pref-updates-check'); assert.equal(u.error, ''); assert.equal(u.dialog.mode, 'uptodate'); assert.match(u.detail, /Обновлений нет · проверено сегодня/);
 });
 
-test('Источник обновлений: изменить → ошибка/сохранение URL → вернуть официальный', () => {
+test('Источник обновлений: изменить → ошибка/сохранение URL → вернуть по умолчанию', () => {
   const s = state('settings-small-dark'); const u = s.preferences.updates;
-  act(s, '1412-pref-updates-open'); act(s, '1412-pref-update-source-change'); assert.equal(u.sourceEditing, true);
+  act(s, '1412-pref-updates-open');
+  act(s, '1412-pref-update-source-reset');
+  assert.ok(!u.confirmReset);
+  assert.equal(u.isOfficial, true);
+  assert.equal(u.sourceName, 'Сайт обновлений');
+  act(s, '1412-pref-update-source-change'); assert.equal(u.sourceEditing, true);
   for (const value of ['http://mirror.example.test','https://127.0.0.1','https://example.test:8080','https://demo.local','https://user:test@demo.test','https://example.test/path']) {
     change(s,'1412-pref-update-source-input',{value});
     act(s,'1412-pref-update-source-check');
@@ -155,7 +160,12 @@ test('Источник обновлений: изменить → ошибка/�
   act(s,'1412-pref-update-source-save');
   assert.equal(u.sourceUrl,'https://mirror.example.test');
   assert.equal(u.sourceEditing,false);
-  act(s, '1412-pref-update-source-reset'); assert.equal(u.sourceUrl, 'https://updates.example.test/miga'); assert.equal(u.sourceName, 'example.test'); assert.equal(u.sourceOriginKind, 'Источник по умолчанию.');
+  act(s, '1412-pref-update-source-reset');
+  act(s, '1412-pref-update-source-reset-cancel');
+  assert.equal(u.sourceName, 'Сайт владельца: mirror.example.test');
+  act(s, '1412-pref-update-source-reset');
+  act(s, '1412-pref-update-source-reset-confirm');
+  assert.equal(u.sourceUrl, 'https://updates.example.test/miga'); assert.equal(u.sourceName, 'Сайт обновлений'); assert.equal(u.sourceOriginKind, 'Источник по умолчанию.');
 });
 
 test('Подсказки, журнал и диагностика открываются/закрываются; статус обновляется', () => {

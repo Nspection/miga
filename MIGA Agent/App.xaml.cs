@@ -119,6 +119,7 @@ namespace MIGA_Agent
                 }
                 if (report == null && UpdateRecovery.IsRecoveryPending(options))
                     report = UpdateRecovery.EvaluateAndApply(options);
+                await PackageMaintenance.RecoverAsync(options, activationStopping.Token).ConfigureAwait(false);
                 if (report == null) return;
                 var kind = report.Outcome switch
                 {

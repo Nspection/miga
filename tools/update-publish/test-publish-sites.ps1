@@ -24,6 +24,20 @@ try {
         -WindowsPackage $msi -AndroidPackage $apk -SiteOrigin https://example.org `
         -GitHubReleaseDir $dir -FullPortalOrigins @() -IssuerOrigin "" | ConvertFrom-Json
     if (!(Test-Path $summary.site_bundle) -or !(Test-Path $summary.v1_manifest)) { throw 'Legacy output missing' }
+    $mirrorArgs = @('-B', "$PSScriptRoot/../../miga_server/miga-mirror.py", '--state-dir', "$root/private",
+        '--lock', "$root/lock", '--site-root', "$root/www", '--service-dir', "$root/service",
+        'publish', '--staging', "$root/out", '--origin', 'https://example.org', '--channel', 'qa',
+        '--keyring', "$root/keyring.json")
+    $deployed = & python @mirrorArgs | ConvertFrom-Json
+    if ($LASTEXITCODE -or !$deployed.published -or $deployed.mode -ne 'pull' -or
+        (Get-ChildItem -LiteralPath "$root/www/update/releases/1.4.2" -File -Recurse).Count -ne 2) {
+        throw 'Pull release must reuse exactly two shared artifacts'
+    }
+    try {
+        & "$PSScriptRoot/publish-v2.ps1" -Cli $Cli -KeyFile $key -KeyId test-sites -PrimaryMsi $msi `
+            -PayloadTemplate "$root/template.json" -Sequence 43 -OutDir "$root/bad" -Release 1.4.3
+        throw 'Accepted an incomplete pair'
+    } catch { if ($_.Exception.Message -notlike 'Site publication requires*') { throw } }
     Copy-Item "$PSScriptRoot/publish-v2.ps1","$PSScriptRoot/publish-sites.ps1","$PSScriptRoot/site-bundle.ps1" -Destination $root
     Set-Content "$root/personalize-msi.ps1" @'
 param($Msi,$OutFile,$UpdateSource,[switch]$FullPortal,$CertificateThumbprint)

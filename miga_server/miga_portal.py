@@ -467,7 +467,7 @@ def backup_portal_database(arguments, mirror, name, target):
 
 
 def download_rows(state):
-    """Automatic portal rows, one per platform with MSI/APK preferred over MSP."""
+    """Only a complete pair of full installers belongs on the download page."""
     origin = (state.get("origin") or "").rstrip("/")
     selected = {}
     for installer in state.get("installers", []):
@@ -481,13 +481,9 @@ def download_rows(state):
             continue
         if not isinstance(url, str) or not url.startswith("https://") or len(url) > 1024:
             continue
-        name = str(installer.get("name") or installer.get("path") or url).lower()
-        rank = 1 if name.endswith(".msp") else 0
-        row = {"platform": platform, "release": release, "channel": channel, "url": url}
-        current = selected.get(platform)
-        if current is None or rank < current[0]:
-            selected[platform] = (rank, row)
-    return [selected[platform][1] for platform in ("windows", "android") if platform in selected]
+        if url.endswith(".msi" if platform == "windows" else ".apk"):
+            selected.setdefault(platform, {"platform": platform, "release": release, "channel": channel, "url": url})
+    return [selected["windows"], selected["android"]] if len(selected) == 2 else []
 
 
 def backfill_portal_state(arguments, mirror, full):
@@ -1071,11 +1067,6 @@ def apply(args, mirror, result, owner):
         if args.docker_runtime and result["mode"] == "light" and runtime().selected():
             runtime().stop()
         raise
-    if switched and nginx.STATIC in before:
-        try:
-            nginx.retire_old_downloads()
-        except (OSError, ValueError):
-            mirror.journal(args.state_dir, "cleanup", "legacy_cleanup_incomplete")
     # A completed site-mode apply (after the service restart and all checks) is a successful
     # recovery point: recheck runtime scripts and clear a stale runtime_error warning.
     mirror.refresh_runtime_safe(args)

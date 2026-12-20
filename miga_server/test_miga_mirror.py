@@ -329,6 +329,8 @@ class MirrorTestCase(unittest.TestCase):
             "installers": [
                 {"platform": "windows", "name": "MIGA-site.msi", "size": 4,
                  "sha256": hashlib.sha256(b"msi!").hexdigest()},
+                {"platform": "android", "name": "MIGA-site.apk", "size": 4,
+                 "sha256": hashlib.sha256(b"apk!").hexdigest()},
             ],
             "generated_at": mirror.iso(datetime.now(timezone.utc)),
             "not_before": mirror.iso(datetime.now(timezone.utc) - timedelta(days=1)),
@@ -349,8 +351,7 @@ class MirrorTestCase(unittest.TestCase):
         (staging / "update" / CHANNEL / "v2" / "manifest.json").write_bytes(manifest)
         (staging / "site-bundle.json").write_bytes(envelope(bundle_payload, "mirror-fixture-2026b", private))
         (staging / "update/releases" / RELEASE / "site/MIGA-site.msi").write_bytes(b"msi!")
-        installers = [item["platform"] for item in bundle_payload["installers"]]
-        self.assertEqual(["windows"], installers)
+        (staging / "update/releases" / RELEASE / "site/MIGA-site.apk").write_bytes(b"apk!")
         return self.deploy(staging=str(staging))
 
     def test_new_site_uses_signed_issuer(self):
@@ -490,6 +491,60 @@ class MirrorTestCase(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertTrue(manifest.exists())
 
+    def test_retention_retry_legacy_and_failure(self):
+        self.deploy()
+        releases = self.site_root / "update/releases"
+        old = releases / "1.3.21/site/MIGA-1.3.21.apk"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"retire")
+        other = old.with_name("private.apk")
+        other.write_bytes(b"untouched")
+        record = dict(path="/" + old.relative_to(self.site_root).as_posix(), size=6,
+                      sha256=mirror.sha256_file(old))
+        (self.state_dir / "legacy-downloads.json").write_text(json.dumps(dict(origin=ORIGIN, files=[record])))
+        with mirror.MirrorLock(self.lock):
+            with self.assertRaises(mirror.MirrorError) as busy:
+                self.deploy()
+            self.assertEqual("mirror_busy", busy.exception.code)
+        with mock.patch.object(mirror, "remove_verified", side_effect=PermissionError("busy")):
+            self.deploy()
+        self.assertTrue(old.exists())
+        self.assertEqual("cleanup_incomplete", mirror.load_state(self.state_dir)["cleanup_error"])
+        old.write_bytes(b"forged")
+        self.deploy()
+        self.assertTrue(old.exists())
+        old.write_bytes(b"retire")
+        self.deploy()
+        self.assertFalse(old.exists())
+        self.assertEqual(b"untouched", other.read_bytes())
+        self.assertNotIn("cleanup_error", mirror.load_state(self.state_dir))
+        live = mirror.load_state(self.state_dir)
+        (self.staging / live["installers"][1]["path"][1:]).unlink()
+        with self.assertRaises(mirror.MirrorError):
+            self.deploy()
+        self.assertEqual(live, mirror.load_state(self.state_dir))
+        for item in live["installers"]:
+            mirror.verify_artifact(self.site_root / item["path"][1:], item["size"], item["sha256"])
+
+    @unittest.skipUnless(os.name == "posix", "Linux symlinks")
+    def test_cleanup_rejects_linked_site(self):
+        self.deploy()
+        target = self.root / "foreign"
+        target.mkdir()
+        file = target / "MIGA.apk"
+        file.write_bytes(b"outside")
+        linked = self.site_root / "update/releases/1.2.3/site"
+        linked.parent.mkdir(parents=True)
+        linked.symlink_to(target)
+        state = mirror.load_state(self.state_dir)
+        state["managed_files"].append(dict(path="/update/releases/1.2.3/site/MIGA.apk", size=7,
+                                           sha256=mirror.sha256_file(file)))
+        mirror.save_state(self.state_dir, state)
+        self.deploy()
+        self.assertEqual(b"outside", file.read_bytes())
+        self.assertTrue(linked.is_symlink())
+        self.assertIn("cleanup_error", mirror.load_state(self.state_dir))
+
     def test_gc_keeps_current_and_previous(self):
         self.deploy()
         releases = self.site_root / "update" / "releases"
@@ -501,9 +556,31 @@ class MirrorTestCase(unittest.TestCase):
             os.utime(directory, (old, old))
         result = mirror.op_gc(self.arguments((mirror.op_gc, {"keep": 2, "min_age_days": 30})))
         self.assertTrue(result["ok"])
-        self.assertIn("1.3.30", result["removed"])
+        self.assertEqual([], result["removed"])
+        self.assertTrue((releases / "1.3.30/old.msi").exists())
         self.assertTrue((releases / RELEASE).is_dir())
 
+    def test_registered_gc_keeps_aliases_and_retention(self):
+        self.deploy()
+        state = mirror.load_state(self.state_dir)
+        base = self.site_root / "update/releases"
+        for number in range(30, 37):
+            directory = base / ("1.3.%s" % number)
+            directory.mkdir()
+            target = directory / "MIGA.msi"
+            target.write_bytes(b"old")
+            state["managed_files"].append(dict(path="/" + target.relative_to(self.site_root).as_posix(),
+                                               size=3, sha256=mirror.sha256_file(target)))
+            old = time.time() - (1 if number == 33 else 90) * 86400
+            os.utime(directory, (old, old))
+        state["publications"]["stable"] = dict(release="1.3.30", previous_release="1.3.31",
+                                                shared=[state["managed_files"][-5]])
+        mirror.save_state(self.state_dir, state)
+        result = mirror.op_gc(self.arguments((mirror.op_gc, {"keep": 2, "min_age_days": 30})))
+        self.assertEqual(["1.3.34"], result["removed"])
+        self.assertEqual(6, len(list(base.glob("*/MIGA.msi"))))
+
+    @unittest.skipUnless(hasattr(os, "fork"), "Linux process interruption")
     def test_sync_recovers_after_process_exit_before_manifest_commit(self):
         self.deploy()
         upstream = "https://upstream.example.org"
@@ -538,13 +615,16 @@ class MirrorTestCase(unittest.TestCase):
             state = mirror.load_state(self.state_dir)
             self.assertEqual(SEQUENCE + 1, state["sequence"])
             self.assertEqual(self.release["manifest"], published.read_bytes())
+            # New transactions roll back uncommitted metadata on the next lock.
             files[relative] = self.release["manifest"]
-            with self.assertRaises(mirror.MirrorError) as raised:
-                mirror.op_sync(args)
-            self.assertEqual("published_manifest_mismatch", raised.exception.code)
+            self.assertTrue(mirror.op_sync(args)["up_to_date"])
+            self.assertEqual(SEQUENCE, mirror.load_state(self.state_dir)["sequence"])
+            self.assertFalse(list(self.state_dir.glob("sync-*")))
+            self.assertFalse((self.state_dir / "publication.pending").exists())
             files[relative] = intended
-            mirror.save_state(self.state_dir, dict(state, runtime_error="restart_failed"))
-            self.assertTrue(mirror.op_sync(args)["recovered"])
+            mirror.op_sync(args)
+            state = mirror.load_state(self.state_dir)
+            self.assertEqual(SEQUENCE + 1, state["sequence"])
             self.assertEqual(intended, published.read_bytes())
             self.assertEqual(state["manifest_sha256"], mirror.sha256_file(published))
             self.assertEqual(state, mirror.load_state(self.state_dir))
@@ -611,7 +691,7 @@ class MirrorTestCase(unittest.TestCase):
                     before = mirror.journal_tail(self.state_dir, 20)
                     journal = contextlib.nullcontext() if journal_available else mock.patch.object(
                         mirror, "journal", side_effect=OSError(errno.EACCES, "journal denied"))
-                    with mock.patch.object(mirror.tempfile, "mkdtemp", side_effect=OSError(code, "private path")), \
+                    with mock.patch.object(mirror, "write_atomic", side_effect=OSError(code, "private path")), \
                             mock.patch.object(mirror, "_download") as download, journal, \
                             contextlib.redirect_stdout(io.StringIO()) as output:
                         self.assertEqual(mirror.main(args), 1)
@@ -648,7 +728,7 @@ class MirrorTestCase(unittest.TestCase):
         self.assertTrue(result["site_update_supported"])
         self.assertEqual(mirror.PORTAL_SCHEMA_REQUIRED, 7)
         self.assertEqual(result["portal_schema_required"], 7)
-        self.assertEqual(mirror.MODULE_REVISION, "3.5.0")
+        self.assertEqual(mirror.MODULE_REVISION, "3.5.1")
 
     def _latest(self, release="1.4.0", sequence=SEQUENCE + 1, manifest_sha="c" * 64):
         return {"channel": CHANNEL, "sequence": sequence, "manifest_sha256": manifest_sha,
@@ -1012,7 +1092,7 @@ class MirrorTestCase(unittest.TestCase):
             result = mirror.sync_locked(args, ORIGIN, mirror.GITHUB_ORIGIN, github=True)
         self.assertEqual("1.3.41", result["release"])
         state = mirror.load_state(self.state_dir)
-        self.assertEqual(["windows", "android", "windows"],
+        self.assertEqual(["windows", "android"],
                          [item["platform"] for item in state["installers"]])
         import miga_portal as portal_module
         rows = portal_module.download_rows(state)
@@ -1266,6 +1346,81 @@ class StaticSiteTests(unittest.TestCase):
         request = urllib.request.Request("https://127.0.0.1:%d%s" % (self.port, path), method=method)
         return urllib.request.urlopen(request, context=self.context, timeout=5)
 
+    @unittest.skipUnless(os.name == "posix", "site activation requires Linux symlinks")
+    def test_site_upgrade_preserves_published_pair(self):
+        """Both clients use site-activate. Keep real publication, rollback and HTTPS reads."""
+        import miga_portal as portal
+
+        backup = self.root / "before-activation"
+        self.www.rename(backup)
+        self.addCleanup(backup.rename, self.www)
+        self.www.mkdir()
+        self.addCleanup(shutil.rmtree, self.www)
+        stand = MirrorTestCase()
+        stand.setUp()
+        self.addCleanup(stand.tearDown)
+        stand.site_root = self.www
+        stand.deploy()
+        published = mirror.load_state(stand.state_dir)
+        args = mirror.build_parser().parse_args([
+            "--state-dir", str(stand.state_dir), "--site-root", str(self.www),
+            "--service-dir", str(stand.root / "service"), "--unit-dir", str(stand.root / "units"),
+            "--tls-dir", str(stand.tls_dir), "--lock", str(stand.lock),
+            "site-activate", "--expected-revision", "3.5.0"])
+        args.service_dir.mkdir()
+        (args.service_dir / "site-origin").write_text(ORIGIN)
+        previous = stand.root / "previous"
+        previous.mkdir()
+        (previous / "miga-mirror.py").write_text('MODULE_REVISION = "3.5.0"')
+        current = stand.root / "current"
+        current.symlink_to(previous)
+
+        def files():
+            return {p.relative_to(self.www): p.read_bytes() for p in self.www.rglob("*")
+                    if p.is_file() and p.suffix in (".apk", ".msi", ".msp", ".json")}
+
+        before = files()
+        def verify():
+            self.assertEqual(before, files())
+            self.assertEqual(published["installers"], mirror.load_state(stand.state_dir)["installers"])
+            with self.fetch("/miga/") as response:
+                html = response.read().decode()
+            self.assertCountEqual([".msi", ".apk"], [Path(i["path"]).suffix for i in published["installers"]])
+            for item in published["installers"]:
+                self.assertIn(item["path"], html)
+                with self.fetch(item["path"]) as response:
+                    data = response.read()
+                self.assertEqual(len(before[Path(item["path"].lstrip("/"))]), len(data))
+                self.assertEqual(item["sha256"], hashlib.sha256(data).hexdigest())
+            with self.fetch("/update/qa/v2/manifest.json") as response:
+                self.assertEqual(stand.release["manifest"], response.read())
+
+        verify()
+        # Substitute host configuration and systemd only on this temporary stand.
+        ready = dict(ready=True, mode="light", packages=[], checks=dict(domain="localhost", tls="valid"))
+        connect = socket.create_connection
+        context = ssl.create_default_context(cafile=str(self.cert))
+        with mock.patch.multiple(mirror, MIRROR_CURRENT=current, DEFAULT_SERVICE_DIR=args.service_dir,
+                                 DEFAULT_UNIT_DIR=args.unit_dir, DEFAULT_TLS_DIR=args.tls_dir,
+                                 _is_root=lambda: True, _service_active=lambda: True), \
+                mock.patch.object(portal, "CURRENT", stand.root / "rules"), \
+                mock.patch.object(portal, "preflight", return_value=ready), \
+                mock.patch.object(portal, "run"), mock.patch.object(mirror, "prepare_site_runtime"), \
+                mock.patch.object(mirror, "refresh_service_scripts", return_value="current"), \
+                mock.patch.object(ssl, "create_default_context", return_value=context), \
+                mock.patch.object(socket, "create_connection",
+                                  side_effect=lambda addr, timeout: connect((addr[0], self.port), timeout)):
+            with mock.patch.object(portal, "backfill_portal_state", return_value="page_failed"):
+                with self.assertRaisesRegex(mirror.MirrorError, "portal_state_failed"):
+                    mirror.op_site(args)
+            self.assertEqual(previous, current.resolve())
+            self.assertEqual(before, files())
+            mirror.op_site(args)
+            self.assertEqual(mirror.HERE, current.resolve())
+            with self.assertRaisesRegex(mirror.MirrorError, "site_changed"):
+                mirror.op_site(args)
+        verify()
+
     def test_qa_then_stable_legacy_disable(self):
         self.check_channels("qa", "stable", legacy=True)
 
@@ -1420,6 +1575,44 @@ class StaticSiteTests(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as raised:
                     self.fetch(path)
                 self.assertEqual(404, raised.exception.code)
+
+    def test_three_publications_https_inventory(self):
+        # Use a separate web subtree snapshot so the other live HTTPS cases keep their fixtures.
+        backup = self.root / "before-series"
+        self.www.rename(backup)
+        self.addCleanup(backup.rename, self.www)
+        self.addCleanup(shutil.rmtree, self.www, True)
+        stand = MirrorTestCase()
+        stand.setUp()
+        self.addCleanup(stand.tearDown)
+        stand.site_root = self.www
+        for index in (0, 1, 2):
+            version = "1.3.%d" % (40 + index)
+            with mock.patch.dict(globals(), RELEASE=version, SEQUENCE=SEQUENCE + index):
+                fixture = build_release(datetime.now(timezone.utc))
+            stand.keyring.write_text(json.dumps(fixture["keyring"]))
+            for relative, data in fixture["staging"].items():
+                target = stand.staging / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            for attempt in range(2):
+                stand.deploy()
+                state = mirror.load_state(stand.state_dir)
+                files = [p for p in self.www.glob("update/releases/*/site/*") if p.is_file()]
+                self.assertCountEqual([".apk", ".msi"], [p.suffix for p in files])
+                self.assertEqual({version}, {p.parent.parent.name for p in files})
+                self.assertEqual(sum(p.stat().st_size for p in files), sum(i["size"] for i in state["installers"]))
+                self.assertFalse(list(self.www.rglob(".*")))
+                with self.fetch("/miga/") as response:
+                    html = response.read().decode()
+                for item in state["installers"] + state["shared"]:
+                    if "/site/" in item["path"]:
+                        self.assertIn(item["path"], html)
+                    with self.fetch(item["path"]) as response:
+                        raw = response.read()
+                    self.assertEqual(item["size"], len(raw))
+                    self.assertEqual(item["sha256"], hashlib.sha256(raw).hexdigest())
+                print("MIGA-23", version, attempt, [(p.name, p.stat().st_size, mirror.sha256_file(p)) for p in files])
 
     def test_tls_minimum_version(self):
         strict = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

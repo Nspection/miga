@@ -94,6 +94,12 @@
   }
   function updateDialogView(state) {
     const u = state.preferences.updates; const d = u.dialog; if (!d) return '';
+    if (u.confirmReset) return `<div class="w1412-pref-backdrop"><div class="w1412-pref-dialog" role="dialog" aria-modal="true" data-testid="pref-update-dialog">
+      <h2>Вернуть источник по умолчанию?</h2><div class="w1412-pref-dialog-body">Для проверки обновлений будет использоваться «Сайт обновлений». Сайт владельца будет забыт. Выбор сохранится после перезапуска.</div>
+      <div class="w1412-pref-dialog-actions">
+      <button type="button" class="is-primary" data-action="1412-pref-update-source-reset-confirm" data-testid="pref-update-source-reset-confirm">Вернуть</button>
+      <button type="button" data-action="1412-pref-update-source-reset-cancel" data-testid="pref-update-source-reset-cancel">Отмена</button>
+      </div></div></div>`;
     if (u.sourceEditing) {
       const job = u.check, running = job.status === 'checking';
       const parsed = M.win1412settings.sourceOrigin(u.sourceDraft);
@@ -138,7 +144,7 @@
     } else {
       body = `<p>У вас последняя версия ${esc(u.installed)}.</p>`; actions = '<button type="button" data-action="1412-pref-updates-check" data-testid="pref-update-check">Проверить сейчас</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
     }
-    const info = `<p><strong>Установлена версия ${esc(u.installed)}</strong></p><p>Сборка приложения 1.4.12.0</p><div class="w1412-pref-update-source" data-testid="pref-update-source"><strong>Источник обновлений</strong><div>${esc(u.sourceName)}</div><div>${esc(u.sourceUrl)}</div><div>Канал ${esc(u.sourceChannel)} (из сборки приложения)</div><div>${esc(u.sourceOriginKind)}</div><div>Проверено сегодня в 11:53 · ${esc(u.detail)}</div><div>MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.</div><div class="w1412-pref-update-sourceactions"><button type="button" data-action="1412-pref-update-source-change" data-testid="pref-update-source-change">Изменить…</button><button type="button" data-action="1412-pref-update-source-reset" data-testid="pref-update-source-reset">Вернуть официальный</button></div></div>`;
+    const info = `<p><strong>Установлена версия ${esc(u.installed)}</strong></p><p>Сборка приложения 1.4.12.0</p><div class="w1412-pref-update-source" data-testid="pref-update-source"><strong>Источник обновлений</strong><div>${esc(u.sourceName)}</div><div>${esc(u.sourceUrl)}</div><div>Канал ${esc(u.sourceChannel)} (из сборки приложения)</div><div>${esc(u.sourceOriginKind)}</div><div>Проверено сегодня в 11:53 · ${esc(u.detail)}</div><div>MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.</div><div class="w1412-pref-update-sourceactions"><button type="button" data-action="1412-pref-update-source-change" data-testid="pref-update-source-change">Изменить…</button>${u.isOfficial ? '' : '<button type="button" data-action="1412-pref-update-source-reset" data-testid="pref-update-source-reset">Вернуть по умолчанию</button>'}</div></div>`;
     return `<div class="w1412-pref-backdrop"><div class="w1412-pref-dialog w1412-pref-updates-dialog" role="dialog" aria-modal="true" data-testid="pref-update-dialog">
       <h2>Версия и обновления</h2><div class="w1412-pref-dialog-body">${info}${body}</div><div class="w1412-pref-dialog-actions">${actions}</div>
     </div></div>`;

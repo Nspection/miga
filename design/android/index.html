@@ -4358,7 +4358,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     let h = '<div class="pad12 stack gap4"><div class="fs16 medium">Источник обновлений</div>';
     if (!src) h += '<div class="fs12 muted">Проверка ещё не выполнялась.</div>';
     else {
-      h += '<div class="fs16">' + (src.isOfficial ? 'Официальный сайт MIGA' : 'Сайт владельца: ' + esc(src.host)) + '</div>';
+      h += '<div class="fs16">' + (src.isOfficial ? 'Сайт обновлений' : 'Сайт владельца: ' + esc(src.host)) + '</div>';
       h += '<div class="fs12 muted break">' + esc(src.manifestUrl) + '</div>';
       h += '<div class="fs12 muted">Канал ' + esc((src.channel || 'qa').toUpperCase()) + ' (из сборки приложения)</div><div class="fs12 muted">' + esc(src.kindText) + '</div>';
     }
@@ -4370,7 +4370,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     h += '<div class="fs14 ' + (failed ? 'error-text' : '') + '">' + esc(rt) + '</div>' + (failed ? '<div class="fs12 muted">Источник не изменён.</div>' : '');
     h += '<div class="fs12 muted" style="margin-top:4px">MIGA проверяет обновления при запуске и раз в сутки, пока приложение открыто. Скачивание — только после вашего согласия.</div></div>';
     h += C.variantRow({ label: 'Изменить источник…', detail: 'Проверить адрес и сохранить', act: 'openUpdateSourceChange' });
-    if (src && !src.isOfficial) h += C.variantRow({ label: 'Вернуть официальный', detail: 'Обновления с официального сайта MIGA', act: 'openResetOfficialSource' });
+    if (src && !src.isOfficial) h += C.variantRow({ label: 'Вернуть по умолчанию', detail: 'Сайт обновлений', act: 'openResetOfficialSource' });
     return C.variantPanel(h);
   };
   S.updateSection = function () {
@@ -4455,9 +4455,9 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   };
   function initialSteps() { return ['Защищённое соединение (HTTPS)', 'Манифест обновлений', 'Подпись обновления', 'Канал и время публикации', 'Файл обновления'].map((title) => ({ title, status: 'WAITING' })); }
   function validateSource(m) {
-    const text = String(m.address || '').trim(); const err = model.updateOriginError(text);
+    const text = String(m.address || '').trim(); const err = text ? model.updateOriginError(text) : 'Введите адрес сайта.';
     let inputError = err || null;
-    if (!inputError) { const norm = model.normalizeUpdateOrigin(text); if (norm && norm === A.state.updateSource.current.origin) inputError = 'Этот источник уже выбран.'; else if (norm === model.OFFICIAL_UPDATE_ORIGIN) inputError = 'Официальный источник выбирается кнопкой «Вернуть официальный».'; }
+    if (!inputError) { const norm = model.normalizeUpdateOrigin(text); if (norm && norm === A.state.updateSource.current.origin) inputError = 'Этот источник уже выбран.'; else if (norm === model.OFFICIAL_UPDATE_ORIGIN) inputError = 'Источник по умолчанию выбирается кнопкой «Вернуть по умолчанию».'; }
     m.inputError = inputError; m.steps = initialSteps(); m.result = 'Проверка ещё не выполнялась.'; m.ipWarning = false; m.phase = 'IDLE';
     const norm = model.normalizeUpdateOrigin(text); if (norm) { const host = new URL(norm).hostname; m.ipWarning = /^\d+(\.\d+){3}$/.test(host); }
     return inputError;
@@ -4832,8 +4832,8 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   MR.systemInstallPermission = () => { const m = A.ui.modal; return '<div class="modal-layer" data-modal-backdrop="1"><div class="dialog wide" role="dialog" aria-modal="true"><h2 class="dialog-title">Установка неизвестных приложений</h2><div class="dialog-body"><div class="row gap8"><span class="server-avatar">M</span><div><div class="fs14 semibold" style="color:var(--on-surface)">MIGA</div><div class="fs12 muted">Разрешить установку из этого источника</div></div>' + C.switchHtml(m.allowed, 'updateInstallPermToggle', {}, { aria: 'Разрешить установку из этого источника' }) + '</div><div class="fs12 muted">Системные настройки Android · имитация. Приложение не открывает реальный экран настроек.</div></div><div class="dialog-actions">' + C.textbtn('Назад', 'updateInstallPermDone') + '</div></div></div>'; };
   ACT.openUpdateSourceChange = () => { A.ui.page = 'updateSource'; A.ui.sourceDraft = null; };
   ACT.openResetOfficialSource = () => { A.openModal({ kind: 'resetOfficialSource' }); };
-  ACT.resetOfficialConfirm = () => { A.state.updateSource.current = model.makeBase().updateSource.current; A.state.updateSource.last = null; A.closeModal(); A.toast('Официальный источник обновлений восстановлен.'); };
-  MR.resetOfficialSource = () => C.dialog('Вернуть официальный источник?', '<div>Обновления снова будут проверяться на официальном сайте MIGA. Сайт владельца будет забыт. Выбор сохранится после перезапуска.</div>', C.textbtn('Отмена', 'closeModal') + C.textbtn('Вернуть', 'resetOfficialConfirm'));
+  ACT.resetOfficialConfirm = () => { A.state.updateSource.current = model.makeBase().updateSource.current; A.state.updateSource.last = null; A.closeModal(); A.toast('Восстановлен источник обновлений по умолчанию.'); };
+  MR.resetOfficialSource = () => C.dialog('Вернуть источник по умолчанию?', '<div>Для проверки обновлений снова будет использоваться «Сайт обновлений». Сайт владельца будет забыт. Выбор сохранится после перезапуска.</div>', C.textbtn('Отмена', 'closeModal') + C.textbtn('Вернуть', 'resetOfficialConfirm'));
   ACT.sourceAddressInput = () => { if (!A.ui.sourceDraft || A.ui.sourceDraft.phase === 'CHECKING' || A.ui.sourceDraft.phase === 'SAVING') return; validateSource(A.ui.sourceDraft); };
   ACT.sourceCheckStart = () => {
     const d = A.ui.sourceDraft; if (!d || d.phase === 'CHECKING' || d.phase === 'SAVING') return;

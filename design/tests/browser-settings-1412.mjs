@@ -182,7 +182,7 @@ try {
     await click('[data-testid="pref-updates-open"]');
     assert.match(await text('[data-testid="pref-update-dialog"]'), /У вас последняя версия 1\.4\.12\./);
     assert.match(await text('[data-testid="pref-update-dialog"]'), /Установлена версия 1\.4\.12\s*Сборка приложения 1\.4\.12\.0/);
-    assert.match(await text('[data-testid="pref-update-source"]'), /example\.test.*https:\/\/updates\.example\.test\/miga.*Канал stable/s);
+    assert.match(await text('[data-testid="pref-update-source"]'), /Сайт обновлений.*https:\/\/updates\.example\.test\/miga.*Канал stable/s);
     await shot('06-settings-update-uptodate.png');
     await click('[data-testid="pref-update-close"]');
     await loadScenario('settings-update-available-dark');
@@ -230,7 +230,7 @@ try {
     assert.equal(await exists('[data-testid="pref-update-retry"]'), false);
   });
 
-  await test('Источник обновлений в диалоге: Изменить… → сохранить новый HTTPS URL → Вернуть официальный', async () => {
+  await test('Источник обновлений в диалоге: Изменить… → сохранить новый HTTPS URL → Вернуть по умолчанию', async () => {
     await loadScenario('settings-small-dark'); await click('[data-testid="pref-updates-open"]');
     await click('[data-testid="pref-update-source-change"]'); assert.equal(await exists('[data-testid="pref-update-source-input"]'), true);
     const address = '[data-testid="pref-update-source-input"]';
@@ -253,7 +253,9 @@ try {
     await click(save);
     assert.ok((await text('[data-testid="pref-update-source"]')).includes('https://other.example.test'));
     await click('[data-testid="pref-update-source-reset"]');
-    assert.match(await text('[data-testid="pref-update-source"]'), /example\.test.*https:\/\/updates\.example\.test\/miga.*Источник по умолчанию/s);
+    await click('[data-testid="pref-update-source-reset-confirm"]');
+    assert.equal(await exists('[data-testid="pref-update-source-reset"]'), false);
+    assert.match(await text('[data-testid="pref-update-source"]'), /Сайт обновлений.*https:\/\/updates\.example\.test\/miga.*Источник по умолчанию/s);
   });
 
   await test('UpdateNotice показывается во всех слотах с обновлением: Настройки, Туннель, Маршрутизация, Импорт/Экспорт', async () => {

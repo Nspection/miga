@@ -6243,7 +6243,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     let h = '&lt;div class=&quot;pad12 stack gap4&quot;&gt;&lt;div class=&quot;fs16 medium&quot;&gt;Источник обновлений&lt;/div&gt;';
     if (!src) h += '&lt;div class=&quot;fs12 muted&quot;&gt;Проверка ещё не выполнялась.&lt;/div&gt;';
     else {
-      h += '&lt;div class=&quot;fs16&quot;&gt;' + (src.isOfficial ? 'Официальный сайт MIGA' : 'Сайт владельца: ' + esc(src.host)) + '&lt;/div&gt;';
+      h += '&lt;div class=&quot;fs16&quot;&gt;' + (src.isOfficial ? 'Сайт обновлений' : 'Сайт владельца: ' + esc(src.host)) + '&lt;/div&gt;';
       h += '&lt;div class=&quot;fs12 muted break&quot;&gt;' + esc(src.manifestUrl) + '&lt;/div&gt;';
       h += '&lt;div class=&quot;fs12 muted&quot;&gt;Канал ' + esc((src.channel || 'qa').toUpperCase()) + ' (из сборки приложения)&lt;/div&gt;&lt;div class=&quot;fs12 muted&quot;&gt;' + esc(src.kindText) + '&lt;/div&gt;';
     }
@@ -6255,7 +6255,7 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
     h += '&lt;div class=&quot;fs14 ' + (failed ? 'error-text' : '') + '&quot;&gt;' + esc(rt) + '&lt;/div&gt;' + (failed ? '&lt;div class=&quot;fs12 muted&quot;&gt;Источник не изменён.&lt;/div&gt;' : '');
     h += '&lt;div class=&quot;fs12 muted&quot; style=&quot;margin-top:4px&quot;&gt;MIGA проверяет обновления при запуске и раз в сутки, пока приложение открыто. Скачивание — только после вашего согласия.&lt;/div&gt;&lt;/div&gt;';
     h += C.variantRow({ label: 'Изменить источник…', detail: 'Проверить адрес и сохранить', act: 'openUpdateSourceChange' });
-    if (src &amp;&amp; !src.isOfficial) h += C.variantRow({ label: 'Вернуть официальный', detail: 'Обновления с официального сайта MIGA', act: 'openResetOfficialSource' });
+    if (src &amp;&amp; !src.isOfficial) h += C.variantRow({ label: 'Вернуть по умолчанию', detail: 'Сайт обновлений', act: 'openResetOfficialSource' });
     return C.variantPanel(h);
   };
   S.updateSection = function () {
@@ -6340,9 +6340,9 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   };
   function initialSteps() { return ['Защищённое соединение (HTTPS)', 'Манифест обновлений', 'Подпись обновления', 'Канал и время публикации', 'Файл обновления'].map((title) =&gt; ({ title, status: 'WAITING' })); }
   function validateSource(m) {
-    const text = String(m.address || '').trim(); const err = model.updateOriginError(text);
+    const text = String(m.address || '').trim(); const err = text ? model.updateOriginError(text) : 'Введите адрес сайта.';
     let inputError = err || null;
-    if (!inputError) { const norm = model.normalizeUpdateOrigin(text); if (norm &amp;&amp; norm === A.state.updateSource.current.origin) inputError = 'Этот источник уже выбран.'; else if (norm === model.OFFICIAL_UPDATE_ORIGIN) inputError = 'Официальный источник выбирается кнопкой «Вернуть официальный».'; }
+    if (!inputError) { const norm = model.normalizeUpdateOrigin(text); if (norm &amp;&amp; norm === A.state.updateSource.current.origin) inputError = 'Этот источник уже выбран.'; else if (norm === model.OFFICIAL_UPDATE_ORIGIN) inputError = 'Источник по умолчанию выбирается кнопкой «Вернуть по умолчанию».'; }
     m.inputError = inputError; m.steps = initialSteps(); m.result = 'Проверка ещё не выполнялась.'; m.ipWarning = false; m.phase = 'IDLE';
     const norm = model.normalizeUpdateOrigin(text); if (norm) { const host = new URL(norm).hostname; m.ipWarning = /^\d+(\.\d+){3}$/.test(host); }
     return inputError;
@@ -6717,8 +6717,8 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   MR.systemInstallPermission = () =&gt; { const m = A.ui.modal; return '&lt;div class=&quot;modal-layer&quot; data-modal-backdrop=&quot;1&quot;&gt;&lt;div class=&quot;dialog wide&quot; role=&quot;dialog&quot; aria-modal=&quot;true&quot;&gt;&lt;h2 class=&quot;dialog-title&quot;&gt;Установка неизвестных приложений&lt;/h2&gt;&lt;div class=&quot;dialog-body&quot;&gt;&lt;div class=&quot;row gap8&quot;&gt;&lt;span class=&quot;server-avatar&quot;&gt;M&lt;/span&gt;&lt;div&gt;&lt;div class=&quot;fs14 semibold&quot; style=&quot;color:var(--on-surface)&quot;&gt;MIGA&lt;/div&gt;&lt;div class=&quot;fs12 muted&quot;&gt;Разрешить установку из этого источника&lt;/div&gt;&lt;/div&gt;' + C.switchHtml(m.allowed, 'updateInstallPermToggle', {}, { aria: 'Разрешить установку из этого источника' }) + '&lt;/div&gt;&lt;div class=&quot;fs12 muted&quot;&gt;Системные настройки Android · имитация. Приложение не открывает реальный экран настроек.&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;dialog-actions&quot;&gt;' + C.textbtn('Назад', 'updateInstallPermDone') + '&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;'; };
   ACT.openUpdateSourceChange = () =&gt; { A.ui.page = 'updateSource'; A.ui.sourceDraft = null; };
   ACT.openResetOfficialSource = () =&gt; { A.openModal({ kind: 'resetOfficialSource' }); };
-  ACT.resetOfficialConfirm = () =&gt; { A.state.updateSource.current = model.makeBase().updateSource.current; A.state.updateSource.last = null; A.closeModal(); A.toast('Официальный источник обновлений восстановлен.'); };
-  MR.resetOfficialSource = () =&gt; C.dialog('Вернуть официальный источник?', '&lt;div&gt;Обновления снова будут проверяться на официальном сайте MIGA. Сайт владельца будет забыт. Выбор сохранится после перезапуска.&lt;/div&gt;', C.textbtn('Отмена', 'closeModal') + C.textbtn('Вернуть', 'resetOfficialConfirm'));
+  ACT.resetOfficialConfirm = () =&gt; { A.state.updateSource.current = model.makeBase().updateSource.current; A.state.updateSource.last = null; A.closeModal(); A.toast('Восстановлен источник обновлений по умолчанию.'); };
+  MR.resetOfficialSource = () =&gt; C.dialog('Вернуть источник по умолчанию?', '&lt;div&gt;Для проверки обновлений снова будет использоваться «Сайт обновлений». Сайт владельца будет забыт. Выбор сохранится после перезапуска.&lt;/div&gt;', C.textbtn('Отмена', 'closeModal') + C.textbtn('Вернуть', 'resetOfficialConfirm'));
   ACT.sourceAddressInput = () =&gt; { if (!A.ui.sourceDraft || A.ui.sourceDraft.phase === 'CHECKING' || A.ui.sourceDraft.phase === 'SAVING') return; validateSource(A.ui.sourceDraft); };
   ACT.sourceCheckStart = () =&gt; {
     const d = A.ui.sourceDraft; if (!d || d.phase === 'CHECKING' || d.phase === 'SAVING') return;
@@ -16834,7 +16834,7 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
       serviceEnabled: true,
       serviceNotice: null,
       updates: { available: false, installed: '1.4.12', version: '1.4.13', detail: 'Обновлений нет · проверено сегодня в 11:53', dialog: null, noticeVisible: false, error: '',
-        sourceUrl: 'https://updates.example.test/miga', sourceDraft: 'https://updates.example.test/miga', sourceName: 'example.test', sourceChannel: 'stable', sourceOriginKind: 'Источник по умолчанию.', sourceEditing: false, sourceError: '' },
+        sourceUrl: 'https://updates.example.test/miga', sourceDraft: 'https://updates.example.test/miga', sourceName: 'Сайт обновлений', isOfficial: true, sourceChannel: 'stable', sourceOriginKind: 'Источник по умолчанию.', sourceEditing: false, sourceError: '' },
       rulesUrl: DEFAULT_RULES, rulesDraft: DEFAULT_RULES, defaultRulesUrl: DEFAULT_RULES_SOURCE, sourceStatus: '', sourceError: '',
       mss: '1400', protocol: 'auto', dns: true, logLevel: 'none',
       saved: { mss: '1400', protocol: 'auto', dns: true, logLevel: 'none' },
@@ -17062,13 +17062,29 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
       const u = p.updates, parsed = sourceOrigin(u.sourceDraft);
       if (!u.sourceEditing || u.check?.status !== 'done' || !parsed.origin || u.check.origin !== parsed.origin) return true;
       u.sourceUrl = parsed.origin;
-      u.sourceName = parsed.host;
+      u.sourceName = 'Сайт владельца: ' + parsed.host;
+      u.isOfficial = false;
       u.sourceOriginKind = 'Источник выбран вручную.';
       u.sourceEditing = false;
       u.sourceError = '';
       return true;
     }
-    if (action === '1412-pref-update-source-reset') { const u = p.updates; u.sourceUrl = 'https://updates.example.test/miga'; u.sourceName = 'example.test'; u.sourceOriginKind = 'Источник по умолчанию.'; u.sourceDraft = u.sourceUrl; u.sourceEditing = false; u.sourceError = ''; return true; }
+    if (action === '1412-pref-update-source-reset') {
+      if (!p.updates.isOfficial) p.updates.confirmReset = true;
+      return true;
+    }
+    if (action === '1412-pref-update-source-reset-cancel') { p.updates.confirmReset = false; return true; }
+    if (action === '1412-pref-update-source-reset-confirm' && p.updates.confirmReset) {
+      const u = p.updates;
+      u.confirmReset = false;
+      u.isOfficial = true;
+      u.sourceUrl = 'https://updates.example.test/miga';
+      u.sourceName = 'Сайт обновлений';
+      u.sourceOriginKind = 'Источник по умолчанию.';
+      u.sourceDraft = u.sourceUrl;
+      u.sourceError = '';
+      return true;
+    }
     if (action === '1412-pref-update-install') { installUpdate(state); return true; }
     if (action === '1412-pref-update-confirm') { confirmUpdate(state); return true; }
     if (action === '1412-pref-update-cancel-progress') { cancelUpdate(state); return true; }
@@ -17114,6 +17130,7 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
   function handleKey(state, key) {
     const p = state.preferences; if (!p || key !== 'Escape') return false;
     if (p.modal) { p.modal = null; return true; }
+    if (p.updates.confirmReset) return handleAction(state, '1412-pref-update-source-reset-cancel');
     if (p.updates.sourceEditing) return handleAction(state, '1412-pref-update-source-cancel');
     if (p.updates.dialog) { if (p.updates.dialog.mode === 'progress' && p.updates.job) return true; p.updates.dialog = null; return true; }
     if (p.help) { p.help = null; return true; }
@@ -17220,6 +17237,12 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
   }
   function updateDialogView(state) {
     const u = state.preferences.updates; const d = u.dialog; if (!d) return '';
+    if (u.confirmReset) return `<div class="w1412-pref-backdrop"><div class="w1412-pref-dialog" role="dialog" aria-modal="true" data-testid="pref-update-dialog">
+      <h2>Вернуть источник по умолчанию?</h2><div class="w1412-pref-dialog-body">Для проверки обновлений будет использоваться «Сайт обновлений». Сайт владельца будет забыт. Выбор сохранится после перезапуска.</div>
+      <div class="w1412-pref-dialog-actions">
+      <button type="button" class="is-primary" data-action="1412-pref-update-source-reset-confirm" data-testid="pref-update-source-reset-confirm">Вернуть</button>
+      <button type="button" data-action="1412-pref-update-source-reset-cancel" data-testid="pref-update-source-reset-cancel">Отмена</button>
+      </div></div></div>`;
     if (u.sourceEditing) {
       const job = u.check, running = job.status === 'checking';
       const parsed = M.win1412settings.sourceOrigin(u.sourceDraft);
@@ -17264,7 +17287,7 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     } else {
       body = `<p>У вас последняя версия ${esc(u.installed)}.</p>`; actions = '<button type="button" data-action="1412-pref-updates-check" data-testid="pref-update-check">Проверить сейчас</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
     }
-    const info = `<p><strong>Установлена версия ${esc(u.installed)}</strong></p><p>Сборка приложения 1.4.12.0</p><div class="w1412-pref-update-source" data-testid="pref-update-source"><strong>Источник обновлений</strong><div>${esc(u.sourceName)}</div><div>${esc(u.sourceUrl)}</div><div>Канал ${esc(u.sourceChannel)} (из сборки приложения)</div><div>${esc(u.sourceOriginKind)}</div><div>Проверено сегодня в 11:53 · ${esc(u.detail)}</div><div>MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.</div><div class="w1412-pref-update-sourceactions"><button type="button" data-action="1412-pref-update-source-change" data-testid="pref-update-source-change">Изменить…</button><button type="button" data-action="1412-pref-update-source-reset" data-testid="pref-update-source-reset">Вернуть официальный</button></div></div>`;
+    const info = `<p><strong>Установлена версия ${esc(u.installed)}</strong></p><p>Сборка приложения 1.4.12.0</p><div class="w1412-pref-update-source" data-testid="pref-update-source"><strong>Источник обновлений</strong><div>${esc(u.sourceName)}</div><div>${esc(u.sourceUrl)}</div><div>Канал ${esc(u.sourceChannel)} (из сборки приложения)</div><div>${esc(u.sourceOriginKind)}</div><div>Проверено сегодня в 11:53 · ${esc(u.detail)}</div><div>MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.</div><div class="w1412-pref-update-sourceactions"><button type="button" data-action="1412-pref-update-source-change" data-testid="pref-update-source-change">Изменить…</button>${u.isOfficial ? '' : '<button type="button" data-action="1412-pref-update-source-reset" data-testid="pref-update-source-reset">Вернуть по умолчанию</button>'}</div></div>`;
     return `<div class="w1412-pref-backdrop"><div class="w1412-pref-dialog w1412-pref-updates-dialog" role="dialog" aria-modal="true" data-testid="pref-update-dialog">
       <h2>Версия и обновления</h2><div class="w1412-pref-dialog-body">${info}${body}</div><div class="w1412-pref-dialog-actions">${actions}</div>
     </div></div>`;
@@ -19295,6 +19318,7 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     if (!el) return;
     const s = state();
     const kind = el.dataset.change;
+    if (kind === '1412-pref-update-source-input' && s.preferences.updates.sourceDraft === el.value) return;
     if (kind==='1412-import-outcome') {s.serversAdmin.nextUnifiedInvitationOutcome=el.value;return;}
     if (kind === '1412-sv-site-field') { M.win1412downloadsite.handleChange(s, el); if (el.tagName === 'SELECT') render(); return; }
     if (R && kind && kind.startsWith('1412-rt-')) { R.handleChange(s, el); render(); return; }

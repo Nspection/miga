@@ -694,8 +694,7 @@ class PortalTests(unittest.TestCase):
         self.assertTrue(rows[0]["url"].endswith(".msi"))
         only_msp = {"origin": fixtures.ORIGIN, "channel": "qa", "release": "1.4.4",
                     "installers": [state["installers"][0]]}
-        self.assertEqual("windows", portal.download_rows(only_msp)[0]["platform"])
-        self.assertTrue(portal.download_rows(only_msp)[0]["url"].endswith(".msp"))
+        self.assertEqual([], portal.download_rows(only_msp))
 
     def test_backfill_portal_state_updates_old_push_state_and_page(self):
         mirror.save_state(self.args.state_dir, {

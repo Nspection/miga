@@ -483,6 +483,7 @@
     if (!el) return;
     const s = state();
     const kind = el.dataset.change;
+    if (kind === '1412-pref-update-source-input' && s.preferences.updates.sourceDraft === el.value) return;
     if (kind==='1412-import-outcome') {s.serversAdmin.nextUnifiedInvitationOutcome=el.value;return;}
     if (kind === '1412-sv-site-field') { M.win1412downloadsite.handleChange(s, el); if (el.tagName === 'SELECT') render(); return; }
     if (R && kind && kind.startsWith('1412-rt-')) { R.handleChange(s, el); render(); return; }

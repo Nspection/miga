@@ -159,10 +159,10 @@ namespace MIGA_Agent.Updater
         // ---- MIGA-1: update source (D3/D9/D10, 04-UX §3.2/§3.6) --------------------
         /// <summary>UPD_SOURCE_UNREACHABLE: the site the user (or installer) chose does not answer.</summary>
         public const string SourceUnreachable =
-            "Сайт источника недоступен. Проверьте подключение к интернету или верните официальный источник.";
+            "Сайт источника недоступен. Проверьте подключение к интернету или верните источник по умолчанию.";
         /// <summary>UPD_NO_MANIFEST: HTTP 404/410/empty body at the fixed manifest path.</summary>
         public const string NoManifest =
-            "На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните официальный источник.";
+            "На сайте нет данных об обновлениях MIGA. Проверьте адрес или верните источник по умолчанию.";
         public const string SourceTls =
             "Не удалось установить защищённое соединение с сайтом источника. Повторите позже.";
         public const string SourceBusy = "Сайт обновлений временно перегружен. Повторите проверку позже.";
@@ -178,7 +178,7 @@ namespace MIGA_Agent.Updater
         public const string SourceNotChanged = "Источник не изменён.";
         public const string SourceCheckFailed = "Не удалось проверить обновления. Повторите попытку.";
         public const string SourceCheckCancelled = "Проверка отменена.";
-        public const string SourceOfficialName = "Официальный сайт MIGA";
+        public const string SourceOfficialName = "Сайт обновлений";
         public static string SourceOwnerName(string host) => $"Сайт владельца: {host}";
         public const string SourceChannelLine = "Канал {0} (из сборки приложения)";
         public const string SourceKindSeed = "Источник задан установщиком этого сайта. Его можно изменить.";
@@ -191,18 +191,18 @@ namespace MIGA_Agent.Updater
         public const string DailyHint =
             "MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.";
         public const string ChangeSourceButton = "Изменить…";
-        public const string ResetSourceButton = "Вернуть официальный";
+        public const string ResetSourceButton = "Вернуть по умолчанию";
         public const string CheckNowButton = "Проверить сейчас";
         public const string SourceTitle = "Источник обновлений";
         public const string SourceAlreadySelected = "Этот источник уже используется. Изменения не требуются";
-        public const string SourceIsOfficial = "Официальный источник выбирается кнопкой «Вернуть официальный».";
+        public const string SourceIsOfficial = "Источник по умолчанию выбирается кнопкой «Вернуть по умолчанию».";
         public const string SourceSaved = "Источник обновлений сохранён.";
         public const string SourceChecked = "Источник проверен. Можно сохранить.";
         public const string SourceCheckNotRun = "Проверка ещё не выполнялась.";
         public const string SourceCheckRunning = "Проверяем источник…";
-        public const string SourceResetTitle = "Вернуть официальный источник?";
+        public const string SourceResetTitle = "Вернуть источник по умолчанию?";
         public const string SourceResetMessage =
-            "Обновления снова будут проверяться на официальном сайте MIGA. Сайт владельца будет забыт. Выбор сохранится после перезапуска.";
+            "Для проверки обновлений будет использоваться «Сайт обновлений». Сайт владельца будет забыт. Выбор сохранится после перезапуска.";
         public const string SourceResetAccept = "Вернуть";
         public const string SourceRestoreTitle = "Изменить источник обновлений";
         public const string SourceIntro =

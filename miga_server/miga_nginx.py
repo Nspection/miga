@@ -90,41 +90,24 @@ def switch(before, after, run, write, error):
         raise error("nginx_reload_failed") from exc
 
 
-def retire_old_downloads():
-    # Never recursively delete the document root or unknown user content.
-    if ROOT.resolve() != ROOT:
-        return
-    index = ROOT / "index.html"
-    if index.is_symlink() or not index.is_file():
-        return
-    from html.parser import HTMLParser
-
-    if index.stat().st_size > 1024 * 1024:
-        return
-    package = re.compile(
-        r"/?(miga-[0-9]+)/(MIGA-[0-9]+\.[0-9]+\.[0-9]+"
-        r"(?:-x64\.msi|(?:-qa)?\.apk))")
-    links = set()
-
-    class Downloads(HTMLParser):
-        def handle_starttag(self, tag, attrs):
-            if tag == "a":
-                match = package.fullmatch(dict(attrs).get("href") or "")
-                if match:
-                    links.add(match.groups())
-
-    parser = Downloads()
-    parser.feed(index.read_text(encoding="utf-8"))
-    parser.close()
-    if {Path(name).suffix for _, name in links} != {".msi", ".apk"}:
-        return
-    for directory, name in links:
-        folder = ROOT / directory
-        if folder.is_symlink() or not folder.is_dir() or folder.is_mount():
+def retire_old_downloads(host, records, remove_verified, error):
+    """The administrator attests exact old paths and hashes after proxy migration."""
+    if not host or PROXY not in (legacy(host) or ""):
+        return ["legacy_nginx_unverified"]
+    failed = []
+    for item in records:
+        match = re.fullmatch(r"/(miga-[0-9]{1,20})/(MIGA-[0-9]+(?:\.[0-9]+){2,3}(?:-x64\.msi|(?:-qa)?\.apk))",
+                             item["path"])
+        if not match:
+            failed.append("legacy_path_invalid")
             continue
-        item = folder / name
-        if not item.is_symlink() and item.is_file():
-            item.unlink()
-            if not any(folder.iterdir()):
+        folder = ROOT / match[1]
+        try:
+            if folder.is_symlink() or folder.is_mount() or folder.resolve() != folder:
+                failed.append(item["path"])
+                continue
+            if remove_verified(folder / match[2], item) and not any(folder.iterdir()):
                 folder.rmdir()
-    index.unlink()
+        except (OSError, error):
+            failed.append(item["path"])
+    return failed
