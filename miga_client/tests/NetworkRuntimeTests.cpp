@@ -1170,6 +1170,7 @@ struct NetworkRuntimeTests {
             FlowRoute route{FlowRoute::Kind::Tunnel, 1};
             for (int i = 1; i <= count; ++i) {
                 packet.address.Timestamp = i;
+                Write16(packet.bytes->data() + 4, uint16_t(i));
                 runtime->Send(packet, route, false);
             }
             runtime->DrainSessions();
@@ -1182,13 +1183,42 @@ struct NetworkRuntimeTests {
             miga::v2::ProtocolV2SessionTestAccess::Ready(Native(transport.session), 20001);
             runtime->DrainSessions();
             if (count > 128) {
-                runtime->Send(MakePacket(false), route, false);
+                Write16(packet.bytes->data() + 4, uint16_t(count + 1));
+                runtime->Send(packet, route, false);
+                Write16(packet.bytes->data() + 4, uint16_t(count + 2));
                 runtime->SendCaptured(packet.bytes->data(), packet.view, packet.address, route, {});
                 check(submissions.size() == before + 128, "both send paths respect backlog", submissions.size() - before);
                 for (int i = 0; i < 9 && !runtime->sessionWaiting.empty(); ++i) runtime->DrainSessions();
                 check(runtime->sessionWaiting.empty() && runtime->sessionWaitingBytes == 0, "queue drained", count);
             }
             check(submissions.size() == before + count + (count > 128 ? 2 : 0), "total delivered", submissions.size() - before);
+            const auto state = Native(transport.session).Snapshot();
+            bool ordered = true;
+            for (size_t i = before; i < submissions.size(); ++i) {
+                const auto& outer = submissions[i];
+                miga::v2::Bytes inner;
+                ordered &= outer.size() > 28 && miga::v2::DecryptData(state->keys.dataC2S, state->keys.prefixC2S,
+                    outer.data() + 28, outer.size() - 28, inner) && inner.size() == 29 &&
+                    Read16(inner.data() + 4) == i - before + 1;
+            }
+            check(ordered, "decoded sequence", count);
+        }
+        {
+            auto runtime = Fixture(logger, source);
+            auto& transport = *runtime->config->servers[0].transport;
+            transport.session = std::make_shared<miga::v2::V2Transport>(miga::v2::Invitation{}, transport.destination, INVALID_SOCKET);
+            auto packet = MakePacket(false);
+            packet.bytes->resize(32768);
+            Write16(packet.bytes->data() + 2, 32768);
+            Write16(packet.bytes->data() + 24, 32748);
+            assert(packet.view.Read(packet.bytes->data(), packet.bytes->size()));
+            for (int i = 0; i < 129; ++i) runtime->Send(packet, {FlowRoute::Kind::Tunnel, 1}, false);
+            check(runtime->sessionWaitingBytes == 4 * 1024 * 1024 && runtime->sessionWaiting.size() == 128,
+                "session byte limit", runtime->sessionWaitingBytes);
+            runtime->config->servers.clear();
+            runtime->config->Index();
+            runtime->DrainSessions();
+            check(runtime->sessionWaiting.empty() && runtime->sessionWaitingBytes == 0, "profile removal", 128);
         }
         return pass;
     }
@@ -2181,6 +2211,10 @@ int main(int argc, char** argv) {
     const std::string_view option = argc == 2 ? argv[1] : "";
     if (option == "--routing-recovery") {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+        NetworkRuntimeTests::V2PendingTests(logger, source);
+        NetworkRuntimeTests::SummaryPreservesPendingTests(logger, source);
+        NetworkRuntimeTests::ReloadTests(logger, source);
+        NetworkRuntimeTests::DualStackSessionTests(logger, source);
         return NetworkRuntimeTests::RoutingRecovery(logger, source) ? 0 : 1;
     }
     if (option == "--alternate-protocol") {
