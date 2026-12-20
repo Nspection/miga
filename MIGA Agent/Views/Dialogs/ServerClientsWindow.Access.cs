@@ -202,12 +202,23 @@ public sealed partial class ServerClientsWindow
         await CheckCancelledMirrorsAsync();
         var routes = new List<JsonElement>();
         string summary = "Нет данных · сервер не подтвердил статистику";
+        bool missingStatus = false;
         for (int retry = 0; ; retry++)
         {
             routes.Clear();
+            JsonElement status;
+            try { status = await request(Guid.Empty, "access", "status", null); }
+            catch (Exception ex) when (Recoverable(ex))
+            {
+                // A failed statistics probe must not hide the routes needed for recovery.
+                // Load every page, but publish no counters without a matching summary.
+                missingStatus = true;
+                await foreach (var item in Pages("list")) routes.Add(item);
+                ScheduleRefresh();
+                break;
+            }
             try
             {
-                var status = await request(Guid.Empty, "access", "status", null);
                 dependenciesSupported = Flag(status, "dependencies_v1");
                 var snapshot = Flag(status, "snapshot_v1") ? status.GetProperty("snapshot").GetString() ?? throw new InvalidDataException() : null;
                 await foreach (var item in Pages("list", snapshot: snapshot)) routes.Add(item);
@@ -266,6 +277,9 @@ public sealed partial class ServerClientsWindow
                 item.TryGetProperty("active", out var countOwn) && countOwn.ValueKind == JsonValueKind.Number && countOwn.TryGetInt32(out var own) ? own : -1,
                 item.GetProperty("role").GetString()!, revision, ExpiresAt: item.GetProperty("expires_at").GetInt64(), Route: route));
         }
+        if (missingStatus)
+            for (int index = 0; index < rows.Count; index++)
+                rows[index] = rows[index] with { Sessions = -1 };
         accessSummary.Text = summary;
     }
 

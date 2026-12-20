@@ -472,6 +472,8 @@ internal static class Access37Tests
             await (Task)type.GetMethod("RefreshClientsOnlyAsync",flags)!.Invoke(test,null)!;
             var list = (ListBox)type.GetField("clients",flags)!.GetValue(test)!;
             Assert(list.Items.Count == 1);
+            Assert(((TextBlock)type.GetField("accessSummary", flags)!.GetValue(test)!).Text.Contains("Нет данных"));
+            Assert((int)list.Items[0].GetType().GetProperty("Sessions")!.GetValue(list.Items[0])! == -1);
             list.SelectedIndex = 0;
             Assert(list.SelectedItem != null);
             await (Task)type.GetMethod("RemoveRouteAsync",flags)!.Invoke(test,[list.SelectedItem])!;
