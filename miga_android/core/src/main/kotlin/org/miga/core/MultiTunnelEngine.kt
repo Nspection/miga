@@ -192,6 +192,7 @@ class MultiTunnelEngine(
             val current = active[id] ?: return
             if (current.server.generation != generation) return
             active.remove(id)
+            queue.removeIf { it is Event.In && it.id == id && it.generation == generation }
             serverSnapshot = active.mapValues { it.value.server }
             deadReaders.remove(id)
             auxiliaryPorts.entries.removeIf {
@@ -220,6 +221,7 @@ class MultiTunnelEngine(
             val current = direct ?: return
             if (current.generation != generation) return
             direct = null
+            queue.removeIf { it is Event.DirectIn && it.generation == generation }
             removePins { _, pin -> pin.id == null }
             current
         }
@@ -227,10 +229,16 @@ class MultiTunnelEngine(
     }
 
     fun offerDirectResponse(generation: Long, bytes: ByteArray) {
-        if (!running.get()) return
-        if (!queue.offer(Event.DirectIn(generation, bytes))) {
-            queueDrops.incrementAndGet()
-            synchronized(lock) { directCounts = directCounts.copy(queueDrops = directCounts.queueDrops + 1) }
+        synchronized(lock) {
+            if (!running.get()) return
+            if (direct?.generation != generation) {
+                rejectDirectReply()
+                return
+            }
+            if (!queue.offer(Event.DirectIn(generation, bytes))) {
+                queueDrops.incrementAndGet()
+                directCounts = directCounts.copy(queueDrops = directCounts.queueDrops + 1)
+            }
         }
     }
 
@@ -256,7 +264,11 @@ class MultiTunnelEngine(
                     if (received == null) break
                     attempt = 0
                     val arrived = received.receivedAtNanos ?: packetClockNanos()
-                    if (!queue.offer(Event.In(server.profileId, server.generation, received, arrived))) queueDrops.incrementAndGet()
+                    synchronized(lock) {
+                        if (active[server.profileId]?.server !== server) return
+                        if (!queue.offer(Event.In(server.profileId, server.generation, received, arrived)))
+                            queueDrops.incrementAndGet()
+                    }
                 } catch (_: Exception) {
                     if (++attempt > 3) break
                     try {

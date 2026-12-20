@@ -100,6 +100,32 @@ class MultiTunnelEngineTest {
         return bytes
     }
 
+    @Test fun detachedGenerationReleasesQueueSlotsForOtherProfiles() {
+        val device = Device()
+        val gate = CountDownLatch(1)
+        val vpn = Transport().apply { sendGate = gate }
+        val engine = MultiTunnelEngine(device, { 42 }, mapOf(42 to "vpn"), "vpn", { 0 },
+            { _, _, _ -> }, { _, _ -> }, queueCapacity = 2, allowDirect = true)
+        engine.start()
+        try {
+            engine.attach(server("vpn", 1, vpn, 1, 6000))
+            engine.attachDirect(object : DirectPacketStack {
+                override fun send(packet: ByteArray) = true
+                override fun close() {}
+            }, 1)
+            device.input.add(packet(1, 2, 3333, 443))
+            assertTrue(vpn.sendEntered.await(2, TimeUnit.SECONDS))
+            repeat(2) { engine.offerDirectResponse(1, packet(2, 1, 443, 3334)) }
+            engine.detachDirect(1)
+            device.input.add(packet(1, 2, 3333, 443))
+            assertNotNull(device.readObserved.poll(2, TimeUnit.SECONDS))
+            assertNotNull(device.readObserved.poll(2, TimeUnit.SECONDS))
+            Thread.sleep(50)
+            gate.countDown()
+            repeat(2) { assertNotNull(vpn.output.poll(1, TimeUnit.SECONDS)) }
+        } finally { gate.countDown(); engine.close() }
+    }
+
     @Test fun readerAlreadyStoppedOnEofNotification() {
         val observed = LinkedBlockingQueue<Boolean>()
         lateinit var engine: MultiTunnelEngine
