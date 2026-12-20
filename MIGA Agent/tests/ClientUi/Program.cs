@@ -50,7 +50,7 @@ internal static class Program
         if (args is ["--direct-card-fixture"])
         {
             while (Console.ReadLine() is { } request)
-                Console.WriteLine(request.Contains("capabilities") ? """{"management":1,"control_ports":1,"site_transfer":true}"""
+                Console.WriteLine(request.Contains("capabilities") ? """{"management":1,"access_v1":true,"control_ports":1,"site_transfer":true}"""
                     : """{"running":true,"version":"1.4.2","sessions":1}""");
             return 0;
         }

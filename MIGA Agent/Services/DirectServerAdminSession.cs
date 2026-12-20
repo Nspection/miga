@@ -93,7 +93,8 @@ internal sealed class DirectServerAdminSession : IDisposable
         bool submitted = false;
         try
         {
-            if (!IsAlive || !isCurrent()) throw new ServerAdminAccessException("Сеанс MIGA отключён.");
+            if (!IsAlive) throw new AdminTransportUnavailableException();
+            if (!isCurrent()) throw new ServerAdminAccessException("Путь управления MIGA изменился.");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
             var payload = (requestId.ToString("N") + " " + command.GetRawText()).AsMemory();
             submitted = true;

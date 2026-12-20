@@ -724,9 +724,30 @@ internal static class AdministrationCardTests
         }
 
         var (model, grant) = await OpenAsync();
+        async Task TestRouterAsync()
+        {
+            using var routerPanel = new AdminPanel(dialogs, _ => Task.FromResult(false),
+                new AdminConfigService(Path.Combine(directory, "router-offline.json"))) { AdminModel = model };
+            var routerCard = new ServerAdministrationCard(grant.Fingerprint);
+            routerCard.Update([], [grant]);
+            var ready = access.Session!;
+            var original = access.Reply;
+            access.Reply = () => Json("""{"management":1,"access_v1":true}""");
+            var source = await routerPanel.FindChannelAsync(routerCard, requiredInitiator: "vpn:" + grant.ClientId);
+            await VerifyRouterTransportAsync(routerPanel.BindRouterRequest(routerCard, source),
+                reply => access.SectionReply = (_, _, operation, _) => Task.FromResult(reply(operation)),
+                connected => access.Session = connected ? ready : ready with { State = "recovering", AdminReady = false },
+                () => access.Session = ready with { MirrorProfileId = ready.MirrorProfileId == "" ? b : "" });
+            access.Session = ready;
+            access.Reply = original;
+            access.SectionReply = null;
+
+        }
+        await TestRouterAsync();
+        var beforeCached = access.CapabilityReads;
         var cached = model.AdminCardRequest(grant);
         await cached(Guid.Empty, "client", "capabilities", null);
-        Require(access.CapabilityReads == 1 && access.ExpectedMirror == "", "direct route was not bound");
+        Require(access.CapabilityReads == beforeCached + 1 && access.ExpectedMirror == "", "direct route was not bound");
         await model.SaveAdministrativeMirrorAsync(grant, b);
         grant.Profile.MirrorProfileId = b; // local VPN editor, no apply
         await Blocked(cached);
@@ -735,7 +756,7 @@ internal static class AdministrationCardTests
         var card = new ServerAdministrationCard(grant.Fingerprint);
         card.Update([], [grant]);
         await panel.ProbeCardAccessAsync(card, vpnOnly: true);
-        Require(!card.ShowOperations && access.CapabilityReads == 1, "timer probed stale direct VPN");
+        Require(!card.ShowOperations && access.CapabilityReads == beforeCached + 1, "timer probed stale direct VPN");
 
         var saved = (await config.ReadSnapshotAsync()).Config;
         saved.Servers.Single(s => s.ProfileId == a).MirrorProfileId = b;
@@ -752,7 +773,63 @@ internal static class AdministrationCardTests
         await Blocked(mirrored);
         access.Session = access.Session! with { MirrorProfileId = b };
         await mirrored(Guid.Empty, "client", "capabilities", null);
-        Require(access.CapabilityReads == 2 && access.ExpectedMirror == b, "mirror binding missing or crossed paths");
+        Require(access.CapabilityReads == beforeCached + 2 && access.ExpectedMirror == b, "mirror binding missing or crossed paths");
+        await TestRouterAsync();
+    }
+
+    private static async Task VerifyRouterTransportAsync(ServerAdminRequest request, Action<Func<string, JsonElement>> respond,
+        Action<bool> connected, Action changeRoute)
+    {
+        var id = new string('c', 32);
+        const string ip = "10.1.2.3";
+        var target = new RouterTarget(new string('d', 32), "awg2", "192.0.2.2", 25000, new string('A',64), false);
+        bool revoked = false, interrupt = false;
+        int prompts = 0, mutations = 0;
+        respond(operation =>
+        {
+            // Drop the real simulated transport while the successful inspect reply is in flight.
+            if (interrupt && operation == "inspect") connected(false);
+            if (operation == "inspect") return JsonSerializer.SerializeToElement(new { id = target.Id, mode = "target",
+                target_ip = target.Host, entry_ip = target.Host, entry_port = target.Port, protocol = target.Protocol,
+                mirror_ip = (string?)null, certificate_sha256 = target.Certificate, found = true, issued = true });
+            if (operation != "devices") { mutations++; throw new Exception("unexpected mutation"); }
+            return JsonSerializer.SerializeToElement(new { rows = new[] { new { id, kind = "router", address = ip, revoked = revoked ? 1 : 0 } }, next = (string?)null });
+        });
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var type = typeof(RouterExport);
+        var export = new RouterExport(target, request, "fixture", "admin", "Keenetic", null)
+        {
+            Confirmation = text => { Require(text.Contains("Нет связи"), "unexpected confirmation"); prompts++; return false; }
+        };
+        void Set(string key, object value) => type.GetField(key, flags)!.SetValue(export, value);
+        object? Get(string key) => type.GetField(key, flags)!.GetValue(export);
+        Task<bool> Verify() => (Task<bool>)type.GetMethod("VerifyAsync", flags)!.Invoke(export,null)!;
+        Set("selected", true);
+        Set("config","fixture");
+        Set("device",id);
+        Set("address",ip);
+        Require(await Verify() && Get("offline") is false, "router verification unavailable");
+        connected(false);
+        foreach (string format in new[] { "file", "text", "qr" })
+            await (Task)type.GetMethod("FormatAsync", flags)!.Invoke(export,[format])!;
+        Require(prompts == 3 && Get("offline") is true && Get("config") is string, "lost verified router copy");
+        connected(true);
+        interrupt = true;
+        Require(await Verify() && Get("offline") is true, "lost in-flight copy");
+        interrupt = false;
+        connected(true);
+        Require(await Verify() && Get("offline") is false && (string?)Get("device") == id, "failed to recover router");
+        revoked = true;
+        Require(!await Verify() && Get("config") == null, "revoked copy retained");
+        connected(false);
+        Require(!await Verify() && Get("config") == null && mutations == 0, "offline restored revoked copy");
+        connected(true);
+        Set("blocked",false);
+        Set("config","fixture");
+        revoked = false;
+        changeRoute();
+        Require(!await Verify() && Get("config") == null && Get("offline") is false, "route mismatch treated as offline");
+        Console.WriteLine("MIGA-41: bound transport, three offline format prompts, in-flight loss, recovery, revocation and route mismatch passed");
     }
 
     private static async Task VerifyCardAccessAsync(AdminPanel panel, ServerAdministrationCard card,
@@ -1173,6 +1250,7 @@ internal static class AdministrationCardTests
                 local.Enabled = false;
                 local.HiddenFromRoutes = true;
                 card.Notify();
+                ServerAdminRequest? directProbe = null;
                 int launches = 0;
                 panel.OpenDirectSession = target =>
                 {
@@ -1200,8 +1278,20 @@ internal static class AdministrationCardTests
                                 await Task.Delay(10);
                             await RenderAsync(window);
                             Require(card.IsDirectConnected == connect && card.ShowDashboard == connect, "direct connect or disconnect failed");
+                            if (connect)
+                            {
+                                var source = await panel.FindChannelAsync(card, requiredInitiator: "vpn:" + card.DirectProfile!.ClientId);
+                                Require(source.Direct, "MIGA-41 direct transport was replaced");
+                                directProbe = panel.BindRouterRequest(card, source);
+                            }
                             if (!connect)
                             {
+                                try
+                                {
+                                    await directProbe!(Guid.Empty, "access", "inspect", null);
+                                    throw new Exception("closed direct transport reused");
+                                }
+                                catch (AdminTransportUnavailableException) { }
                                 var commands = Buttons(details).Where(b => b.IsVisible).Select(b => b.Content as string).ToArray();
                                 Require(commands.Contains("Повторить") && !commands.Contains("Поделиться") &&
                                     !commands.Contains("Подключить это устройство"), "offline actions");
@@ -1298,6 +1388,23 @@ internal static class AdministrationCardTests
             ReferenceEquals(card.SshActionServer, server) && card.SshActionServer.CardSshButtonText == "Отключить SSH",
             "publishing the hidden invitation while any SSH login is active must only offer disconnecting that login");
         VerifySshCardControls(panel, card, fixture);
+        var originalFeatures = fixture.Capabilities;
+        fixture.Capabilities = """{"management":1,"access_v1":true}""";
+        foreach (var mirror in new string?[] { null, new string('b',32) })
+        {
+            server.AdminMirrorId = mirror;
+            var source = await panel.FindChannelAsync(card, requiredInitiator: "ssh");
+            await VerifyRouterTransportAsync(panel.BindRouterRequest(card, source),
+                reply => fixture.AccessRequest = operation => Task.FromResult(reply(operation).GetRawText()),
+                connected =>
+                {
+                    if (connected) ssh.ConnectAsync(host, 22, "root", "synthetic").GetAwaiter().GetResult();
+                    else ssh.Disconnect();
+                }, () => server.AdminMirrorId = "other");
+        }
+        server.AdminMirrorId = null;
+        fixture.AccessRequest = null;
+        fixture.Capabilities = originalFeatures;
         var legacy = await server.ReadLiveCardChannelAsync(fingerprint) ?? throw new InvalidOperationException("Missing old SSH route");
         await VerifyPagedInvitationsAsync(legacy, fixture);
         server.DnsServer = "192.0.2.54";

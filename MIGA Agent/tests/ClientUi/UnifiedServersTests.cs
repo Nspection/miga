@@ -1267,6 +1267,7 @@ internal static class UnifiedServersTests
         public List<string> SettingsMutations { get; } = [];
         public List<string> InvitationMutations { get; } = [];
         private readonly Dictionary<string, string> settingsReplies = new(StringComparer.Ordinal);
+        internal Func<string, Task<string>>? AccessRequest;
         private bool connected;
 
         private string SettingsReply() => System.Text.Json.JsonSerializer.Serialize(new
@@ -1278,6 +1279,9 @@ internal static class UnifiedServersTests
         {
             switch (method?.Name)
             {
+                case nameof(ISshManager.ExecuteWithInputAsync) when AccessRequest != null && args is [string accessCommand, ..] &&
+                    accessCommand.StartsWith("miga-server access ", StringComparison.Ordinal):
+                    return AccessRequest(accessCommand.Split(' ')[2]);
                 case "get_IsConnected": return connected;
                 case "get_ConnectedHostFingerprint": return connected ? Fingerprint : null;
                 case nameof(ISshManager.ConnectAsync):

@@ -280,11 +280,12 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
         return error is TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException or
             Renci.SshNet.Common.SshConnectionException or Renci.SshNet.Common.SshOperationTimeoutException or
             SshCommandFailure { ServerErrorCode: "operation_outcome_unknown" or "session_not_ready" } or
-            ServerAdminOutcomeUnknownException or EndOfStreamException || error.GetType() == typeof(IOException);
+            ServerAdminOutcomeUnknownException or EndOfStreamException or AdminTransportUnavailableException;
     }
 
     private async Task<bool> VerifyAsync()
     {
+        if (blocked || config == null) return false;
         offline = false;
         try
         {

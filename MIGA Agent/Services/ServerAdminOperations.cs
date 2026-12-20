@@ -37,6 +37,8 @@ internal sealed record ServerAdminChannel(string Label, string Initiator, string
     }
 }
 
+internal sealed class AdminTransportUnavailableException() : IOException("Сеанс управления временно недоступен.");
+
 internal sealed class ServerAdminAccessException(string message) : InvalidOperationException(message);
 
 internal sealed class ServerAdminOutcomeUnknownException() : IOException("Исход операции не подтверждён. Проверьте исход в карточке сервера.");

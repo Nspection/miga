@@ -258,7 +258,7 @@ namespace MIGA_Agent.Services
         public async Task<string> ExecuteWithInputAsync(string command, byte[] data, TimeSpan timeout, CancellationToken token)
         {
             var connection = _client;
-            if (connection?.IsConnected != true) throw new InvalidOperationException("SSH отключён.");
+            if (connection?.IsConnected != true) throw new AdminTransportUnavailableException();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(timeout);
             using var cmd = connection.CreateCommand(command);

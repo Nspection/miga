@@ -321,9 +321,12 @@ public partial class MainViewModel
         {
             if (!Current()) throw new IOException("Путь управления изменился.");
             var session = await ReadAdminCardProfileStatusAsync(profile.Id);
-            if (!Current() || session.State != "ready" || !session.AdminReady ||
-                (session.MirrorProfileId ?? "") != (expected ?? ""))
+            if (!Current() || session.Reason is "binding_denied" or "allocate_denied" or "protocol_mismatch" ||
+                (session.MirrorProfileId != null || session.State == "ready") && (session.MirrorProfileId ?? "") != (expected ?? ""))
                 throw new IOException("Путь управления не совпадает с действующим подключением VPN.");
+            if (session.State is "connecting" or "unavailable" or "recovering" || session.State == "ready" && !session.AdminReady)
+                throw new AdminTransportUnavailableException();
+            if (session.State != "ready") throw new IOException("Не удалось проверить состояние VPN.");
             var send = ServerAdministration.ViaProfile(_profileAccess, profile.Id, profile.Fingerprint,
                 profile.ClientId, session.MirrorProfileId);
             return await send(requestId, scope, operation, fields);

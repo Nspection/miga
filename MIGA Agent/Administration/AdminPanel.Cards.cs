@@ -249,17 +249,19 @@ public partial class AdminPanel
     }
 
     private static async Task<ServerAdminChannel> ReadDirectChannelAsync(ServerAdministrationCard card,
-        DirectServerAdminSession session, AdminCardProfile target, Func<bool> current)
+        DirectServerAdminSession session, AdminCardProfile target, Func<bool> current, bool preserveTransportError = false)
     {
         var request = ServerAdministration.ViaVpn((id, command) => session.RequestAsync(id, command, current));
         JsonElement capabilities;
         try { capabilities = await request(Guid.Empty, "client", "capabilities", null); }
-        catch (ServerAdminOutcomeUnknownException)
+        catch (ServerAdminOutcomeUnknownException) when (!preserveTransportError)
         {
             throw new ServerAdminAccessException("Сеанс MIGA прервался при проверке прав администратора. Подключитесь повторно.");
         }
         var channel = new ServerAdminChannel("MIGA", "vpn:" + target.ClientId, target.Host,
             capabilities, request, ProfileId: target.Id, Direct: true);
+        if (preserveTransportError && !session.IsAlive && channel.Supports("management") && channel.Supports("access_v1"))
+            throw new AdminTransportUnavailableException();
         if (!current() || !card.Profiles.Contains(target) || !channel.Supports("management"))
             throw new ServerAdminAccessException("Сервер не подтвердил права администратора по этому приглашению.");
         return channel;
@@ -359,7 +361,7 @@ public partial class AdminPanel
         return (null, failure);
     }
 
-    private async Task<ServerAdminChannel> FindChannelAsync(ServerAdministrationCard card,
+    internal async Task<ServerAdminChannel> FindChannelAsync(ServerAdministrationCard card,
         Func<ServerAdminChannel, bool>? supported = null, string? requiredInitiator = null, bool onlinePorts = false)
     {
         if (card.BlockedByKeyChange) throw new ServerAdminAccessException("Сначала сверьте отпечаток SSH.");
@@ -1192,6 +1194,7 @@ public partial class AdminPanel
                     managedByCard: true, invitationDisplayed: card.Operations.AcknowledgeInvitation)
                 {
                     TargetIdentity = card.Fingerprint,
+                    BindRouterRequest = source => BindRouterRequest(card, source),
                     SyncPinnedInvitations = AdminModel is { } admin && card.Fingerprint is { } fingerprint
                         ? send => admin.SyncPinnedInvitationsAsync(fingerprint, send) : null,
                     Mirrors = cards.Where(c => c != card && c.HasIdentity && c.Fingerprint != card.Fingerprint &&

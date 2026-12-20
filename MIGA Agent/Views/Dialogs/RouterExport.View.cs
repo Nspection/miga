@@ -207,7 +207,7 @@ internal sealed partial class RouterExport
     {
         if (config == null) await IssueAsync();
         if (!Active || config == null || !await VerifyAsync()) return;
-        if (offline && !MessageDialog.Confirm(window, Offline + "\nИспользовать полученную копию?", window.Title)) return;
+        if (offline && !Confirm(Offline + "\nИспользовать полученную копию?")) return;
         switch (format)
         {
             case "file":
