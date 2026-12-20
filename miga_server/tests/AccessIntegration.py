@@ -99,6 +99,52 @@ async def execute(op, params, request=None, expected_error=None):
     return answer
 
 
+async def mirror_command(mirror, op, params, actor="owner", expected=None):
+    reader, writer = await asyncio.open_unix_connection(str(mirror / "access.sock"))
+    try:
+        cmd = dict(actor=actor, operation=op, params=params, request_id=secrets.token_hex(16), maximum=1133)
+        writer.write(json.dumps(cmd).encode() + b"\n")
+        await writer.drain()
+        result = json.loads(await asyncio.wait_for(reader.readline(), 12))
+        assert result.get("error") == expected, (op, result.get("error"))
+        return result
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def lost_reservation(mirror):
+    # The reserve response never reaches the target. No target peer or
+    # transport exists, so only the management path can finish the cleanup.
+    rid = secrets.token_hex(16)
+    key = dict(id=rid)
+    creator = secrets.token_bytes(16)
+    with sqlite3.connect(mirror / "clients.sqlite3") as db:
+        db.execute("INSERT INTO clients(id,secret,name,max_connections,role,expires_at,pending_claim) "
+                   "VALUES(?,?,'temporary admin',1,'admin',0,0)", (creator, secrets.token_bytes(32)))
+    offer = await execute("create", dict(protocol="awg31", name="lost", mirror_ip="127.0.0.3"), rid)
+    await mirror_command(mirror, "reserve", offer, creator.hex())
+    with sqlite3.connect(mirror / "clients.sqlite3") as db:
+        assert db.execute("UPDATE clients SET revoked=1 WHERE id=?", (creator,)).rowcount == 1
+    await mirror_command(mirror, "inspect", key, creator.hex(), "permission_denied")
+    initial = await execute("inspect", key)
+    assert not initial["issued"]
+    await execute("cancel", dict(key, revision=initial["revision"]))
+    local = await execute("inspect", key)
+    assert local["revoked"] and not local["pending"] and local["proof"]
+    remote = await mirror_command(mirror, "inspect", key)
+    assert not remote["issued"] and not remote["revoked"]
+    assert local["mode"] == "target" and remote["mode"] == "mirror"
+    assert local["binding"] and all(local[k] == remote[k] for k in ("id", "binding", "target_ip", "mirror_ip"))
+    await mirror_command(mirror, "cancel", dict(key, revision=remote["revision"]), expected="mirror_cleanup_pending")
+    pending = await mirror_command(mirror, "inspect", key)
+    assert pending["revoked"] and pending["pending"]
+    await mirror_command(mirror, "confirm", dict(key, proof=local["proof"]))
+    for final in (await execute("inspect", key), await mirror_command(mirror, "inspect", key)):
+        assert final["binding"] == local["binding"] and final["revoked"] and not final["pending"]
+    print("PASS lost reserve reply and revoked mirror admin, confirmed cleanup without transit", flush=True)
+
+
 async def test():
     if not Path("/.dockerenv").exists() or not Path("/sys/class/net/stub37").exists():
         raise RuntimeError("requires a disposable test container with stub37")
@@ -166,6 +212,7 @@ async def test():
             await asyncio.sleep(.1)
         else:
             raise AssertionError("direct ports not initialized before first invitation")
+        await lost_reservation(mirror)
         initial = await execute("ports", {})
         assert initial["awg2"] != initial["awg31"]
         for protocol in ("miga", "awg2", "awg31"):
@@ -187,19 +234,12 @@ async def test():
                 result = await execute("create", p, key)
                 assert result == await execute("create", p, key)
                 if pinned:
-                    reader, writer = await asyncio.open_unix_connection(str(mirror / "access.sock"))
                     # A delegated administrator on the mirror provisions the transit.
                     creator = secrets.token_bytes(16)
                     with sqlite3.connect(mirror / "clients.sqlite3") as db:
                         db.execute("INSERT INTO clients(id,secret,name,max_connections,role,expires_at,pending_claim) "
                                    "VALUES(?,?,'test admin',1,'admin',0,0)", (creator, secrets.token_bytes(32)))
-                    reserve = dict(actor=creator.hex(), operation="reserve", params=result,
-                                   request_id=secrets.token_hex(16), maximum=1133)
-                    writer.write(json.dumps(reserve).encode() + b"\n")
-                    await writer.drain()
-                    resp = json.loads(await reader.readline())
-                    writer.close()
-                    assert "error" not in resp, resp.get("error")
+                    resp = await mirror_command(mirror, "reserve", result, creator.hex())
                     commit_id = secrets.token_hex(16)
                     result = await execute("commit", resp, commit_id)
                     assert result == await execute("commit", resp, commit_id)
