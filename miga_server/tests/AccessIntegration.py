@@ -163,6 +163,26 @@ async def test():
                     result = await execute("commit", resp)
                 assert result["invitation"] == result["versioned_invitation"]
                 assert result["id"] == key
+                revision = 0
+                if protocol == "miga" and not pinned:
+                    row = next(row for row in (await execute("list", {}))["rows"] if row["id"] == key)
+                    until = int(time.time()) + 600
+                    subprocess.run(["./miga_server-linux", "client", "update", "--id", row["client_id"],
+                                    "--name", "legacy", "--limit", "3", "--expires-at", str(until),
+                                    "--request-id", secrets.token_hex(16), "--json", "--config", "config.json"],
+                                   capture_output=True, check=True, timeout=10)
+                    with sqlite3.connect(target / "clients.sqlite3") as db:
+                        def read():
+                            return db.execute("SELECT secret,name,max_connections,expires_at,disabled "
+                                              "FROM clients WHERE revoked=0 AND ingress=0").fetchone()
+                        original = read()[0]
+                        for enabled in (False, True):
+                            ans = await execute("update", dict(id=key, revision=revision, enabled=enabled))
+                            revision = ans["revision"]
+                            saved = read()
+                            assert (saved[0] == original) == enabled
+                            assert saved[1:] == ("legacy", 3, until, int(not enabled))
+                    print("PASS legacy client update and disabled credential isolation", flush=True)
                 if protocol != "miga":
                     reply = await execute("router", dict(id=key, name="fixture"))
                     await ping(protocol, reply["config"])
@@ -182,7 +202,7 @@ async def test():
                         print("PASS port change with same keys", protocol, flush=True)
                     await execute("revoke_device", dict(id=key, device_id=reply["device_id"]))
                     await ping(protocol, reply["config"], True)
-                await execute("revoke", dict(id=key, revision=0))
+                await execute("revoke", dict(id=key, revision=revision))
                 print("PASS", protocol, "pinned" if pinned else "direct", flush=True)
     finally:
         ticker.cancel()

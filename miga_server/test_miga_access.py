@@ -27,7 +27,8 @@ def node(root, ip):
     with db:
         db.execute("""CREATE TABLE clients(id BLOB PRIMARY KEY, secret BLOB, name TEXT, max_connections INTEGER,
             role TEXT, expires_at INTEGER, pending_claim INTEGER, revoked INTEGER DEFAULT 0,
-            revision INTEGER DEFAULT 0, claimed_from BLOB, ingress INTEGER, route_secret BLOB, disabled INTEGER DEFAULT 0)""")
+            revision INTEGER DEFAULT 0, name_revision INTEGER DEFAULT 0, limit_revision INTEGER DEFAULT 0,
+            claimed_from BLOB, ingress INTEGER, route_secret BLOB, disabled INTEGER DEFAULT 0)""")
     db.close()
     service = api.Access(root)
     service.runtime.write_text(json.dumps(dict(paused=False, active={}, devices={}, sessions=0, max_sessions=5,
@@ -102,6 +103,124 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(result["invitation"]), 1000)
         self.assertEqual(0, self.mirror.sql("SELECT count(*) FROM clients").fetchone()[0])
         return result
+
+    async def test_release_addresses_after_route_revoke_and_expiry(self):
+        status = self.target.status()
+        status["max_sessions"] = 1
+        self.target.runtime.write_text(json.dumps(status))
+        for action in ("revoke", "expire", "revoke"):
+            result = await self.target.execute(request("create", dict(name="fixture", protocol="awg2")))
+            rid = result["id"]
+            await self.target.execute(request("router", dict(id=rid, name="router")))
+            if action == "revoke":
+                await self.target.execute(request("revoke", dict(id=rid, revision=0)))
+            else:
+                route = self.target.route(rid)
+                route["expires_at"] = int(time.time()) - 1
+                with self.target.db:
+                    self.target.save(route)
+                await self.target.reconcile()
+            self.assertFalse(self.engine.peers)
+            self.assertEqual(self.target.sql("SELECT count(*) FROM access_devices WHERE revoked=0").fetchone()[0], 0)
+        self.assertEqual(self.target.sql("SELECT count(DISTINCT address) FROM access_devices").fetchone()[0], 1)
+
+    async def test_legacy_update_and_disabled_rollback(self):
+        rid = (await self.target.execute(request("create", dict(name="before", protocol="miga"))))["id"]
+        def client():
+            return self.target.client(self.target.route(rid))
+        original = client()["secret"]
+        until = int(time.time()) + 600
+        with self.target.db:
+            self.target.sql("UPDATE clients SET name='legacy', max_connections=3,expires_at=?,revision=1", (until,))
+        await self.target.execute(request("update", dict(id=rid, enabled=False, revision=0)))
+        disabled = client()
+        self.assertEqual((disabled["name"], disabled["max_connections"], disabled["expires_at"]),
+                         ("legacy", 3, until))
+        self.assertNotEqual(disabled["secret"], original)
+        self.assertEqual(disabled["route_secret"], original)
+        await self.target.execute(request("update", dict(id=rid, name="after", revision=1)))
+        self.assertEqual(client()["name_revision"], 3)
+        self.assertEqual(client()["limit_revision"], 0)
+        self.assertNotEqual(client()["secret"], original)
+        await self.target.execute(request("update", dict(id=rid, enabled=True, revision=2)))
+        self.assertEqual(client()["secret"], original)
+        self.assertIsNone(client()["route_secret"])
+        self.assertEqual(client()["expires_at"], until)
+        self.assertEqual(client()["max_connections"], 3)
+        with self.target.db:
+            self.target.sql("UPDATE clients SET expires_at=1")
+        with self.assertRaisesRegex(api.Error, "access_expired"):
+            await self.target.execute(request("update", dict(id=rid, name="stale", revision=3)))
+        self.assertEqual(client()["expires_at"], 1)
+
+    async def test_disabled_migration(self):
+        rid = (await self.target.execute(request("create", dict(name="before", protocol="miga"))))["id"]
+        with self.target.db:
+            self.target.sql("UPDATE clients SET disabled=1")
+        original = self.target.client(self.target.route(rid))["secret"]
+        for _ in range(2):
+            await self.target.close()
+            self.target = api.Access(self.target.directory)
+            row = self.target.client(self.target.route(rid))
+            self.assertNotEqual(row["secret"], original)
+            self.assertEqual(row["route_secret"], original)
+        await self.target.execute(request("update", dict(id=rid, enabled=True, revision=0)))
+        self.assertEqual(self.target.client(self.target.route(rid))["secret"], original)
+
+    async def test_expired_pinned_engine_and_late_revoke(self):
+        rid = (await self.route("awg31"))["id"]
+        await self.target.execute(request("router", dict(id=rid, name="router")))
+        await self.mirror.reconcile()
+        for node in (self.target, self.mirror):
+            with node.db:
+                node.sql("UPDATE access_routes SET expires_at=1")
+            node.links[rid].config["expires_at"] = 1
+        with patch.object(api.awg, "retire") as retire:
+            await self.target.reconcile()
+            await self.target.reconcile()
+            self.assertFalse(self.target.engines)
+            self.assertFalse(self.engine.peers)
+            self.assertFalse(self.target.listeners)
+            self.assertFalse(self.mirror.links[rid].stats()["ready"])
+            await self.mirror.close()
+            self.mirror = api.Access(self.mirror.directory)
+            await self.mirror.reconcile()
+            self.assertFalse(self.mirror.links[rid].stats()["ready"])
+            with patch.object(api.awg, "engine_for", side_effect=AssertionError("recreated expired engine")):
+                req = request("revoke", dict(id=rid, revision=0))
+                with self.assertRaisesRegex(api.Error, "mirror_cleanup_pending"):
+                    await self.target.execute(req)
+                for _ in range(50):
+                    await asyncio.sleep(.1)
+                    await self.target.reconcile()
+                    if not self.target.route(rid)["pending"]:
+                        break
+                self.assertTrue((await self.target.execute(req))["ok"])
+                self.assertTrue(self.mirror.route(rid, "mirror")["revoked"])
+            retire.assert_called_once_with("3.1", rid)
+
+    async def test_late_delivery_of_extension(self):
+        rid = (await self.route("miga"))["id"]
+        await self.mirror.reconcile()
+        old = self.mirror.links.pop(rid)
+        await old.close()
+        await asyncio.sleep(.1)
+        until = int(time.time()) + 600
+        req = request("update", dict(id=rid, revision=0, expires_at=until))
+        with self.assertRaisesRegex(api.Error, "mirror_cleanup_pending"):
+            await self.target.execute(req)
+        with self.mirror.db:
+            self.mirror.sql("UPDATE access_routes SET expires_at=1")
+        await self.mirror.reconcile()
+        self.assertFalse(self.mirror.links[rid].stats()["ready"])
+        for _ in range(50):
+            await asyncio.sleep(.1)
+            await self.target.reconcile()
+            if not self.target.route(rid)["pending"]:
+                break
+        self.assertTrue((await self.target.execute(req))["ok"])
+        self.assertEqual(self.mirror.route(rid, "mirror")["expires_at"], until)
+        self.assertTrue(await self.target.links[rid].check())
 
     async def test_miga_mirror(self):
         result = await self.route("miga", "admin")

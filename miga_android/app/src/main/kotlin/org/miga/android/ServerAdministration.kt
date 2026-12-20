@@ -284,6 +284,8 @@ private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, ope
                 fontSize = 18.sp, color = if (green) Color(0xFF11694A) else colors.onSecondaryContainer)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (row.has("protocol") && !row.optBoolean("issued")) VpsWarning("Выдача не завершена")
+            if (row.optInt("pending") == 1) VpsWarning("Ожидаем подтверждения зеркала")
             if (row.has("protocol")) VpsHint(protocolTitle(row.getString("protocol")) +
                 (if (!row.isNull("mirror_ip")) " · Через зеркало · " + row.getString("mirror_ip") else " · Напрямую") +
                 (if (row.optInt("disabled") == 1) " · Отключено" else ""))
@@ -316,7 +318,6 @@ internal class AdministrationScreenState {
     var draft by mutableStateOf(AccessDraft())
     val clientLimit = mutableStateOf("1")
     val days = mutableStateOf("7")
-    var expiryBase = Instant.now().epochSecond
     val admin = mutableStateOf(false)
     val settings = mutableStateOf<JSONObject?>(null)
     val dns = mutableStateOf("")
@@ -347,6 +348,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     val scope = rememberCoroutineScope()
     val form = state.draft
     var config by remember { mutableStateOf<String?>(null) }
+    var usage by remember(card.id) { mutableStateOf<JSONObject?>(null) }
+
     val entries = cards.filter { c ->
         c.identity != null && c.identity.publicKey != card.identity?.publicKey && c.address != card.address &&
             (c.ssh.any { it.confirmedIdentity != null } || c.grants.any { !it.pinned && !it.awg && !it.requiresInvitation })
@@ -403,7 +406,6 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
             protocol = row?.optString("protocol", "miga") ?: "miga"
         }
         days = if (remaining > 0) ((remaining + 86399) / 86400).toString() else "7"
-        state.expiryBase = Instant.now().epochSecond
     }
     fun applySettings(value: JSONObject) {
         settings = value
@@ -411,9 +413,13 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         log = value.getString("log_level")
         maxSessions = value.getInt("max_sessions").toString()
     }
+    suspend fun refreshSessions() {
+        sessions = controller.rows("session", "sessions")
+        if (access.accessV1) usage = controller.accessCommand("status", mutation = false)
+    }
     suspend fun loadClients() {
         val original = controller.rows("client", "clients")
-        clients = if (access.accessV1) original + controller.accessRows() else original
+        clients = if (access.accessV1) mergeAccessRows(original, controller.accessRows()) else original
         val id = selected?.optString("id")
         if (id != null) edit(clients.orEmpty().firstOrNull { it.optString("id") == id })
     }
@@ -531,7 +537,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             details = ""
                             error = ""
                             when (index) {
-                                1 -> run { sessions = controller.rows("session", "sessions") }
+                                1 -> run { refreshSessions() }
                                 3 -> run { applySettings(controller.request("settings", "get")) }
                                 4 -> run { readPorts() }
                             }
@@ -564,7 +570,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     if (clients?.isEmpty() == true && !busy) VpsHint("Пока нет приглашений")
                     clients.orEmpty().forEachIndexed { index, row ->
                         InvitationRow(row, green = index % 2 == 0,
-                            enabled = !busy && !row.has("name_unavailable") && row.optString("id") != access.clientId) {
+                            enabled = !busy && !row.has("name_unavailable") && !row.isOwnAccess(access.clientId)) {
                             edit(row)
                             error = ""
                             invitationEditor = true
@@ -573,7 +579,9 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 } else VpsPanel {
                     VpsTitle(if (selected == null) "Новое приглашение" else "Изменить приглашение")
                     selected?.let { VpsHint("ID " + it.optString("id")) }
-                    val locked = busy || form.offer != null
+                    val revoked = selected?.optInt("revoked") == 1
+                    val incomplete = selected?.let { it.has("issued") && !it.optBoolean("issued") } == true
+                    val locked = busy || form.offer != null || revoked || incomplete
                     VpsInput("Имя", name, !locked) { name = it }
                     VpsInput("Количество", clientLimit, !locked && !admin) { clientLimit = it }
                     VpsHint("Одновременные подключения по приглашению. 0 — общий лимит сервера.")
@@ -591,13 +599,13 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     }
                     if (form.expanded && access.expiry) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Switch(form.timed, { form.timed = it; form.changed = true }, enabled = !locked)
+                            Switch(form.timed, { form.timed = it; form.issuedAt = null; form.changed = true }, enabled = !locked)
                             Text("Ограничить срок приглашения")
                         }
                         if (form.timed) VpsInput("Срок в днях", days, !locked) {
                             days = it
+                            form.issuedAt = null
                             form.changed = true
-                            state.expiryBase = Instant.now().epochSecond
                         }
                     }
                     if (selected == null && form.expanded) {
@@ -620,7 +628,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             }
                         }
                         MirrorPicker(entries.map { MirrorOption(it.id, it.name, it.address) }, form.mirror,
-                            enabled = !locked && access.accessV1) { form.mirror = it }
+                            enabled = !locked && access.accessV1, caption = "Через зеркало") { form.mirror = it }
                         if (!access.accessV1) VpsHint("Обновите сервер MIGA для AmneziaWG и закрепления зеркала.")
                     } else if (selected != null && !extended) {
                     if (ordinary) {
@@ -630,6 +638,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             edit(null)
                             name = originalName
                             admin = true
+                            state.draft.expanded = true
                         }, enabled = !busy && access.adminClaim) { Text("Новое приглашение администратора") }
                         if (!access.adminClaim) Text("Обновите сервер MIGA для выдачи одноразовых приглашений.")
                     } else if (pendingClaim) {
@@ -646,7 +655,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     },
                         style = MaterialTheme.typography.bodySmall)
                     }
-                    VpsButton(onClick = { run {
+                    if (!revoked && !incomplete) VpsButton(onClick = { run {
                         val row = selected
                         val count = clientLimit.toLongOrNull()?.takeIf { it in 0..4294967295L }
                             ?: throw AdministrationError("invalid_limit")
@@ -655,7 +664,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         val fields = JSONObject()
                         applyInvitationRole(row, admin, access.adminClaim, fields)
                         if (access.expiry && (row == null || form.changed))
-                            fields.put("expires_at", if (form.timed) invitationExpiry(days, state.expiryBase) else 0L)
+                            fields.put("expires_at", if (form.timed) invitationExpiry(days, form.issuedAt ?: Instant.now().epochSecond.also { form.issuedAt = it }) else 0L)
                         if (row == null || name != clientName(row)) fields.put("name", name)
                         if (row == null || count != row.getLong("limit")) fields.put("limit", count)
                         if (fields.length() == 0) return@run
@@ -687,8 +696,23 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         Text(if (selected != null) "Сохранить" else if (form.offer != null) "Повторить" else "Создать")
                     }
                     val row = selected
-                    if (row != null && row.optString("id") != access.clientId) {
-                        if (extended) {
+                    if (row != null && !row.isOwnAccess(access.clientId)) {
+                        if (revoked) {
+                            VpsWarning("Доступ отозван. Нужно подтвердить очистку зеркала.")
+                            VpsButton({ run {
+                                val mirror = entries.singleOrNull { it.address == row.getString("mirror_ip") }
+                                    ?: throw AdministrationError("entry_incompatible")
+                                val id = row.getString("id")
+                                val receipt = withEntry(context, model, mirror) {
+                                    it.accessCommand("receipt", JSONObject().put("id", id), false)
+                                }
+                                check(receipt.getString("id") == id)
+                                controller.accessCommand("confirm", receipt)
+                                edit(null)
+                                invitationEditor = false
+                                loadClients()
+                            } }, enabled = !busy) { Text("Подтвердить очистку") }
+                        } else if (extended && !incomplete) {
                             val id = row.getString("id")
                             val disabled = row.optInt("disabled") == 1
                             VpsButton({ run {
@@ -708,8 +732,11 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                     } }, enabled = !busy && form.deviceName.isNotBlank()) { Text("Выдать конфигурацию") }
                                     form.devices.orEmpty().filter { it.optInt("revoked") == 0 }.forEach { device ->
                                         VpsTitle(device.getString("name"))
-                                        VpsHint(device.getString("address") + " · Получено " + device.metric("rx") +
-                                            " Б · Отправлено " + device.metric("tx") + " Б")
+                                        VpsHint(device.getString("address") + " · Отправлено " + device.metric("rx") +
+                                            " Б · Получено " + device.metric("tx") + " Б")
+                                        val last = device.optLong("last_seen")
+                                        VpsHint("Последняя активность · " + if (last > 0L)
+                                            java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last * 1000)) else "нет данных")
                                         val params = JSONObject().put("id", id).put("device_id", device.getString("id"))
                                         if (device.optString("kind") == "router") VpsButton({
                                             confirmation = "Перевыпустить ключ? Все прежние копии перестанут работать." to suspend {
@@ -734,8 +761,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                 loadClients()
                             }
                         }, enabled = !busy) { Text("Отключить сеансы") }
-                        VpsButton({
-                            confirmation = (if (pendingClaim) "Отменить выдачу администратора? Это приглашение больше нельзя будет активировать."
+                        if (!revoked) VpsButton({
+                            confirmation = (if (incomplete) "Отменить незавершённую настройку?" else if (pendingClaim) "Отменить выдачу администратора? Это приглашение больше нельзя будет активировать."
                             else "Отозвать выбранное приглашение?") to suspend {
                                 val fields = JSONObject().put("id", row.getString("id"))
                                 if (row.has("revision")) fields.put("revision", row.getLong("revision"))
@@ -745,17 +772,21 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                 invitationEditor = false
                                 loadClients()
                             }
-                        }, enabled = !busy) { Text(if (pendingClaim) "Отозвать до активации" else "Отозвать") }
+                        }, enabled = !busy) { Text(if (incomplete) "Отменить настройку" else if (pendingClaim) "Отозвать до активации" else "Отозвать") }
                     }
                 }
             }
             1 -> {
                 VpsTitle("Сеансы · " + sessions.size)
+                usage?.let { counters ->
+                    VpsHint("Свои · " + counters.metric("own") + "   Транзит · " + counters.metric("transit"))
+                    VpsHint("Всего · " + counters.metric("total") + " из " + counters.metric("max_sessions"))
+                }
                 access.sessionId?.let { VpsHint("Ваш сеанс · $it") }
-                VpsButton({ run { sessions = controller.rows("session", "sessions") } }, enabled = !busy) {
+                VpsButton({ run { refreshSessions() } }, enabled = !busy) {
                     Text("Обновить сеансы")
                 }
-                if (sessions.isEmpty() && !busy) Text("Открытых сеансов нет.")
+                if (sessions.isEmpty() && !busy) Text("Открытых сеансов MIGA нет.")
                 sessions.forEach { row -> VpsPanel {
                     val client = clients.orEmpty().firstOrNull { it.optString("id") == row.getString("client_id") }
                     Text(client?.let(::clientName) ?: row.getString("client_id"), fontWeight = FontWeight.Bold)

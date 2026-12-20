@@ -42,6 +42,18 @@ class Access37Test {
         assertThrows(IllegalArgumentException::class.java) { parseServerQr(envelope(body.put("protocol","awg2").put("port",0))) }
     }
 
+    @Test fun routesMergeByClientAndKeepOwnAccessProtected() {
+        val client = JSONObject().put("id", "admin").put("revision", 2).put("role", "admin")
+        val route = JSONObject().put("id", "route").put("client_id", "admin").put("revision", 3)
+        val merged = mergeAccessRows(listOf(client), listOf(route)).single()
+        assertTrue(merged.isOwnAccess("admin"))
+        assertFalse(merged.isOwnAccess(null))
+        assertEquals("route", merged.getString("id"))
+        assertEquals(3, merged.getInt("revision"))
+        assertEquals("admin", merged.getString("role"))
+        assertEquals("admin", client.getString("id"))
+    }
+
     @Test fun portsValidateAndUseExpectedPair() {
         val next = AwgPorts(50000, 50001)
         val params = next.params(AwgPorts(49200,49201))

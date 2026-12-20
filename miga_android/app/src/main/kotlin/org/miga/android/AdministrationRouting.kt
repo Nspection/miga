@@ -331,7 +331,8 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
     if (sshActive && ssh == null) return AdministrationAccess(channel = "SSH", reason = checkNotNull(connection).status)
     val service = MigaVpnService.current
     // A failed mirrored SSH connection must not trigger an implicit capabilities request over another route.
-    val vpn = if (identity == null || service == null || endpoint?.adminMirrorId != null) emptyList() else card.grants.mapNotNull {
+    val vpn = if (identity == null || service == null) emptyList() else card.grants.mapNotNull {
+        if (!it.pinned && endpoint?.adminMirrorId != null) return@mapNotNull null
         service.adminTarget(it, if (it.pinned) identity.copy(host = it.address) else identity)?.let { target -> AdministrationRoute.Vpn(service, target) }
     }
     var rejected: AdministrationAccess? = null

@@ -65,7 +65,7 @@ public sealed partial class ServerClientsWindow
 
     private void AddRouteActions(StackPanel fields)
     {
-        issueRouter = AddButton("Роутер / AmneziaWG", () => ExportRouterAsync(null));
+        issueRouter = AddButton("Роутер / AmneziaWG", ShowRouterFormAsync);
         showDevices = AddButton("Устройства", DevicesAsync);
         toggleAccess = AddButton("Отключить", async () =>
         {
@@ -123,8 +123,6 @@ public sealed partial class ServerClientsWindow
         if (mirror != null) options["mirror_ip"] = mirror.Host;
         if (via.MirrorEnabled && mirror == null) throw new ServerAdminAccessException("Выберите доступное зеркало.");
         var draft = JsonSerializer.Serialize(new { name.Text, limit = limit.Text, days = days.Text, role.IsChecked, selected, via.SelectedId });
-        if (attempt?.Draft != draft) attempt = (draft, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), options);
-        var action = attempt.Value;
         ServerAdminRequest? relay = null;
         if (mirror != null)
         {
@@ -134,6 +132,14 @@ public sealed partial class ServerClientsWindow
                 throw new ServerAdminAccessException($"Зеркало «{mirror.Name}» недоступно. Проверьте подключение, права и версию MIGA.");
             }
         }
+        if (attempt?.Draft != draft)
+        {
+            // Start the term after the mirror preflight. A retry must carry the identical timestamp.
+            if (timed.IsChecked == true)
+                options["expires_at"] = DateTimeOffset.UtcNow.AddDays(int.Parse(days.Text, System.Globalization.CultureInfo.InvariantCulture)).ToUnixTimeSeconds();
+            attempt = (draft, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), options);
+        }
+        var action = attempt.Value;
         var reply = await request(action.Create, "access", "create", action.Options);
         if (relay != null)
         {
@@ -200,7 +206,7 @@ public sealed partial class ServerClientsWindow
             string seen = last == 0 ? "нет данных" : DateTimeOffset.FromUnixTimeSeconds(last).ToLocalTime().ToString("g");
             var line = new WrapPanel { Margin = new Thickness(0,8,0,0) };
             line.Children.Add(AdminLayout.Caption($"{d.GetProperty("name")} · {d.GetProperty("address")} · " +
-                $"Последняя активность {seen}\nОтправлено {d.GetProperty("rx")} Б · Получено {d.GetProperty("tx")} Б" +
+                $"Последняя активность {seen}\n{DeviceTraffic(d)}" +
                 (revoked ? " · Отозвано" : "")));
             if (!revoked)
             {
@@ -218,15 +224,53 @@ public sealed partial class ServerClientsWindow
         if (devices.Children.Count == 0) devices.Children.Add(AdminLayout.Caption("Устройств пока нет"));
     }
 
-    private async Task ExportRouterAsync(string? device)
+    private const string KeyWarning = "Файл, текст и QR содержат один закрытый ключ. Передавайте его только владельцу устройства. Скопировать его можно только сейчас.";
+
+    private Task ShowRouterFormAsync()
     {
-        if (clients.SelectedItem is not ClientRow { Route: { Awg:true } route }) return;
-        const string warning = "Конфигурация содержит закрытый ключ. Храните её в безопасном месте. Повторный просмотр недоступен.";
-        if (!MessageDialog.Confirm(DialogOwner, warning + (device == null ? "\nВыдать отдельный ключ и IP для роутера?" :
-            "\nПеревыпустить ключ? Старый ключ и все его копии перестанут работать."), Title)) return;
+        if (clients.SelectedItem is not ClientRow { Route: { Awg:true } route } row) return Task.CompletedTask;
+        devices.Children.Clear();
+        var deviceName = new TextBox { Text = "Keenetic", MaxLength = 256 };
+        devices.Children.Add(AdminLayout.Caption("Роутер / AmneziaWG", true));
+        devices.Children.Add(AdminLayout.Caption($"{row.Name} · {route.Description}"));
+        devices.Children.Add(AdminLayout.Field("Имя устройства", deviceName, ""));
+        devices.Children.Add(AdminLayout.Caption("Отдельные ключ и IP. Устройство займёт одно место из общего лимита при подключении."));
+        devices.Children.Add(new TextBlock { Text = KeyWarning, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.Bold });
+        var issue = AddButton("Выдать конфигурацию", () => ExportRouterAsync(null, deviceName.Text), devices);
+        AdminLayout.Action(issue, true);
+        issue.Margin = new Thickness(0, 10, 0, 0);
+        issue.HorizontalAlignment = HorizontalAlignment.Left;
+        deviceName.Focus();
+        deviceName.SelectAll();
+        issue.BringIntoView();
+        return Task.CompletedTask;
+    }
+
+    internal static string RouterDeviceName(string value)
+    {
+        string name = value.Trim();
+        if (name.Length == 0 || name.Contains('\0') || System.Text.Encoding.UTF8.GetByteCount(name) > 256)
+            throw new ServerAdminAccessException("Введите имя устройства длиной до 256 байт UTF-8.");
+        return name;
+    }
+
+    internal static string DeviceTraffic(JsonElement d) =>
+        // The server receives what the device sends.
+        $"Отправлено {d.GetProperty("rx")} Б · Получено {d.GetProperty("tx")} Б";
+
+    private async Task ExportRouterAsync(string? device, string deviceName = "")
+    {
+        if (clients.SelectedItem is not ClientRow { Route: { Awg:true } route } row) return;
+        if (row.ExpiresAt > 0 && row.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            throw new ServerAdminAccessException("Срок приглашения истёк. Продлите его перед выдачей.");
+        const string warning = KeyWarning;
         var data = new Dictionary<string, object?> { ["id"] = route.Id };
-        if (device != null) data["device_id"] = device;
-        else data["name"] = "Keenetic";
+        if (device != null)
+        {
+            if (!MessageDialog.Confirm(DialogOwner, warning + "\nПеревыпустить ключ? Старый ключ и все его копии перестанут работать.", Title)) return;
+            data["device_id"] = device;
+        }
+        else data["name"] = RouterDeviceName(deviceName);
         var result = await request(Guid.NewGuid(), "access", device == null ? "router" : "reissue", data);
         var config = result.GetProperty("config").GetString()!;
         var panel = new StackPanel { Margin = new Thickness(18) };

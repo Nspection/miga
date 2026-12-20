@@ -19,7 +19,8 @@ class AccessInstallTests(unittest.TestCase):
         self.unit.parent.mkdir()
         self.script = self.root / 'install-access.sh'
         self.script.write_text((SOURCE / self.script.name).read_text().replace(
-            '/usr/local/libexec', str(self.target.parent)).replace('/etc/systemd/system', str(self.unit.parent)))
+            '/usr/local/libexec', str(self.target.parent)).replace('/etc/systemd/system', str(self.unit.parent)).replace(
+            '/sys/class/net', str(self.root / 'interfaces')))
         for name in ('miga_access.py', 'miga_awg.py', 'miga_transit.py', 'miga-awg-net.sh', self.unit.name):
             (self.root / name).write_text((SOURCE / name).read_text())
         for name in ('miga-awg20', 'miga-awg31'):
@@ -76,6 +77,18 @@ class AccessInstallTests(unittest.TestCase):
         extra.write_bytes(b'private')
         self.action('install', success=False)
         self.assertEqual(extra.read_bytes(), b'private')
+
+    def test_foreign_interface(self):
+        interfaces = self.root / 'interfaces'
+        interfaces.mkdir()
+        for iface in ('miga20', 'miga31'):
+            link = interfaces / iface
+            link.mkdir()
+            self.action('preflight', success=False)
+            self.action('install', success=False)
+            self.assertFalse(self.unit.exists())
+            self.assertFalse(self.target.exists())
+            link.rmdir()
 
     def test_foreign_unit(self):
         self.unit.write_bytes(b'foreign')

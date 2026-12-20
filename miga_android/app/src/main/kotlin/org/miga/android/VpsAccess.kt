@@ -29,7 +29,7 @@ internal fun sshPythonDispatch(script: String, probeRights: Boolean, stdin: Byte
 }
 
 private val adminCommands = mapOf(
-    "access" to setOf("ports", "check_ports", "set_ports", "create", "reserve", "commit", "list", "devices", "status", "router", "reissue",
+    "access" to setOf("receipt", "confirm", "ports", "check_ports", "set_ports", "create", "reserve", "commit", "list", "devices", "status", "router", "reissue",
         "revoke_device", "update", "revoke", "cancel"),
     "client" to setOf("capabilities", "list", "add", "update", "disconnect", "revoke"),
     "session" to setOf("list", "disconnect"),

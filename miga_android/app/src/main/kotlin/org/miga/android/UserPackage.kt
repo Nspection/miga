@@ -52,7 +52,9 @@ internal object UserPackageCodec {
     fun parse(raw: String): UserPackage {
         if (protocols.recognizes(raw)) {
             val qr = checkedInvitation(raw)
-            val id = UUID.nameUUIDFromBytes("${protocols.provider(raw).prefix.dropLast(1)}/${qr.address}/${qr.firstPort}/${qr.lastPort}".toByteArray()).toString()
+            val seed = if (qr.fixedRoute) "miga37/${qr.publicKey}/${qr.clientId}"
+                else "${protocols.provider(raw).prefix.dropLast(1)}/${qr.address}/${qr.firstPort}/${qr.lastPort}"
+            val id = UUID.nameUUIDFromBytes(seed.toByteArray()).toString()
             return UserPackage(listOf(SharedServer(id, qr.address, qr.address, qr.firstPort, qr.lastPort,
                 emptyList(), emptyList(), emptyList(), raw)), "android", null, legacy = true)
         }

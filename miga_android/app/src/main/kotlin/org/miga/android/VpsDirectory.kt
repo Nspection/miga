@@ -412,7 +412,9 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             return when (route) {
                 is AdministrationRoute.Ssh -> active.permits(route.connection) &&
                     active.endpoint?.confirmedIdentity == route.identity && active.endpoint.id == route.endpoint.id
-                is AdministrationRoute.Vpn -> !detached && active.endpoint?.adminMirrorId == null && active.permits(null) && MigaVpnService.current === route.service &&
+                is AdministrationRoute.Vpn -> !detached &&
+                    (active.endpoint?.adminMirrorId == null || card.grants.any { it.id == route.target.profileId && it.pinned }) &&
+                    active.permits(null) && MigaVpnService.current === route.service &&
                     model.vpnDirectoryProfiles.value.targets[route.target.profileId] == route.target &&
                     model.vpnDirectoryProfiles.value.profiles.any {
                         it.id == route.target.profileId && route.service.adminTarget(it, route.target.identity) == route.target
@@ -480,28 +482,32 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 direct != null || access.route is AdministrationRoute.Vpn) return
             val available = card.grants.filterNot { it.requiresInvitation }
             val identity = card.identity ?: return
-            if (row?.adminMirrorId == null && available.any { MigaVpnService.current?.adminTarget(it, identity) != null }) return
+            if (available.any { grant ->
+                (row?.adminMirrorId == null || grant.pinned) && MigaVpnService.current?.adminTarget(grant,
+                    if (grant.pinned) identity.copy(host = grant.address) else identity) != null
+            }) return
             if (available.size == 1) connectDirect(available.single())
             else if (available.size > 1) chooseDirect = true
-        }
-        var initial by remember(selectedId) { mutableStateOf(true) }
-        LaunchedEffect(selectedId, opening) {
-            if (!initial || opening != null) return@LaunchedEffect
-            initial = false
-            if (!mirrorChoice.canConnect) return@LaunchedEffect
-            if (!sshHasConnection && changedHost == null && opening == null && verifying == null && !detached) {
-                if (row != null && row.pin.isNotBlank() && card.grants.none { it.pinned }) {
-                    authenticating[row.id] = row
-                    checkService(row, if (row.adminMirrorId == null) ::useInvitation else null)
-                } else useInvitation()
-            }
         }
         val grantOwner = when (val active = access.route) {
             is AdministrationRoute.Direct -> active.target.profileId
             is AdministrationRoute.Vpn -> active.target.profileId
             else -> direct?.target?.profileId ?: lastGrant
         }
-        val pinnedGrant = (card.grants.firstOrNull { it.id == grantOwner } ?: card.grants.firstOrNull())?.takeIf { it.pinned }
+        val selectedGrant = card.grants.firstOrNull { it.id == grantOwner } ?: card.grants.firstOrNull()
+        val pinnedGrant = selectedGrant?.takeIf { it.pinned }
+        var initial by remember(selectedId) { mutableStateOf(true) }
+        LaunchedEffect(selectedId, opening) {
+            if (!initial || opening != null) return@LaunchedEffect
+            initial = false
+            if (!mirrorChoice.canConnect) return@LaunchedEffect
+            if (!sshHasConnection && changedHost == null && opening == null && verifying == null && !detached) {
+                if (row != null && row.pin.isNotBlank() && pinnedGrant == null) {
+                    authenticating[row.id] = row
+                    checkService(row, if (row.adminMirrorId == null) ::useInvitation else null)
+                } else useInvitation()
+            }
+        }
         if (!editingCredentials) {
         if (chooseDirect) QuickDialog("Выберите приглашение для управления", card.name, { chooseDirect = false }) {
             card.grants.forEach { profile ->
@@ -588,7 +594,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                             val next = row.copy(adminMirrorId = id)
                             try {
                                 next.resolveMirror(saved, directoryProfiles.identities)
-                                val shared = card.grants.filterNot { it.pinned }.filter { it.adminMirrorId != id }
+                                val shared = if (pinnedGrant != null) emptyList() else card.grants.filter { !it.pinned && it.adminMirrorId != id }
                                 working = true
                                 scope.launch {
                                     val changed = mutableListOf<ServerProfile>()
@@ -598,12 +604,15 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                                             changed.add(grant)
                                         }
                                         save(rows.map { if (it.id == row.id) next else it })
-                                mirrorChoice.set(row.id, false)
-                                SshSessionService.disconnect(row.id)
-                                outcomes.remove(row.id)
-                                if (direct != null) model.disconnectHiddenAdministration(card.id)
-                                detached = false
-                                checkService(next)
+                                        mirrorChoice.set(row.id, false)
+                                        if (pinnedGrant == null || sshHasConnection) {
+                                            SshSessionService.disconnect(row.id)
+                                            outcomes.remove(row.id)
+                                            if (pinnedGrant == null && direct != null)
+                                                model.disconnectHiddenAdministration(card.id)
+                                            detached = false
+                                            checkService(next)
+                                        }
                                     } catch (failure: Exception) {
                                         for (previous in changed.asReversed()) runCatching {
                                             model.saveProfileMirror(previous.copy(adminMirrorId = id), previous.adminMirrorId, true)
@@ -890,7 +899,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         loginGrantId = when (route) {
                             is AdministrationRoute.Direct -> route.target.profileId
                             is AdministrationRoute.Vpn -> route.target.profileId
-                            else -> direct?.target?.profileId
+                            else -> selectedGrant?.id
                         }
                         invitationLogin = form
                     }
@@ -1213,7 +1222,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
     if (selected != null) invitationLogin?.let { form ->
         val draft = remember(selected.id, form, loginGrantId) { selected.newOwnerLogin(loginGrantId) }
         SshLogin(draft, false, model, passwords, saved, adding = true, dismiss = { invitationLogin = null },
-            invitation = form, separateMirror = selected.grants.any { it.pinned }, saving = { savingCredentials = it }, validate = { candidate, identity ->
+            invitation = form, separateMirror = (selected.grants.firstOrNull { it.id == loginGrantId } ?: selected.grants.firstOrNull())?.pinned == true, saving = { savingCredentials = it }, validate = { candidate, identity ->
                 check(selected.identity == draft.identity) { "Сервер изменился" }
                 selected.validateOwnerLogin(candidate, identity, rows)
             }) { row, session, pin, change ->

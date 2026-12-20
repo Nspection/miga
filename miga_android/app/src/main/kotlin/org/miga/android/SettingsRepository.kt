@@ -918,8 +918,9 @@ class SettingsRepository(
         }
 
     private suspend fun sessionFor(saved: SavedSettings, profile: ServerProfile, administration: Boolean = false): ServerSession {
-        val mirror = saved.requireMirror(profile.mirrorId(administration), profile.id, profile.address, administration)
         val target = SessionValidator.server(profile, secretStore.get(profile.secretRef), saved.protocolLimit.transport)
+        if (parseServerQr(target.invitation).fixedRoute) return target
+        val mirror = saved.requireMirror(profile.mirrorId(administration), profile.id, profile.address, administration)
         return if (mirror == null) target else VpnMirrorTransport.prepare(mirror, target, secretStore.get(mirror.secretRef))
     }
 

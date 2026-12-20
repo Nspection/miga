@@ -95,7 +95,7 @@ def _validate(c, mode):
     if mode == "target":
         if _address(c["source_ip"]) not in ipaddress.ip_network("127.37.0.0/16"):
             raise ValueError("invalid_source")
-        if c["protocol"] != "miga":
+        if c["protocol"] != "miga" and not c.get("control_only"):
             (lo, hi), = c["ports"]
             if _int(lo, 1024, 65535) != _int(hi, 1024, 65535):
                 raise ValueError("invalid_awg_port")
@@ -172,7 +172,8 @@ class Transit:
 
     def _allowed(self):
         end = self.config["expires_at"]
-        return not self.closed and not self.revoked and (not end or end > time.time())
+        return (not self.closed and not self.revoked and not self.config.get("control_only")
+                and (not end or end > time.time()))
 
     def _ready(self):
         return bool(self._allowed() and not self.pending and self.writer and self.local_ready and self.remote_ready
@@ -305,7 +306,8 @@ class Transit:
             self._refresh()
             now = time.monotonic()
             if self.writer:
-                if now-self.last >= TIMEOUT or (not self._allowed() and not self.pending):
+                # Expiry blocks forwarding, not authenticated policy delivery.
+                if now-self.last >= TIMEOUT or (self.revoked and not self.pending):
                     self.writer.transport.abort()
                 else:
                     self._report()
@@ -486,7 +488,7 @@ class Transit:
             self.tasks.discard(task)
 
     async def _connect(self):
-        while self._allowed():
+        while not self.closed and not self.revoked:
             try:
                 pair = await asyncio.wait_for(asyncio.open_connection(
                     self.config["target_ip"], self.config["target_port"], ssl=self.context), TIMEOUT)
@@ -512,8 +514,6 @@ class Transit:
 async def serve(config, mode):
     service = Transit(config, mode)
     try:
-        if not service._allowed():
-            raise ValueError("expired")
         service._refresh()
         if service.target:
             service.listener = await asyncio.start_server(

@@ -121,7 +121,11 @@ internal suspend fun planImport(old: SavedSettings, pack: UserPackage, replace: 
         }
         if (invitation != null && invitation != oldInvitation) {
             if (!target.requiresInvitation) replacedRefs += target.secretRef
-            val updated = target.copy(secretRef = newId(), requiresInvitation = false)
+            val qr = parseServerQr(invitation)
+            require(!qr.awg) { "Сначала добавьте приглашение AmneziaWG отдельно. Затем импортируйте правила." }
+            val updated = target.copy(secretRef = newId(), requiresInvitation = false, pinned = qr.pinned, awg = false,
+                vpnMirrorId = if (qr.pinned) null else target.vpnMirrorId,
+                adminMirrorId = if (qr.pinned) null else target.adminMirrorId)
             profiles[index] = updated
             secrets[updated.secretRef] = InvitationSecret(invitation)
             changes += "Записать клиентское приглашение для «${target.name}»"

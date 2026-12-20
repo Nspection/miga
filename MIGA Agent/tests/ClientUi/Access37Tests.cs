@@ -52,6 +52,14 @@ internal static class Access37Tests
             body["config"] = "private";
             try { ProtocolInvitation.Parse(AccessInvitation.Encode(body)); throw new Exception(); } catch (InvalidDataException) { }
         }
+        Assert(ServerClientsWindow.RouterDeviceName("  Роутер дома  ") == "Роутер дома");
+        foreach (var invalidName in new[] { "  ", new string('я', 129) })
+        {
+            try { ServerClientsWindow.RouterDeviceName(invalidName); throw new Exception(); }
+            catch (ServerAdminAccessException) { }
+        }
+        Assert(ServerClientsWindow.DeviceTraffic(JsonSerializer.SerializeToElement(new { rx = 41, tx = 72 })) ==
+            "Отправлено 41 Б · Получено 72 Б");
         var option = new MirrorOption("mirror", "Finland", host);
         var calls = new List<string>();
         var request = ServerAdministration.ViaVpn((id, command) =>
@@ -60,7 +68,11 @@ internal static class Access37Tests
             var operation = command.GetProperty("operation").GetString()!;
             calls.Add(operation);
             var data = command.GetProperty("params");
-            if (operation == "create") Assert(data.GetProperty("mirror_ip").GetString() == host);
+            if (operation == "create")
+            {
+                Assert(data.GetProperty("mirror_ip").GetString() == host);
+                Assert(Math.Abs(data.GetProperty("expires_at").GetInt64() - DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds()) <= 2);
+            }
             return Task.FromResult(operation switch
             {
                 "create" => JsonSerializer.SerializeToElement(new { route_id = "test", target_ip = "192.0.2.10" }),
@@ -81,8 +93,9 @@ internal static class Access37Tests
         type.GetField("supportsAccess",flags)!.SetValue(window,true);
         Field<MirrorPicker>("via").Configure([option],option.Id);
         Field<CheckBox>("role").IsChecked = true;
+        Field<System.Windows.Controls.Primitives.ToggleButton>("timed").IsChecked = true;
         var issue = type.GetMethod("CreateRouteAsync",flags)!;
-        await (Task<JsonElement>)issue.Invoke(window,[new Dictionary<string,object?> { ["name"]="Test" }])!;
+        await (Task<JsonElement>)issue.Invoke(window,[new Dictionary<string,object?> { ["name"]="Test", ["expires_at"]=1L }])!;
         Assert(calls.SequenceEqual(new[] { "create","reserve","commit" }));
         window.Close();
 

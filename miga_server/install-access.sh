@@ -68,6 +68,16 @@ if sys.version_info < (3, 9):
     sys.exit("Python 3.9+ required")
 import miga_access
 PY
+# During update preflight the existing unit can still own its TUNs. At install
+# the main service and its dependent unit have stopped, so none may remain.
+if [[ $1 == install || ! -e $target ]]; then
+    for iface in miga20 miga31; do
+        if [[ -e /sys/class/net/$iface ]]; then
+            echo "awg_interface_conflict interface=$iface" >&2
+            exit 1
+        fi
+    done
+fi
 if [[ $1 == preflight ]]; then exit 0; fi
 [[ -d $base ]] || install -d -m 0755 "$base"
 stage=$(mktemp -d "$target.new.XXXXXXXX")

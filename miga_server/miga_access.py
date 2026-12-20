@@ -111,6 +111,11 @@ class Access:
                 last_seen INTEGER DEFAULT 0, rx INTEGER DEFAULT 0, tx INTEGER DEFAULT 0,
                 issued_by TEXT NOT NULL UNIQUE);
         """)
+        # A pre-access server only knows "secret", not "disabled". Keep the
+        # real credential out of its reach even when rolling back the binary.
+        with self.db:
+            self.sql("""UPDATE clients SET route_secret=secret,secret=randomblob(32)
+                        WHERE ingress=0 AND disabled<>0 AND route_secret IS NULL""")
         self.links = {}
         self.engines = {}
         self.counters = {}
@@ -142,7 +147,14 @@ class Access:
     def route(self, rid, mode="target"):
         row = self.sql("SELECT * FROM access_routes WHERE id=?", (identifier(rid),)).fetchone()
         require(row and row["mode"] == mode, "access_not_found")
-        return dict(row, **json.loads(row["data"]))
+        r = dict(row, **json.loads(row["data"]))
+        if r.get("client"):
+            # Legacy client administration writes to clients directly.
+            current = self.client(r)
+            if current:
+                r.update(name=current["name"], limit=current["max_connections"],
+                         expires_at=current["expires_at"], disabled=current["disabled"])
+        return r
 
     def save(self, r):
         columns = ("id", "mode", "actor", "created", "revoked", "disabled", "expires_at", "revision", "pending")
@@ -323,7 +335,7 @@ class Access:
         return self.listeners[key][1]
 
     async def retire(self, r):
-        if not r.get("mirror_ip") or r["protocol"] not in VERSIONS:
+        if not r.get("mirror_ip") or r["protocol"] not in VERSIONS or r.get("retired"):
             return
         version, rid = VERSIONS[r["protocol"]], r["id"]
         engine = self.engines.pop((version, rid), None)
@@ -336,6 +348,9 @@ class Access:
             engine.stop()
             transit.remove(key, self.directory / "activation")
         awg.retire(version, rid)
+        r["retired"] = True
+        with self.db:
+            self.save(r)
 
     def publish_policy(self, status):
         external = sum(self.active.values())
@@ -372,15 +387,15 @@ class Access:
     async def link(self, r):
         rid, mode = r["id"], r["mode"]
         if rid not in self.links:
-            closing = bool(r["revoked"] and r["pending"])
+            closing = bool(r["revoked"] or r.get("retired"))
             c = dict(route_id=rid, protocol=r["protocol"], target_ip=r["target_ip"],
-                     target_port=r["target_port"], expires_at=0 if closing else r["expires_at"],
+                     target_port=r["target_port"], expires_at=r["expires_at"], control_only=closing,
                      limit=r["limit"] or self.status()["max_sessions"], runtime=str(self.runtime))
             if mode == "mirror":
                 c.update(entry_ip=r["entry_ip"], entry_port=r["entry_port"])
             else:
                 c["source_ip"] = r["source_ip"]
-                if r["protocol"] in VERSIONS:
+                if r["protocol"] in VERSIONS and not closing:
                     port = self.engine(r).port
                     c["ports"] = [[port, port]]
             c = transit.install(mode, c, pem(r["peer"]), self.root)
@@ -512,6 +527,7 @@ class Access:
             require(await (await self.link(r)).check(), "mirror_unavailable")
         self.authorize(actor)
         require(valid(r), "client_revoked")
+        self.retire_expired_devices()
         engine = self.engine(r)
         old = None
         if op == "reissue":
@@ -579,7 +595,17 @@ class Access:
             await self.links.pop(rid).close()
         transit.remove(rid, self.root)
 
+    def retire_expired_devices(self):
+        # Keep usage history but never re-admit keys after their route has expired.
+        # A temporary pause or disable must preserve the device and its address.
+        with self.db:
+            self.sql("""UPDATE access_devices SET revoked=1
+                        WHERE revoked=0 AND route IN
+                        (SELECT id FROM access_routes WHERE revoked=1
+                         OR (expires_at>0 AND expires_at<=?))""", (int(time.time()),))
+
     async def reconcile(self):
+        self.retire_expired_devices()
         try:
             status = self.status()
         except (Error, OSError, ValueError):
@@ -601,12 +627,16 @@ class Access:
                     r.update(revoked=1, pending=int(bool(r.get("peer"))))
                     with self.db:
                         self.save(r)
+            expired = r["expires_at"] and r["expires_at"] <= time.time()
+            if expired or r["revoked"]:
+                await self.retire(r)
             if r["pending"] and r.get("peer"):
                 await self.propagate(r)
-            if not valid(r):
-                if r["revoked"] and not r["pending"]:
+            if r["revoked"]:
+                if not r["pending"]:
                     await self.cleanup(rid)
-                    await self.retire(r)
+                continue
+            if r["disabled"] or (expired and r["mode"] == "target"):
                 continue
             if r.get("peer"):
                 try:
@@ -632,7 +662,8 @@ class Access:
                 routes.append((r, engine))
         for rid in list(self.links):
             state = self.sql("SELECT * FROM access_routes WHERE id=?", (rid,)).fetchone()
-            if not state["pending"] and not valid(state):
+            if (not state["pending"] and not valid(state)
+                    and (state["mode"] == "target" or state["revoked"] or state["disabled"])):
                 await self.links.pop(rid).close()
                 if state["revoked"]:
                     transit.remove(rid, self.root)
@@ -673,7 +704,7 @@ class Access:
             pass
         return False
 
-    async def change(self, op, p, actor, request):
+    def apply_change(self, op, p, actor, request):
         r = self.route(p["id"])
         require(set(p) <= {"id", "revision", "limit", "expires_at", "enabled", "name"})
         require(type(p["revision"]) is int)
@@ -684,6 +715,7 @@ class Access:
                 require(op != "cancel" or not r["issued"])
                 r.update(revoked=1)
             else:
+                require(not r["expires_at"] or r["expires_at"] > time.time(), "access_expired")
                 require(r["issued"] and not r["pending"], "access_update_pending")
                 if "enabled" in p:
                     require(type(p["enabled"]) is bool)
@@ -703,19 +735,34 @@ class Access:
                     r["name"] = name(p["name"])
             r.update(revision=r["revision"] + 1, last_request=request,
                      pending=int(bool(r.get("peer") and (r["revoked"] or "limit" in p or "expires_at" in p))))
-            with self.db:
-                self.sql("BEGIN IMMEDIATE")
-                self.authorize(actor)
-                if r["protocol"] == "miga" and r["issued"]:
-                    current = self.client(r)
-                    require(current, "client_revoked")
-                    value = current["id"]
-                    require(value.hex() != actor, "permission_denied")
-                    result = self.sql("UPDATE clients SET disabled=?,revoked=?,max_connections=?,expires_at=?,"
-                                      "name=?,revision=revision+1 WHERE revoked=0 AND id=?",
-                                      (r["disabled"], r["revoked"], r["limit"], r["expires_at"], r["name"], value))
-                    require(result.rowcount == 1, "client_revoked")
-                self.save(r)
+            if r["protocol"] == "miga" and r["issued"]:
+                current = self.client(r)
+                require(current, "client_revoked")
+                value = current["id"]
+                require(value.hex() != actor, "permission_denied")
+                secret, saved = current["secret"], current["route_secret"]
+                if not current["ingress"] and current["disabled"] != r["disabled"]:
+                    if r["disabled"]:
+                        secret, saved = secrets.token_bytes(32), secret
+                    else:
+                        require(saved and len(saved) == 32, "identity_unavailable")
+                        secret, saved = saved, None
+                result = self.sql("""UPDATE clients SET disabled=?,revoked=?,max_connections=?,expires_at=?,
+                                  name=?,revision=revision+1,secret=?,route_secret=?,
+                                  name_revision=CASE WHEN ? THEN revision+1 ELSE name_revision END,
+                                  limit_revision=CASE WHEN ? THEN revision+1 ELSE limit_revision END
+                                  WHERE revoked=0 AND id=?""",
+                                  (r["disabled"], r["revoked"], r["limit"], r["expires_at"], r["name"],
+                                   secret, saved, "name" in p, "limit" in p, value))
+                require(result.rowcount == 1, "client_revoked")
+            self.save(r)
+        return r
+
+    async def change(self, op, p, actor, request):
+        with self.db:
+            self.sql("BEGIN IMMEDIATE")
+            self.authorize(actor)
+            r = self.apply_change(op, p, actor, request)
         if r["revoked"] and not r["pending"]:
             await self.cleanup(r["id"])
             await self.retire(r)

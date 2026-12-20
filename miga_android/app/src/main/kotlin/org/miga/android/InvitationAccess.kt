@@ -38,6 +38,7 @@ internal suspend fun ProfileAdministration.accessRows(id: String? = null): List<
 }
 
 internal class AccessDraft {
+    var issuedAt: Long? = null
     var expanded by mutableStateOf(false)
     var protocol by mutableStateOf("miga")
     var mirror by mutableStateOf<String?>(null)
@@ -59,19 +60,26 @@ internal suspend fun issueAccess(context: Context, controller: ProfileAdministra
         check(form.mirror == null)
         return controller.accessCommand("create", fields)
     }
+    fields.put("mirror_ip", mirror.address)
+    return withEntry(context, model, mirror) { entry ->
+        val offer = form.offer ?: controller.accessCommand("create", fields).also { form.offer = it }
+        val reserved = form.reservation ?: entry.accessCommand("reserve", offer).also { form.reservation = it }
+        check(reserved.getString("entry_ip") == mirror.address &&
+            reserved.getString("route_id") == offer.getString("route_id"))
+        controller.accessCommand("commit", reserved)
+    }
+}
+
+internal suspend fun withEntry(context: Context, model: MigaViewModel, mirror: AdministrationCard,
+                               action: suspend (ProfileAdministration) -> JSONObject): JSONObject {
     val identity = checkNotNull(mirror.identity)
-    fields.put("mirror_ip", identity.host)
     suspend fun issue(route: AdministrationRoute, valid: () -> Boolean): JSONObject {
         val caps = route.request(UUID.randomUUID(), JSONObject().put("operation", "capabilities"), valid)
         if (!caps.optBoolean("access_v1") || caps.optInt("management") != 1)
             throw AdministrationError("entry_incompatible")
         val access = AdministrationAccess(route = route)
         val entry = ProfileAdministration(model.adminOperations(mirror.id), { access }) { valid() }
-        val offer = form.offer ?: controller.accessCommand("create", fields).also { form.offer = it }
-        val reserved = form.reservation ?: entry.accessCommand("reserve", offer).also { form.reservation = it }
-        check(reserved.getString("entry_ip") == identity.host &&
-            reserved.getString("route_id") == offer.getString("route_id"))
-        return controller.accessCommand("commit", reserved)
+        return action(entry)
     }
     val grant = mirror.grants.firstOrNull { !it.awg && !it.pinned && !it.requiresInvitation }
     if (grant != null) return model.withEntryGrant(grant, identity, ::issue)
@@ -142,4 +150,26 @@ internal data class AwgPorts(val v2: Int, val v31: Int) {
     companion object {
         fun read(reply: JSONObject) = AwgPorts(reply.getInt("awg2"), reply.getInt("awg31"))
     }
+}
+
+internal fun JSONObject.isOwnAccess(client: String?): Boolean =
+    client != null && (optString("id") == client || optString("client_id") == client)
+
+internal fun mergeAccessRows(clients: List<JSONObject>, routes: List<JSONObject>): List<JSONObject> {
+    val rows = clients.toMutableList()
+    val index = clients.mapIndexed { position, client -> client.getString("id") to position }.toMap()
+    for (route in routes) {
+        val position = (route.opt("client_id") as? String)?.let { index[it] }
+        if (position == null) rows.add(route)
+        else {
+            val client = clients[position]
+            val merged = JSONObject(client.toString())
+            for (key in route.keys()) {
+                if (key == "role" && client.has(key)) continue
+                merged.put(key, route.get(key))
+            }
+            rows[position] = merged
+        }
+    }
+    return rows
 }

@@ -44,6 +44,7 @@ internal fun mirrorRetryAction(options: List<MirrorOption>, selectedId: String?,
 internal fun MirrorPicker(options: List<MirrorOption>, selectedId: String?, administration: Boolean = false,
                           enabled: Boolean = true, error: String? = null, retry: ((String) -> Unit)? = null,
                           choosing: Boolean = false, onChoosing: (Boolean) -> Unit = {},
+                          caption: String = "Использовать зеркало",
                           onChange: (String?) -> Unit) {
     val active = selectedId != null || choosing
     val selected = options.firstOrNull { it.id == selectedId }
@@ -64,9 +65,9 @@ internal fun MirrorPicker(options: List<MirrorOption>, selectedId: String?, admi
         if (administration && !selectedId.isNullOrBlank()) pending = option else onChange(option.id)
     }
     Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)) {
-        Text("Использовать зеркало", Modifier.clickable(enabled = enabled) { toggle(!active) }, style = MaterialTheme.typography.bodyMedium)
+        Text(caption, Modifier.clickable(enabled = enabled) { toggle(!active) }, style = MaterialTheme.typography.bodyMedium)
         Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Switch(active, ::toggle, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Использовать зеркало" })
+            Switch(active, ::toggle, enabled = enabled, modifier = Modifier.semantics { contentDescription = caption })
             if (active) {
                 var width by remember { mutableIntStateOf(0) }
                 Box(Modifier.weight(1f).onSizeChanged { width = it.width }) {
