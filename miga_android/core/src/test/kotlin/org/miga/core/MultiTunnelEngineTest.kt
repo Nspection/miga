@@ -100,6 +100,72 @@ class MultiTunnelEngineTest {
         return bytes
     }
 
+    @Test fun readerAlreadyStoppedOnEofNotification() {
+        val observed = LinkedBlockingQueue<Boolean>()
+        lateinit var engine: MultiTunnelEngine
+        engine = MultiTunnelEngine(Device(), { 41 }, emptyMap(), "a", { 0 }, { _, _, _ -> },
+            { id, generation -> observed.add(engine.readerAlive(id, generation)) })
+        engine.start()
+        try {
+            engine.attach(server("a", 1, Transport().apply { endReceive = true }, 1, 6000))
+            assertEquals(false, observed.poll(2, TimeUnit.SECONDS))
+        } finally { engine.close() }
+    }
+
+    private fun checkOwnerChange(protocol: Int, initial: Int = 41) {
+        val uid = AtomicInteger(initial)
+        val device = Device()
+        val vpn = Transport()
+        val direct = LinkedBlockingQueue<ByteArray>()
+        val now = AtomicLong(0)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val engine = MultiTunnelEngine(device, { key ->
+            if (key.sourcePort == 1002) {
+                entered.countDown()
+                release.await()
+            }
+            uid.get()
+        }, mapOf(42 to "a"), "a", now::get, { _, _, _ -> }, { _, _ -> }, allowDirect = true)
+        engine.start()
+        try {
+            engine.attach(server("a", 1, vpn, 1, 6000))
+            engine.attachDirect(object : DirectPacketStack {
+                override fun send(packet: ByteArray) = direct.add(packet)
+                override fun close() {}
+            }, 1)
+            fun request(seq: Long) = if (protocol == 6) tcpPacket(1, 2, 1001, 443, seq, 2)
+                else packet(1, 2, 1001, 443)
+            device.input.add(request(10))
+            if (initial < 0) {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                while (engine.unknownOwnerDrops == 0L && System.nanoTime() < deadline) Thread.sleep(1)
+                assertEquals(1L, engine.unknownOwnerDrops)
+            } else {
+                assertNotNull(direct.poll(2, TimeUnit.SECONDS))
+            }
+            now.set(if (initial < 0) 100 else 10000)
+            if (protocol == 6) {
+                device.input.add(request(10))
+                assertNotNull(direct.poll(2, TimeUnit.SECONDS))
+            }
+            uid.set(42)
+            device.input.add(request(77))
+            assertNotNull(vpn.output.poll(1, TimeUnit.SECONDS))
+            assertTrue(direct.isEmpty())
+            engine.offerDirectResponse(1, packet(2, 1, 443, 1001, protocol))
+            device.input.add(packet(1, 2, 1002, 443))
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            device.input.add(request(77))
+            assertNotNull(vpn.output.poll(1, TimeUnit.SECONDS))
+            assertTrue(device.output.isEmpty())
+        } finally { release.countDown(); engine.close() }
+    }
+
+    @Test fun newSynRechecksUid() = checkOwnerChange(6)
+    @Test fun udpRechecksUid() = checkOwnerChange(17)
+    @Test fun temporaryUnknownRetriesPromptly() = checkOwnerChange(17, -1)
+
     @Test fun strictFullModeBlocksIpv6BothWaysButKeepsIpv4AndOptionalDualStack() {
         for (strict in listOf(true, false)) {
             val device = Device()

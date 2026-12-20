@@ -219,33 +219,24 @@ class MultiTunnelEngine(
             while (running.get()) {
                 try {
                     val received = server.transport.receive()
-                    if (received == null) {
-                        signalFailure(server.profileId, server.generation)
-                        break
-                    }
+                    if (received == null) break
                     attempt = 0
                     val arrived = received.receivedAtNanos ?: packetClockNanos()
                     if (!queue.offer(Event.In(server.profileId, server.generation, received, arrived))) queueDrops.incrementAndGet()
                 } catch (_: Exception) {
-                    if (++attempt > 3) {
-                        synchronized(lock) {
-                            if (active[server.profileId]?.server?.generation == server.generation) deadReaders.add(server.profileId)
-                        }
-                        signalFailure(server.profileId, server.generation)
-                        break
-                    }
+                    if (++attempt > 3) break
                     try {
                         Thread.sleep(when (attempt) { 1 -> 100L; 2 -> 300L; else -> 600L })
                     } catch (_: InterruptedException) {
-                        signalFailure(server.profileId, server.generation)
                         break
                     }
                 }
             }
         } finally {
-            synchronized(lock) {
-                if (active[server.profileId]?.server?.generation == server.generation) deadReaders.add(server.profileId)
+            val notify = synchronized(lock) {
+                running.get() && active[server.profileId]?.server === server && deadReaders.add(server.profileId)
             }
+            if (notify) onFailure(server.profileId, server.generation)
         }
     }
 
