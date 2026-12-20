@@ -55,7 +55,7 @@ internal static class ServerAdministration
             if (operation is not ("inspect" or "preflight" or "dependencies" or "receipt" or "confirm" or "ports" or "check_ports" or "set_ports" or "create" or "reserve" or "commit" or "list" or "devices" or "status" or
                 "update" or "cancel" or "revoke" or "revoke_device" or "router" or "reissue" or "router_status"))
                 throw new InvalidDataException();
-            if (verifyBinding?.Invoke() == false) throw new ServerAdminAccessException("Изменился ключ службы MIGA.");
+            if (verifyBinding?.Invoke() == false) throw new ServerAdminAccessException("Не удалось подтвердить привязку к службе MIGA.");
             var id = requestId == Guid.Empty ? Guid.NewGuid() : requestId;
             var data = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(fields ?? new Dictionary<string, object?>()) + "\n");
             var response = await ssh.ExecuteWithInputAsync($"miga-server access {operation} --json --request-id {id:N}",

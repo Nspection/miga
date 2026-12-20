@@ -17,6 +17,7 @@ public sealed partial class ServerClientsWindow : Window
     private readonly ISshManager? ssh;
     private readonly bool managedByCard;
     private readonly Action<Guid>? invitationDisplayed;
+    private readonly string? serverName;
     private bool running;
     private Action? showList;
     private Action? showNew;
@@ -97,6 +98,7 @@ public sealed partial class ServerClientsWindow : Window
         Func<Task>? connectThisDevice = null, Func<IReadOnlySet<string>, Task>? syncLocalInvitations = null,
         ISshManager? ssh = null, bool managedByCard = false, Action<Guid>? invitationDisplayed = null)
     {
+        serverName = string.IsNullOrWhiteSpace(server) ? null : server;
         this.ssh = ssh;
         this.managedByCard = managedByCard;
         this.invitationDisplayed = invitationDisplayed;

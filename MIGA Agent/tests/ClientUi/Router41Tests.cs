@@ -63,6 +63,7 @@ internal static class Router41Tests
                 RouterProfile.Save(path, text);
                 Require(File.ReadAllBytes(path).SequenceEqual(Encoding.UTF8.GetBytes(text)));
                 TestIssue(protocol, text);
+                TestRecoveryAndTrust(protocol);
             }
             foreach (string reply in new[] { "mirror_server_busy", "mirror_invitation_busy", "server_busy", "invitation_busy" })
             {
@@ -74,6 +75,94 @@ internal static class Router41Tests
             Console.WriteLine("PASS router41 profiles, malformed input, atomic save, operation recovery, limits, statistics");
         }
         finally { state.Delete(true); }
+    }
+
+    private static void TestRecoveryAndTrust(string protocol)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(RouterExport);
+        var id = Guid.NewGuid().ToString("N");
+        var target = new RouterTarget(id, protocol, "192.0.2.2", 25000, new string('A',64), false)
+            { TargetHost = "192.0.2.2", InvitationName = "Дом", TargetName = "NewYork" };
+        var first = new string('1', 32);
+        var second = new string('2', 32);
+        var spaced = " Keenetic ";
+        var mode = "empty";
+        bool consent = false;
+        int mutations = 0;
+        string question = "";
+        Task<JsonElement> Request(Guid op, string scope, string action, IReadOnlyDictionary<string, object?>? fields)
+        {
+            if (mode == "unbound")
+                return ServerAdministration.ViaSsh(DispatchProxy.Create<ISshManager, RouterSsh>(), () => false)(op,scope,action,fields);
+            if (mode == "identity") throw new IOException("transport", new SshHostIdentityChangedException());
+            if (mode == "timeout") throw new TimeoutException();
+            if (action is "router" or "reissue")
+            {
+                mutations++;
+                throw new IOException();
+            }
+            if (action == "devices")
+            {
+                if (mode == "empty") return Task.FromResult(JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>(), next = (string?)null }));
+                bool more = !fields!.ContainsKey("after");
+                if (!more && mode == "page-failure") throw new IOException();
+                return Task.FromResult(JsonSerializer.SerializeToElement(new {
+                    rows = new[] { new { id = more ? first : second, name = spaced, address = more ? "10.1.0.2" : "10.1.0.3", kind = "router", revoked = 0 } },
+                    next = more ? first : null }));
+            }
+            object response = action switch
+            {
+                "inspect" => new { id, mode = "target", target_ip = target.Host, issued = true, found = true, mirror_ip = (string?)null, certificate_sha256 = target.Certificate },
+                "ports" => new Dictionary<string, int> { [protocol] = target.Port },
+                "status" => new { export_v1 = false },
+                _ => throw new Exception("Unexpected legacy operation")
+            };
+            return Task.FromResult(JsonSerializer.SerializeToElement(response));
+        }
+        RouterExport Open(string? previous = null)
+        {
+            var export = new RouterExport(target, Request, "test", "ssh", spaced, previous)
+                { Confirmation = value => { question = value; return consent; } };
+            type.GetField("selected", flags)!.SetValue(export, true);
+            return export;
+        }
+        var current = Open();
+        void Run(string method) => ((Task)type.GetMethod(method, flags)!.Invoke(current, null)!).GetAwaiter().GetResult();
+        object? Field(string field) => type.GetField(field, flags)!.GetValue(current);
+        try { Run("IssueAsync"); throw new Exception(); }
+        catch (IOException) { }
+        current = Open();
+        Run("IssueAsync");
+        Run("RecoverAsync");
+        Require(mutations == 1 && Field("manualReview") is string list && list.Contains("Список пуст"));
+        Run("FinishManualReviewAsync");
+        Require(Field("pending") != null);
+        mode = "page-failure";
+        try { Run("RecoverAsync"); throw new Exception(); }
+        catch (IOException) { }
+        Require(Field("manualReview") == null && Field("pending") != null);
+        mode = "empty";
+        consent = true;
+        Run("RecoverAsync");
+        Run("FinishManualReviewAsync");
+        Require(Field("pending") == null && mutations == 1);
+        consent = false;
+        mode = "duplicates";
+        current = Open(second);
+        Run("IssueAsync");
+        Require(question.Contains(second) && !question.Contains(first) && question.Contains(spaced) && question.Contains("10.1.0.3") && mutations == 1);
+        foreach (var failure in new[] { "unbound", "identity" })
+        {
+            current = Open();
+            type.GetField("config", flags)!.SetValue(current, "fixture");
+            mode = "timeout";
+            Run("VerifyAsync");
+            Require(Field("offline") is true && Field("config") is string);
+            mode = failure;
+            Run("VerifyAsync");
+            Require(Field("blocked") is true && Field("config") == null && Field("offline") is false);
+        }
     }
 
     private static void TestIssue(string protocol, string text)

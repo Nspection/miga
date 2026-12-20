@@ -25,11 +25,22 @@ internal sealed partial class RouterExport
     internal void Attach(Window owner)
     {
         window = owner;
+        var styles = new ResourceDictionary
+        {
+            Source = new Uri("/MIGA;component/Views/Dialogs/RouterExportStyles.xaml", UriKind.Relative)
+        };
+        panel.Resources.MergedDictionaries.Add(styles);
+        panel.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "TextFillColorPrimaryBrush");
         var scroll = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         if (window.Content is UIElement original)
         {
             window.Content = null;
-            var tabs = new TabControl();
+            var tabs = new TabControl
+            {
+                Template = (ControlTemplate)styles["RouterTabs"],
+                ItemContainerStyle = (Style)styles["RouterTab"]
+            };
+            tabs.Resources.MergedDictionaries.Add(styles);
             tabs.Items.Add(new TabItem { Header = "MIGA", Content = original });
             var router = new TabItem { Header = "AmneziaWG", Content = scroll };
             tabs.Items.Add(router);
@@ -85,7 +96,20 @@ internal sealed partial class RouterExport
         });
         void Add(string caption, Func<Task> action)
         {
-            var button = new Button { Content = caption, Margin = new Thickness(0, 4, 0, 4), MinHeight = 34 };
+            var button = new Button
+            {
+                Content = caption, Margin = new Thickness(0, 4, 0, 4), MinHeight = 36,
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(10, 7, 10, 7),
+                ContentTemplate = (DataTemplate)panel.FindResource("RouterCaption")
+            };
+            if (caption is "Сохранить .conf" or "Проверить результат" or "Копировать")
+            {
+                button.SetResourceReference(Control.TemplateProperty, "PrimaryActionTemplate");
+                button.SetResourceReference(Control.BackgroundProperty, "AccentFillColorDefaultBrush");
+                button.SetResourceReference(Control.ForegroundProperty, "TextOnAccentFillColorPrimaryBrush");
+                button.FontWeight = FontWeights.SemiBold;
+            }
             button.Click += async (_, _) =>
             {
                 if (busy || !selected || !open) return;
@@ -100,19 +124,38 @@ internal sealed partial class RouterExport
             };
             panel.Children.Add(button);
         }
-        Label($"AmneziaWG {(target.Protocol == "awg2" ? "2.0" : "3.1")} · {(target.Mirror ? "Через зеркало" : "Напрямую")} · {target.Host}:{target.Port}");
-        Label($"{name} · для роутера или клиента AmneziaWG");
-        Label("Профиль содержит закрытый ключ. Все форматы дают один доступ. Подключив MIGA и роутер одновременно, вы займёте два места.");
-        Label("Перед импортом .conf в Keenetic проверьте, поддерживает ли прошивка выбранную версию AmneziaWG. Правила MIGA не переносятся.");
+        Label(target.Description);
+        if (previousLabel != null && device == null) Label("Перевыпуск · " + previousLabel);
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"{name} · для роутера или клиента AmneziaWG", FontWeight = FontWeights.Bold,
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 12)
+        });
+        var warning = new Border
+        {
+            Padding = new Thickness(12), CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, 8),
+            Child = new TextBlock
+            {
+                Text = "Профиль содержит закрытый ключ. Все форматы дают один доступ. Подключив MIGA и роутер одновременно, вы займёте два места.",
+                TextWrapping = TextWrapping.Wrap
+            }
+        };
+        warning.SetResourceReference(Border.BackgroundProperty, "RouterTint");
+        panel.Children.Add(warning);
         if (device != null) Label($"Роутер · {address} · ID {device}");
         if (offline) Label(Offline);
-        panel.Children.Add(message);
+        if (message.Text.Length > 0) panel.Children.Add(message);
         if (busy) { Label("Проверяем и готовим конфигурацию…"); return; }
         if (blocked) return;
         if (pending != null)
         {
             Label($"Результат неизвестен. Проверьте операцию № {pending.Request:N} перед повтором.");
             Add("Проверить результат", RecoverAsync);
+            if (manualReview != null)
+            {
+                Label(manualReview);
+                Add("Завершить ручную сверку", FinishManualReviewAsync);
+            }
             return;
         }
         if (revokePending)
@@ -149,6 +192,8 @@ internal sealed partial class RouterExport
         Add("Показать QR-код", () => FormatAsync("qr"));
         if (view.Content is TextBlock) Add("Копировать", () => FormatAsync("copy"));
         panel.Children.Add(view);
+        if (config != null)
+            Label("Перед импортом .conf в Keenetic проверьте, поддерживает ли прошивка выбранную версию AmneziaWG. Правила MIGA не переносятся.");
     }
 
     private Task Finish()

@@ -7,7 +7,23 @@ using MIGA_Agent.Services;
 
 namespace MIGA_Agent.Views.Dialogs;
 
-internal sealed record RouterTarget(string Id, string Protocol, string Host, int Port, string Certificate, bool Mirror);
+internal sealed record RouterTarget(string Id, string Protocol, string Host, int Port, string Certificate, bool Mirror)
+{
+    internal string? InvitationName { get; init; }
+    internal string? TargetHost { get; init; }
+    internal string? TargetName { get; init; }
+    internal string? MirrorName { get; init; }
+
+    internal string Description
+    {
+        get
+        {
+            string destination = TargetName ?? TargetHost ?? Host;
+            string route = Mirror ? $"{MirrorName ?? Host} → {destination}" : $"Напрямую · {destination}";
+            return $"{InvitationName ?? Id} · AmneziaWG {(Protocol == "awg2" ? "2.0" : "3.1")} · {route}";
+        }
+    }
+}
 
 internal sealed partial class RouterExport(RouterTarget target, ServerAdminRequest request, string server,
     string actor, string name, string? previous, string? previousLabel = null)
@@ -36,6 +52,9 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
     private Attempt? pending;
     private string? config, device, address;
     private bool blocked, offline, revokePending;
+    private string? manualReview;
+    internal Func<string, bool>? Confirmation { get; init; }
+    private bool Confirm(string text) => Confirmation?.Invoke(text) ?? MessageDialog.Confirm(window, text, window.Title);
 
     private void ReadPending()
     {
@@ -83,6 +102,7 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
         if (!Flag(route, "found") || !Flag(route, "issued") || Flag(route, "revoked") ||
             route.GetProperty("id").GetString() != target.Id ||
             route.GetProperty("mode").GetString() != "target" ||
+            target.TargetHost != null && route.GetProperty("target_ip").GetString() != target.TargetHost ||
             route.GetProperty("certificate_sha256").GetString()?.ToUpperInvariant() != target.Certificate ||
             route.GetProperty("mirror_ip").GetString() != (target.Mirror ? target.Host : null))
             throw new InvalidDataException();
@@ -95,11 +115,11 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
     private static bool Flag(JsonElement row, string key) =>
         row.TryGetProperty(key, out var value) && value.ToString() is "True" or "1";
 
-    private async Task<JsonElement> FindAsync(string id)
+    private async Task<List<JsonElement>> ReadDevicesAsync()
     {
         var fields = new Dictionary<string, object?> { ["id"] = target.Id };
         string last = "";
-        JsonElement? match = null;
+        var rows = new List<JsonElement>();
         do
         {
             var page = await Query("devices", fields);
@@ -109,13 +129,19 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
                 var key = row.GetProperty("id").GetString()!;
                 if (string.CompareOrdinal(key, last) <= 0) throw new InvalidDataException();
                 last = key;
-                if (key == id) match = row;
+                rows.Add(row);
             }
             if (page.GetProperty("next").GetString() is not string next) break;
             if (before == last || next != last) throw new InvalidDataException();
             fields["after"] = next;
         } while (true);
-        if (match is not { } found || found.GetProperty("kind").GetString() != "router" ||
+        return rows;
+    }
+
+    private async Task<JsonElement> FindAsync(string id)
+    {
+        var found = (await ReadDevicesAsync()).SingleOrDefault(d => d.GetProperty("id").GetString() == id);
+        if (found.ValueKind != JsonValueKind.Object || found.GetProperty("kind").GetString() != "router" ||
             found.GetProperty("revoked").GetInt32() != 0) throw new InvalidDataException();
         return found;
     }
@@ -134,8 +160,8 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
         if (previous != null)
         {
             var old = await FindAsync(previous);
-            if (old.GetProperty("name").GetString() != name || !Active ||
-                !MessageDialog.Confirm(window, previousLabel + "\nСтарый ключ и все его копии перестанут работать. Перевыпустить ключ?", window.Title)) return;
+            var details = $"Роутер · {old.GetProperty("name")} · {old.GetProperty("address")} · ID {previous}";
+            if (!Active || !Confirm(details + "\nСтарый ключ и все его копии перестанут работать. Перевыпустить ключ?")) return;
         }
         if (!Active) return;
         Begin(Flag(status, "export_v1"));
@@ -187,20 +213,28 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
     private async Task RecoverAsync()
     {
         var operation = pending!;
-        if (operation.Actor == actor && !operation.Modern && previous != null)
+        if (operation.Actor != actor)
         {
-            await FindAsync(previous);
-            if (Active && MessageDialog.Confirm(window, previousLabel +
-                "\nСтарый сервер не подтверждает результат операции. Вы сверили устройство по ID вручную? Снять блокировку для явного перевыпуска?", window.Title))
-            {
-                Complete();
-                Notice("Ключ не менялся этой проверкой. Для перевыпуска выберите формат.");
-            }
+            Notice("Восстановите исходный способ управления для сверки операции.");
             return;
         }
-        if (operation.Actor != actor || !operation.Modern)
+        if (!operation.Modern)
         {
-            Notice("Восстановите исходный способ управления. На старом сервере сверьте устройства вручную по ID. Повторная выдача заблокирована.");
+            // A later server upgrade cannot add the missing initiator to the old request.
+            // Read every page. An empty list alone never resolves an unknown operation.
+            manualReview = null;
+            await CheckRouteAsync();
+            var rows = await ReadDevicesAsync();
+            var summary = new StringBuilder("Сервер не подтверждает исход этой операции. Сверьте устройства вручную по ID, включая ранее отозванные.\n");
+            summary.AppendLine(operation.Previous == null ? $"Выдача · {operation.Name}" : $"Перевыпуск · прежний ID {operation.Previous}");
+            if (rows.Count == 0) summary.AppendLine("Список пуст. Запрос всё ещё мог быть выполнен.");
+            foreach (var row in rows)
+            {
+                var kind = row.GetProperty("kind").GetString() == "router" ? "Роутер" : "Приложение";
+                var state = row.GetProperty("revoked").GetInt32() != 0 ? "отозвано" : "действует";
+                summary.AppendLine($"{kind} · {row.GetProperty("name")} · {row.GetProperty("address")} · ID {row.GetProperty("id")} · {state}");
+            }
+            if (Active) manualReview = summary.ToString();
             return;
         }
         var result = await Query("router_status", operation.Fields(target.Id, true));
@@ -224,6 +258,31 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
             : "Ключ отозван."));
     }
 
+    private Task FinishManualReviewAsync()
+    {
+        if (Active && pending is { Modern: false } operation && operation.Actor == actor && manualReview != null &&
+            Confirm("Вы сверили все устройства вручную? Исход операции останется неподтверждённым. Новая выдача может создать дубликат. Завершить сверку без повторной отправки?"))
+        {
+            Complete();
+            manualReview = null;
+            blocked = true;
+            Notice("Сверка завершена. Запрос не повторялся. Закройте окно и выберите нужное устройство по ID или начните новую выдачу.");
+        }
+        return Task.CompletedTask;
+    }
+
+    private static bool TransportFailure(Exception error)
+    {
+        for (Exception? cause = error; cause != null; cause = cause.InnerException)
+            if (cause is SshHostIdentityChangedException or ServerAdminAccessException or
+                Renci.SshNet.Common.SshAuthenticationException or InvalidDataException or UnauthorizedAccessException)
+                return false;
+        return error is TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException or
+            Renci.SshNet.Common.SshConnectionException or Renci.SshNet.Common.SshOperationTimeoutException or
+            SshCommandFailure { ServerErrorCode: "operation_outcome_unknown" or "session_not_ready" } or
+            ServerAdminOutcomeUnknownException or EndOfStreamException || error.GetType() == typeof(IOException);
+    }
+
     private async Task<bool> VerifyAsync()
     {
         offline = false;
@@ -234,10 +293,7 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
             if (row.GetProperty("address").GetString() != address) throw new InvalidDataException();
             revokePending = false;
         }
-        catch (Exception error) when (error is TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException ||
-            error is IOException and not SshCommandFailure || error is ServerAdminAccessException ||
-            error is SshCommandFailure { ServerErrorCode: null or "operation_outcome_unknown" or "session_not_ready" } ||
-            error is Renci.SshNet.Common.SshConnectionException)
+        catch (Exception error) when (TransportFailure(error))
         {
             offline = true;
             if (revokePending) return false;
@@ -246,7 +302,7 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
         {
             blocked = true;
             config = null;
-            Notice("Сервер не подтвердил устройство или вход. Проверьте отзыв, замену ключа и порт в карточке приглашения.");
+            Notice("Не удалось подтвердить сервер, маршрут или устройство. Экспорт заблокирован. Проверьте ключ сервера, порт и ID устройства.");
             return false;
         }
         return Active && config != null;

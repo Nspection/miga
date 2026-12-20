@@ -167,7 +167,7 @@ public sealed partial class ServerClientsWindow
                 identity.ServerKeyFingerprint != target.Certificate || actor != observedChannel?.Initiator)
                 throw new ServerAdminAccessException("Сервер не подтвердил вход или сертификат приглашения.");
             if (actor != null && TargetIdentity != null || !managedByCard && ssh != null)
-                newRouter = new(target, request, TargetIdentity ?? target.Certificate, actor ?? "ssh", "Keenetic", null);
+                newRouter = new(target with { InvitationName = action.Draft.Name, MirrorName = mirror?.Name }, request, TargetIdentity ?? target.Certificate, actor ?? "ssh", "Keenetic", null);
         }
         return reply;
     }
@@ -375,18 +375,22 @@ public sealed partial class ServerClientsWindow
             ? field.GetInt32() : mirror == null
                 ? (await request(Guid.Empty, "access", "ports", null)).GetProperty(selected).GetInt32()
                 : reservedPort ?? throw new ServerAdminAccessException("Сервер не подтвердил порт зеркала. Обновите MIGA на VPS.");
-        return new(id, selected, host, port, row.GetProperty("certificate_sha256").GetString()!.ToUpperInvariant(), mirror != null);
+        return new(id, selected, host, port, row.GetProperty("certificate_sha256").GetString()!.ToUpperInvariant(), mirror != null)
+        {
+            TargetHost = row.GetProperty("target_ip").GetString() ?? throw new InvalidDataException(),
+            TargetName = serverName
+        };
     }
 
     private int? reservedPort;
     private async Task ExportRouterAsync(string? device, string deviceName = "", string? title = null)
     {
-        if (clients.SelectedItem is not ClientRow { Route: { Awg:true } route }) return;
+        if (clients.SelectedItem is not ClientRow { Route: { Awg:true } route } row) return;
         reservedPort = null;
         var target = await InspectRouterAsync(route.Id, route.Protocol, route.EntryIp);
         if (closed || (clients.SelectedItem as ClientRow)?.Route?.Id != route.Id) return;
-        var export = new RouterExport(target, request, TargetIdentity ?? target.Certificate,
-            observedChannel?.Initiator ?? "ssh", RouterDeviceName(deviceName), device, title);
+        var export = new RouterExport(target with { InvitationName = row.Name, MirrorName = route.Mirror }, request, TargetIdentity ?? target.Certificate,
+            observedChannel?.Initiator ?? "ssh", device == null ? RouterDeviceName(deviceName) : deviceName, device, title);
         var dialog = new Window { Title = "Роутер / AmneziaWG", Owner = DialogOwner, Width = 560,
             MaxHeight = SystemParameters.WorkArea.Height, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
