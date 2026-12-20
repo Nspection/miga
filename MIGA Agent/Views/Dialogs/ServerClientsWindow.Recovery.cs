@@ -63,15 +63,25 @@ public sealed partial class ServerClientsWindow
         return DateTimeOffset.UtcNow;
     }
 
-    private async Task<JsonElement> IssueStepAsync(ServerAdminRequest channel, Guid id, string operation,
-        IReadOnlyDictionary<string, object?>? fields)
+    private bool dependenciesSupported;
+
+    private async Task<string> DependencyWarningAsync(ClientRow row)
     {
-        try { return await channel(id, "access", operation, fields); }
-        catch (Exception ex) when (ex is not SshCommandFailure && ex is IOException or TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException)
+        if (row.Role != "admin" || row.Pending) return "";
+        string count = "";
+        if (dependenciesSupported && row.Route?.Id != row.Id)
         {
-            clientIdentity.Text = "Ответ потерян. Сверяем результат автоматически. Второй доступ не создаётся.";
-            return await channel(id, "access", operation, fields);
+            try
+            {
+                var reply = await request(Guid.Empty, "access", "dependencies",
+                    new Dictionary<string,object?> { ["client_id"] = row.Id });
+                count = $"Выдано приглашений — {reply.GetProperty("count").GetInt32()}. ";
+                if (reply.TryGetProperty("expires_at", out var end) && end.TryGetInt64(out long until) && until > 0)
+                    count += $"Срок доступа администратора до {DateTimeOffset.FromUnixTimeSeconds(until).ToLocalTime():g}. ";
+            }
+            catch (Exception ex) when (Recoverable(ex)) { count = "Не удалось проверить количество выданных приглашений. "; }
         }
+        return count + "Администратор потеряет управление. Его приглашения останутся действующими под управлением владельца сервера.\n";
     }
 
     private void GuardOwnRoute(ClientRow row)
@@ -84,9 +94,11 @@ public sealed partial class ServerClientsWindow
     private string RouteDetail(ClientRow row)
     {
         var route = row.Route!;
-        string path = route.Target != null ? $"Зеркало → {route.Target} · {route.ProtocolLabel}" : route.Description;
+        string path = route.Target != null ? route.ProtocolLabel : route.Description;
         return $"{row.Name} · {path}\nID {route.Id} · ревизия {row.Revision}" +
             (string.IsNullOrWhiteSpace(route.Actor) ? "" : $" · Автор {route.Actor}") +
+            (route.CreatorInactive ? " · Управляет владелец сервера" :
+                route.ActorExpires > 0 ? $" · Доступ автора до {DateTimeOffset.FromUnixTimeSeconds(route.ActorExpires).ToLocalTime():g}" : "") +
             (route.Revoked ? "\nСинхронизация продолжится автоматически после восстановления связи." : "");
     }
 
@@ -102,6 +114,7 @@ public sealed partial class ServerClientsWindow
             route.Target != null ? "На зеркале прекратятся подключения по этому маршруту. Другие доступы сохранятся." :
             "Все устройства по этому приглашению будут отключены. Приглашение перестанет работать.";
         if (peer != null) detail += " Если второй сервер недоступен, завершим синхронизацию автоматически после восстановления связи.";
+        detail = await DependencyWarningAsync(row) + detail;
         var question = $"{RouteDetail(row)}\n{detail}";
         if (!(ConfirmRemoval?.Invoke(question, label) ?? MessageDialog.Confirm(DialogOwner, question, label))) return;
         var op = route.Issued ? "revoke" : "cancel";

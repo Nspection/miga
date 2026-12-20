@@ -51,11 +51,13 @@ public sealed partial class ServerClientsWindow
             DataProtectionScope.CurrentUser)) ?? throw new InvalidDataException();
         if (!supportsAccess) return;
         var previous = attempt;
+        bool issued = false;
         try
         {
             var state = await request(Guid.Empty, "access", "inspect", new Dictionary<string,object?>
                 { ["id"] = previous.Create.ToString("N") });
-            if (state.GetProperty("found").GetBoolean() && state.GetProperty("revoked").ToString() is "True" or "1")
+            issued = Flag(state, "found") && Flag(state, "issued");
+            if (Flag(state, "found") && Flag(state, "revoked"))
             {
                 ForgetAttempt();
                 notifications.Show("Приглашения", "Предыдущая выдача отменена.", NotificationKind.Information);
@@ -64,7 +66,8 @@ public sealed partial class ServerClientsWindow
         }
         catch (Exception ex) when (Recoverable(ex)) { }
         showNew?.Invoke();
-        clientIdentity.Text = "Восстановили параметры предыдущей выдачи. Продолжим с той же попытки.";
+        clientIdentity.Text = issued ? "Приглашение уже выдано. Восстановим его без повторной выдачи." :
+            "Восстановили параметры предыдущей выдачи. Продолжим с той же попытки.";
         create.Content = "Продолжить";
     }
 

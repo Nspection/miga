@@ -11,7 +11,7 @@ namespace MIGA_Agent.Views.Dialogs;
 
 public sealed partial class ServerClientsWindow
 {
-    private sealed record Route(string Id, string Protocol, string? Mirror, bool Disabled, bool Issued, bool Pending, bool Revoked, string? EntryIp, bool Failed, string? Target = null, string? Binding = null, string? Actor = null)
+    private sealed record Route(string Id, string Protocol, string? Mirror, bool Disabled, bool Issued, bool Pending, bool Revoked, string? EntryIp, bool Failed, string? Target = null, string? Binding = null, string? Actor = null, bool CreatorInactive = false, long ActorExpires = 0)
     {
         public bool Awg => Protocol is "awg2" or "awg31";
         public string ProtocolLabel => Protocol switch { "awg2" => "AmneziaWG 2.0", "awg31" => "AmneziaWG 3.1", _ => "MIGA" };
@@ -77,6 +77,8 @@ public sealed partial class ServerClientsWindow
                 return;
             }
             GuardOwnRoute(row);
+            if (!route.Disabled && await DependencyWarningAsync(row) is { Length: > 0 } warning &&
+                !MessageDialog.Confirm(DialogOwner, warning + "Отключить администратора?", Title)) return;
             var data = new Dictionary<string, object?> { ["id"] = route.Id, ["revision"] = row.Revision, ["enabled"] = route.Disabled };
             await request(Guid.NewGuid(), "access", "update", data);
             showList?.Invoke();
@@ -135,41 +137,18 @@ public sealed partial class ServerClientsWindow
         }
         if (relay != null && mirror!.Host == observedChannel?.Host)
             throw new ServerAdminAccessException("Зеркало и целевой сервер должны отличаться.");
-        var now = await ServerTimeAsync(request, Title, mirror != null);
-        if (relay != null)
-        {
-            var peerTime = await ServerTimeAsync(relay, mirror!.Name, true);
-            if (Math.Abs((now - peerTime).TotalSeconds) > 300)
-                throw new ServerAdminAccessException("Время серверов расходится. Проверьте синхронизацию времени.");
-        }
+        bool continuing = attempt != null;
         if (attempt != null && attempt.Draft != draft)
             throw new ServerAdminAccessException("Сначала проверьте предыдущую выдачу в списке приглашений. Отмените незавершённую настройку перед изменением параметров.");
         if (attempt == null)
         {
-            // Start the term after the mirror preflight. A retry must carry the identical timestamp.
+            var now = await PreflightAsync(draft, relay, mirror?.Name);
             if (timed.IsChecked == true)
                 options["expires_at"] = now.AddDays(int.Parse(days.Text, System.Globalization.CultureInfo.InvariantCulture)).ToUnixTimeSeconds();
             Remember(new Attempt(draft, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), options));
         }
         var action = attempt!;
-        JsonElement reply;
-        try { reply = await IssueStepAsync(request, action.Create, "create", action.Options); }
-        catch (SshCommandFailure ex) when (ex.ServerErrorCode is "invalid_expiry" or "invalid_role" or "invalid_limit" or
-            "invalid_name" or "route_limit" or "client_revoked" or "route_cycle")
-        {
-            ForgetAttempt();
-            clientIdentity.Text = SshCommandErrors.UserMessage(ex);
-            throw;
-        }
-        if (relay != null)
-        {
-            clientIdentity.Text = "Целевой сервер подготовлен. Проверяем связь с зеркалом…";
-            var reserved = await IssueStepAsync(relay, action.Reserve, "reserve", reply.Deserialize<Dictionary<string,object?>>());
-            if (reserved.GetProperty("entry_ip").GetString() != mirror!.Host ||
-                reserved.GetProperty("route_id").GetString() != reply.GetProperty("route_id").GetString()) throw new InvalidDataException();
-            clientIdentity.Text = "Места зарезервированы. Проверяем готовность обоих серверов…";
-            reply = await IssueStepAsync(request, action.Commit, "commit", reserved.Deserialize<Dictionary<string,object?>>());
-        }
+        var reply = await IssueAsync(action, relay, continuing);
         var value = ProtocolInvitation.ReadIssuedInvitation(reply);
         var identity = ProtocolInvitation.Parse(value);
         if ((identity.AccessProtocol ?? "miga") != selected || (identity.PinnedPort != 0) != (mirror != null) ||
@@ -200,6 +179,7 @@ public sealed partial class ServerClientsWindow
         try
         {
             var status = await request(Guid.Empty, "access", "status", null);
+            dependenciesSupported = Flag(status, "dependencies_v1");
             string Count(string key) => status.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number ? value.ToString() : "Нет данных";
             accessSummary.Text = $"Собственные {Count("own")} · Транзитные {Count("transit")} · Всего {Count("total")}";
         }
@@ -214,7 +194,9 @@ public sealed partial class ServerClientsWindow
                 item.TryGetProperty("revoked", out var revoked) && revoked.GetInt32() != 0, host, item.TryGetProperty("error", out _),
                 item.TryGetProperty("target_ip", out var target) ? target.GetString() : null,
                 item.TryGetProperty("binding", out var binding) ? binding.GetString() : null,
-                item.TryGetProperty("actor", out var actor) ? actor.ToString() : null);
+                item.TryGetProperty("actor", out var actor) ? actor.ToString() : null,
+                Flag(item, "creator_inactive"), item.TryGetProperty("actor_expires_at", out var expiry) &&
+                    expiry.ValueKind == JsonValueKind.Number ? expiry.GetInt64() : 0);
             if (route.Revoked)
             {
                 if (attempt?.Create.ToString("N") == route.Id) ForgetAttempt();

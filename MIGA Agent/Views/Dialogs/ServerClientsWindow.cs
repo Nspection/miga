@@ -306,6 +306,8 @@ public sealed partial class ServerClientsWindow : Window
         AddRouteActions(fields);
         if (sharing) ShowEditor();
         notifications = NotificationHost.Attach(this);
+        if (Content is Grid overlay && overlay.Children.OfType<NotificationHost>().FirstOrDefault() is { } host)
+            settingsGroup.SizeChanged += (_, _) => host.Margin = new Thickness(0, 0, 12, 18 + settingsGroup.ActualHeight);
         var content = (FrameworkElement)Content;
         RoutedEventHandler? initialize = null;
         initialize = async (_, _) =>
@@ -688,9 +690,10 @@ public sealed partial class ServerClientsWindow : Window
             await RemoveRouteAsync(row);
             return;
         }
+        var warning = operation == "revoke" ? await DependencyWarningAsync(row) : "";
         if (!MessageDialog.Confirm(DialogOwner, operation == "revoke"
-            ? row.Pending ? "Отозвать одноразовое приглашение? Активировать его больше не получится. При необходимости выдайте новое приглашение VPN."
-                : "Отозвать доступ и закрыть все его подключения? Повторный вход по этому приглашению станет невозможен."
+            ? warning + (row.Pending ? "Отозвать одноразовое приглашение? Активировать его больше не получится. При необходимости выдайте новое приглашение VPN."
+                : "Отозвать доступ и закрыть все его подключения? Повторный вход по этому приглашению станет невозможен.")
             : "Отключить текущие сеансы? Устройство сможет подключиться снова.", Title)) return;
         var fields = new Dictionary<string, object?> { ["id"] = row.Id };
         if (operation == "revoke" && row.Revision.HasValue) fields["revision"] = row.Revision.Value;

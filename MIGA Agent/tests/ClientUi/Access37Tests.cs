@@ -153,28 +153,64 @@ internal static class Access37Tests
         Assert(!ServerClientsWindow.MatchesPeer(partner, "test", new string('b',64), true));
         var calls = new List<string>();
         long serverTime = DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds();
-        Guid reserveId = Guid.Empty;
+        Guid reserveId = Guid.Empty, commitId = Guid.Empty;
+        string routeId = "";
+        bool inspectMirror = false;
+        string scenario = "zero";
+        bool peerStatus = false;
         var request = ServerAdministration.ViaVpn((id, command) =>
         {
             Assert(command.GetProperty("scope").GetString() == "access");
             var operation = command.GetProperty("operation").GetString()!;
             calls.Add(operation);
             var data = command.GetProperty("params");
+            if (operation == "status")
+            {
+                var max = scenario == "zero" && peerStatus ? 5 : 10;
+                peerStatus = !peerStatus;
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { recovery_v1 = true, preflight_v1 = true, server_time = serverTime, max_sessions = max }));
+            }
+            if (operation == "preflight")
+            {
+                bool mirror = data.TryGetProperty("transit", out _);
+                if (scenario == "busy" && mirror) throw new SshCommandFailure("""{"error":"port_in_use"}""");
+                if (scenario == "zero") Assert(!mirror && data.GetProperty("limit").GetInt32() == 0);
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { ok = true, effective_limit = scenario == "zero" ? 10 : 1, server_time = serverTime, max_sessions=10 }));
+            }
+            if (operation == "inspect")
+            {
+                bool peer = inspectMirror;
+                inspectMirror = !peer;
+                Assert(data.GetProperty("id").GetString() == routeId);
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { found = !peer || scenario == "lost",
+                    mode = peer ? "mirror" : "target", id = routeId, issued = commitId != Guid.Empty, revoked = 0, revision = 2, binding }));
+            }
+            if (operation == "cancel")
+            {
+                Assert(data.GetProperty("id").GetString() == routeId && data.GetProperty("revision").GetInt32() == 2);
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { ok=true }));
+            }
             if (operation == "create")
             {
+                routeId = id.ToString("N");
                 Assert(data.GetProperty("mirror_ip").GetString() == host);
                 Assert(Math.Abs(data.GetProperty("expires_at").GetInt64() - (serverTime + 7 * 86400)) <= 2);
             }
             if (operation == "reserve")
             {
+                if (scenario == "rejected") throw new SshCommandFailure("""{"error":"mirror_limit"}""");
                 if (reserveId == Guid.Empty) { reserveId = id; throw new TimeoutException(); }
                 Assert(id == reserveId);
             }
+            if (operation == "commit")
+            {
+                if (commitId == Guid.Empty) { commitId = id; throw new TimeoutException(); }
+                Assert(id == commitId);
+            }
             return Task.FromResult(operation switch
             {
-                "status" => JsonSerializer.SerializeToElement(new { recovery_v1 = true, server_time = serverTime, max_sessions = 10 }),
-                "create" => JsonSerializer.SerializeToElement(new { route_id = "test", target_ip = "192.0.2.10" }),
-                "reserve" => JsonSerializer.SerializeToElement(new { route_id = "test", entry_ip = host }),
+                "create" => JsonSerializer.SerializeToElement(new { route_id = routeId, target_ip = "192.0.2.10" }),
+                "reserve" => JsonSerializer.SerializeToElement(new { route_id = routeId, entry_ip = host }),
                 "commit" => JsonSerializer.SerializeToElement(new { versioned_invitation = pinned }),
                 _ => throw new Exception(operation)
             });
@@ -195,24 +231,69 @@ internal static class Access37Tests
         Field<CheckBox>("role").IsChecked = true;
         Field<System.Windows.Controls.Primitives.ToggleButton>("timed").IsChecked = true;
         var issue = type.GetMethod("CreateRouteAsync",flags)!;
-        await (Task<JsonElement>)issue.Invoke(window,[new Dictionary<string,object?> { ["name"]="Test", ["expires_at"]=1L }])!;
-        Assert(calls.SequenceEqual(new[] { "status","status","create","reserve","reserve","commit" }));
+        Task<JsonElement> Create() => (Task<JsonElement>)issue.Invoke(window,[new Dictionary<string,object?> { ["name"]="Test", ["expires_at"]=1L }])!;
+        Field<CheckBox>("role").IsChecked = false;
+        Field<TextBox>("limit").Text = "0";
+        try { await Create(); throw new Exception(); } catch (ServerAdminAccessException) { }
+        Assert(calls.SequenceEqual(new[] { "status","preflight","status" }));
+        calls.Clear();
+        scenario = "busy";
+        Field<CheckBox>("role").IsChecked = true;
+        try { await Create(); throw new Exception(); } catch (ServerAdminAccessException) { }
+        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight" }));
+        calls.Clear();
+        scenario = "rejected";
+        try { await Create(); throw new Exception(); } catch (ServerAdminAccessException) { }
+        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","cancel" }));
+        calls.Clear();
+        scenario = "lost";
+        await Create();
+        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","reserve","commit","inspect","inspect","commit" }));
         window.Close();
-        var resume = new ServerClientsWindow((_,_,op,data) =>
+        calls.Clear();
+        var previousId = routeId;
+        bool firstProbe = true;
+        var resume = new ServerClientsWindow((id,scope,op,data) =>
         {
+            if (!firstProbe) return request(id,scope,op,data);
+            firstProbe = false;
             Assert(op == "inspect" && data!["id"] is string { Length:32 });
             return Task.FromResult(JsonSerializer.SerializeToElement(new { found=true, revoked=0 }));
         }, _ => Task.CompletedTask)
         {
-            TargetIdentity = targetKey, Mirrors = [option]
+            TargetIdentity = targetKey, Mirrors = [option], MirrorChannel = _ => Task.FromResult(request)
         };
         type.GetField("supportsAccess",flags)!.SetValue(resume, true);
         await (Task)type.GetMethod("RestoreAttemptAsync",flags)!.Invoke(resume,null)!;
         Assert(((TextBox)type.GetField("name",flags)!.GetValue(resume)!).Text == "Test");
         Assert(((TextBox)type.GetField("days",flags)!.GetValue(resume)!).Text == "7");
         Assert(((MirrorPicker)type.GetField("via",flags)!.GetValue(resume)!).SelectedId == option.Id);
+        await (Task<JsonElement>)issue.Invoke(resume,[new Dictionary<string,object?>()])!;
+        Assert(routeId == previousId && calls.SequenceEqual(new[] { "inspect","inspect","create","reserve","commit" }));
         type.GetMethod("ForgetAttempt",flags)!.Invoke(resume,null);
         resume.Close();
+
+        var admin = new ServerClientsWindow((_,scope,op,data) =>
+        {
+            if (op == "dependencies")
+            {
+                Assert((string?)data!["client_id"] == B64(client));
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { count=3, expires_at=0 }));
+            }
+            return Task.FromResult((scope, op) switch
+            {
+                ("client", "list") => JsonSerializer.SerializeToElement(new[] { new { id=B64(client), name="Admin", role="admin", limit=1, sessions=0 } }),
+                ("access", "status") => JsonSerializer.SerializeToElement(new { dependencies_v1=true }),
+                ("access", "list") => JsonSerializer.SerializeToElement(new { rows=Array.Empty<object>(), next=(string?)null }),
+                _ => throw new Exception(op)
+            });
+        }, _ => Task.CompletedTask);
+        type.GetField("supportsAccess",flags)!.SetValue(admin,true);
+        await (Task)type.GetMethod("RefreshClientsOnlyAsync",flags)!.Invoke(admin,null)!;
+        var firstAdmin = ((ListBox)type.GetField("clients",flags)!.GetValue(admin)!).Items[0];
+        var warning = await (Task<string>)type.GetMethod("DependencyWarningAsync",flags)!.Invoke(admin,[firstAdmin])!;
+        Assert(warning.Contains("3") && warning.Contains("владельца сервера"));
+        admin.Close();
 
         foreach (var transit in new[] { true, false })
         foreach (var issued in new[] { true, false })
