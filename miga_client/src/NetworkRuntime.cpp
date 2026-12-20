@@ -1759,13 +1759,18 @@ void NetworkRuntime::Impl::ApplyPrepared() {
         next.dnsResolverReservedThrough = (std::max)(next.dnsResolverReservedThrough, syntheticDns.LastAllocated());
         next.dnsResolverReserveRange = next.dnsResolverReservedThrough != 0;
     }
-    const bool routingChanged = config->fullRoutingServerId != prepared->config->fullRoutingServerId ||
+    const bool fullChanged = config->fullRoutingServerId != prepared->config->fullRoutingServerId;
+    const bool routingChanged = fullChanged ||
         config->dnsResolverReserveRange != prepared->config->dnsResolverReserveRange ||
         config->dnsResolverEnabled != prepared->config->dnsResolverEnabled;
     config = std::move(prepared->config);
     ApplyRoutes(*config, std::move(prepared->routes));
     if (routingChanged) {
-        flows.Clear(); directIp.Clear();
+        // A DNS mode switch does not start new TCP connections. Preserve their
+        // existing tunnel and reverse mappings until normal generation expiry.
+        if (fullChanged) flows.Clear();
+        directIp.Clear();
+        dropped += pendingPackets + routeWaiting.size() + sessionWaiting.size();
         waiting.clear(); waitingPorts.clear(); waitingDeadlines.Clear(); pendingPackets = pendingBytes = 0;
         readyWaiting.clear(); classificationRetries.clear();
         routeWaiting.clear(); routePendingServers.clear(); routePendingBytes = 0;
