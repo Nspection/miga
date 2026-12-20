@@ -261,6 +261,22 @@ class MigrationTests(unittest.TestCase):
             self.assertFalse(any(args[0] == 'bash' and args[1].endswith('install-v2.sh') for args in env.calls))
             self.assertEqual(env.path('/var/lib/miga/existing').read_text(), 'retained')
 
+    def test_preserve_live_access_on_late_rollback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = Environment(Path(directory))
+            saved = Path(directory) / "prior"
+            saved.mkdir()
+            live = env.path("/var/lib/miga")
+            for path, content in ((saved, b"prior"), (live, b"issued and revoked")):
+                (path / "identity").write_bytes(b"matching identity")
+                (path / "clients.sqlite3").write_bytes(content)
+            backup = module.Backup(saved)
+            backup.paths = [(live, saved, True)]
+            with patch.object(module, "Path", side_effect=env.path), patch.object(module, "run") as command:
+                backup.restore()
+                command.assert_not_called()
+            self.assertEqual((live / "clients.sqlite3").read_bytes(), b"issued and revoked")
+
     def test_directory_restore_copy_failure_preserves_current_state(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

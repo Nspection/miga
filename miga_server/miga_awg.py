@@ -7,6 +7,7 @@ import base64
 import contextlib
 import errno
 import ipaddress
+import json
 import os
 from pathlib import Path
 import secrets
@@ -101,6 +102,18 @@ def port_free(port):
         return True
     except OSError:
         return False
+
+
+def check_network(network):
+    # Check all routing tables including Docker bridges, local addresses and
+    # split VPN prefixes. A default route is not an occupied address range.
+    routes = subprocess.run(["ip", "-j", "-4", "route", "show", "table", "all"],
+                            capture_output=True, check=True, timeout=3)
+    proposed = ipaddress.IPv4Network(network)
+    for route in json.loads(routes.stdout):
+        dest = route.get("dst", "default")
+        if dest not in ("default", "0.0.0.0/0") and proposed.overlaps(ipaddress.IPv4Network(dest, strict=False)):
+            raise RuntimeError("awg_network_conflict")
 
 
 def engine_for(version, route_id=None, excluded=(), inspect_only=False):
@@ -375,6 +388,7 @@ class Engine:
             _private_dir(RUN)
             if (Path("/sys/class/net") / self.interface).exists():
                 raise RuntimeError("awg_interface_conflict")
+            check_network(self.network)
             self._check_socket()
             env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
                    "MIGA_AWG_LOOPBACK": "1" if self.pinned else "0"}

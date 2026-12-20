@@ -24,6 +24,15 @@ class Profiles(unittest.TestCase):
             mocked.start()
             self.addCleanup(mocked.stop)
 
+    def test_overlap(self):
+        with patch.object(awg.subprocess, "run") as run:
+            for dest in ("10.0.0.0/8", "10.212.2.0/24", "10.212.2.128/25", "10.212.2.3"):
+                run.return_value.stdout = awg.json.dumps([dict(dst=dest)])
+                with self.assertRaisesRegex(RuntimeError, "awg_network_conflict"):
+                    awg.check_network("10.212.2.0/24")
+            run.return_value.stdout = b'[{"dst":"default"},{"dst":"10.212.3.0/24"}]'
+            awg.check_network("10.212.2.0/24")
+
     def test_identity_separation_and_restart(self):
         instances = [awg.engine_for(v, route) for v in ('2.0', '3.1') for route in (None, 'a', 'b')]
         for attr in ('port', 'interface', 'network', '_secret', '_protection'):

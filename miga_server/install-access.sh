@@ -67,6 +67,7 @@ import sys
 if sys.version_info < (3, 9):
     sys.exit("Python 3.9+ required")
 import miga_access
+miga_access.transit.self_test()
 PY
 # During update preflight the existing unit can still own its TUNs. At install
 # the main service and its dependent unit have stopped, so none may remain.

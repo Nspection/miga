@@ -82,6 +82,10 @@ class AccessLifecycle(unittest.TestCase):
 
     def test_upgrade_rollback_and_full_removal(self):
         m = self.m
+        with sqlite3.connect(self.db) as db:
+            db.execute("ALTER TABLE engines ADD COLUMN port INTEGER")
+            db.execute("CREATE UNIQUE INDEX engine_ports ON engines(port)")
+        db.close()
         binary = self.access / "miga-awg20"
         (self.root / binary.name).write_text("v2")
         self.install("install")

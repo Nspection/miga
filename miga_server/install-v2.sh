@@ -364,6 +364,7 @@ PY
     printf 'installation_failed rollback=%s\n' "$rollback" >&2
     exit "$result"
 }
+if [[ -f $source_dir/install-access.sh ]]; then bash "$source_dir/install-access.sh" preflight; fi
 stage=stop_service
 if [ -z "$update_mode" ]; then trap restore ERR; fi
 if [ "$was_active" -eq 1 ]; then systemctl stop miga_server.service; fi

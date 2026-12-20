@@ -67,7 +67,9 @@ def kill_child(root):
 
 class ControlPortTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        isolation = ExitStack()
+        self.addCleanup(isolation.close)
+        self.root = Path(isolation.enter_context(tempfile.TemporaryDirectory()))
         (self.root / "identity").write_bytes(bytes([10]) * 32 + bytes([49]) * 32 + bytes([57]) * 32)
         self.database = self.root / "clients.sqlite3"
         with closing(sqlite3.connect(self.database)) as db, db:
@@ -77,7 +79,7 @@ class ControlPortTests(unittest.TestCase):
         self.udp("udp6")
         self.original = ports.blob({"protocol": 2, "host": "192.0.2.10", "state_directory": str(self.root),
                                     "max_sessions": 64, "dns_server": "8.8.8.8"})
-        configure_isolation(self.enterContext(ExitStack()), self.root)
+        configure_isolation(isolation, self.root)
         ports.CONFIG.write_bytes(self.original)
 
     def udp(self, protocol, port=None):
@@ -153,6 +155,21 @@ class ControlPortTests(unittest.TestCase):
         self.assertEqual(ports.run("recover", None, None)["status"], "rolled_back")
         self.assertEqual(ports.CONFIG.read_bytes(), self.original)
         self.assertFalse(ports.journal_path().exists())
+
+    def test_stopped_awg_reserved_ports(self):
+        state = self.root / "miga"
+        awg = self.root / "miga-awg"
+        awg.mkdir()
+        config = dict(state_directory=str(state))
+        with closing(sqlite3.connect(awg / "engines.sqlite3")) as db, db:
+            db.execute("CREATE TABLE engines(slot)")
+            db.execute("INSERT INTO engines VALUES (3)")
+            db.commit()
+            self.assertEqual(ports.reserved_ports(config), {49203})
+            db.execute("ALTER TABLE engines ADD COLUMN port")
+            db.execute("UPDATE engines SET port=16001")
+        self.assertEqual(ports.reserved_ports(config), {16001})
+        self.rejected("conflict", lambda: ports.check(config, (10000, 15000), NEXT, 64, 0))
 
     def test_foreign_udp_and_quarantined_session_ports(self):
         self.udp("udp6", NEXT[0])

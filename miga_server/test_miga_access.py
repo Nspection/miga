@@ -104,6 +104,115 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(0, self.mirror.sql("SELECT count(*) FROM clients").fetchone()[0])
         return result
 
+    async def test_short_status_read_failure_and_expiry(self):
+        status = self.target.status()
+        with patch.object(Path, "read_bytes", side_effect=OSError()):
+            self.assertEqual(status, self.target.status())
+            with patch.object(api.time, "time", return_value=status["time"] + 5):
+                with self.assertRaisesRegex(api.Error, "server_unavailable"):
+                    self.target.status()
+
+    async def test_activation_recovery_and_router_only(self):
+        rid = (await self.target.execute(request("create", dict(name="\u044f"*128, protocol="awg2"))))["id"]
+        msg = dict(id=rid, name="phone", request_id=secrets.token_hex(16), recover_id=secrets.token_hex(32))
+        req = api.request_for_device(msg)
+        result = await self.target.execute(req)
+        self.assertEqual(result, await self.target.execute(req))
+        self.assertEqual(len(self.engine.peers), 1)
+        stored = self.target.sql("SELECT result FROM access_ops WHERE request=?", (msg["request_id"],)).fetchone()[0]
+        self.assertNotIn("PrivateKey", stored)
+        self.assertNotIn(msg["recover_id"], stored)
+        with self.assertRaisesRegex(api.Error, "request_conflict"):
+            await self.target.execute(dict(req, recover_id=secrets.token_hex(32)))
+        device = dict(id=rid, device_id=result["device_id"])
+        with self.assertRaisesRegex(api.Error, "router_required"):
+            await self.target.execute(request("reissue", device))
+        await self.target.execute(request("revoke_device", device))
+        with self.assertRaisesRegex(api.Error, "device_revoked"):
+            await self.target.execute(req)
+        for size in (257, 258):
+            with self.assertRaises(api.Error):
+                await self.target.execute(request("create", dict(name="x"*size, protocol="miga")))
+
+    async def test_mirror_revoke_after_restart(self):
+        rid = (await self.route("miga"))["id"]
+        await self.target.close()
+        with self.assertRaisesRegex(api.Error, "mirror_cleanup_pending"):
+            await self.mirror.execute(request("revoke", dict(id=rid, revision=0)))
+        self.assertIsNone(self.mirror.links[rid].entry)
+        await self.mirror.close()
+        self.target = api.Access(self.target.directory)
+        self.mirror = api.Access(self.mirror.directory)
+        for _ in range(50):
+            await self.target.reconcile()
+            await self.mirror.reconcile()
+            if self.target.route(rid)["revoked"] and not self.target.route(rid)["pending"]:
+                break
+            await asyncio.sleep(.1)
+        for service in (self.target, self.mirror):
+            state = await service.execute(request("inspect", dict(id=rid)))
+            self.assertTrue(state["revoked"])
+            self.assertFalse(state["pending"])
+            self.assertTrue(state["proof"])
+            self.assertEqual((await service.execute(request("list", {})))["rows"], [])
+        self.assertFalse(self.target.client(self.target.route(rid)))
+        by_client = await self.target.execute(request("inspect", dict(client_id=api.encode(
+            bytes.fromhex(self.target.route(rid)["client"])))))
+        self.assertEqual(by_client["id"], rid)
+        self.assertTrue(by_client["revoked"])
+
+    async def test_precommit_cancel_proof(self):
+        offer = await self.target.execute(request("create", dict(name="test", protocol="miga",
+                                                                mirror_ip="127.0.0.3")))
+        rid = offer["route_id"]
+        reply = await self.mirror.execute(request("reserve", offer))
+        for service in (self.target, self.mirror):
+            self.assertFalse((await service.execute(request("inspect", dict(id=rid))))["issued"])
+        await self.target.execute(request("cancel", dict(id=rid, revision=0)))
+        with self.assertRaisesRegex(api.Error, "mirror_cleanup_pending"):
+            await self.mirror.execute(request("cancel", dict(id=rid, revision=0)))
+        proof = (await self.target.execute(request("inspect", dict(id=rid))))["proof"]
+        with self.assertRaisesRegex(api.Error, "receipt_mismatch"):
+            await self.mirror.execute(request("confirm", dict(id=rid, proof="00")))
+        final = request("confirm", dict(id=rid, proof=proof))
+        self.assertEqual(await self.mirror.execute(final), await self.mirror.execute(final))
+        self.assertFalse(self.mirror.route(rid, "mirror")["pending"])
+        with self.assertRaises(api.Error):
+            await self.mirror.execute(request("reserve", offer))
+        with self.assertRaises(api.Error):
+            await self.target.execute(request("commit", reply))
+
+    async def test_activation_failure_after_handshake(self):
+        offer = await self.target.execute(request("create", dict(name="bad", protocol="awg31",
+                                                                mirror_ip="127.0.0.3")))
+        rid = offer["route_id"]
+        reply = await self.mirror.execute(request("reserve", offer))
+        with patch.object(api.awg, "retire"), patch.object(self.target, "bootstrap", side_effect=OSError()):
+            with self.assertRaises(OSError):
+                await self.target.execute(request("commit", reply))
+        for service in (self.target, self.mirror):
+            state = await service.execute(request("inspect", dict(id=rid)))
+            self.assertFalse(state["issued"])
+            self.assertTrue(state["revoked"])
+
+    async def test_pending_older_than_reservation(self):
+        rid = (await self.route("miga"))["id"]
+        with self.target.db:
+            self.target.sql("UPDATE access_routes SET created=1, pending=1, revoked=1")
+            self.target.sql("UPDATE clients SET revoked=1")
+            r = self.target.route(rid)
+            r["issued"] = False
+            self.target.save(r)
+        await self.target.close()
+        self.target = api.Access(self.target.directory)
+        for _ in range(50):
+            await self.target.reconcile()
+            if not self.target.route(rid)["pending"]:
+                break
+            await asyncio.sleep(.1)
+        self.assertFalse(self.target.route(rid)["pending"])
+        self.assertTrue(self.mirror.route(rid, "mirror")["revoked"])
+
     async def test_release_addresses_after_route_revoke_and_expiry(self):
         status = self.target.status()
         status["max_sessions"] = 1
@@ -220,6 +329,8 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
                 break
         self.assertTrue((await self.target.execute(req))["ok"])
         self.assertEqual(self.mirror.route(rid, "mirror")["expires_at"], until)
+        await self.mirror.reconcile()
+        self.assertIsNotNone(self.mirror.links[rid].entry)
         self.assertTrue(await self.target.links[rid].check())
 
     async def test_miga_mirror(self):

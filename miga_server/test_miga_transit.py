@@ -16,6 +16,35 @@ def free(kind):
         return sock.getsockname()[1]
 
 
+class Certificates(unittest.TestCase):
+    def test_private_profile_and_route(self):
+        import os
+        from unittest.mock import patch
+        from datetime import datetime, timezone, timedelta
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "openssl.cnf"
+            conf.write_text("[req]\nx509_extensions=extra\n[extra]\nbasicConstraints=critical,CA:TRUE\n")
+            with patch.dict(os.environ, OPENSSL_CONF=str(conf)):
+                tr.self_test()
+                rid = "a"*32
+                pem = tr.generate(rid, tmp)
+                tr.verify_identity(rid, pem)
+                cert = tr.x509.load_pem_x509_certificate(pem.encode())
+                self.assertEqual(len(cert.extensions), 3)
+                self.assertFalse(cert.extensions.get_extension_for_class(tr.x509.BasicConstraints).value.ca)
+                with self.assertRaisesRegex(ValueError, "certificate_invalid"):
+                    tr.verify_identity("b"*32, pem)
+                for offset, reason in [(-5, None), (5, None), (-310, "clock_skew"),
+                                       (3651*86400, "certificate_expired")]:
+                    with patch.object(tr, "datetime") as clock:
+                        clock.now.return_value = datetime.now(timezone.utc) + timedelta(seconds=offset)
+                        if reason:
+                            with self.assertRaisesRegex(ValueError, reason):
+                                tr.verify_identity(rid, pem)
+                        else:
+                            tr.verify_identity(rid, pem)
+
+
 class Relay(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()

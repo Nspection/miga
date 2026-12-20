@@ -103,13 +103,26 @@ def reserved_ports(config):
     state = Path(config.get("state_directory", "/var/lib/miga"))
     if not state.is_absolute():
         raise Rejected("config")
+    reserved = set()
+    engines = state.parent / "miga-awg" / "engines.sqlite3"
+    if engines.is_file():
+        with contextlib.closing(sqlite3.connect(engines.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+            columns = {col[1] for col in db.execute("PRAGMA table_info(engines)")}
+            query = "SELECT port FROM engines" if "port" in columns else "SELECT 49200+slot FROM engines"
+            reserved.update(port for (port,) in db.execute(query))
     database = state / "clients.sqlite3"
     try:
         database.stat()
     except FileNotFoundError:
-        return set()
+        return reserved
     with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=3)) as connection:
-        return {port for (port,) in connection.execute("SELECT value FROM ports")}
+        reserved.update(port for (port,) in connection.execute("SELECT value FROM ports"))
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='access_routes'").fetchone():
+            for (data,) in connection.execute("SELECT data FROM access_routes WHERE revoked=0 OR pending=1"):
+                port = json.loads(data).get("local_port")
+                if port:
+                    reserved.add(port)
+    return reserved
 
 
 def check(config, current, proposed, maximum, pid):

@@ -170,6 +170,16 @@ class Backup:
                         raise ValueError('persistent_firewall_conflict')
                     if existed and persistent_unowned(path) != persistent_unowned(source):
                         raise ValueError('persistent_firewall_conflict')
+                if (existed and path == Path('/var/lib/miga') and (source / "clients.sqlite3").is_file()
+                        and (source / "identity").is_file() and (path / "clients.sqlite3").is_file()):
+                    # An upgraded service can already have accepted credentials
+                    # and revocations. Roll back binaries, never replay its old
+                    # client database over a running installation's newer state.
+                    if (path.is_symlink() or (path / "clients.sqlite3").is_symlink()
+                            or (path / "identity").is_symlink()
+                            or (path / "identity").read_bytes() != (source / "identity").read_bytes()):
+                        raise ValueError("rollback_identity_conflict")
+                    continue
                 if existed:
                     temporary = path.with_name(path.name + '.miga-restore')
                     if temporary.exists() or temporary.is_symlink():

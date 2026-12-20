@@ -10,7 +10,11 @@ import re
 import socket
 import ssl
 import struct
-import subprocess
+from datetime import datetime, timedelta, timezone
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 import tempfile
 import time
 import json
@@ -35,27 +39,85 @@ def _directory(route_id, root):
 def generate(route_id, root=ROOT):
     """Prepare a route identity once, without sending the private key."""
     path = _directory(route_id, root)
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.is_symlink():
         raise ValueError("invalid_identity_directory")
     cert, key = path / "cert.pem", path / "key.pem"
-    if not cert.exists() and not key.exists():
-        with tempfile.TemporaryDirectory(dir=path) as tmp:
-            temp = Path(tmp)
-            subprocess.run(["openssl", "req", "-new", "-x509", "-nodes",
-                            "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                            "-days", "3650", "-subj", "/CN=" + route_id,
-                            "-addext", "basicConstraints=critical,CA:FALSE",
-                            "-addext", "keyUsage=critical,digitalSignature",
-                            "-addext", "extendedKeyUsage=clientAuth,serverAuth",
-                            "-keyout", str(temp / "key"), "-out", str(temp / "cert")],
-                           check=True, timeout=15, capture_output=True)
-            os.chmod(temp / "key", 0o600)
-            # Exclusive links prevent replacing an identity on a concurrent retry.
-            os.link(temp / "key", key)
-            os.link(temp / "cert", cert)
+    if not path.exists():
+        private = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, route_id)])
+        now = datetime.now(timezone.utc)
+        public = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+                  .public_key(private.public_key()).serial_number(x509.random_serial_number())
+                  .not_valid_before(now - timedelta(minutes=5))
+                  .not_valid_after(now + timedelta(days=3650))
+                  .add_extension(x509.BasicConstraints(False, None), critical=True)
+                  .add_extension(x509.KeyUsage(True, False, False, False, False, False, False,
+                                               None, None), critical=True)
+                  .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH,
+                                                       ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+                  .sign(private, hashes.SHA256()))
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            stage = Path(tmp) / "identity"
+            stage.mkdir(mode=0o700)
+            pem = serialization.Encoding.PEM
+            (stage / "cert.pem").write_bytes(public.public_bytes(pem))
+            with (stage / "key.pem").open("xb") as out:
+                os.chmod(out.name, 0o600)
+                out.write(private.private_bytes(pem, serialization.PrivateFormat.PKCS8,
+                                                serialization.NoEncryption()))
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(
+                str(stage / "cert.pem"), str(stage / "key.pem"))
+            try:
+                stage.rename(path)
+            except OSError:
+                if not path.is_dir() or path.is_symlink():
+                    raise
+    if cert.is_symlink() or key.is_symlink():
+        raise ValueError("invalid_identity")
     ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(cert), str(key))
     return cert.read_text("ascii")
+
+
+def verify_identity(route_id, pem):
+    cert = x509.load_pem_x509_certificate(pem.encode("ascii"))
+    if cert.subject != x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, route_id)]):
+        raise ValueError("certificate_invalid")
+    now = datetime.now(timezone.utc)
+    if hasattr(cert, "not_valid_before_utc"):
+        first, last = cert.not_valid_before_utc, cert.not_valid_after_utc
+    else:
+        first = cert.not_valid_before.replace(tzinfo=timezone.utc)
+        last = cert.not_valid_after.replace(tzinfo=timezone.utc)
+    if now < first:
+        raise ValueError("clock_skew")
+    if now >= last:
+        raise ValueError("certificate_expired")
+
+
+def self_test():
+    """Exercise the installed TLS provider and both pins before replacing a service."""
+    with tempfile.TemporaryDirectory() as tmp:
+        rid = os.urandom(16).hex()
+        paths = [Path(tmp) / side / rid for side in ("mirror", "target")]
+        pins = [ssl.PEM_cert_to_DER_cert(generate(rid, path.parent)) for path in paths]
+        pipes = [(ssl.MemoryBIO(), ssl.MemoryBIO()) for _ in paths]
+        peers = []
+        for i, path in enumerate(paths):
+            ctx = _tls(dict(cert=str(path / "cert.pem"), key=str(path / "key.pem"),
+                            peer_cert=str(paths[1-i] / "cert.pem")), bool(i))
+            peers.append(ctx.wrap_bio(*pipes[i], server_side=bool(i)))
+        for _ in range(10):
+            ready = True
+            for i, peer in enumerate(peers):
+                try:
+                    peer.do_handshake()
+                except ssl.SSLWantReadError:
+                    ready = False
+                pipes[1-i][0].write(pipes[i][1].read())
+            if ready and all(peer.getpeercert(True) == pins[1-i] for i, peer in enumerate(peers)):
+                return
+        raise RuntimeError("certificate_self_test_failed")
 
 
 def remove(route_id, root=ROOT):
@@ -126,6 +188,8 @@ def install(mode, config, peer_pem, root=ROOT):
 
 def _tls(c, target):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if target else ssl.PROTOCOL_TLS_CLIENT)
+    if "state" in c:
+        ctx.set_alpn_protocols(["miga-access/1"])
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.check_hostname = False  # exact, individually provisioned DER pin checked as well
     ctx.verify_mode = ssl.CERT_REQUIRED
@@ -160,6 +224,11 @@ class Transit:
         self.remote_ready = self.local_ready = False
         self.local_paused = self.remote_paused = False
         self.local_capacity = self.remote_capacity = 512
+        self.recovery = False
+        self.peer_revoked = False
+        self.peer_limit = None
+        self.remote_limit = None
+        self.peer_issued = False
         self.revoked = False
         self.pending = None
         self.serial = 0
@@ -174,7 +243,8 @@ class Transit:
 
     def _allowed(self):
         end = self.config["expires_at"]
-        return (not self.closed and not self.revoked and not self.config.get("control_only")
+        return (not self.closed and not self.revoked and not self.peer_revoked and not self.config.get("control_only")
+                and not self.config.get("disabled")
                 and (not end or end > time.time()))
 
     def _ready(self):
@@ -204,8 +274,14 @@ class Transit:
         except Exception:
             return
         try:
-            with open(c["runtime"], "rb") as source:
-                doc = json.loads(source.read(1048576))
+            if "status" in c:
+                try:
+                    doc = c["status"]()
+                except Exception:
+                    return
+            else:
+                with open(c["runtime"], "rb") as source:
+                    doc = json.loads(source.read(1048576))
             self.local_paused = doc["paused"] is not False
             if self.local_paused and not (self.miga and c.get("management")):
                 return
@@ -235,10 +311,17 @@ class Transit:
         except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
             return
 
+    def writable(self):
+        if not self.writer or self.writer.is_closing():
+            return False
+        try:
+            return self.writer.transport.get_write_buffer_size() <= 262144
+        except AttributeError:
+            # Python 3.9/3.10 TLS can release its protocol before is_closing flips.
+            return False
+
     def _control(self, port, data):
-        if not self.writer or self.writer.transport.get_write_buffer_size() > 262144:
-            if self.writer:
-                self.writer.transport.abort()
+        if not self.writable():
             return False
         self.writer.write(FRAME.pack(0, port, len(data)) + data)
         return True
@@ -285,7 +368,7 @@ class Transit:
         self._control(4, token + bytes([ok]))
 
     def _send(self, flow, port, data):
-        if not self.writer or self.writer.transport.get_write_buffer_size() > 262144:
+        if not self.writable():
             self.drops += 1
             return
         self.writer.write(FRAME.pack(flow, port, len(data)) + data)
@@ -308,7 +391,13 @@ class Transit:
     def _policy(self):
         return self.config["limit"], self.config["expires_at"]
 
+    def report_state(self):
+        if self.writer and self.recovery:
+            flags, limit = self.config["state"]()
+            self._control(7, struct.pack("!BH", flags, limit))
+
     def _report(self):
+        self.report_state()
         count = self.active if self.target and self.active is not None else -1
         if self.target and self.config.get("name") and self.sent_name != self.config["name"]:
             if self._control(6, self.config["name"].encode()):
@@ -422,7 +511,7 @@ class Transit:
                     self._send(flow, addr[1] if self.miga else 0, packet)
 
             sock, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                lambda: _UDP(reply), local_addr=(self.config["source_ip"], 0), family=socket.AF_INET)
+                    lambda: _UDP(reply), local_addr=(self.config["source_ip"], 0), family=socket.AF_INET)
             if not self._ready() or port not in self.ports:
                 sock.close()
                 return
@@ -504,6 +593,11 @@ class Transit:
                     return
             if self.closed or self.writer:
                 return
+            if not self.target and "contacted" in self.config:
+                self.config["contacted"]()
+            self.recovery = writer.get_extra_info("ssl_object").selected_alpn_protocol() == "miga-access/1"
+            self.peer_issued = False
+            self.peer_limit = None
             self.writer = writer
             self.last = time.monotonic()
             self._report()
@@ -514,6 +608,14 @@ class Transit:
                 data = await reader.readexactly(size)
                 if flow:
                     await self._route(flow, port, data)
+                elif port == 7 and size == 3 and self.recovery:
+                    flags, self.peer_limit = struct.unpack("!BH", data)
+                    self.peer_issued = bool(flags & 1)
+                    if self.target and flags & 2:
+                        self.peer_revoked = True
+                        self._clear()
+                    elif not self.target:
+                        self.config["sync_state"](flags)
                 elif port == 3 and size == 16 and not self.target and "reserve" in self.config:
                     self._reserve(data)
                 elif port == 4 and size == 17 and self.target:
@@ -534,6 +636,7 @@ class Transit:
                         self.pending.set_result(accepted)
                 elif port == 0 and size == HEALTH.size:
                     ready, count, limit, expires, self.remote_paused, self.remote_capacity = HEALTH.unpack(data)
+                    self.remote_limit = limit
                     self.remote_ready = ready == 1 and (limit, expires) == self._policy()
                     if not self.target:
                         self.active = count if count >= 0 else None
@@ -543,7 +646,7 @@ class Transit:
                         self._clear()
                 else:
                     break
-        except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+        except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, ValueError):
             pass
         finally:
             if self.writer is writer:
@@ -590,10 +693,11 @@ async def serve(config, mode):
                 service._link, config["target_ip"], config["target_port"],
                 ssl=service.context, ssl_handshake_timeout=TIMEOUT, backlog=16)
         else:
-            service.entry, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                lambda: _UDP(service._receive), local_addr=(config["entry_ip"], config["entry_port"]),
-                family=socket.AF_INET)
-            if not service.miga:
+            if not config.get('control_only'):
+                service.entry, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                    lambda: _UDP(service._receive), local_addr=(config["entry_ip"], config["entry_port"]),
+                    family=socket.AF_INET)
+            if not service.miga and not config.get('control_only'):
                 service.listener = await asyncio.start_server(
                     service._activation, config["entry_ip"], config["entry_port"], backlog=8)
             service.worker = asyncio.create_task(service._connect())

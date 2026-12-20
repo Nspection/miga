@@ -285,9 +285,14 @@ def awg_entries(directory):
     db = regular(str(directory / "engines.sqlite3"), private=True)
     try:
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
-            tables = list(conn.execute("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
+            objects = set(conn.execute("SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
             columns = [row[1] for row in conn.execute("PRAGMA table_info(engines)")]
-            if tables != [("engines",)] or columns != ["version", "route", "slot", "secret", "protection"]:
+            expected = ["version", "route", "slot", "secret", "protection"]
+            allowed = {("table", "engines")}
+            if columns == expected + ["port"]:
+                expected.append("port")
+                allowed.add(("index", "engine_ports"))
+            if objects != allowed or columns != expected:
                 raise Rejected("foreign_files")
     except sqlite3.Error:
         raise Rejected("foreign_files") from None
