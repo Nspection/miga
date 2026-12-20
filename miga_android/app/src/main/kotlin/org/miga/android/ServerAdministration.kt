@@ -479,7 +479,16 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         try { action() }
         catch (failure: CancellationException) { throw failure }
         catch (failure: Exception) {
-            error = adminMessage(failure)
+            error = if (failure is ReservationRejected) {
+                val reason = when (failure.code) {
+                    "permission_denied" -> "Нет прав на управление зеркалом."
+                    "vpn_paused" -> "Служба VPN на зеркале остановлена."
+                    else -> adminMessage(failure)
+                }
+                reason + if (failure.cleanupPending)
+                    " На цели настройка отменена. Сверим зеркало автоматически после восстановления доступа."
+                else " Настройка отменена. Введённые данные сохранены."
+            } else adminMessage(failure)
             if ((failure as? AdministrationError)?.code in setOf("revision_conflict", "client_revoked", "client_not_found")) {
                 invitationEditor = false
                 selected = null
@@ -537,6 +546,24 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     LaunchedEffect(access.route?.initiator) {
         if (access.route != null) perform { loadClients() }
+    }
+    LaunchedEffect(access.route?.initiator, invitationEditor, tab, entries) {
+        if (access.route == null || invitationEditor || tab != 0) return@LaunchedEffect
+        var delayMs = 5000L
+        while (true) {
+            val tasks = withContext(Dispatchers.IO) { journal.deferred() }
+            if (tasks.isEmpty()) break
+            state.notice = "Настройка на цели отменена. Ожидаем сверки зеркала."
+            delay(delayMs)
+            if (busy) continue
+            for (task in tasks) {
+                if (checkDeferredCleanup(context, model, controller, card.address, task, entries))
+                    withContext(Dispatchers.IO) { journal.complete(task) }
+            }
+            if (withContext(Dispatchers.IO) { journal.deferred().isEmpty() })
+                state.notice = "Настройка отменена. Сверка зеркала завершена."
+            delayMs = minOf(60000L, delayMs * 2)
+        }
     }
     LaunchedEffect(access.route?.initiator, clients, invitationEditor, tab) {
         if (access.route == null || invitationEditor || tab != 0) return@LaunchedEffect

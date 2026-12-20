@@ -98,10 +98,49 @@ internal class AccessJournal(context: Context, private val key: String) {
     fun load() = if (files.exists(ref)) JSONObject(files.read(ref, key)) else null
     fun save(value: JSONObject) = files.put(ref, key, value.toString(), true)
     fun clear() = files.delete(ref)
+
+    // Cleanup must not occupy the single creation draft or prevent another route.
+    private val cleanupFolder = "access-cleanup/$ref"
+    private val cleanupDir = java.io.File(context.noBackupFilesDir, cleanupFolder)
+    private val cleanup = ProtectedFiles(context, cleanupFolder, "miga_access_drafts_v1")
+    fun defer(attempt: JSONObject) {
+        val id = attempt.getString("id")
+        val record = JSONObject().put("id", id).put("mirror", attempt.getString("mirror"))
+            .put("address", attempt.getJSONObject("params").getString("mirror_ip"))
+        cleanup.put(id, "$key/$id", record.toString(), true)
+    }
+    fun deferred() = cleanupDir.list().orEmpty().mapNotNull { id ->
+        runCatching { JSONObject(cleanup.read(id, "$key/$id")) }.getOrNull()
+    }
+    fun complete(record: JSONObject) = cleanup.delete(record.getString("id"))
 }
 
 internal fun checkProfileCapacity(saved: Int, draft: Int, addsSaved: Boolean, addsDraft: Boolean) {
     check((!addsSaved || saved < 100) && (!addsDraft || draft < 100)) {
         "Достигнут лимит в 100 профилей. Удалите ненужный профиль или замените существующий."
     }
+}
+
+internal suspend fun checkDeferredCleanup(context: Context, model: MigaViewModel, local: ProfileAdministration,
+                                          host: String, record: JSONObject, entries: List<AdministrationCard>): Boolean {
+    val peer = entries.singleOrNull { it.id == record.getString("mirror") && it.address == record.getString("address") }
+        ?: return false
+    val id = UUID.fromString(record.getString("id")).toString().replace("-", "")
+    val query = JSONObject().put("id", id)
+    return optionalAccess {
+        val target = local.accessCommand("inspect", query, false)
+        check(target.flag("found") && target.flag("revoked") && target.opt("id") == id &&
+            target.opt("mode") == "target" && target.opt("mirror_ip") == peer.address)
+        withEntry(context, model, peer) { remote ->
+            val entry = remote.accessCommand("inspect", query, false)
+            check(entry.opt("found") is Boolean)
+            if (entry.flag("found")) {
+                check(entry.opt("id") == id && entry.opt("mode") == "mirror" &&
+                    entry.opt("target_ip") == host && entry.opt("mirror_ip") == peer.address)
+                check(entry.opt("issued") == false || entry.opt("issued") == 0)
+                remote.stopAccess(entry, true)
+            }
+            JSONObject().put("ok", true)
+        }.flag("ok")
+    } == true
 }

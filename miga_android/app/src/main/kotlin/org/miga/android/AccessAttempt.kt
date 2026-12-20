@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.util.UUID
 
+internal class ReservationRejected(code: String, val cleanupPending: Boolean) : AdministrationError(code)
+
 private val rejectedReservation = setOf("mirror_limit", "port_in_use", "certificate_invalid",
     "certificate_expired", "clock_skew", "route_cycle", "invalid_limit", "unsupported_protocol",
     "server_limit", "vpn_paused", "route_limit", "awg_unavailable", "awg_network_conflict", "awg_slot_limit")
@@ -11,6 +13,7 @@ private val rejectedReservation = setOf("mirror_limit", "port_in_use", "certific
 internal suspend fun runAccessAttempt(
     operation: UUID, params: JSONObject, resumed: Boolean, status: JSONObject, remote: JSONObject?,
     begin: suspend () -> Unit, clear: suspend () -> Unit,
+    deferCleanup: suspend () -> Unit,
     call: suspend (peer: Boolean, op: String, payload: JSONObject, request: UUID?) -> JSONObject
 ): JSONObject {
     val id = operation.toString().replace("-", "")
@@ -48,7 +51,7 @@ internal suspend fun runAccessAttempt(
     }
     suspend fun cancelPending(peer: Boolean, row: JSONObject) {
         if (!row.flag("found") || row.flag("revoked")) return
-        check(!row.flag("issued"))
+        check(row.opt("issued") == false || row.opt("issued") == 0)
         val revision = row.getLong("revision")
         try {
             call(peer, "cancel", JSONObject().put("id", id).put("revision", revision),
@@ -57,8 +60,26 @@ internal suspend fun runAccessAttempt(
             if (failure.code != "mirror_cleanup_pending") throw failure
         }
     }
-    suspend fun verify(reject: Boolean): Boolean {
+    suspend fun verify(rejection: String?): Boolean {
+        val reject = rejection != null
         val target = inspect(false)
+        // A definite refusal of reserve cannot be turned into an unknown local
+        // result just because the same credentials no longer allow mirror reads.
+        if (reject && remote != null && target.flag("found") && !target.flag("issued")) {
+            cancelPending(false, target)
+            var checked = false
+            try {
+                checked = optionalAccess {
+                    val entry = inspect(true)
+                    cancelPending(true, entry)
+                    true
+                } == true
+            } finally {
+                if (!checked) deferCleanup()
+            }
+            clear()
+            throw ReservationRejected(checkNotNull(rejection), !checked)
+        }
         val entry = if (remote != null) inspect(true) else null
         if (target.flag("issued") && !target.flag("revoked")) {
             if (entry != null && (!entry.flag("found") || entry.flag("revoked")))
@@ -78,7 +99,7 @@ internal suspend fun runAccessAttempt(
     }
 
     val canInspect = status.flag("recovery_v1")
-    if (!resumed || (canInspect && !verify(false))) preflight()
+    if (!resumed || (canInspect && !verify(null))) preflight()
     begin()
     var step = "create"
     suspend fun replay(): JSONObject {
@@ -98,8 +119,10 @@ internal suspend fun runAccessAttempt(
         catch (failure: CancellationException) { throw failure }
         catch (failure: Exception) {
             if (!canInspect) throw failure
-            val rejected = step != "commit" && (failure as? AdministrationError)?.code in rejectedReservation
-            val recorded = verify(rejected)
+            val code = (failure as? AdministrationError)?.code
+            val rejected = (step != "commit" && code in rejectedReservation) ||
+                (step == "reserve" && code == "permission_denied")
+            val recorded = verify(code.takeIf { rejected })
             if (!recorded || pass == 1) throw failure
         }
     }
