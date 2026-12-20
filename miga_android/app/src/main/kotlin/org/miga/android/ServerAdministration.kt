@@ -459,27 +459,29 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         if (access.accessV1) usage = optionalAccess { controller.accessCommand("status", mutation = false) }
     }
     suspend fun loadClients() {
-        val original = optionalAccess { controller.rows("client", "clients") }
         usage = null
         clients = null
-        val routes = if (access.accessV1) optionalAccess {
-            val status = controller.accessCommand("status", mutation = false)
-            val snapshot = if (status.flag("snapshot_v1")) status.getString("snapshot") else null
-            readAccessPages(null, snapshot) { op, params -> controller.accessCommand(op, params, false) }
-                .also { usage = status }
-        } else emptyList()
-        if (routes == null) {
-            error = "Не удалось получить закреплённые приглашения. Обновите список."
-            clients = null
-        } else {
-            if (original == null) error = "Не удалось получить обычные приглашения. Обновите список."
-            clients = if (original == null) null else mergeAccessRows(original, routes)
-            if (original == null) usage = null
-        }
+        serverTime = null
         state.savedAttempt = withContext(Dispatchers.IO) { journal.load() }
-        if (access.accessV1) {
-            serverTime = usage?.opt("server_time")?.let { (it as? Number)?.toLong() }
+        val owner = access.route?.initiator ?: return
+        val snapshot = try {
+            readInvitationSnapshot(access.accessV1, { controller.rows("client", "clients") }) { op, params ->
+                if (latestAccess.route?.initiator != owner) throw AdministrationError("admin_route_changed")
+                controller.accessCommand(op, params, false)
+            }
+        } catch (failure: CancellationException) { throw failure }
+        catch (failure: Exception) {
+            error = if ((failure as? AdministrationError)?.code == "snapshot_expired")
+                "Снимок статистики повторно устарел. Данные неполные. Обновите приглашения."
+            else "Не удалось получить все приглашения. Данные неполные. Обновите приглашения."
+            return
         }
+        if (latestAccess.route?.initiator != owner) return
+        clients = snapshot.rows
+        usage = snapshot.status
+        if (access.accessV1 && usage == null)
+            error = "Приглашения загружены без сводки. Общая статистика недоступна. Обновите приглашения."
+        serverTime = (snapshot.status?.opt("server_time") as? Number)?.toLong()
         val id = selected?.optString("id")
         if (id != null) {
             val refreshed = clients.orEmpty().firstOrNull { it.isTransit == selected?.isTransit && it.optString("id") == id }

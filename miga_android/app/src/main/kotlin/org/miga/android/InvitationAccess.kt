@@ -13,6 +13,36 @@ internal suspend fun ProfileAdministration.accessCommand(op: String, params: JSO
 internal suspend fun ProfileAdministration.accessRows(id: String? = null) =
     readAccessPages(id) { op, params -> accessCommand(op, params, false) }
 
+internal data class InvitationSnapshot(val rows: List<JSONObject>, val status: JSONObject?)
+
+internal suspend fun readInvitationSnapshot(
+    accessV1: Boolean,
+    clients: suspend () -> List<JSONObject>,
+    fetch: suspend (String, JSONObject) -> JSONObject
+): InvitationSnapshot {
+    suspend fun load(): InvitationSnapshot {
+        val original = clients()
+        if (!accessV1) return InvitationSnapshot(original, null)
+        // A missing summary must not prevent owners of older servers from managing invitations.
+        val status = try { fetch("status", JSONObject()) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            if (failure is AdministrationError && failure.code in setOf("snapshot_expired", "admin_route_changed",
+                    "permission_denied", "identity_changed")) throw failure
+            null
+        }
+        val snapshot = if (status?.flag("snapshot_v1") == true) status.getString("snapshot") else null
+        val routes = readAccessPages(null, snapshot, fetch)
+        return InvitationSnapshot(mergeAccessRows(original, routes), status)
+    }
+    return try { load() }
+    catch (failure: AdministrationError) {
+        if (failure.code != "snapshot_expired") throw failure
+        // Discard all rows, the cursor and the summary before the single retry.
+        load()
+    }
+}
+
 internal suspend fun readAccessPages(id: String?, snapshot: String? = null, fetch: suspend (String, JSONObject) -> JSONObject): List<JSONObject> {
     val rows = mutableListOf<JSONObject>()
     val params = JSONObject().put("id", id).put("snapshot", snapshot)
@@ -24,6 +54,7 @@ internal suspend fun readAccessPages(id: String?, snapshot: String? = null, fetc
         repeat(records.length()) { rows.add(records.getJSONObject(it)) }
         if (result.isNull("next")) break
         val next = result.getString("next")
+        check(records.length() > 0 && rows.last().getString("id") == next)
         check(cursors.size < 512 && next.isNotBlank() && cursors.add(next))
         params.put("after", next)
     } while (true)

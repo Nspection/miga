@@ -71,6 +71,71 @@ class RouterExportTest {
         }.isFailure)
     }
 
+    @Test fun rejectEmptyPageOrCursorSkippingTheLastRecord() = runBlocking {
+        for (records in listOf(JSONArray(), JSONArray().put(JSONObject().put("id", "first")))) {
+            var calls = 0
+            val failure = runCatching {
+                readAccessPages(null) { _, _ ->
+                    calls++
+                    JSONObject().put("rows", records).put("next", "other")
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test fun expiredSnapshotRestartsFromFirstPageWithFreshClientsAndCounters() = runBlocking {
+        var attempt = 0
+        var pages = 0
+        val result = readInvitationSnapshot(true, {
+            listOf(JSONObject().put("id", "client${++attempt}"))
+        }) { op, query ->
+            val token = "token$attempt"
+            if (op == "status") JSONObject().put("snapshot_v1", true).put("snapshot", token).put("own", attempt)
+            else {
+                pages++
+                assertEquals(token, query.getString("snapshot"))
+                if (query.has("after")) throw AdministrationError("snapshot_expired")
+                val response = JSONObject().put("snapshot", token)
+                    .put("rows", JSONArray().put(JSONObject().put("id", "route$attempt")))
+                if (attempt == 1) response.put("next", "route1") else response
+            }
+        }
+        assertEquals(3, pages)
+        assertEquals(listOf("client2", "route2"), result.rows.map { it.getString("id") })
+        assertEquals(2, result.status?.getInt("own"))
+    }
+
+    @Test fun unavailableStatusKeepsManageableInvitationsWithoutInventingTotals() = runBlocking {
+        val result = readInvitationSnapshot(true, { listOf(JSONObject().put("id", "ordinary")) }) { op, query ->
+            if (op == "status") throw java.io.IOException()
+            assertEquals("list", op)
+            assertFalse(query.has("snapshot"))
+            JSONObject().put("rows", JSONArray().put(JSONObject().put("id", "route").put("revision", 7)))
+        }
+        assertNull(result.status)
+        assertEquals(listOf("ordinary", "route"), result.rows.map { it.getString("id") })
+        assertEquals(7, result.rows.last().getInt("revision"))
+    }
+
+    @Test fun repeatedExpiryStopsAndOtherErrorsAreNotRetried() = runBlocking {
+        for (code in listOf("snapshot_expired", "permission_denied")) {
+            var count = 0
+            val failure = runCatching {
+                readInvitationSnapshot(true, { emptyList() }) { op, _ ->
+                    if (op == "status") JSONObject().put("snapshot_v1", true).put("snapshot", "token")
+                    else {
+                        count++
+                        throw AdministrationError(code)
+                    }
+                }
+            }.exceptionOrNull()
+            assertEquals(code, (failure as? AdministrationError)?.code)
+            assertEquals(if (code == "snapshot_expired") 2 else 1, count)
+        }
+    }
+
     @Test fun lateResultCannotRevealSecretAfterTabChangeOrRevocation() {
         val export = RouterExport("route", "awg2", "192.0.2.7", "owner", "Keenetic", null)
         export.selected = true
