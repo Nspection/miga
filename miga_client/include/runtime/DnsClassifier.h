@@ -60,7 +60,18 @@ private:
     };
     struct QueryState { std::shared_ptr<Group> group; size_t server; std::shared_ptr<const Ticket> ticket; };
     struct Translation { uint32_t ip; Clock::time_point expires; };
-    struct Dynamic { Clock::time_point expires; std::string question; };
+    struct Lease {
+        MappingKey mapping;
+        std::string name;
+        bool operator==(const Lease&) const = default;
+    };
+    struct LeaseHash {
+        size_t operator()(const Lease& key) const {
+            return MappingHash{}(key.mapping) ^ std::hash<std::string>{}(key.name);
+        }
+    };
+    using Dynamic = std::unordered_map<std::string, Clock::time_point>;
+    void Remember(const MappingKey&, const std::string&, Clock::time_point);
     std::optional<uint16_t> Allocate(Clock::time_point now, bool auxiliary);
     std::unordered_set<uint16_t> auxiliaryIds_;
     void ResetIds();
@@ -71,6 +82,7 @@ private:
     std::unordered_map<MappingKey, Translation, MappingHash> translations_;
     std::unordered_map<MappingKey, Dynamic, MappingHash> dynamic_;
     DeadlineIndex<uint16_t> queryDeadlines_;
-    DeadlineIndex<MappingKey, MappingHash> translationDeadlines_, dynamicDeadlines_;
+    DeadlineIndex<MappingKey, MappingHash> translationDeadlines_;
+    DeadlineIndex<Lease, LeaseHash> dynamicDeadlines_;
 };
 }

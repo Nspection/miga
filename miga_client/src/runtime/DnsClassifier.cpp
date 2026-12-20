@@ -94,14 +94,15 @@ void DnsClassifier::Reconfigure(const Configuration& config) {
     // reload, early success or send failure. A local ticket is not on the wire.
     auxiliaryIds_.clear();
     queries_.clear();
-    decltype(dynamic_) updated;
-    for (const auto& item : dynamic_) if (const auto* server = config.Domain(item.second.question)) {
-        const MappingKey key{item.first.ip, server->transport->id, item.first.ip6};
-        auto found = updated.find(key);
-        if (found == updated.end() || found->second.expires < item.second.expires) updated[key] = item.second;
+    auto previous = std::move(dynamic_);
+    dynamic_.clear();
+    dynamicDeadlines_.Clear();
+    for (const auto& [key, names] : previous) {
+        for (const auto& [name, expires] : names) {
+            if (const auto* server = config.Domain(name))
+                Remember({key.ip, server->transport->id, key.ip6}, name, expires);
+        }
     }
-    dynamic_.swap(updated); dynamicDeadlines_.Clear();
-    for (const auto& item : dynamic_) dynamicDeadlines_.Set(item.first, item.second.expires);
     // Keep the exposed addresses for active domain rules, but never reuse a
     // translation learned through a previous assignment or transport.
     translations_.clear();
@@ -121,12 +122,11 @@ const Server* DnsClassifier::Select(const Configuration& config, const std::stri
     if (dynamic_.empty()) return nullptr;
     for (const auto& server : config.servers) {
         auto found = dynamic_.find({ip, server.transport->id});
-        if (found != dynamic_.end() && found->second.expires > now) {
-            const auto* domain = config.Domain(found->second.question);
-            if (domain && domain->transport->id == server.transport->id) {
-                if (reason) *reason = "dns_rule";
-                return &server;
-            }
+        if (found == dynamic_.end()) continue;
+        for (const auto& [name, expires] : found->second) {
+            if (expires <= now || config.Domain(name) != &server) continue;
+            if (reason) *reason = "dns_rule";
+            return &server;
         }
     }
     return nullptr;
@@ -146,7 +146,9 @@ const Server* DnsClassifier::Select6(const Configuration& config, const std::str
     if (dynamic_.empty()) return nullptr;
     for (const auto& server : config.servers) {
         auto found = dynamic_.find({0, server.transport->id, ip});
-        if (found != dynamic_.end() && found->second.expires > now && config.Domain(found->second.question) == &server) {
+        if (found == dynamic_.end()) continue;
+        for (const auto& [name, expires] : found->second) {
+            if (expires <= now || config.Domain(name) != &server) continue;
             if (reason) *reason = "dns_rule";
             return &server;
         }
@@ -312,21 +314,27 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
         for (const auto& address : message.addresses6) {
             const MappingKey key{0, domain->transport->id, address.first};
             const auto expires = now + std::chrono::seconds(address.second);
-            if (dynamic_.size() < 65536 || dynamic_.count(key)) {
-                dynamic_[key] = {expires, message.question};
-                dynamicDeadlines_.Set(key, expires);
-            } else ++overflows_;
+            Remember(key, message.question, expires);
         }
         for (const auto& address : message.addresses) {
             const MappingKey key{address.first, domain->transport->id};
             const auto expires = now + std::chrono::seconds(address.second);
-            if (dynamic_.size() < 65536 || dynamic_.count(key)) {
-                dynamic_[key] = {expires, message.question};
-                dynamicDeadlines_.Set(key, expires);
-            } else ++overflows_;
+            Remember(key, message.question, expires);
         }
     }
     return packet;
+}
+
+void DnsClassifier::Remember(const MappingKey& key, const std::string& question, Clock::time_point expires) {
+    auto found = dynamic_.find(key);
+    if (dynamicDeadlines_.Size() >= 65536 && (found == dynamic_.end() || !found->second.contains(question))) {
+        ++overflows_;
+        return;
+    }
+    auto& current = dynamic_[key][question];
+    // Clients may still hold the earlier answer for its full TTL.
+    current = (std::max)(current, expires);
+    dynamicDeadlines_.Set({key, question}, current);
 }
 
 void DnsClassifier::Cleanup(Clock::time_point now) {
@@ -338,7 +346,13 @@ void DnsClassifier::Cleanup(Clock::time_point now) {
     }
     MappingKey key{};
     for (size_t i = 0; i < 128 && translationDeadlines_.PopDue(now, key); ++i) translations_.erase(key);
-    for (size_t i = 0; i < 128 && dynamicDeadlines_.PopDue(now, key); ++i) dynamic_.erase(key);
+    Lease lease{};
+    for (size_t i = 0; i < 128 && dynamicDeadlines_.PopDue(now, lease); ++i) {
+        auto found = dynamic_.find(lease.mapping);
+        if (found == dynamic_.end()) continue;
+        found->second.erase(lease.name);
+        if (found->second.empty()) dynamic_.erase(found);
+    }
 }
 
 void DnsClassifier::Clear() {
