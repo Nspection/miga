@@ -139,6 +139,9 @@ class Access:
         self.listeners = {}
         self.capacity = {}
         self.awg_leases = {}
+        self.confirmed = set()
+        self.sampled = {}
+        self.snapshots = {}
         self.engine_errors = {}
         self.last_status = None
         self.deliveries = {}
@@ -523,8 +526,16 @@ class Access:
                 return
             if link and not await link.acquire(token, writer):
                 return
+            if pub:
+                r = self.route(rid)
+                if (not valid(r) or r["pending"] or self.status()["paused"] or reader.at_eof()
+                        or not self.sql("SELECT 1 FROM access_devices WHERE public=? AND revoked=0",
+                                        (pub,)).fetchone()):
+                    return
             writer.write(b"1")
             await writer.drain()
+            if pub and not reader.at_eof() and not writer.is_closing():
+                self.confirmed.add(pub)
             await reader.read(1)
         except (Error, asyncio.TimeoutError) + FAILURES:
             pass
@@ -532,7 +543,10 @@ class Access:
             if link:
                 link.release(token)
             if pub:
+                self.confirmed.discard(pub)
                 self.awg_leases.pop(pub, None)
+                if rid in self.active and self.active[rid] is not None:
+                    self.active[rid] = min(self.active[rid], self.confirmed_count(rid))
             if handle:
                 handle.close()
             writer.close()
@@ -540,13 +554,21 @@ class Access:
     def awg_count(self, rid):
         return sum(route == rid for route in self.awg_leases.values())
 
+    def confirmed_count(self, rid):
+        return sum(self.awg_leases.get(pub) == rid for pub in self.confirmed)
+
+    def activity(self, rid):
+        if time.monotonic() - self.sampled.get(rid, -float("inf")) >= 5:
+            return None
+        return self.active.get(rid)
+
     def publish_policy(self, status):
-        external = sum(self.active.values())
+        external = len(self.awg_leases)
         routes = {}
         for link in self.links.values():
             state = link.stats()
             if not link.target:
-                external += state["active"] or 0
+                external += len(link.reserved)
             elif link.miga:
                 routes[link.config["source_ip"]] = dict(paused=state["paused"] or not state["ready"],
                                                         capacity=state["capacity"])
@@ -624,7 +646,9 @@ class Access:
             c["state"] = lambda: self.route_state(rid, mode)
             c["sync_state"] = lambda flags: self.sync_state(rid, flags)
             c["disabled"] = bool(r["disabled"]) if mode == "target" else False
-            c["active"] = lambda: self.active.get(rid)
+            c["active"] = lambda: self.activity(rid)
+            if mode == "target":
+                c["shared"] = lambda: not self.route(rid)["limit"]
             c["management"] = r.get("management", False) if mode == "mirror" else r["role"] == "admin"
             if mode == "mirror":
                 c["contacted"] = lambda: self.contacted(rid)
@@ -829,16 +853,24 @@ class Access:
 
 
     async def device(self, op, request, p, actor, maximum, recovery=None):
-        require(set(p) == ({"id", "device_id"} if op == "reissue" else {"id", "name"}))
+        extended = "initiator" in p
+        if extended:
+            require(op in ("router", "reissue"))
+            identifier(p["initiator"])
+        require(set(p) - {"initiator"} == ({"id", "device_id"} if op == "reissue" else {"id", "name"}))
         r = self.route(p["id"])
         require(r["protocol"] in VERSIONS and r["issued"] and valid(r) and not r["pending"], "access_unavailable")
         status = self.status()
         require(not status["paused"], "vpn_paused")
         if r.get("mirror_ip"):
-            require(await (await self.link(r)).check(), "mirror_unavailable")
+            link = await self.link(r)
+            require(await link.check() and not link.stats()["paused"], "mirror_unavailable")
+            status = self.status()
+            require(not status["paused"], "vpn_paused")
         self.authorize(actor)
         require(valid(r), "client_revoked")
         self.retire_expired_devices()
+        require(r.get("mirror_ip") or r["target_ip"] == status["ip"], "access_unavailable")
         engine = self.engine(r)
         old = None
         if op == "reissue":
@@ -854,43 +886,55 @@ class Access:
         peer = awg.new_peer(ip)
         config = engine.config(peer, r.get("mirror_ip", status["ip"]), r.get("entry_port", engine.port))
         did = secrets.token_hex(16)
-        require(len(dump(dict(device_id=did, config=config)).encode()) <= maximum, "response_too_large")
+        result = dict(device_id=did, config=config)
+        if extended:
+            result.update(id=r["id"], address=ip, **self.endpoint(r))
+        require(len(dump(result).encode()) <= maximum, "response_too_large")
         device_name = old["name"] if old else name(p["name"])
         kind = old["kind"] if old else op
         # Only public state survives a lost reply. A reissue is always explicit.
-        with self.db:
-            self.authorize(actor)
-            if old:
-                self.sql("UPDATE access_devices SET revoked=1 WHERE id=?", (old["id"],))
-            self.sql("INSERT INTO access_devices(id,route,name,kind,public,address,issued_by) VALUES(?,?,?,?,?,?,?)",
-                     (did, r["id"], device_name, kind, peer["public_key"], ip, request))
-            if recovery:
-                # A repeated activation can recover only its own result. The
-                # client retains the random encryption key, never the server.
-                nonce = secrets.token_bytes(12)
-                body = dump(dict(device_id=did, config=config)).encode()
-                ciphertext = recovery.encrypt(nonce, body, request.encode())
-                self.sql("UPDATE access_ops SET result=? WHERE request=?",
-                         (dump(dict(sealed=(nonce + ciphertext).hex())), request))
-            try:
+        applying = False
+        try:
+            with self.db:
+                self.authorize(actor)
+                if old:
+                    self.sql("UPDATE access_devices SET revoked=1 WHERE id=?", (old["id"],))
+                self.sql("INSERT INTO access_devices(id,route,name,kind,public,address,issued_by) VALUES(?,?,?,?,?,?,?)",
+                         (did, r["id"], device_name, kind, peer["public_key"], ip, request))
+                if recovery:
+                    # A repeated activation can recover only its own result. The
+                    # client retains the random encryption key, never the server.
+                    nonce = secrets.token_bytes(12)
+                    body = dump(dict(device_id=did, config=config)).encode()
+                    ciphertext = recovery.encrypt(nonce, body, request.encode())
+                    self.sql("UPDATE access_ops SET result=? WHERE request=?",
+                             (dump(dict(sealed=(nonce + ciphertext).hex())), request))
+                applying = True
                 engine.add(peer)
                 require(valid(r), "client_revoked")
                 self.authorize(actor)
                 if old:
                     engine.remove(old["public"])
-            except Exception:
-                engine.remove(peer["public_key"])
-                if old and old["public"] not in engine.stats():
-                    engine.restore(dict(public_key=old["public"], address=old["address"]))
-                raise
-        return dict(device_id=did, config=config)
+        except Exception:
+            # An SQLite commit can fail after the engine accepted the change.
+            # Restore only this peer; reconciliation can retry against the DB.
+            if applying:
+                try:
+                    engine.remove(peer["public_key"])
+                finally:
+                    if old and old["public"] not in engine.stats():
+                        engine.restore(dict(public_key=old["public"], address=old["address"]))
+            raise
+        return result
 
     def sample(self, r, stats):
         now = int(time.time())
+        count = 0
         for d in self.sql("SELECT * FROM access_devices WHERE route=? AND revoked=0", (r["id"],)).fetchall():
             pub = d["public"]
             if pub not in stats:
                 continue
+            count += int(pub in self.confirmed and self.awg_leases.get(pub) == r["id"])
             s = stats[pub]
             current = (s["rx_bytes"], s["tx_bytes"])
             prev = self.counters.get(pub, (0, 0))
@@ -901,7 +945,9 @@ class Access:
                 with self.db:
                     self.sql("UPDATE access_devices SET rx=rx+?,tx=tx+?,last_seen=? WHERE id=?",
                              (*delta, seen, d["id"]))
-        self.active[r["id"]] = self.awg_count(r["id"])
+        rid = r["id"]
+        self.active[rid] = count
+        self.sampled[rid] = time.monotonic()
 
     async def cleanup(self, rid):
         if rid in self.links:
@@ -1116,7 +1162,13 @@ class Access:
             if not engine.ready():
                 continue
             peers = expected.get(engine, {})
-            stats = engine.stats()
+            try:
+                stats = engine.stats()
+            except FAILURES:
+                # Without a verified peer set we cannot enforce revocation.
+                # Restart this engine on the next reconciliation only.
+                engine.stop()
+                continue
             for pub in stats.keys() - peers.keys():
                 engine.remove(pub)
                 self.counters.pop(pub, None)
@@ -1124,6 +1176,7 @@ class Access:
                 engine.restore(dict(public_key=pub, address=peers[pub]))
             snapshots[engine] = stats
         self.active.clear()
+        self.sampled.clear()
         for r, engine in routes:
             if engine in snapshots:
                 self.sample(r, snapshots[engine])
@@ -1323,7 +1376,50 @@ class Access:
         except (ValueError, OSError, KeyError):
             return None
 
-    def listing(self, op, p, maximum):
+    def endpoint(self, r):
+        port = r.get("entry_port")
+        if port is None and r["protocol"] in VERSIONS and not r.get("mirror_ip"):
+            engine = self.engines.get((VERSIONS[r["protocol"]], None))
+            port = engine.port if engine else None
+        return dict(protocol=r["protocol"], entry_ip=r.get("entry_ip") or r.get("mirror_ip") or r["target_ip"],
+                    entry_port=port)
+
+    def router_status(self, p, actor):
+        params = dict(p)
+        original = identifier(params.pop("request"))
+        op = params.pop("operation")
+        require(op in ("router", "reissue"))
+        rid = identifier(params["id"])
+        identifier(params["initiator"])
+        require(set(params) == {"id", "initiator", "name" if op == "router" else "device_id"})
+        fingerprint = hashlib.sha256(dump([op, params]).encode()).hexdigest()
+        result = dict(id=rid)
+        with self.db:
+            self.authorize(actor)
+            r = self.route(rid)
+            require(r["protocol"] in VERSIONS)
+            prev = self.sql("SELECT * FROM access_ops WHERE request=?", (original,)).fetchone()
+            require(not prev or (prev["actor"] == actor and prev["fingerprint"] == fingerprint),
+                    "request_conflict")
+            if op == "reissue":
+                old = self.sql("SELECT * FROM access_devices WHERE id=? AND route=? AND kind='router'",
+                               (identifier(params["device_id"]), rid)).fetchone()
+                require(old, "device_not_found")
+                result.update(old_device_id=old["id"], old_revoked=bool(old["revoked"]))
+            else:
+                name(params["name"])
+            d = self.sql("SELECT * FROM access_devices WHERE issued_by=?", (original,)).fetchone()
+            if not d:
+                # RPCs run under self.lock. Fence a delayed original request,
+                # including after restart, before reporting definite absence.
+                self.sql("INSERT OR REPLACE INTO access_ops VALUES(?,?,?,?)",
+                         (original, actor, fingerprint, dump(dict(error="operation_cancelled"))))
+                return dict(result, state="absent")
+            require(prev and d["route"] == rid and d["kind"] == "router", "request_conflict")
+            return dict(result, device_id=d["id"], kind=d["kind"], address=d["address"],
+                        state="revoked" if d["revoked"] or r["revoked"] else "issued", **self.endpoint(r))
+
+    def listing(self, op, p, maximum, actor="owner"):
         if op == "inspect":
             if set(p) == {"client_id"}:
                 value = p["client_id"]
@@ -1350,62 +1446,108 @@ class Access:
                 row = self.sql("SELECT id FROM clients WHERE id=? OR claimed_from=? "
                                "ORDER BY revoked, claimed_from IS NULL LIMIT 1", (original, original)).fetchone()
                 client_id = encode(row[0] if row else original)
-            return dict(found=True, proof=r.get("proof"), binding=self.binding(r),
+            return dict(found=True, **self.endpoint(r), proof=r.get("proof"), binding=self.binding(r),
                         client_id=client_id, certificate_sha256=r.get("certificate_sha256"), mirror_ip=r.get("mirror_ip", r.get("entry_ip")),
                         **{key: r[key] for key in ("id", "revision", "issued", "revoked", "pending",
                                                     "mode", "target_ip")})
+        after = identifier(p["after"]) if "after" in p else ""
         if op == "status":
             doc = self.status()
-            links = [link.stats()["active"] for link in self.links.values() if not link.target]
-            own = doc["sessions"] + sum(self.active.values())
-            relayed = sum(links) if None not in links else None
-            return dict(recovery_v1=True, dependencies_v1=True, preflight_v1=True, server_time=int(time.time()), own=own, transit=relayed, total=None if relayed is None else own + relayed,
+            now = time.monotonic()
+            # Materialise public rows only, under the same read transaction as
+            # the summary. No SQLite cursor or lock lives across RPCs.
+            with self.db:
+                self.sql("BEGIN")
+                rows = tuple(self.route_rows("", doc))
+            token = secrets.token_hex(16)
+            self.snapshots = {k: v for k, v in self.snapshots.items() if v[0] > now}
+            if len(self.snapshots) >= 16:
+                self.snapshots.pop(next(iter(self.snapshots)))
+            self.snapshots[token] = (now + 15, actor, rows)
+            own = self.aggregate((x["active"] for x in rows if "target_ip" not in x and
+                                  x["protocol"] in VERSIONS), doc["sessions"])
+            relayed = self.aggregate(x["active"] for x in rows if "target_ip" in x)
+            return dict(recovery_v1=True, dependencies_v1=True, preflight_v1=True,
+                        export_v1=True, snapshot_v1=True, snapshot=token, ip=doc["ip"],
+                        server_time=int(time.time()), own=own, transit=relayed,
+                        total=self.aggregate((own, relayed)),
                         max_sessions=doc["max_sessions"], paused=doc["paused"])
-        after = identifier(p["after"]) if "after" in p else ""
+        result = dict(rows=[], next=None)
         if op == "devices":
             self.route(p["id"])
             rows = self.sql("SELECT id,name,kind,address,revoked,rx,tx,last_seen FROM access_devices "
                             "WHERE route=? AND id>? ORDER BY id LIMIT 65", (p["id"], after))
+        elif "snapshot" in p:
+            token = identifier(p["snapshot"])
+            cached = self.snapshots.get(token)
+            require(cached and cached[0] > time.monotonic() and cached[1] == actor, "snapshot_expired")
+            rows = (x for x in cached[2] if x["id"] > after)
+            result["snapshot"] = token
         else:
-            rows = self.sql("SELECT id,mode FROM access_routes WHERE id>? AND (revoked=0 OR pending=1) ORDER BY id LIMIT 65",
-                            (after,))
-        result = dict(rows=[], next=None)
+            rows = self.route_rows(after, self.status())
         for row in rows:
-            if op == "devices":
-                entry = dict(row)
-            else:
-                r = self.route(row["id"], row["mode"])
-                r.setdefault("name", "Приглашение")
-                r.setdefault("role", "user")
-                entry = {k: r[k] for k in ("id", "name", "role", "protocol", "limit", "disabled", "expires_at",
-                                           "revision", "issued", "pending", "revoked")}
-                if r["mode"] == "mirror":
-                    entry["target_ip"] = r["target_ip"]
-                    link = self.links.get(r["id"])
-                    entry["active"] = link.stats()["active"] if link else None
-                entry.update(binding=self.binding(r), actor=r["actor"], created=r["created"])
-                if r["actor"] != "owner":
-                    creator = self.sql("SELECT * FROM clients WHERE id=? AND role='admin' AND pending_claim=0",
-                                       (bytes.fromhex(identifier(r["actor"])),)).fetchone()
-                    if not creator or not valid(creator):
-                        entry["creator_inactive"] = True
-                    elif creator["expires_at"]:
-                        entry["actor_expires_at"] = creator["expires_at"]
-                entry["mirror_ip"] = r.get("mirror_ip")
-                if r["id"] in self.engine_errors:
-                    entry["error"] = self.engine_errors[r["id"]]
-                if r.get("client"):
-                    current = self.client(r)
-                    if current:
-                        entry.update(client_id=encode(current["id"]), name=current["name"],
-                                     limit=current["max_connections"], expires_at=current["expires_at"])
-            candidate = dict(rows=result["rows"] + [entry], next=entry["id"])
+            entry = dict(row)
+            candidate = dict(result, rows=result["rows"] + [entry], next=entry["id"])
             if len(dump(candidate).encode()) > maximum or len(result["rows"]) == 64:
                 require(result["rows"], "response_too_large")
                 result["next"] = result["rows"][-1]["id"]
                 break
             result["rows"].append(entry)
         return result
+
+    @staticmethod
+    def aggregate(counts, total=0):
+        for count in counts:
+            if count is None:
+                return None
+            total += count
+        return total
+
+    def route_rows(self, after, doc):
+        rows = self.sql("SELECT id,mode FROM access_routes WHERE id>? AND (revoked=0 OR pending=1) ORDER BY id",
+                        (after,))
+        for row in rows:
+            r = self.route(row["id"], row["mode"])
+            r.setdefault("name", "Приглашение")
+            r.setdefault("role", "user")
+            entry = {k: r[k] for k in ("id", "name", "role", "protocol", "limit", "disabled", "expires_at",
+                                       "revision", "issued", "pending", "revoked")}
+            if r["mode"] == "mirror":
+                entry["target_ip"] = r["target_ip"]
+                link = self.links.get(r["id"])
+                entry["active"] = link.stats()["active"] if link else None
+            entry.update(binding=self.binding(r), actor=r["actor"], created=r["created"])
+            if r["actor"] != "owner":
+                creator = self.sql("SELECT * FROM clients WHERE id=? AND role='admin' AND pending_claim=0",
+                                   (bytes.fromhex(identifier(r["actor"])),)).fetchone()
+                if not creator or not valid(creator):
+                    entry["creator_inactive"] = True
+                elif creator["expires_at"]:
+                    entry["actor_expires_at"] = creator["expires_at"]
+            entry["mirror_ip"] = r.get("mirror_ip")
+            if r["id"] in self.engine_errors:
+                entry["error"] = self.engine_errors[r["id"]]
+            if r.get("client"):
+                current = self.client(r)
+                if current:
+                    entry.update(client_id=encode(current["id"]), name=current["name"],
+                                 limit=current["max_connections"], expires_at=current["expires_at"])
+            entry.update(self.endpoint(r))
+            entry["effective_limit"] = r.get("effective_limit") or r["limit"] or doc["max_sessions"]
+            if r["mode"] == "mirror":
+                # The older AWG peer reports pending grants as sessions.
+                if link and not link.extended and r["protocol"] in VERSIONS:
+                    entry["active"] = None
+                entry["limit_mode"] = link.limit_mode if link and link.stats()["ready"] else None
+            else:
+                entry["limit_mode"] = "fixed" if r["limit"] else "shared"
+                if r["protocol"] in VERSIONS:
+                    entry["active"] = self.activity(r["id"])
+                    if doc["paused"] or not valid(r) or not r["issued"]:
+                        entry["active"] = 0
+                elif r.get("client"):
+                    entry["active"] = doc["devices"].get(current["id"].hex(), 0) if current else None
+            yield entry
 
     async def execute(self, req):
         actor, op, p = req["actor"], req["operation"], req["params"]
@@ -1415,6 +1557,8 @@ class Access:
             require(op == "device" and actor[7:] == p["id"], "permission_denied")
         maximum = req["maximum"]
         require(isinstance(p, dict))
+        if op == "router_status":
+            return self.router_status(p, actor)
         if op == "dependencies":
             return self.dependencies(p)
         if op == "preflight":
@@ -1430,7 +1574,7 @@ class Access:
                 await self.cleanup(r["id"])
             return dict(id=r["id"], receipt=r["receipt"])
         if op in ("list", "devices", "status", "inspect"):
-            return self.listing(op, p, maximum)
+            return self.listing(op, p, maximum, actor)
         fingerprint = hashlib.sha256(dump([op, p]).encode()).hexdigest()
         recovery = None
         if op == "device" and actor.startswith("device:") and req.get("recover_id"):

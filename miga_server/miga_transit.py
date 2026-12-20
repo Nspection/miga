@@ -189,7 +189,7 @@ def install(mode, config, peer_pem, root=ROOT):
 def _tls(c, target):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if target else ssl.PROTOCOL_TLS_CLIENT)
     if "state" in c:
-        ctx.set_alpn_protocols(["miga-access/1"])
+        ctx.set_alpn_protocols(["miga-access/2", "miga-access/1"])
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.check_hostname = False  # exact, individually provisioned DER pin checked as well
     ctx.verify_mode = ssl.CERT_REQUIRED
@@ -224,7 +224,8 @@ class Transit:
         self.remote_ready = self.local_ready = False
         self.local_paused = self.remote_paused = False
         self.local_capacity = self.remote_capacity = 512
-        self.recovery = False
+        self.recovery = self.extended = False
+        self.limit_mode = None
         self.peer_revoked = False
         self.peer_limit = None
         self.remote_limit = self.remote_expiry = None
@@ -327,7 +328,12 @@ class Transit:
             return False
 
     def _control(self, port, data):
-        if not self.writable():
+        # At most one release per live reservation. Queue it even when
+        # payload writes are throttled, or the mirror can leak a slot.
+        if port == 5:
+            if not self.writer or self.writer.is_closing():
+                return False
+        elif not self.writable():
             return False
         self.writer.write(FRAME.pack(0, port, len(data)) + data)
         return True
@@ -338,15 +344,17 @@ class Transit:
             return False
         future = asyncio.get_running_loop().create_future()
         self.requests[token] = future
+        sent = False
         try:
-            if not self._control(3, token):
+            sent = self._control(3, token)
+            if not sent:
                 return False
             if not await asyncio.wait_for(future, 1.0) or not self._ready():
                 return False
             self.granted[token] = writer
             return True
         finally:
-            if self.requests.pop(token, None) and token not in self.granted:
+            if self.requests.pop(token, None) and sent and token not in self.granted:
                 self._control(5, token)
 
     def release(self, token):
@@ -400,6 +408,8 @@ class Transit:
     def report_state(self):
         if self.writer and self.recovery:
             flags, limit = self.config["state"]()
+            if self.target and self.extended and "shared" in self.config:
+                flags |= 8 if self.config["shared"]() else 16
             self._control(7, struct.pack("!BH", flags, limit))
 
     def _report(self):
@@ -614,7 +624,10 @@ class Transit:
                 return
             if not self.target and "contacted" in self.config:
                 self.config["contacted"]()
-            self.recovery = writer.get_extra_info("ssl_object").selected_alpn_protocol() == "miga-access/1"
+            protocol = writer.get_extra_info("ssl_object").selected_alpn_protocol()
+            self.extended = protocol == "miga-access/2"
+            self.recovery = self.extended or protocol == "miga-access/1"
+            self.limit_mode = None
             self.peer_issued = False
             self.peer_limit = None
             self.remote_limit = self.remote_expiry = None
@@ -635,7 +648,9 @@ class Transit:
                         self.peer_revoked = True
                         self._clear()
                     elif not self.target:
-                        self.config["sync_state"](flags)
+                        if self.extended:
+                            self.limit_mode = {8: "shared", 16: "fixed"}.get(flags & 24)
+                        self.config["sync_state"](flags & 7)
                 elif port == 3 and size == 16 and not self.target and "reserve" in self.config:
                     self._reserve(data)
                 elif port == 4 and size == 17 and self.target:

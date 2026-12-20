@@ -203,6 +203,9 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.target.route(rid)["limit"], 0)
         self.assertEqual(self.target.route(rid)["effective_limit"], 8)
         self.assertEqual(self.mirror.route(rid, "mirror")["limit"], 8)
+        self.assertTrue(await self.target.links[rid].check())
+        row = (await self.mirror.execute(request("list", {})))["rows"][0]
+        self.assertEqual(("shared", 8), (row["limit_mode"], row["effective_limit"]))
 
     async def test_short_status_read_failure_and_expiry(self):
         status = self.target.status()
@@ -650,6 +653,156 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(new)
             new.close()
             await asyncio.sleep(.1)
+
+    async def test_legacy_awg_heartbeat(self):
+        set_protocols = ssl.SSLContext.set_alpn_protocols
+        def legacy(ctx, protocols):
+            return set_protocols(ctx, ["miga-access/1"])
+
+        with patch.object(ssl.SSLContext, "set_alpn_protocols", legacy):
+            rid = (await self.route("awg2"))["id"]
+            await self.target.reconcile()
+            self.assertTrue(await self.target.links[rid].check())
+            self.assertFalse(self.mirror.links[rid].extended)
+            row = (await self.mirror.execute(request("list", {})))["rows"][0]
+            self.assertIsNone(row["limit_mode"])
+            self.assertIsNone(row["active"])
+            self.assertEqual(1, row["effective_limit"])
+
+    async def test_export_status(self):
+        t = self.target
+        rid = (await t.execute(request("create", dict(protocol="awg31", name="direct"))))["id"]
+        self.assertEqual(self.engine.port, (await t.execute(request("inspect", dict(id=rid))))["entry_port"])
+        args = dict(id=rid, initiator=secrets.token_hex(16), name="same")
+        req = request("router", args)
+        reply = await t.execute(req)
+        self.assertEqual("127.0.0.2", reply["entry_ip"])
+        await t.execute(request("router", args))
+
+        def lookup(req):
+            return request("router_status", dict(req["params"], operation=req["operation"], request=req["request_id"]))
+
+        status = await t.execute(lookup(req))
+        self.assertEqual("issued", status["state"])
+        self.assertEqual(reply["device_id"], status["device_id"])
+        self.assertNotIn("config", status)
+        wrong = lookup(req)
+        wrong["params"]["initiator"] = secrets.token_hex(16)
+        with self.assertRaisesRegex(api.Error, "request_conflict"):
+            await t.execute(wrong)
+        other = lookup(req)
+        other["actor"] = "device:" + rid
+        with self.assertRaisesRegex(api.Error, "permission_denied"):
+            await t.execute(other)
+        change = dict(id=rid, initiator=args["initiator"], device_id=reply["device_id"])
+        short = request("reissue", change)
+        with self.assertRaisesRegex(api.Error, "response_too_large"):
+            await t.execute(dict(short, maximum=100))
+        self.assertFalse((await t.execute(lookup(short)))["old_revoked"])
+        self.assertEqual("operation_cancelled", (await t.execute(short))["error"])
+        before = set(self.engine.peers)
+        remove = self.engine.remove
+        def broken_remove(public):
+            remove(public)
+            if public in before:
+                raise RuntimeError("lost_ack")
+
+        with patch.object(self.engine, "remove", broken_remove):
+            with self.assertRaisesRegex(RuntimeError, "lost_ack"):
+                await t.execute(request("reissue", change))
+        self.assertEqual(before, self.engine.peers)
+        self.assertEqual("issued", (await t.execute(lookup(req)))["state"])
+        replace = request("reissue", change)
+        new = await t.execute(replace)
+        self.assertNotEqual(new["address"], reply["address"])
+        status = await t.execute(lookup(replace))
+        self.assertTrue(status["old_revoked"])
+        self.assertEqual(reply["device_id"], status["old_device_id"])
+        self.assertEqual("revoked", (await t.execute(lookup(req)))["state"])
+        late = request("router", args)
+        self.assertEqual("absent", (await t.execute(lookup(late)))["state"])
+        await t.close()
+        self.target = api.Access(t.directory)
+        self.assertEqual("operation_cancelled", (await self.target.execute(late))["error"])
+        self.assertEqual(status["device_id"], (await self.target.execute(lookup(replace)))["device_id"])
+
+    async def test_snapshot_pages(self):
+        t = self.target
+        with t.db:
+            for i in range(71):
+                r = t.new("%032x" % i, "target", "owner", dict(protocol="awg2", limit=0 if i else 5))
+                r.update(name="я"*128, target_ip="127.0.0.2", issued=True)
+                t.save(r)
+                t.sample(r, {})
+        status = await t.execute(request("status", {}))
+        self.assertEqual(0, status["own"])
+        with t.db:
+            t.sql("UPDATE access_routes SET revoked=1 WHERE id=?", (r["id"],))
+        seen = set()
+        args = dict(snapshot=status["snapshot"])
+        while True:
+            page = await t.execute(request("list", args))
+            self.assertEqual(status["snapshot"], page["snapshot"])
+            for row in page["rows"]:
+                self.assertNotIn(row["id"], seen)
+                self.assertEqual("shared" if seen else "fixed", row["limit_mode"])
+                self.assertEqual(5, row["effective_limit"])
+                self.assertEqual(0, row["active"])
+                seen.add(row["id"])
+            if not page["next"]:
+                break
+            args["after"] = page["next"]
+        self.assertEqual(71, len(seen))
+        t.sampled["0"*32] -= 6
+        status = await t.execute(request("status", {}))
+        self.assertIsNone(status["own"])
+        self.assertIsNone(status["total"])
+        self.assertEqual(0, status["transit"])
+        token = args["snapshot"]
+        t.snapshots[token] = (0, "owner", ())
+        with self.assertRaisesRegex(api.Error, "snapshot_expired"):
+            await t.execute(request("list", args))
+
+    async def test_pending_grant(self):
+        t = self.target
+        rid = (await self.route("awg2"))["id"]
+        await t.execute(request("router", dict(id=rid, name="test")))
+        pub = t.sql("SELECT public FROM access_devices WHERE route=?", (rid,)).fetchone()[0]
+        await t.reconcile()
+        target = t.links[rid]
+        mirror = self.mirror.links[rid]
+        self.assertEqual("fixed", mirror.limit_mode)
+        sock = str(t.directory / "test.sock")
+        server = await asyncio.start_unix_server(t.admit, path=sock)
+        async with server:
+            held = asyncio.Event()
+            replies = []
+            control = mirror._control
+
+            def hold(port, data):
+                if port == 4:
+                    replies.append(data)
+                    held.set()
+                    return True
+                return control(port, data)
+
+            with patch.object(mirror, "_control", hold):
+                reader, writer = await asyncio.open_unix_connection(sock)
+                writer.write(("awg " + base64.b64decode(pub).hex() + "\n").encode())
+                await asyncio.wait_for(held.wait(), 2)
+                self.assertEqual(1, len(mirror.reserved))
+                self.assertEqual(1, t.awg_count(rid))
+                t.sample(t.route(rid), self.engine.stats())
+                self.assertEqual(0, (await t.execute(request("status", {})))["own"])
+                self.assertEqual(0, (await t.execute(request("list", {})))["rows"][0]["active"])
+                self.assertEqual(b"", await asyncio.wait_for(reader.read(1), 2))
+                writer.close()
+                control(4, replies.pop())
+                self.assertTrue(await target.check())
+                self.assertFalse(mirror.reserved)
+                self.assertFalse(target.granted)
+                self.assertFalse(t.awg_leases)
+                self.assertEqual(0, (await self.mirror.execute(request("status", {})))["transit"])
 
     async def test_router(self):
         result = await self.route("awg31")
