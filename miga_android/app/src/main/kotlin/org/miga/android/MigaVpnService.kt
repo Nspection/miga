@@ -97,6 +97,12 @@ class MigaVpnService : VpnService() {
         return VpnAdminTarget(profileId, identity, client)
     }
 
+    internal fun hasAdministrationTransport(profile: ServerProfile, target: VpnAdminTarget): Boolean {
+        val session = installed?.profiles?.get(target.profileId) ?: return false
+        requireMatchingAdminSession(session, profile, target)
+        return administrationTransport(target) != null
+    }
+
     private fun administrationTransport(target: VpnAdminTarget): ProtocolTransport? =
         transports[target.profileId]?.takeIf {
             current === this && adminTarget(target.profileId, target.identity) == target
@@ -109,9 +115,12 @@ class MigaVpnService : VpnService() {
             requireAdministrationRoute(isCurrent)
             val transport = administrationTransport(target)
                 ?: throw AdministrationPreflightError("session_not_ready")
+            val original = installed?.profiles?.get(target.profileId)
             val response = withContext(Dispatchers.IO) { transport.requestSessionAdmin(operation, payload, isCurrent) }
-            if (administrationTransport(target) !== transport)
-                throw AdministrationError("session_changed")
+            val remaining = installed?.profiles?.get(target.profileId)
+            verifyAdministrationTransport(transport, administrationTransport(target),
+                (current === this@MigaVpnService && original != null && remaining === original) ||
+                    (current == null && installed == null))
             response
         }
     }

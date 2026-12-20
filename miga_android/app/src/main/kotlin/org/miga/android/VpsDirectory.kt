@@ -466,6 +466,33 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 }
             }
         }
+        fun routerOwner(binding: RouterAdminBinding, current: AdministrationAccess): String? {
+            current.bindingFailure?.let { throw AdministrationError(it) }
+            if (!mirrorChoice.canConnect || detached) throw AdministrationError("admin_route_changed")
+            val active = currentSsh(card.id, endpointId)
+            if (latestCard.ssh.any { SshSessionService.changedHost(context, it.id) != null })
+                throw AdministrationError("identity_changed")
+            val selectedBinding = current.route?.routerBinding(latestCard)
+            if (binding.ssh != null) {
+                val endpoint = active.endpoint
+                if (active.connection?.identity != null && active.connection.identity != binding.ssh.confirmedIdentity)
+                    throw AdministrationError("identity_changed")
+                return binding.selectOwner(endpoint?.let { RouterAdminBinding(latestCard.id, ssh = it) },
+                    endpoint != null, active.connection != null, selectedBinding)
+            }
+            val target = checkNotNull(binding.target)
+            val directory = model.vpnDirectoryProfiles.value
+            val profile = directory.profiles.singleOrNull { it.id == target.profileId }
+            if (active.connection != null || active.endpoint?.adminMirrorId != null && profile?.pinned != true)
+                throw AdministrationError("admin_route_changed")
+            val directRoute = model.directAdministration[card.id]
+            if (directRoute != null && (!binding.direct || directRoute.target != target))
+                throw AdministrationError("admin_route_changed")
+            val live = if (binding.direct) directRoute != null else
+                profile != null && MigaVpnService.current?.hasAdministrationTransport(profile, target) == true
+            return binding.selectOwner(RouterAdminBinding(latestCard.id, target = directory.targets[target.profileId],
+                profile = profile, direct = binding.direct), model.allowsAdministration(target.profileId), live, selectedBinding)
+        }
         val row = card.ssh.firstOrNull { it.id == endpointId } ?: ssh.endpoint
         val connection = row?.let { connections[it.id] }
         val direct = model.directAdministration[card.id]?.takeIf { route ->
@@ -627,7 +654,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 VpsWarning(access.reason.ifBlank { "Нет подключения к серверу" })
             }
         } else if (administration) {
-            ServerAdministrationScreen(card, access, model, saved, ::isCurrent, cards) {
+            ServerAdministrationScreen(card, access, model, saved, ::isCurrent, cards, ::routerOwner) {
                 setAdministration(false)
                 model.closeAdministration(card.id)
                 onNavigate()

@@ -373,9 +373,11 @@ internal class AdministrationScreenState {
 
 @Composable
 internal fun ServerAdministrationScreen(card: AdministrationCard, access: AdministrationAccess,
-                                        model: MigaViewModel, saved: SavedSettings, isCurrent: (AdministrationRoute) -> Boolean, cards: List<AdministrationCard>, onClose: () -> Unit) {
+                                        model: MigaViewModel, saved: SavedSettings, isCurrent: (AdministrationRoute) -> Boolean, cards: List<AdministrationCard>,
+                                        routerOwner: (RouterAdminBinding, AdministrationAccess) -> String?, onClose: () -> Unit) {
     val context = LocalContext.current
     val latestAccess by rememberUpdatedState(access)
+    val selectOwner by rememberUpdatedState(routerOwner)
     fun mirrorLabel(address: String?) = address?.let { ip ->
         cards.singleOrNull { it.address == ip }?.let { "${it.name} ($ip)" } ?: ip
     }
@@ -885,7 +887,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                     qr.pinned == (via != null) && qr.address == (via ?: card.address))
                                 config = RouterExport(id, form.protocol, qr.address, checkNotNull(access.route).initiator,
                                     "Keenetic", via, title = name, initialPort = qr.firstPort,
-                                    targetLabel = targetLabel, mirrorLabel = mirrorLabel(via))
+                                    targetLabel = targetLabel, mirrorLabel = mirrorLabel(via),
+                                    binding = checkNotNull(access.route).routerBinding(card))
                             }
                             issued = invitation
                             if (form.attempt != null) {
@@ -953,7 +956,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                         config = RouterExport(id, form.protocol, via ?: card.address, owner,
                                             pending.getJSONObject("params").optString("name", "Keenetic"), via,
                                             title = row.getString("name"), targetLabel = targetLabel,
-                                            mirrorLabel = mirrorLabel(via)).also { it.selected = true; it.recovery = true }
+                                            mirrorLabel = mirrorLabel(via),
+                                            binding = checkNotNull(access.route).routerBinding(card)).also { it.selected = true; it.recovery = true }
                                     }
                                 } },
                                     enabled = !busy) { Text("Роутер / AmneziaWG") }
@@ -966,7 +970,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                         config = RouterExport(id, form.protocol, via ?: card.address,
                                             checkNotNull(access.route).initiator, device?.getString("name") ?: form.deviceName,
                                             via, device?.getString("id"), row.getString("name"), targetLabel = targetLabel,
-                                            mirrorLabel = mirrorLabel(via)).also { it.selected = true }
+                                            mirrorLabel = mirrorLabel(via),
+                                            binding = checkNotNull(access.route).routerBinding(card)).also { it.selected = true }
                                     }
                                     VpsButton({ openRouter() }, enabled = !busy && !expired && !disabled && nameError == null) { Text("Выдать конфигурацию") }
                                     form.devices.orEmpty().filter { it.optInt("revoked") == 0 }.forEach { device ->
@@ -1300,8 +1305,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         }
         val coordinator = router?.let {
             RouterCoordinator(controller, AccessJournal(context.applicationContext, "router/${card.id}/${it.owner}/${it.route}"), it) {
-                latestAccess.bindingFailure?.let { code -> throw AdministrationError(code) }
-                latestAccess.route?.initiator
+                selectOwner(checkNotNull(it.binding), latestAccess)
             }
         }
         PackageActions(saved, false, model, issuedInvitation = issued, issuedForAdmin = issuedForAdmin,

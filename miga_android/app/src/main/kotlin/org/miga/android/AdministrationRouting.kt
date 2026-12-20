@@ -46,6 +46,14 @@ internal class AdministrationReaderState {
 
 internal data class VpnAdminTarget(val profileId: String, val identity: VpnIdentity, val clientId: String)
 
+internal fun requireMatchingAdminSession(session: ServerSession, profile: ServerProfile, target: VpnAdminTarget) {
+    val login = session.loginKey.split('/')
+    if (login.size != 3 || login[1] != target.identity.publicKey || session.serverAddress != target.identity.host)
+        throw AdministrationError("identity_changed")
+    if (login[0] != target.profileId || login[2] != target.clientId || !session.matchesAdminMirror(profile))
+        throw AdministrationError("admin_route_changed")
+}
+
 internal val VpnAdminTarget.grantKey get() = "grant:" + UUID.nameUUIDFromBytes(
     "${identity.cardId}/$clientId".encodeToByteArray())
 
@@ -181,7 +189,7 @@ internal fun administrationCards(rows: List<Vps>, profiles: List<ServerProfile>,
 }
 
 internal fun requireAdministrationRoute(isCurrent: () -> Boolean) {
-    if (!isCurrent()) throw AdministrationPreflightError("admin_route_changed")
+    if (!isCurrent()) throw AdministrationPreflightError("admin_route_changed", staleSelection = true)
 }
 
 internal sealed interface AdministrationRoute {
@@ -253,6 +261,32 @@ internal sealed interface AdministrationRoute {
         override suspend fun checkUdp(context: Context, ticket: JSONObject, confirmEntry: Boolean, measurement: UdpMeasurement?, isCurrent: () -> Boolean) =
             useTransport { transport.checkAdministrationUdp(ticket, confirmEntry, measurement, isCurrent) }
     }
+}
+
+// Capture the administrator and path without retaining a live SSH/VPN transport in the window.
+internal data class RouterAdminBinding(
+    val cardId: String, val ssh: Vps? = null, val target: VpnAdminTarget? = null,
+    val profile: ServerProfile? = null, val direct: Boolean = false
+) {
+    fun selectOwner(current: RouterAdminBinding?, authorized: Boolean, transportPresent: Boolean,
+                    selected: RouterAdminBinding?): String? {
+        if (!authorized) throw AdministrationError("permission_denied")
+        if (this != current || selected != null && selected != this)
+            throw AdministrationError("admin_route_changed")
+        if (!transportPresent || selected == null) return null
+        return if (ssh != null) "ssh:${ssh.credentialContext(ssh.pin)}" else "vpn:${checkNotNull(target).clientId}"
+    }
+}
+
+internal fun AdministrationRoute.routerBinding(card: AdministrationCard): RouterAdminBinding {
+    if (this is AdministrationRoute.Ssh) return RouterAdminBinding(card.id, ssh = endpoint)
+    val target = when (this) {
+        is AdministrationRoute.Direct -> this.target
+        is AdministrationRoute.Vpn -> this.target
+        else -> error("Unsupported transport")
+    }
+    return RouterAdminBinding(card.id, target = target,
+        profile = card.grants.single { it.id == target.profileId }, direct = this is AdministrationRoute.Direct)
 }
 
 internal fun serviceVersionParts(value: String?): List<Int>? {
@@ -348,7 +382,11 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
         val reply = try {
             route.request(UUID.randomUUID(), JSONObject().put("operation", "capabilities")) { isCurrent(route) }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: AdministrationError) { JSONObject().put("error", error.code) }
+        catch (error: AdministrationError) {
+            // A stale local selection needs a fresh binding check, not a permanent key mismatch.
+            val stale = (error as? AdministrationPreflightError)?.staleSelection == true
+            JSONObject().put("error", if (stale) "admin_route_unavailable" else error.code)
+        }
         catch (_: Exception) { JSONObject().put("error", "admin_connection_unavailable") }
         if (!reply.has("error") && reply.optInt("management") == 1)
             return AdministrationAccess(route, route.label,
@@ -373,6 +411,7 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
         val code = reply.optString("error")
         if (code in setOf("identity_changed", "identity_unavailable", "admin_route_changed"))
             return AdministrationAccess(channel = route.label, reason = adminMessage(AdministrationError(code)), bindingFailure = code)
+        val denied = code == "permission_denied" || code.isEmpty() && reply.optInt("management", -1) == 0
         val reason = when (code) {
             "permission_denied" -> if (route is AdministrationRoute.Ssh) "Для управления нужны права root через SSH"
                 else "Нужна роль администратора"
@@ -390,7 +429,7 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
         }
         val failure = AdministrationAccess(channel = route.label, stopped = code == "server_not_running",
             role = if (code == "permission_denied" && route !is AdministrationRoute.Ssh) "Пользователь" else "Не подтверждена",
-            reason = reason)
+            reason = reason, bindingFailure = if (denied) "permission_denied" else null)
         if (rejected == null || failure.role == "Пользователь") rejected = failure
     }
     return rejected ?: AdministrationAccess(reason = when {

@@ -330,6 +330,113 @@ class RouterExportTest {
         }
     }
 
+    @Test fun transportDisappearingDuringCheckKeepsOnlyTheSameBoundCopy() = runBlocking {
+        val identity = VpnIdentity("192.0.2.7", "key")
+        val endpoint = Vps("ssh", "node", identity.host, 22, "user", identity, pin = "trusted", credentialRef = null)
+        val grant = ServerProfile("profile", "test", identity.host, 2000, 2001, "secret")
+        val target = VpnAdminTarget(grant.id, identity, "admin")
+        val vpn = RouterAdminBinding(identity.cardId, target = target, profile = grant)
+        for (binding in listOf(RouterAdminBinding(identity.cardId, ssh = endpoint), vpn, vpn.copy(direct = true))) {
+            var connected = true
+            val transport = Any()
+            fun choose(): String? {
+                val ssh = administrationSsh(listOf(endpoint), endpoint.id,
+                    { transport.takeIf { connected } }, { false })
+                val current = if (binding.ssh == null) binding else binding.copy(ssh = ssh.endpoint)
+                return binding.selectOwner(current, true, if (binding.ssh == null) connected else ssh.permits(transport), binding)
+            }
+            val view = RouterExport("route", "awg2", identity.host, checkNotNull(choose()), "Keenetic", null, binding = binding)
+            view.config = profile(false)
+            view.port = 51820
+            view.device = JSONObject().put("id", "device").put("address", "10.1.2.4")
+            var interrupt = true
+            var revoked = false
+            var calls = 0
+            val coordinator = RouterCoordinator(view, ::choose, { null }, { error("mutation") }) { op, args, uuid ->
+                assertNull(uuid)
+                calls++
+                when (op) {
+                    "devices" -> {
+                        assertEquals("route", args.getString("id"))
+                        if (interrupt) {
+                            connected = false
+                            if (binding == vpn) verifyAdministrationTransport(transport, null, true)
+                            else requireAdministrationRoute { connected }
+                        }
+                        JSONObject().put("rows", JSONArray().put(JSONObject().put("id", "device").put("kind", "router")
+                            .put("address", "10.1.2.4").put("revoked", revoked)))
+                    }
+                    "list" -> JSONObject().put("rows", JSONArray().put(JSONObject().put("id", "route")
+                        .put("protocol", "awg2").put("entry_ip", identity.host).put("entry_port", 51820)))
+                    "status" -> JSONObject().put("server_time", 100)
+                    else -> error(op)
+                }
+            }
+            coordinator.checkCopy()
+            repeat(3) {
+                coordinator.checkCopy()
+                assertNotNull(view.config)
+                assertEquals("Нет связи с сервером. Актуальность конфигурации не проверена", view.warning)
+            }
+            assertEquals(1, calls)
+            connected = true
+            interrupt = false
+            coordinator.checkCopy()
+            assertEquals("", view.warning)
+            assertNotNull(view.config)
+            revoked = true
+            coordinator.checkCopy()
+            connected = false
+            coordinator.checkCopy()
+            assertTrue(view.terminal)
+            assertNull(view.config)
+        }
+    }
+
+    @Test fun conflictingBindingDuringLossNeverAllowsOfflineExport() = runBlocking {
+        val identity = VpnIdentity("192.0.2.7", "key")
+        val grant = ServerProfile("profile", "test", identity.host, 2000, 2001, "secret")
+        val target = VpnAdminTarget(grant.id, identity, "admin")
+        val original = RouterAdminBinding(identity.cardId, target = target, profile = grant)
+        for (mode in listOf("key", "route", "user", "denied", "unverified", "replaced", "session_changed", "admin_route_changed")) {
+            var current = original
+            var connected = true
+            fun choose() = original.selectOwner(current, connected || mode != "denied", connected, original)
+            val view = RouterExport("route", "awg2", identity.host, checkNotNull(choose()), "Keenetic", null, binding = original)
+            view.config = profile(false)
+            view.port = 51820
+            view.device = JSONObject().put("id", "device").put("address", "10.1.2.4")
+            RouterCoordinator(view, ::choose, { null }, { error("mutation") }) { _, _, _ ->
+                connected = false
+                when (mode) {
+                    "key" -> current = original.copy(target = target.copy(identity = identity.copy(publicKey = "other")))
+                    "route" -> current = original.copy(profile = grant.copy(adminMirrorId = "other"))
+                    "user" -> current = original.copy(target = target.copy(clientId = "other"))
+                    "unverified" -> verifyAdministrationTransport(Any(), null, false)
+                    "replaced" -> verifyAdministrationTransport(Any(), Any(), true)
+                    "session_changed", "admin_route_changed" -> throw AdministrationError(mode)
+                }
+                throw AdministrationTransportLost()
+            }.checkCopy()
+            assertTrue(mode, view.terminal)
+            assertNull(view.config)
+            assertTrue(view.warning.isEmpty())
+        }
+    }
+
+    @Test fun installedVpnIdentityIsCheckedEvenWhenTransportIsMissing() {
+        val grant = ServerProfile("profile", "test", "192.0.2.7", 2000, 2001, "secret")
+        val target = VpnAdminTarget(grant.id, VpnIdentity(grant.address, "key"), "admin")
+        fun session(login: String) = ServerSession(grant.address, 0, 2000, 2001, "", login)
+        requireMatchingAdminSession(session("profile/key/admin"), grant, target)
+        for (login in listOf("other/key/admin", "profile/other/admin", "profile/key/other")) {
+            assertTrue(runCatching { requireMatchingAdminSession(session(login), grant, target) }.isFailure)
+        }
+        assertTrue(runCatching {
+            requireMatchingAdminSession(session("profile/key/admin"), grant.copy(adminMirrorId = "mirror"), target)
+        }.isFailure)
+    }
+
     @Test fun statusSupportedBySshWithoutSecretsOnCommandLine() {
         val cmd = JSONObject().put("scope", "access").put("operation", "router_status")
             .put("params", JSONObject().put("initiator", "hidden"))

@@ -82,7 +82,8 @@ private enum class Output { FILE, TEXT, QR, COPY, REFRESH }
 internal class RouterExport(
     val route: String, val protocol: String, val host: String, val owner: String, val name: String,
     val via: String?, val old: String? = null, val title: String = "", val initialPort: Int? = null,
-    val targetLabel: String = host, val mirrorLabel: String? = via
+    val targetLabel: String = host, val mirrorLabel: String? = via,
+    val binding: RouterAdminBinding? = null
 ) {
     val routeLabel get() = if (via == null) "Напрямую · $targetLabel" else "$mirrorLabel → $targetLabel"
     var previousKey by mutableStateOf("")
@@ -131,7 +132,7 @@ internal class RouterCoordinator(
     private suspend fun rows(route: String? = null) =
         readAccessPages(route) { op, args -> command(op, args) }
 
-    fun sameOwner() = owner() == state.owner
+    fun sameOwner() = runCatching { owner() == state.owner }.getOrDefault(false)
     private fun requireOwner() {
         val current = owner() ?: throw AdministrationError("admin_route_unavailable")
         if (current != state.owner) throw AdministrationError("admin_route_changed")
@@ -319,7 +320,17 @@ internal class RouterCoordinator(
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             val code = (e as? AdministrationError)?.code
+            // Re-read local credentials even after a transport error. The user or another
+            // administrator may have changed the binding while the request was in flight.
+            val currentOwner = try { owner() }
+            catch (failure: AdministrationError) { discard(adminMessage(failure)); return }
+            catch (_: Exception) { discard("Не удалось подтвердить привязку канала управления."); return }
+            val lostSelection = (e as? AdministrationPreflightError)?.staleSelection == true && currentOwner == null
             when {
+                currentOwner != null && currentOwner != state.owner ->
+                    discard("Канал управления изменился. Проверьте устройство в карточке.")
+                lostSelection || e is AdministrationTransportLost ->
+                    warning = "Нет связи с сервером. Актуальность конфигурации не проверена"
                 code == "identity_changed" || e is VpsAccess.HostKeyChanged ->
                     discard("Ключ сервера изменился. Проверьте VPS.")
                 code == "admin_route_changed" || code == "identity_unavailable" ->
