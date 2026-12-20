@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import socket
 import sqlite3
 import struct
@@ -99,15 +100,16 @@ async def execute(op, params, request=None, expected_error=None):
 
 
 async def test():
+    if not Path("/.dockerenv").exists() or not Path("/sys/class/net/stub37").exists():
+        raise RuntimeError("requires a disposable test container with stub37")
     os.umask(0o077)
-    assert Path("/sys/class/net/stub37").exists()
     target, mirror = Path.cwd() / "target", Path.cwd() / "mirror"
     target.mkdir()
     mirror.mkdir()
     config = dict(protocol=2, interface="stub37", host="192.0.2.5", virtual_subnet="10.64.0.0/16",
                   max_sessions=8, state_directory=str(target), control_ports=[16600, 16631])
     Path("config.json").write_text(json.dumps(config))
-    procs = [subprocess.Popen(["./miga_server-linux", "--config", "config.json"])]
+    procs = [subprocess.Popen(["./miga_server-linux", "--config", "config.json"], start_new_session=True)]
 
     async def wait(path):
         for _ in range(100):
@@ -127,11 +129,12 @@ async def test():
 
     ticker = asyncio.create_task(tick())
     try:
+        subprocess.run(["./miga-awg-net.sh", "guard"], check=True, timeout=15)
         await wait(target / "admin.sock")
         with sqlite3.connect(target / "clients.sqlite3") as db, sqlite3.connect(mirror / "clients.sqlite3") as other:
             db.backup(other)
         for path in (target, mirror):
-            procs.append(subprocess.Popen(["python3", "-B", "miga_access.py", str(path)]))
+            procs.append(subprocess.Popen(["python3", "-B", "miga_access.py", str(path)], start_new_session=True))
             await wait(path / "access.sock")
         await wait(target / "access-status.json")
         assert (await execute("status", {}))["max_sessions"] == 8
@@ -228,8 +231,15 @@ async def test():
     finally:
         ticker.cancel()
         for proc in reversed(procs):
-            proc.terminate()
+            # Match miga-access.service KillMode=control-group for the test daemons
+            # and their AWG children. Each daemon owns a private process group.
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             proc.wait(timeout=8)
+        # Also run the ExecStopPost hook that systemd invokes on a service restart.
+        subprocess.run(["./miga-awg-net.sh", "cleanup"], check=True, timeout=30)
 
 
 if __name__ == "__main__":
