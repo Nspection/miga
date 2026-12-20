@@ -1064,6 +1064,47 @@ struct NetworkRuntimeTests {
             std::cout << (ok ? "PASS " : "FAIL ") << label << " " << value << std::endl;
             pass &= ok;
         };
+        {
+            DnsClassifier dns;
+            const auto now = Clock::now();
+            auto config = ConfigurationFixture();
+            config.servers.front().rules.domainRules = {"example.com", "fxample.com"};
+            config.Index();
+            const uint32_t ip = 0xcb007101;
+            dns.Response(DnsPacket(1, true, {ip}), 0, config, now);
+            auto shorter = DnsPacket(2, true, {ip});
+            (*shorter.bytes)[41] = 'f';
+            Write32(shorter.bytes->data() + shorter.bytes->size() - 10, 1);
+            dns.Response(shorter, 0, config, now);
+            check(dns.Select(config, {}, ip, now + std::chrono::seconds(6)) != nullptr, "shared DNS before TTL", 6);
+            check(!dns.Select(config, {}, ip, now + std::chrono::seconds(60)), "shared DNS after TTL", 60);
+            config.servers.front().rules.domainRules = {"fxample.com"};
+            ++config.version; config.Index();
+            check(!dns.Select(config, {}, ip, now + std::chrono::seconds(6)), "removed domain", 6);
+        }
+        {
+            auto runtime = Fixture(logger, source);
+            auto packet = MakePacket(false);
+            auto reply = MakePacket(false);
+            Write32(reply.bytes->data() + 12, packet.view.tuple.remoteIp);
+            Write32(reply.bytes->data() + 16, packet.view.tuple.localIp);
+            Write16(reply.bytes->data() + 20, 443);
+            Write16(reply.bytes->data() + 22, 5000);
+            reply.address.Outbound = 0;
+            reply.address.Timestamp = 400;
+            for (size_t target : {1, 2}) {
+                runtime->directory.Observe(packet.view.tuple, std::make_shared<const SocketOwner>(
+                    SocketOwner{Identity(100 + DWORD(target), target == 1 ? "chrome.exe" : "other.exe"), target,
+                        target == 1 ? 100 : 250}), Clock::now());
+                packet.address.Timestamp = target == 1 ? 200 : 300;
+                Receive(*runtime, packet); Pump(*runtime);
+                for (size_t from : {1, 2}) {
+                    auto before = submissions.size();
+                    runtime->Deliver(runtime->config->ById(from), {reply.bytes->data(), reply.bytes->size()}, {}, reply.address, {});
+                    check(submissions.size() == before + (from == target), "UDP reply source", from);
+                }
+            }
+        }
         for (bool tcp : {false, true}) {
             for (bool known : {false, true}) {
                 auto runtime = Fixture(logger, source);

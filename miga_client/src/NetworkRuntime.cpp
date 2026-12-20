@@ -1437,8 +1437,14 @@ void NetworkRuntime::Impl::Deliver(const Server* remote,DecodedPacket payload,st
     }
     const auto now = Clock::now();
     const bool legacyDnsResponse = !config->fullRoutingServerId && decoded.tuple.protocol == 17 && decoded.tuple.localPort == 53;
+    bool conflict = false;
     const auto original = legacyDnsResponse ? flows.Reverse(decoded.IncomingTuple(), serverId, address.Timestamp, now)
-        : flows.Inbound(decoded, address.Timestamp, serverId, now, true);
+        : flows.Inbound(decoded, address.Timestamp, serverId, now, true, &conflict);
+    if (conflict && !config->fullRoutingServerId && decoded.tuple.protocol == 17 &&
+        !(diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.TracksPort(decoded.IncomingTuple()))) {
+        Drop("udp_reply_generation_conflict");
+        return;
+    }
     if (original) {
         Write32(inner + 12, *original); decoded.tuple.localIp = *original;
     }

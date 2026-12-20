@@ -113,7 +113,8 @@ FlowTable::Decision FlowTable::Expire(const PacketView& packet, int64_t timestam
 }
 
 std::optional<uint32_t> FlowTable::Inbound(const PacketView& packet, int64_t timestamp, size_t server,
-    Clock::time_point now, bool reverse) {
+    Clock::time_point now, bool reverse, bool* conflict) {
+    if (conflict) *conflict = false;
     auto tuple = packet.IncomingTuple();
     auto key = FlowKey::From(tuple);
     bool translated = false;
@@ -128,7 +129,11 @@ std::optional<uint32_t> FlowTable::Inbound(const PacketView& packet, int64_t tim
     auto found = flows_.find(key);
     if (found == flows_.end()) return {};
     auto& flow = found->second;
-    if (timestamp < flow.first || !Usable(flow, tuple.protocol, now)) return {};
+    if (!Usable(flow, tuple.protocol, now)) return {};
+    // A missing mapping alone is inconclusive. Only report a conflict
+    // against a live generation, including the interval before its next send.
+    if (conflict) *conflict = true;
+    if (timestamp < flow.first) return {};
     if (flow.route.kind == FlowRoute::Kind::Unavailable ||
         (flow.route.kind == FlowRoute::Kind::Tunnel ? flow.route.serverId != server : server != 0) ||
         (reverse && !translated && flow.route.translatedIp)) return {};
@@ -141,6 +146,8 @@ std::optional<uint32_t> FlowTable::Inbound(const PacketView& packet, int64_t tim
     }
     if (flow.successor && timestamp >= flow.successor->owner->timestamp &&
         (!flow.owner || flow.successor->owner != flow.owner->owner)) return {};
+    if (tuple.protocol == 17 && flow.owner && !flow.owner->Eligible(tuple, timestamp, false, Millis(now))) return {};
+    if (conflict) *conflict = false;
     Touch(flow, tuple, timestamp, now, tuple.protocol == 6 ? &packet.tcp : nullptr, true);
     if (translated) return key.dstIp;
     return {};
