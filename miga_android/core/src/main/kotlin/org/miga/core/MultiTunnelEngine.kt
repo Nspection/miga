@@ -65,7 +65,8 @@ class MultiTunnelEngine(
     init { require(queueCapacity > 0 && maxFlows > 0 && flowTtlMillis > 0) }
 
     private sealed interface Event {
-        data class Out(val bytes: ByteArray, val receivedAtNanos: Long) : Event
+        class Out(val bytes: ByteArray, val receivedAtNanos: Long, val receivedAtMillis: Long, val sequence: Long,
+                  val policy: StaticRoutePolicy, val direct: DirectActive?, val servers: Map<String, ServerTransport>) : Event
         data class In(val id: String, val generation: Long, val datagram: ReceivedDatagram, val receivedAtNanos: Long) : Event
         data class DirectIn(val generation: Long, val bytes: ByteArray) : Event
         data class Resolved(val key: FlowKey, val request: Request, val uid: Int) : Event
@@ -75,10 +76,9 @@ class MultiTunnelEngine(
     private data class DirectActive(val stack: DirectPacketStack, val generation: Long)
     private data class AuxiliaryPort(val profileId: String, val generation: Long, var observed: Boolean = false)
     private data class Pin(val id: String?, val generation: Long, var seen: Long, val uid: Int,
-                           val syn: Long?, var checked: Long, val actualIp: IpAddress? = null)
-    private class Request(val policy: StaticRoutePolicy, val direct: DirectActive?,
-                          val servers: Map<String, ServerTransport>, val started: Long) {
-        val packets = ArrayDeque<Event.Out>()
+                           val syn: Long?, var checked: Long, var capturedThrough: Long, val actualIp: IpAddress? = null)
+    private class Request(val packet: Event.Out) {
+        var tail = ArrayDeque<Event.Out>()
     }
     private data class ServerFlow(val id: String, val generation: Long, val wire: FlowKey)
     private sealed interface Target {
@@ -87,6 +87,7 @@ class MultiTunnelEngine(
     }
     private val lock = Any()
     private val active = mutableMapOf<String, Active>()
+    private var capturedSequence = 0L
     private var serverSnapshot = emptyMap<String, ServerTransport>()
     private val deadReaders = mutableSetOf<String>()
     private var direct: DirectActive? = null
@@ -264,7 +265,11 @@ class MultiTunnelEngine(
                 val bytes = device.read(receivedAt)
                 if (bytes == null) { if (running.get()) onFatal(); break }
                 val arrived = receivedAt[0].takeUnless { it == Long.MIN_VALUE } ?: packetClockNanos()
-                if (!offerPacket(Event.Out(bytes, arrived))) queueDrops.incrementAndGet()
+                val captured = clock.elapsedMillis()
+                val event = synchronized(lock) {
+                    Event.Out(bytes, arrived, captured, ++capturedSequence, routePolicy, direct, serverSnapshot)
+                }
+                if (!offerPacket(event)) queueDrops.incrementAndGet()
             }
         } catch (_: Exception) { if (running.get()) onFatal() }
     }
@@ -373,21 +378,19 @@ class MultiTunnelEngine(
         }
     }
 
-    private fun resolveOwner(key: FlowKey, event: Event.Out, now: Long) {
+    private fun resolveOwner(key: FlowKey, event: Event.Out) {
         val current = pendingOwners[key]
-        if (waitingPackets >= 128 || (current?.packets?.size ?: 0) >= 16) {
+        // Reserve half the global budget for other keys during a single-flow burst.
+        if (waitingPackets >= 128 || (current?.tail?.size ?: 0) >= 63) {
             queueDrops.incrementAndGet()
             return
         }
         if (current != null) {
-            current.packets.addLast(event)
+            current.tail.addLast(event)
             waitingPackets++
             return
         }
-        val request = synchronized(lock) {
-            Request(routePolicy, direct, serverSnapshot, now)
-        }
-        request.packets.addLast(event)
+        val request = Request(event)
         pendingOwners[key] = request
         waitingPackets++
         try {
@@ -406,28 +409,38 @@ class MultiTunnelEngine(
     }
 
     private fun finishOwner(result: Event.Resolved) {
-        val request = pendingOwners.remove(result.key) ?: return
-        waitingPackets -= request.packets.size
-        if (request !== result.request) return
+        val request = result.request
+        if (!pendingOwners.remove(result.key, request)) return
+        waitingPackets -= 1 + request.tail.size
         val now = clock.elapsedMillis()
-        // Never replay a stale lookup on a replacement stack or a changed policy.
-        if (request.policy !== routePolicy || now < request.started || now - request.started >= 1000 ||
-            (request.packets.size > 1 && now - request.started >= 50)) {
-            queueDrops.incrementAndGet()
-        } else {
-            outgoing(request.packets.first(), result)
+        if (now < request.packet.receivedAtMillis || now - request.packet.receivedAtMillis >= 1000) {
+            queueDrops.addAndGet(1L + request.tail.size)
+            return
         }
-        request.packets.removeFirst()
-        for (event in request.packets) outgoing(event)
+        outgoing(request.packet, result)
+        // A UID observation only covers the packet that started the lookup.
+        // Hand the remaining FIFO to the next asynchronous request unchanged.
+        while (request.tail.isNotEmpty()) {
+            outgoing(request.tail.removeFirst())
+            val next = pendingOwners[result.key] ?: continue
+            next.tail = request.tail
+            waitingPackets += request.tail.size
+            break
+        }
     }
 
     private fun outgoing(event: Event.Out, resolved: Event.Resolved? = null) {
         val bytes = event.bytes
+        val now = clock.elapsedMillis()
+        if (fullProfileId == null && (event.policy !== routePolicy || now < event.receivedAtMillis ||
+                now - event.receivedAtMillis >= 1000)) {
+            queueDrops.incrementAndGet()
+            return
+        }
         if (bytes.size > TunnelPacketLimits.MAX_INNER_PACKET) { oversizedOutgoing.incrementAndGet(); return }
         val packet = Ipv4Packet.parseOwned(bytes) ?: return directOther(bytes)
         if (blockIpv6 && packet.ipv6) return
         val key = FlowKey.from(packet)
-        val now = clock.elapsedMillis()
         if (fullProfileId != null && !PublicRoutes.isPublic(key.destination)) return
         val syn = if (packet.protocol == 6 && bytes[packet.headerLength + 13].toInt() and 0x12 == 2)
             (Ipv4Packet.u16(bytes, packet.headerLength + 4).toLong() shl 16) or
@@ -436,7 +449,7 @@ class MultiTunnelEngine(
         val auxiliary = serviceDns && key.protocol == 6 && key.sourceIp == VPN_ADDRESS &&
             synchronized(lock) { key.sourcePort in auxiliaryPorts }
         if (fullProfileId == null && !auxiliary && resolved == null) {
-            if (key in pendingOwners) return resolveOwner(key, event, now)
+            if (key in pendingOwners) return resolveOwner(key, event)
             val needsOwner = synchronized(lock) {
                 val pin = livePin(key, now)
                 if (syn != null && pin != null && pin.syn != syn) {
@@ -445,13 +458,16 @@ class MultiTunnelEngine(
                 }
                 if (unknown[key]?.let { now >= it && now - it < 50 } == true) return
                 pin == null || (syn != null && syn != pin.syn) ||
-                    (key.protocol == 17 && (serviceDns || now != pin.checked))
+                    // In split mode a packet already captured before the previous
+                    // UID result cannot inherit it, even within one clock tick.
+                    (key.protocol == 17 && (serviceDns || now != pin.checked ||
+                        (allowDirect && event.sequence <= pin.capturedThrough)))
             }
-            if (needsOwner) return resolveOwner(key, event, now)
+            if (needsOwner) return resolveOwner(key, event)
         }
         val uid = resolved?.uid ?: -1
         if (resolved != null) synchronized(lock) {
-            if (resolved.request.policy !== routePolicy || auxiliary) return
+            if (event.policy !== routePolicy || auxiliary) return
             if (uid < 0) {
                 if (!serviceDns || key.protocol != 17) unknownOwner++
                 unknown[key] = now
@@ -461,7 +477,10 @@ class MultiTunnelEngine(
             unknown.remove(key)
             val pin = livePin(key, now)
             if (pin != null && pin.uid != uid) removePin(key)
-            else if (pin != null) pin.checked = now
+            else if (pin != null) {
+                pin.checked = event.receivedAtMillis
+                pin.capturedThrough = capturedSequence
+            }
         }
         if (fullProfileId == null && packet.protocol == 17 && key.destinationPort == 53 &&
             key.destinationIp == DNS_ADDRESS) {
@@ -472,7 +491,7 @@ class MultiTunnelEngine(
             dnsRouting.discardPreviousOwner(key, uid)
             val selected = uidProfiles[uid] ?: dnsRules.profileFor(message.question.name)
             if (selected == null) {
-                val target = choose(key, now, uid, syn, resolved?.request)
+                val target = choose(key, now, uid, syn, resolved?.request?.packet)
                 if (target is Target.Direct) {
                     val accepted = try { target.value.stack.send(bytes) } catch (_: Exception) { false }
                     synchronized(lock) { directCounts = directCounts.copy(
@@ -503,7 +522,7 @@ class MultiTunnelEngine(
             }
             return
         }
-        val target = choose(key, now, uid, syn, resolved?.request) ?: return
+        val target = choose(key, now, uid, syn, resolved?.request?.packet) ?: return
         if (target is Target.Direct) {
             val accepted = try { target.value.stack.send(bytes) } catch (_: Exception) { false }
             synchronized(lock) {
@@ -569,8 +588,9 @@ class MultiTunnelEngine(
         return submittedAt[0] - decodedAt[0]
     }
 
-    private fun choose(key: FlowKey, now: Long, uid: Int, syn: Long?, request: Request?): Target? {
+    private fun choose(key: FlowKey, now: Long, uid: Int, syn: Long?, request: Event.Out?): Target? {
         synchronized(lock) {
+            if (request != null && request.policy !== routePolicy) return null
             livePin(key, now)?.let {
                 it.seen = now
                 return targetFor(it)
@@ -615,6 +635,7 @@ class MultiTunnelEngine(
             }
         }
         return synchronized(lock) {
+            if (request != null && request.policy !== routePolicy) return@synchronized null
             livePin(key, now)?.let { return@synchronized targetFor(it) }
             val target = when (decision) {
                 is RouteDecision.Server -> active[decision.profileId]?.server?.takeIf {
@@ -642,8 +663,8 @@ class MultiTunnelEngine(
                 })) return@synchronized null
                 if (request == null && fullProfileId == null && auxiliary == null) return@synchronized null
                 val pin = when (target) {
-                    is Target.Server -> Pin(target.value.profileId, target.value.generation, now, uid, syn, now, mappedIp)
-                    is Target.Direct -> Pin(null, target.value.generation, now, uid, syn, now)
+                    is Target.Server -> Pin(target.value.profileId, target.value.generation, now, uid, syn, request?.receivedAtMillis ?: now, capturedSequence, mappedIp)
+                    is Target.Direct -> Pin(null, target.value.generation, now, uid, syn, request?.receivedAtMillis ?: now, capturedSequence)
                 }
                 val wire = serverFlow(key, pin)
                 if (wire != null) {

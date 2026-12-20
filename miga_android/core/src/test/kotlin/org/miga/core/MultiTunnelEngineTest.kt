@@ -228,6 +228,60 @@ class MultiTunnelEngineTest {
         } finally { engine.close() }
     }
 
+    private fun delayedUdp(initial: Int, next: Int, delay: Long, count: Int = 2, changePolicy: Boolean = false) {
+        val device = Device()
+        val vpn = Transport()
+        val direct = LinkedBlockingQueue<Int>()
+        val now = AtomicLong(100)
+        val uid = AtomicInteger(initial)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val engine = MultiTunnelEngine(device, { key ->
+            if (key.sourcePort == 1002) 41 else {
+                val captured = uid.get()
+                entered.countDown()
+                release.await()
+                captured
+            }
+        }, mapOf(42 to "a"), "a", now::get, { _, _, _ -> }, { _, _ -> }, allowDirect = true)
+        engine.start()
+        try {
+            engine.attach(server("a", 1, vpn, 1, 6000))
+            engine.attachDirect(object : DirectPacketStack {
+                override fun send(packet: ByteArray) = direct.add(packet.last().toInt())
+                override fun close() {}
+            }, 1)
+            fun enqueue(marker: Int, port: Int = 1001) {
+                device.input.add(packet(1, 2, port, 443, payload = byteArrayOf(marker.toByte())))
+            }
+            enqueue(1)
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            uid.set(next)
+            now.addAndGet(minOf(delay, 10L))
+            for (marker in 2..count) enqueue(marker)
+            enqueue(99, 1002)
+            assertEquals(99, direct.poll(2, TimeUnit.SECONDS)) // FIFO barrier and independent progress
+            if (changePolicy) engine.updateUidProfiles(emptyMap())
+            now.set(100 + delay)
+            release.countDown()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (engine.inputDrops.queue + direct.size + vpn.output.size < count &&
+                System.nanoTime() < deadline) Thread.sleep(1)
+            val valid = if (changePolicy || delay >= 1000) emptyList() else (1..count).toList()
+            assertEquals(valid.filter { (if (it == 1) initial else next) == 41 }, direct.toList())
+            assertEquals(valid.filter { (if (it == 1) initial else next) == 42 }, vpn.output.map { it.last().toInt() })
+            assertEquals((count - valid.size).toLong(), engine.inputDrops.queue)
+        } finally { release.countDown(); engine.close() }
+    }
+
+    @Test fun delayedUdpDirectToVpn() = delayedUdp(41, 42, 10)
+    @Test fun delayedUdpVpnToDirect() = delayedUdp(42, 41, 10)
+    @Test fun delayedUdpSameTick() = delayedUdp(41, 42, 0)
+    @Test fun delayedUdpPolicyChanged() = delayedUdp(42, 42, 10, changePolicy = true)
+    @Test fun delayedUdpExpired() = delayedUdp(42, 41, 1000)
+    @Test fun delayedUdpStableOwner() = delayedUdp(41, 41, 50)
+    @Test fun delayedUdpBurst() = delayedUdp(42, 42, 10, 17)
+
     @Test fun newSynRechecksUid() = checkOwnerChange(6)
     @Test fun udpRechecksUid() = checkOwnerChange(17)
     @Test fun temporaryUnknownRetriesPromptly() = checkOwnerChange(17, -1)
