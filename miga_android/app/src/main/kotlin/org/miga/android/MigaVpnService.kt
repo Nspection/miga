@@ -340,6 +340,7 @@ class MigaVpnService : VpnService() {
         progress.reset()
         VpnState.begin()
         val manager = getSystemService(ConnectivityManager::class.java)
+        val sendRecovery = SendRecovery()
         val knownIds = settings.profiles.keys + settings.source?.profiles.orEmpty().map { it.id }
         val delivery = ServerEventDispatcher(knownIds, object : StatsTaskScheduler {
             override fun post(task: Runnable, delayMillis: Long) { main.postDelayed(task, delayMillis) }
@@ -354,7 +355,11 @@ class MigaVpnService : VpnService() {
                     noResponse && VpnState.status.value.servers[id]?.noResponse == false) updateOverall()
             }
         }, { id, token ->
-            if (generation == session) safeConnectionEvent { controllers[id]?.failed(token) }
+            if (generation == session && controllers[id]?.token == token) safeConnectionEvent {
+                val sent = VpnState.status.value.servers[id]?.stats?.sent ?: 0L
+                if (sendRecovery.allow(id, token, sent, SystemClock.elapsedRealtime(),
+                        engine?.readerAlive(id, token) == true)) controllers[id]?.failed(token)
+            }
         })
         eventDispatcher = delivery
         val created = createEngine(settings, prepared.uidProfiles, delivery)
@@ -473,6 +478,10 @@ class MigaVpnService : VpnService() {
                     ranks.keys.forEach(::measure)
                     controllers.forEach { (id, controller) ->
                         val transport = transports[id] ?: return@forEach
+                        if (controller.activeNetwork != null && engine?.readerAlive(id, controller.token) == false) {
+                            controller.failed(controller.token)
+                            return@forEach
+                        }
                         if (transport.checkDataPath(now)) {
                             controller.failed(controller.token)
                         }
@@ -502,6 +511,7 @@ class MigaVpnService : VpnService() {
     private fun createEngine(settings: SessionSettings, uidProfiles: Map<Int, String?>,
                              delivery: ServerEventDispatcher): MultiTunnelEngine {
         val capture = ++captureGeneration
+        delivery.beginCapture(capture)
         val full = settings.captureMode == CaptureMode.FULL_PUBLIC_IPV4
         val manager = getSystemService(ConnectivityManager::class.java)
         val duplicate = ParcelFileDescriptor.dup(tun!!.fileDescriptor)
@@ -510,8 +520,8 @@ class MigaVpnService : VpnService() {
         val resolver = ConnectionOwnerResolver { flow -> adapter.ownerUid(flow) }
         val created = MultiTunnelEngine(device, resolver, uidProfiles, "",
             { SystemClock.elapsedRealtime() },
-            delivery::offerStats,
-            delivery::offerFailure,
+            { id, token, stats -> delivery.offerStats(id, token, stats, capture) },
+            { id, token -> delivery.offerFailure(id, token, capture) },
             { main.post {
                 if (captureGeneration == capture) {
                     val cleanup = release()

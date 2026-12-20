@@ -19,7 +19,16 @@ class ServerEventDispatcher(
     private val generations = mutableMapOf<String, Long>()
     private val latest = mutableMapOf<String, Snapshot>()
     private val failures = mutableMapOf<String, Long>()
-    private val failedGenerations = mutableMapOf<String, Long>()
+    private var capture = 0L
+
+    // Main-thread capture replacement and callback delivery are serialized.
+    // Old workers can still be submitting events concurrently.
+    fun beginCapture(epoch: Long) = synchronized(lock) {
+        capture = epoch
+        latest.clear()
+        failures.clear()
+    }
+
     private var active = true
     private var statsQueued = false
     private var failureQueued = false
@@ -50,19 +59,21 @@ class ServerEventDispatcher(
         generations[id] = generation
         latest.remove(id)
         failures.remove(id)
-        failedGenerations.remove(id)
     }
 
-    fun offerStats(id: String, generation: Long, stats: TunnelStats) = synchronized(lock) {
+    fun offerStats(id: String, generation: Long, stats: TunnelStats, epoch: Long = 0) = synchronized(lock) {
+        if (epoch != capture) return@synchronized
         if (!accept(id, generation)) return@synchronized
         latest[id] = Snapshot(generation, stats)
         if (!statsQueued) { statsQueued = true; scheduler.post(statsTask, intervalMillis) }
     }
 
-    fun offerFailure(id: String, generation: Long) = synchronized(lock) {
+    fun offerFailure(id: String, generation: Long, epoch: Long = 0) = synchronized(lock) {
+        if (epoch != capture) return@synchronized
         if (!accept(id, generation)) return@synchronized
-        if (failedGenerations[id] == generation) return@synchronized
-        failedGenerations[id] = generation
+        // Coalesce only pending failures. A recovered transport keeps its token,
+        // and a reader can exit even while the previous callback is executing.
+        if (failures[id] == generation) return@synchronized
         failures[id] = generation
         if (!failureQueued) { failureQueued = true; scheduler.post(failureTask, 0) }
     }
@@ -75,7 +86,6 @@ class ServerEventDispatcher(
             generations[id] = generation
             latest.remove(id)
             failures.remove(id)
-            failedGenerations.remove(id)
         }
         return true
     }
@@ -85,11 +95,25 @@ class ServerEventDispatcher(
         active = false
         latest.clear()
         failures.clear()
-        failedGenerations.clear()
         generations.clear()
         if (statsQueued) scheduler.remove(statsTask)
         if (failureQueued) scheduler.remove(failureTask)
         statsQueued = false
         failureQueued = false
+    }
+}
+
+/** Main thread. A terminal reader failure always bypasses send retry limits. */
+internal class SendRecovery {
+    private data class Attempt(val token: Long, val sent: Long, val at: Long, val count: Int)
+    private val last = mutableMapOf<String, Attempt>()
+
+    fun allow(id: String, token: Long, sent: Long, now: Long, readerAlive: Boolean): Boolean {
+        if (!readerAlive) return true
+        val previous = last[id]?.takeIf { it.token == token }
+        val count = if (previous?.sent == sent) previous.count else 0
+        if (count >= 3 || previous != null && now - previous.at < 5_000) return false
+        last[id] = Attempt(token, sent, now, count + 1)
+        return true
     }
 }
