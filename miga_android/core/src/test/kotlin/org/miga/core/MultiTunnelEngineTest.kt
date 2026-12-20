@@ -188,6 +188,46 @@ class MultiTunnelEngineTest {
         } finally { release.countDown(); engine.close() }
     }
 
+    @Test fun inboundActivityDoesNotExtendOwnerProofOrChangeOtherProfiles() {
+        val uid = AtomicInteger(41)
+        val device = Device()
+        val one = Transport()
+        val two = Transport()
+        val now = AtomicLong(0)
+        val direct = LinkedBlockingQueue<ByteArray>()
+        val engine = MultiTunnelEngine(device, { uid.get() }, mapOf(42 to "a", 43 to "b"), "a",
+            now::get, { _, _, _ -> }, { _, _ -> }, allowDirect = true)
+        engine.start()
+        try {
+            engine.attach(server("a", 1, one, 1, 6000))
+            engine.attach(server("b", 1, two, 2, 6000))
+            engine.attachDirect(object : DirectPacketStack {
+                override fun send(packet: ByteArray) = direct.add(packet)
+                override fun close() {}
+            }, 1)
+            val request = packet(1, 2, 1001, 443)
+            val reply = packet(2, 1, 443, 1001)
+            device.input.add(request)
+            assertNotNull(direct.poll(2, TimeUnit.SECONDS))
+            now.set(110000)
+            engine.offerDirectResponse(1, reply)
+            assertContentEquals(reply, device.output.poll(2, TimeUnit.SECONDS))
+            uid.set(42)
+            now.set(150000)
+            device.input.add(request)
+            assertNotNull(one.output.poll(2, TimeUnit.SECONDS))
+            uid.set(43)
+            now.incrementAndGet()
+            device.input.add(request)
+            assertNotNull(two.output.poll(2, TimeUnit.SECONDS))
+            one.input.add(ReceivedDatagram(codec.encode(reply, 6000), 1, 6000))
+            engine.updateUidProfiles(mapOf(42 to "a"))
+            device.input.add(request)
+            assertContentEquals(request, direct.poll(2, TimeUnit.SECONDS))
+            assertNull(device.output.poll(100, TimeUnit.MILLISECONDS))
+        } finally { engine.close() }
+    }
+
     @Test fun newSynRechecksUid() = checkOwnerChange(6)
     @Test fun udpRechecksUid() = checkOwnerChange(17)
     @Test fun temporaryUnknownRetriesPromptly() = checkOwnerChange(17, -1)
@@ -798,6 +838,10 @@ class MultiTunnelEngineTest {
             while (!engine.auxiliaryDnsPortObserved(23456, "secondary", 2) && System.nanoTime() < observedDeadline)
                 Thread.sleep(10)
             assertTrue(engine.auxiliaryDnsPortObserved(23456, "secondary", 2))
+            device.input.add(tcpPacket(0x0afe5302, 0x01010101, 23456, 53, 1,
+                payload = framed(query.message)))
+            assertNotNull(secondary.output.poll(2, TimeUnit.SECONDS))
+            assertNull(queries.poll(100, TimeUnit.MILLISECONDS))
             primary.input.add(ReceivedDatagram(codec.encode(packet(0x01010101, 0x0afe5302,
                 53, 12345, 6, framed(dns(33, true, 0x08080808))), 6000), 0x04040404, 6000))
             assertNotNull(device.output.poll(2, TimeUnit.SECONDS))

@@ -309,6 +309,21 @@ class DnsRoutingTest {
         }
     }
 
+    @Test fun completedFinPairsDoNotSaturateTheRejectedFlowTable() {
+        val routing = DnsRouting({ 1000L }, DomainRuleSet(emptyList()), "primary")
+        fun end(src: Int, dst: Int, source: Int, destination: Int): Ipv4Packet {
+            val packet = tcp(byteArrayOf(), src, dst, source, destination, 100)
+            packet.bytes[33] = 0x11
+            Checksum.writeTransport(packet.bytes, 20, 6)
+            return packet
+        }
+        repeat(257) {
+            routing.observeTcp(end(1, 2, 12000 + it, 53), true, 1)
+            routing.observeTcp(end(2, 1, 53, 12000 + it), false, 1)
+        }
+        assertEquals(DnsRouting.Lookup.None, routing.lookup(0x04040404, null, mapOf("primary" to 1)))
+    }
+
     @Test fun rejectedTcpTableLimitFailsClosedOnlyForBoundedInterval() {
         var now = 1000L
         val rules = DomainRuleSet(listOf(DomainRule("rule", "secondary", "www.example.com")))

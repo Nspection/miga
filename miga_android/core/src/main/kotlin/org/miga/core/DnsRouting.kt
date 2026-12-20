@@ -449,7 +449,11 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
         }
         if (fin) {
             if (outgoing) state.outgoingFinished = true else state.incomingFinished = true
-            if (state.outgoingFinished && state.incomingFinished) rejectTcp(flow, state)
+            if (state.outgoingFinished && state.incomingFinished) {
+                // Both streams completed. Only unfinished frames/questions need the
+                // rejection reserve. An unsolicited subsequent reply is denied above.
+                if (unresolved(state)) rejectTcp(flow, state) else tcp.remove(flow)
+            }
         }
         return TcpObservation(queries, true)
     }
