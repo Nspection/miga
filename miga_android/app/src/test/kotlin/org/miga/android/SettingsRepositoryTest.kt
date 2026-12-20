@@ -305,6 +305,17 @@ class SettingsRepositoryTest {
         assertEquals(mapOf(1 to null, 2 to "B"), assignedUidProfiles(mapOf("one" to "A", "two" to "B", "three" to "B"), installed))
     }
 
+    @Test fun installedAfterStartupUsesSavedAssignmentAndCurrentUid() = runBlocking {
+        val repo = SettingsRepository(MemorySettings(), MemorySecrets()) { false }
+        val profile = repo.saveProfile(null, "A", "8.8.8.8", "12000", "12000",
+            InvitationSecret(testInvitation("8.8.8.8", 12000, 12000))).profiles.single()
+        repo.assignPackage("org.example.new", profile.id)
+        repo.saveDomainRule(null, profile.id, "example.org")
+        val settings = repo.snapshot(emptySet(), true)
+        val installed = mapOf("org.example.new" to 42, "org.example.other" to 41)
+        assertEquals(mapOf(42 to profile.id), assignedUidProfiles(settings.captureAssignments(), installed))
+    }
+
     @Test fun missingPackagesRemainInDraftAndCannotExpandAnEmptyAllowlist() = runBlocking {
         val repo = SettingsRepository(MemorySettings(), MemorySecrets()) { false }
         val profile = repo.saveProfile(null, "A", "8.8.8.8", "12000", "12000",

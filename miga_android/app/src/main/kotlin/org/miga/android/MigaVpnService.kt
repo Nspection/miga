@@ -4,6 +4,9 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
@@ -129,18 +132,28 @@ class MigaVpnService : VpnService() {
         if (active.outer != null) return // Keep the applied mirror until a complete session refresh.
         transports[profileId]?.setControlPorts(profile)
         installed = previous.withControlPorts(profileId, profile, saved)
+        if (refreshJob?.isActive == true) refreshPackages()
         VpnState.applied(saved)
     }
 
     internal fun forgetUnusedProfile(id: String) {
         val previous = installed ?: return
         installed = previous.withoutUnusedProfile(id)
+        if (refreshJob?.isActive == true) refreshPackages()
         VpnState.applied(installed?.source)
     }
 
     override fun onCreate() {
         super.onCreate()
         current = this
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        androidx.core.content.ContextCompat.registerReceiver(this, packagesChanged, filter,
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     internal fun replace(expected: SavedSettings, next: SessionSettings): SessionSettings {
@@ -169,7 +182,59 @@ class MigaVpnService : VpnService() {
         return previous
     }
 
-    private data class PreparedCapture(val builder: Builder, val uidProfiles: Map<Int, String?>)
+    private data class PreparedCapture(val builder: Builder, val uidProfiles: Map<Int, String?>,
+                                       val allowed: Map<String, Int>)
+    private var allowedPackages = emptyMap<String, Int>()
+    private var refreshJob: Job? = null
+    private var refreshControllers: ((SessionSettings) -> Unit)? = null
+    private val packagesChanged = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_PACKAGE_REMOVED && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+            refreshPackages()
+        }
+    }
+
+    private fun refreshPackages(retry: Boolean = true) {
+        refreshJob?.cancel()
+        val previous = installed ?: return
+        val saved = previous.source ?: return
+        if (previous.captureMode == CaptureMode.FULL_PUBLIC_IPV4) return
+        val mixed = previous.captureMode == CaptureMode.PUBLIC_IPV4_RULES
+        refreshJob = probeScope?.launch {
+            if (!retry) kotlinx.coroutines.delay(1_000)
+            try {
+                val (apps, assignments) = withContext(Dispatchers.IO) {
+                    packageManager.getInstalledApplications(0).associate { it.packageName to it.uid } to RoutePlan(saved).apps
+                }
+                if (installed !== previous) return@launch
+                val active = assignments.filterKeys { it in apps }
+                val allowed = apps.filterKeys { it in active }
+                val owners = assignedUidProfiles(active, apps)
+                // Publish owner changes before secret lookup. Unavailable assigned
+                // profiles must never be treated as unassigned DIRECT traffic.
+                engine?.updateUidProfiles(owners)
+                if (!mixed && allowed.isEmpty()) return@launch // Never establish an unrestricted TUN.
+                if (active == previous.assignments && (mixed || allowed == allowedPackages)) return@launch
+                val next = withContext(Dispatchers.IO) {
+                    SettingsRepository(DataStoreSettings(applicationContext), KeystoreSecretStore(applicationContext)) { true }
+                        .snapshot(apps.keys, mixed, saved)
+                }
+                if (installed !== previous) return@launch
+                if (mixed) {
+                    installed = next
+                    refreshControllers?.invoke(next)
+                    updateOverall()
+                } else {
+                    replace(saved, next)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("MigaVpnService", "Package refresh failed: ${failure.javaClass.simpleName}")
+                if (retry && installed === previous) refreshPackages(retry = false)
+            }
+        }
+    }
 
     private fun prepareCapture(settings: SessionSettings): PreparedCapture {
         val builder = Builder().setSession("M.I.G.A.").setMtu(TunnelPacketLimits.TUN_MTU)
@@ -181,7 +246,7 @@ class MigaVpnService : VpnService() {
         if (strict) builder.addRoute("::", 0) else builder.addRoute("2000::", 3)
         val routes = if (full) PublicRoutes.fullCaptureCidrs(strict) else PublicRoutes.publicCidrs()
         for (route in routes) builder.addRoute(route.address.toAddress(), route.prefix)
-        val assignments = settings.assignments
+        val assignments = settings.captureAssignments()
         val installedPackages = if (assignments.isEmpty()) emptyMap()
             else packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }
         val captured = assignments.toMutableMap()
@@ -195,7 +260,7 @@ class MigaVpnService : VpnService() {
             check(captured.isNotEmpty()) { "Ни одно из выбранных приложений не установлено. Правила сохранены." }
         }
         val uidProfiles = assignedUidProfiles(captured, installedPackages)
-        return PreparedCapture(builder, uidProfiles.toMap())
+        return PreparedCapture(builder, uidProfiles.toMap(), installedPackages.filterKeys { it in captured })
     }
 
     private fun mayKeepTransport(previous: SessionSettings, next: SessionSettings): Boolean {
@@ -255,7 +320,9 @@ class MigaVpnService : VpnService() {
         if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created)
         captureMode = settings.captureMode
         installed = settings
+        allowedPackages = prepared.allowed
         VpnState.applied(settings.source)
+        refreshPackages()
         updateOverall()
     }
 
@@ -273,7 +340,8 @@ class MigaVpnService : VpnService() {
         progress.reset()
         VpnState.begin()
         val manager = getSystemService(ConnectivityManager::class.java)
-        val delivery = ServerEventDispatcher(settings.profiles.keys, object : StatsTaskScheduler {
+        val knownIds = settings.profiles.keys + settings.source?.profiles.orEmpty().map { it.id }
+        val delivery = ServerEventDispatcher(knownIds, object : StatsTaskScheduler {
             override fun post(task: Runnable, delayMillis: Long) { main.postDelayed(task, delayMillis) }
             override fun remove(task: Runnable) { main.removeCallbacks(task) }
         }, { id, token, stats ->
@@ -296,7 +364,8 @@ class MigaVpnService : VpnService() {
             main.postDelayed(runnable, delay)
             Closeable { main.removeCallbacks(runnable) }
         }
-        settings.profiles.forEach { (id, profile) ->
+        val retiredTokens = mutableMapOf<String, Long>()
+        fun addServer(id: String, profile: ServerSession) {
             VpnState.updateServerState(id, ConnectionState.WAITING_NETWORK)
             controllers[id] = ConnectionController(scheduler,
                 { base -> ThreadLocalRandom.current().nextLong(-base / 5, base / 5 + 1) },
@@ -308,8 +377,9 @@ class MigaVpnService : VpnService() {
                 } },
                 rebind = { network: Network, token: Long -> rebindTransport(id, network, token, force = false) },
                 recover = { network: Network, token: Long -> rebindTransport(id, network, token, force = true) },
-                networkLossGraceMillis = 3_000)
+                networkLossGraceMillis = 3_000, initialToken = retiredTokens[id] ?: 0L)
         }
+        settings.profiles.forEach { (id, profile) -> addServer(id, profile) }
         if (settings.captureMode == CaptureMode.PUBLIC_IPV4_RULES) {
             VpnState.updateDirectState(ConnectionState.WAITING_NETWORK)
             directController = ConnectionController(scheduler,
@@ -347,6 +417,19 @@ class MigaVpnService : VpnService() {
             }
             pending[network] = job
             job.start()
+        }
+        refreshControllers = { next ->
+            val profiles = next.profiles
+            for (id in controllers.keys - profiles.keys) {
+                val removed = controllers.remove(id)!!
+                retiredTokens[id] = removed.token
+                removed.close()
+                VpnState.removeServer(id)
+            }
+            for (id in profiles.keys - controllers.keys) {
+                addServer(id, profiles.getValue(id))
+            }
+            ranks.keys.forEach(::measure)
         }
         fun forget(network: Network) {
             pending.remove(network)?.cancel()
@@ -411,7 +494,9 @@ class MigaVpnService : VpnService() {
             }
         }.also { main.postDelayed(it, 5_000) }
         installed = settings
+        allowedPackages = prepared.allowed
         VpnState.applied(settings.source)
+        refreshPackages()
     }
 
     private fun createEngine(settings: SessionSettings, uidProfiles: Map<Int, String?>,
@@ -559,6 +644,7 @@ class MigaVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(packagesChanged)
         if (current === this) current = null
         val cleanup = release()
         if (cleanup != null) VpnState.update(Phase.UNAVAILABLE, cleanup)
@@ -574,6 +660,10 @@ class MigaVpnService : VpnService() {
     }
 
     private fun release(keepForeground: Boolean = false): String? {
+        refreshJob?.cancel()
+        refreshJob = null
+        refreshControllers = null
+        allowedPackages = emptyMap()
         probeScope?.cancel()
         probeScope = null
         physicalPaths.clear()

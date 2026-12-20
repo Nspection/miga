@@ -42,6 +42,11 @@ object VpnState {
     }
 
 
+    internal fun removeServer(id: String) {
+        val current = mutable.value
+        mutable.value = current.withServers(current.servers - id)
+    }
+
     fun updateServerStats(id: String, stats: TunnelStats) {
         val current = mutable.value
         val previous = current.servers[id] ?: return
