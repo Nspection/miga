@@ -164,6 +164,7 @@ internal fun JSONObject.transitInvitation(now: Long): TransitInvitation? {
     val status = when {
         optInt("disabled") != 0 || optBoolean("disabled") -> "Отключено"
         optLong("expires_at") in 1..now -> "Срок истёк"
+        !optBoolean("issued", true) -> "Настройка не завершена"
         else -> "Действует"
     }
     val active = metric("active").replaceFirstChar { it.uppercaseChar() }

@@ -69,6 +69,16 @@ class Access37Test {
         .put("protocol", "awg31").put("target_ip", "203.0.113.10").put("limit", 3)
         .put("active", 1).put("disabled", 0).put("expires_at", 0)
 
+    @Test fun unfinishedTransitIsNotActiveUntilIssued() {
+        val row = transit().put("issued", false)
+        assertEquals("Настройка не завершена · AmneziaWG 3.1\nПодключено 1 / 3",
+            row.transitInvitation(100)?.description)
+        assertTrue(row.put("issued", true).transitInvitation(100)!!.description.startsWith("Действует"))
+        row.put("issued", false).put("expires_at", 100)
+        assertTrue(row.transitInvitation(100)!!.description.startsWith("Срок истёк"))
+        assertTrue(row.put("disabled", 1).transitInvitation(100)!!.description.startsWith("Отключено"))
+    }
+
     @Test fun mirrorShowsTargetAndPerRouteCountWithoutChangingName() {
         val row = transit()
         val item = checkNotNull(row.transitInvitation(100))

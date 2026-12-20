@@ -6,6 +6,49 @@ namespace miga::v2
 {
 struct V2ServerTests
 {
+    static void LowerLimit(const std::string &directory)
+    {
+        V2Server server;
+        auto &s = *server.impl_;
+        s.directory = directory;
+        s.configPath = directory + "/config.json";
+        const auto lockPath = directory + "/settings.lock";
+        s.settingsUpdateLockPath = lockPath.c_str();
+        s.maxSessions = 2;
+        s.settings = Json{{"protocol", 2}, {"max_sessions", 2}};
+        std::ofstream(s.configPath) << s.settings;
+        std::ofstream(directory + "/access.sock").close();
+        const auto status = directory + "/access-status.json";
+        s.PublishAccessStatus();
+        const auto readLimit = [](const std::string &path) {
+            return Json::parse(std::ifstream(path)).at("max_sessions").get<unsigned>();
+        };
+        auto lower = [&] { return s.SettingsCommand(Json{{"max_sessions", 1}}, "set"); };
+        const int guard = LockStateDirectory(directory + "/slots", LOCK_EX);
+        assert(guard >= 0 && !s.AcquireLease(0));
+        close(guard);
+        const int reader = LockStateDirectory(directory + "/slots", LOCK_SH);
+        assert(reader >= 0 && lower().at("error") == "settings_update_busy");
+        close(reader);
+        auto low = s.AcquireLease(0);
+        auto high = s.AcquireLease(0);
+        assert(low && high);
+        low.reset();
+        assert(lower().at("error") == "active_limit_conflict");
+        assert(s.maxSessions == 2 && readLimit(status) == 2 && readLimit(s.configPath) == 2);
+        high.reset();
+        low = s.AcquireLease(0);
+        assert(low && lower().at("max_sessions") == 1);
+        assert(readLimit(status) == 1 && readLimit(s.configPath) == 1 && !s.AcquireLease(0));
+        assert(s.SettingsCommand(Json{{"max_sessions", 2}}, "set").at("max_sessions") == 2);
+        assert(readLimit(status) == 2 && s.AcquireLease(0));
+        assert(std::filesystem::create_directory(status + ".new"));
+        assert(lower().at("error") == "config_write_failed");
+        assert(s.maxSessions == 2 && readLimit(status) == 2 && readLimit(s.configPath) == 2);
+        assert(std::filesystem::remove(status + ".new"));
+        assert(lower().at("max_sessions") == 1 && readLimit(status) == 1);
+    }
+
     static void Admission3(const std::string &directory)
     {
         using namespace std::chrono;
@@ -164,6 +207,7 @@ int main()
     assert(miga::v2::Initialize());
     char directory[] = "admission-test-XXXXXX";
     assert(mkdtemp(directory));
+    miga::v2::V2ServerTests::LowerLimit(directory);
     miga::v2::V2ServerTests::Admission3(directory);
     std::filesystem::remove_all(directory);
     std::cout << "MIGA 3.0 allocation, shared limits, renewal, expiry and revocation passed\n";

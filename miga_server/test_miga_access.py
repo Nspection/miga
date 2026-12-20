@@ -285,6 +285,22 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(api.Error, "invalid_role"):
             await self.target.execute(request("create", dict(req["params"], role="admin")))
 
+    async def test_slot_settings_lock(self):
+        import fcntl
+        import os
+        service = self.target
+        with service.take_slot():
+            fd = os.open(service.directory / "slots", os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertIsNone(service.take_slot())
+                service.runtime.write_text(json.dumps(dict(service.status(), max_sessions=1)))
+            finally:
+                os.close(fd)
+            self.assertIsNone(service.take_slot())
+        with service.take_slot() as only:
+            self.assertIsNotNone(only)
+
     async def test_shared_slots(self):
         import base64
         for server in (self.target, self.mirror):

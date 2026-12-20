@@ -356,20 +356,29 @@ class Access:
     def take_slot(self, management=False):
         """Keep an exclusive lock for the whole lease, shared with native MIGA."""
         import fcntl
-        state = self.status()
-        if state["paused"] and not management:
-            return None
         folder = self.directory / "slots"
         folder.mkdir(mode=0o700, exist_ok=True)
-        for index in range(state["max_sessions"]):
-            fd = os.open(folder / str(index), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-            handle = os.fdopen(fd, "r+b")
+        guard = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            # The settings writer holds LOCK_EX through publication of the new limit.
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return handle
+                fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
-                handle.close()
-        return None
+                return None
+            state = self.status()
+            if state["paused"] and not management:
+                return None
+            for index in range(state["max_sessions"]):
+                fd = os.open(str(index), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=guard)
+                handle = os.fdopen(fd, "r+b")
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return handle
+                except BlockingIOError:
+                    handle.close()
+            return None
+        finally:
+            os.close(guard)
 
     def reserve_mirror(self, rid):
         try:

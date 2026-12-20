@@ -823,6 +823,7 @@ class V2Server::Impl
                             const std::shared_ptr<Socket> &socket);
     bool HandleControlEntry(int fd, const sockaddr_in &peer, const uint8_t *data, size_t size);
     void Maintain();
+    bool PublishAccessStatus(std::optional<uint32_t> changingLimit = {});
     void Control(int fd, const sockaddr_in &peer, const uint8_t *data, size_t length);
     bool StartServiceClock(const std::string &boot);
     uint64_t ServiceTime();

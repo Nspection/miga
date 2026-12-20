@@ -1717,10 +1717,28 @@ void V2Server::Impl::Maintain()
                    " prior_maintenance_ms=" + std::to_string(maintenanceDurationMs);
         });
     controlReadyDelayMs = 0;
+    PublishAccessStatus();
+    nextMaintenance = now + std::chrono::seconds(1);
+    Publish();
+}
+
+bool V2Server::Impl::PublishAccessStatus(std::optional<uint32_t> changingLimit)
+{
     // The transit daemon may forward only to currently owned MIGA sockets.
     // A stale snapshot closes forwarding even if the daemon outlives the VPN.
-    if (!directory.empty() && ::access((directory + "/access.sock").c_str(), F_OK) == 0)
+    if (!directory.empty() && (::access((directory + "/access.sock").c_str(), F_OK) == 0 ||
+        (changingLimit && (::access((directory + "/access-status.json").c_str(), F_OK) == 0 || errno != ENOENT))))
     {
+        // Only that writer may republish while it owns the exclusive lock.
+        const auto slots = directory + "/slots";
+        if (mkdir(slots.c_str(), 0700) && errno != EEXIST) return false;
+        struct Guard
+        {
+            int fd;
+            ~Guard() { if (fd >= 0) close(fd); }
+        } guard{changingLimit ? -1 : LockStateDirectory(slots, LOCK_SH)};
+        if (!changingLimit && guard.fd < 0) return false;
+        const auto utc = static_cast<uint64_t>(std::time(nullptr));
         // The access supervisor receives authenticated mirror state. Pausing
         // forwarding leaves encrypted management records available to admins.
         std::ifstream input(directory + "/access-policy.json");
@@ -1761,18 +1779,18 @@ void V2Server::Impl::Maintain()
             }
         }
         Json status{{"time", utc}, {"paused", vpnPaused.load()}, {"ip", TextIp(ntohl(listenAddress))},
-                    {"max_sessions", maxSessions}, {"sessions", count}, {"devices", devices},
+                    {"max_sessions", changingLimit.value_or(maxSessions)}, {"sessions", count}, {"devices", devices},
                     {"active", active}, {"ports", ports}, {"control_ports", {portStart, portEnd}}};
         const auto path = directory + "/access-status.json", temporary = path + ".new";
         const int out = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (out >= 0)
         {
             const bool written = WriteAll(out, status.dump());
-            if (close(out) == 0 && written) rename(temporary.c_str(), path.c_str());
+            return close(out) == 0 && written && rename(temporary.c_str(), path.c_str()) == 0;
         }
+        return false;
     }
-    nextMaintenance = now + std::chrono::seconds(1);
-    Publish();
+    return true;
 }
 
 void V2Server::Impl::Publish()
@@ -2930,6 +2948,25 @@ Json V2Server::Impl::SettingsCommand(const Json &command, const std::string &ope
         return Json{{"error", "invalid_log_level"}};
     const auto previousDns = settings.value("dns_server", std::string());
     const bool dnsChanged = firewall && dns != previousDns;
+    const auto previousLimit = OnControlOwner([this] { return maxSessions; });
+    UpdateLock slotGuard{-1};
+    if (limit != previousLimit && !directory.empty())
+    {
+        const auto slots = directory + "/slots";
+        if ((mkdir(slots.c_str(), 0700) && errno != EEXIST) ||
+            (slotGuard.fd = LockStateDirectory(slots, LOCK_EX)) < 0)
+            return Json{{"error", "settings_update_busy"}};
+        // A low-numbered hole does not make a higher occupied slot reusable.
+        // Both admission paths hold LOCK_SH until their numbered lock is held.
+        for (auto i = limit; i < previousLimit; ++i)
+        {
+            UpdateLock probe{openat(slotGuard.fd, std::to_string(i).c_str(),
+                                    O_RDWR | O_NOFOLLOW | O_CLOEXEC)};
+            if (probe.fd < 0 && errno == ENOENT) continue;
+            if (probe.fd < 0 || flock(probe.fd, LOCK_EX | LOCK_NB))
+                return Json{{"error", "active_limit_conflict"}};
+        }
+    }
     if (command.contains("max_sessions")) updated["max_sessions"] = limit;
     if (hasDns) updated["dns_server"] = dns;
     if (hasLog) updated["log_level"] = level;
@@ -2960,7 +2997,11 @@ Json V2Server::Impl::SettingsCommand(const Json &command, const std::string &ope
         unlink(temporary.c_str());
         return Json{{"error", "dns_apply_failed"}};
     }
-    if (rename(temporary.c_str(), configPath.c_str()) != 0)
+    // Publish the smaller bound atomically while admissions are excluded.
+    // If config rename fails, the snapshot stays conservative until maintenance.
+    if ((slotGuard.fd >= 0 && limit < previousLimit &&
+         !OnControlOwner([&] { return PublishAccessStatus(limit); })) ||
+        rename(temporary.c_str(), configPath.c_str()) != 0)
     {
         dnsReconcilePending = dnsChanged && !ApplyDns(previousDns);
         close(parent);
@@ -2970,7 +3011,10 @@ Json V2Server::Impl::SettingsCommand(const Json &command, const std::string &ope
     const bool durable = fsync(parent) == 0;
     close(parent);
     settings = std::move(updated);
-    OnControlOwner([&] { maxSessions = limit; });
+    OnControlOwner([&] {
+        maxSessions = limit;
+        if (slotGuard.fd >= 0 && limit > previousLimit) PublishAccessStatus(limit);
+    });
     logger.setLevel(LogLevel(level));
     return durable ? snapshot() : Json{{"error", "config_sync_failed"}};
 }

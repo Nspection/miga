@@ -103,7 +103,7 @@ std::unique_ptr<V2Server::Impl::SessionLease> V2Server::Impl::AcquireLease(uint3
     if (directory.empty()) return lease; // In-memory protocol fixtures.
     const auto slots = directory + "/slots";
     if (mkdir(slots.c_str(), 0700) && errno != EEXIST) return {};
-    const int dir = open(slots.c_str(), O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    const int dir = LockStateDirectory(slots, LOCK_SH);
     if (dir < 0) return {};
     for (unsigned i = 0; i < maxSessions; ++i)
     {
