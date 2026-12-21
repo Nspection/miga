@@ -245,6 +245,7 @@ internal static class Router41Tests
         revokedId = device;
         Run("VerifyAsync");
         Require(nextPages == 1 && Field("config") == null && Field("blocked") is true && Field("offline") is false && view.Content == null);
+        Require(((System.Windows.Controls.TextBlock)Field("message")!).Text == "Устройство отозвано. Экспорт заблокирован.");
         disconnected = true;
         int before = requests;
         foreach (string format in new[] { "text", "qr", "copy", "file" })

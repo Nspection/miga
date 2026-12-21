@@ -115,6 +115,8 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
     private static bool Flag(JsonElement row, string key) =>
         row.TryGetProperty(key, out var value) && value.ToString() is "True" or "1";
 
+    private sealed class DeviceRevokedException : InvalidOperationException;
+
     private async Task<List<JsonElement>> ReadDevicesAsync(string? expectedId = null)
     {
         var fields = new Dictionary<string, object?> { ["id"] = target.Id };
@@ -130,10 +132,14 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
                 if (string.CompareOrdinal(key, last) <= 0) throw new InvalidDataException();
                 // A negative result for this ID is final even if a later page times out.
                 // Absence and positive matches still require the complete ordered list.
-                if (expectedId != null && key == expectedId &&
-                    (row.GetProperty("revoked").GetInt32() != 0 || row.GetProperty("kind").GetString() != "router" ||
-                     expectedId == device && row.GetProperty("address").GetString() != address))
-                    throw new InvalidDataException();
+                if (expectedId != null && key == expectedId)
+                {
+                    int revoked = row.GetProperty("revoked").GetInt32();
+                    if (revoked == 1) throw new DeviceRevokedException();
+                    if (revoked != 0 || row.GetProperty("kind").GetString() != "router" ||
+                        expectedId == device && row.GetProperty("address").GetString() != address)
+                        throw new InvalidDataException();
+                }
                 last = key;
                 rows.Add(row);
             }
@@ -302,12 +308,13 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
             offline = true;
             if (revokePending) return false;
         }
-        catch (Exception)
+        catch (Exception error)
         {
             blocked = true;
             config = null;
             view.Content = null;
-            Notice("Не удалось подтвердить сервер, маршрут или устройство. Экспорт заблокирован. Проверьте ключ сервера, порт и ID устройства.");
+            Notice(error is DeviceRevokedException ? "Устройство отозвано. Экспорт заблокирован." :
+                "Не удалось подтвердить сервер, маршрут или устройство. Экспорт заблокирован. Проверьте ключ сервера, порт и ID устройства.");
             return false;
         }
         return Active && config != null;
