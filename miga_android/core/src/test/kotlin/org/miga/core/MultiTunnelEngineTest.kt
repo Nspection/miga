@@ -398,6 +398,69 @@ class MultiTunnelEngineTest {
     @Test fun lateVpnReplyReopenedSocket() = delayedVpnReply(false, sameUid = true)
     @Test fun lateVpnReplySilentOwner() = delayedVpnReply(false, silent = true)
 
+    @Test fun thirdServerMakesProgressWhenTwoServersEachHoldHalfTheReplyQueue() {
+        val device = Device()
+        val blocked = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val stats = LinkedBlockingQueue<TunnelStats>()
+        val resolver = ConnectionOwnerResolver { it.sourcePort - 1000 }
+        val observer = ConnectionOwnerResolver {
+            if (it.sourcePort in 1001..1002 && Thread.currentThread().name == "miga-owner") {
+                blocked.countDown()
+                release.await()
+            }
+            resolver.ownerUid(it)
+        }
+        val profiles = mapOf(1 to "a", 2 to "b", 3 to "c")
+        val engine = MultiTunnelEngine(device, resolver, profiles, "c", { 1000L },
+            { _, _, stat -> stats.add(stat) }, { _, _ -> }, udpObserver = observer)
+        engine.start()
+        try {
+            val senders = profiles.mapValues { (ip, id) ->
+                val transport = Transport()
+                val endpoint = 6000 + ip
+                engine.attach(server(id, ip.toLong(), transport, ip, endpoint))
+                device.input.add(packet(1, 2, 1000 + ip, 443))
+                val data = assertNotNull(transport.output.poll(2, TimeUnit.SECONDS))
+                val wire = assertNotNull(Ipv4Packet.parse(codec.decode(data, endpoint))).sourcePort
+                fun reply(marker: Int) {
+                    val payload = packet(2, 1, 443, wire, payload = byteArrayOf(marker.toByte()))
+                    val source = if (marker < 0) 9 else ip
+                    transport.input.add(ReceivedDatagram(codec.encode(payload, endpoint), source, endpoint))
+                }
+                ::reply
+            }
+            for (ip in 1..2) {
+                val send = senders.getValue(ip)
+                repeat(64, send)
+                send(-1) // Invalid endpoint acts as a FIFO barrier on this transport.
+                awaitStat(stats) { it.unknownEndpoint == 1L }
+                assertEquals(MultiTunnelEngine.ReplyCounters(ip * 64, 0, 0), engine.replyCounters)
+            }
+            assertTrue(blocked.await(2, TimeUnit.SECONDS))
+            assertEquals(0L, engine.inputDrops.queue)
+            repeat(3) { marker ->
+                senders.getValue(3)(marker)
+                assertContentEquals(packet(2, 1, 443, 1003, payload = byteArrayOf(marker.toByte())),
+                    device.output.poll(2, TimeUnit.SECONDS), "C blocked while A and B hold the queue")
+                assertEquals(MultiTunnelEngine.ReplyCounters(127, 1, 0), engine.replyCounters)
+                assertEquals(1L, engine.inputDrops.queue)
+            }
+            release.countDown()
+            val replies = List(127) {
+                assertNotNull(Ipv4Packet.parse(assertNotNull(device.output.poll(2, TimeUnit.SECONDS))))
+            }.groupBy { it.destinationPort }
+            assertEquals(setOf(1001, 1002), replies.keys)
+            assertEquals(listOf(63, 64), replies.values.map { it.size }.sorted())
+            replies.values.forEach { packets ->
+                assertEquals(packets.indices.toList(), packets.map { it.bytes.last().toInt() })
+            }
+            assertTrue(device.output.isEmpty())
+            assertEquals(MultiTunnelEngine.ReplyCounters(0, 1, 0), engine.replyCounters)
+            assertEquals(1L, engine.inputDrops.queue)
+        } finally { release.countDown(); engine.close() }
+    }
+
     @Test fun fullReplyBatchesDoNotStarveOtherServersBeforeOrAfterDetach() = fullReplyBatches(detach = true)
     @Test fun fullReplyBatchesRetainOrderAfterOneCountedEviction() = fullReplyBatches()
     @Test fun singleOwnerWorkerDrainsBothBatchesBeforeDeadline() = fullReplyBatches(single = true)

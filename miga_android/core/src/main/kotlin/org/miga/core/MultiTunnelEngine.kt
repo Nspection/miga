@@ -790,15 +790,31 @@ class MultiTunnelEngine(
         directCounts = directCounts.copy(rejectedReplies = directCounts.rejectedReplies + 1)
     }
 
-    // Called under lock. Keep all 128 slots usable until another profile actually
-    // needs one. Only shed a tail packet from a profile holding over half the pool.
+    // Called under lock. Rebalance only on saturation. Never evict a DNS check
+    // or the first packet of a batch whose owner lookup is already running.
     private fun reserveReply(id: String): Boolean {
         if (pendingReplies >= 128) {
             queueDrops.incrementAndGet()
-            val largest = checking.values.maxByOrNull { it.packets.size } ?: return false
-            val other = largest.flow.id
-            if (other == id || largest.packets.size < 2 ||
-                checking.values.sumOf { if (it.flow.id == other) it.packets.size else 0 } <= 64) return false
+            val totals = mutableMapOf<String, Int>()
+            for (batch in checking.values) {
+                val profile = batch.flow.id
+                totals[profile] = (totals[profile] ?: 0) + batch.packets.size
+            }
+            for (answer in checkingDns.values) {
+                totals[answer.profile] = (totals[answer.profile] ?: 0) + 1
+            }
+            val minimum = (totals[id] ?: 0) + 2
+            var donor: ReplyBatch? = null
+            var best = minimum
+            for (batch in checking.values) {
+                if (batch.packets.size < 2) continue
+                val count = totals.getValue(batch.flow.id)
+                if (count > best || count == best && batch.packets.size > (donor?.packets?.size ?: 0)) {
+                    donor = batch
+                    best = count
+                }
+            }
+            val largest = donor ?: return false
             largest.packets.removeAt(largest.packets.lastIndex)
             evictedReplies++
         } else pendingReplies++

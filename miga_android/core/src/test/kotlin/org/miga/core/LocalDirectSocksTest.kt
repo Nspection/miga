@@ -93,6 +93,12 @@ class LocalDirectSocksTest {
                         val reply = DatagramPacket(ByteArray(128), 128)
                         udp.receive(reply)
                         assertArrayEquals(payload, reply.data.copyOfRange(10, reply.length))
+                        // The return worker can deliver the echo before the sending
+                        // worker accounts for the successful send.
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                        while (proxy.udpPackets.get() == 0L && System.nanoTime() - deadline < 0) {
+                            Thread.sleep(5)
+                        }
                         assertEquals(1, proxy.udpPackets.get())
                     }
                 }
