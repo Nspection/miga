@@ -1780,6 +1780,108 @@ class MultiTunnelEngineTest {
         } finally { engine.close() }
     }
 
+    @Test fun lateDnsBeforeNewOwnerQueryCannotDeliverOrInstallRoute() {
+        val device = Device()
+        val vpn = Transport()
+        val uid = AtomicInteger(11)
+        val resolver = ConnectionOwnerResolver { uid.get() }
+        val processed = CountDownLatch(1)
+        val direct = LinkedBlockingQueue<ByteArray>()
+        val engine = MultiTunnelEngine(device, resolver, emptyMap(), "one", { 1000L },
+            { _, _, stats -> if (stats.received + stats.unknownFlow > 0) processed.countDown() },
+            { _, _ -> }, allowDirect = true, udpObserver = resolver,
+            domainRules = DomainRuleSet(listOf(DomainRule("rule", "one", "www.example.com"))))
+        engine.start()
+        try {
+            engine.attach(server("one", 1, vpn, 0x08080808, 6000))
+            engine.attachDirect(object : DirectPacketStack {
+                override fun send(packet: ByteArray) = direct.add(packet)
+                override fun close() = Unit
+            }, 2)
+            fun query(id: Int): Int {
+                device.input.add(packet(0x0afe5302, 0x01010101, 1001, 53, payload = dns(id, false)))
+                val wire = codec.decode(vpn.output.poll(2, TimeUnit.SECONDS), 6000)
+                return DnsParser.parse(wire.copyOfRange(28, wire.size))!!.id
+            }
+            fun reply(id: Int) {
+                val answer = packet(0x01010101, 0x0afe5302, 53, 1001, payload = dns(id, true, 0x09090909))
+                vpn.input.add(ReceivedDatagram(codec.encode(answer, 6000), 0x08080808, 6000))
+            }
+            val oldId = query(7)
+            uid.set(22)
+            reply(oldId)
+            assertTrue(processed.await(2, TimeUnit.SECONDS))
+            val probe = packet(0x0afe5302, 0x09090909, 2000, 443)
+            device.input.add(probe)
+            val routedDirect = direct.poll(2, TimeUnit.SECONDS)
+            assertTrue("late reply: TUN=${device.output.size}, VPN=${vpn.output.size}, DNS=${engine.dnsCounters}",
+                device.output.isEmpty() && vpn.output.isEmpty() && engine.dnsCounters.active == 0)
+            assertContentEquals(probe, routedDirect)
+            reply(query(8))
+            val fresh = device.output.poll(2, TimeUnit.SECONDS)!!
+            assertTrue(DnsParser.parse(fresh.copyOfRange(28, fresh.size))!!.id == 8)
+            device.input.add(packet(0x0afe5302, 0x09090909, 2001, 443))
+            assertNotNull(vpn.output.poll(2, TimeUnit.SECONDS))
+        } finally { engine.close() }
+    }
+
+    @Test fun slowDnsOwnerCheckCannotOutliveReusedPortOrBlockIndependentTraffic() {
+        val device = Device()
+        val one = Transport()
+        val two = Transport()
+        val uid = AtomicInteger(11)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val observer = ConnectionOwnerResolver {
+            val snapshot = uid.get()
+            if (snapshot == 11) {
+                entered.countDown()
+                release.await()
+            }
+            snapshot
+        }
+        val direct = LinkedBlockingQueue<ByteArray>()
+        val engine = MultiTunnelEngine(device, { uid.get() }, emptyMap(), "one", { 1000L },
+            { _, _, _ -> }, { _, _ -> }, allowDirect = true, udpObserver = observer,
+            domainRules = DomainRuleSet(listOf(DomainRule("a", "one", "www.example.com"),
+                DomainRule("b", "two", "other.example.net"))))
+        engine.start()
+        try {
+            engine.attach(server("one", 1, one, 0x08080808, 6000))
+            engine.attach(server("two", 2, two, 0x09090909, 7000))
+            engine.attach(server("three", 3, Transport(), 0x07070707, 8000))
+            engine.attachDirect(object : DirectPacketStack {
+                override fun send(packet: ByteArray) = direct.add(packet)
+                override fun close() = Unit
+            }, 4)
+            fun exchange(transport: Transport, ip: Int, port: Int, id: Int, name: String) {
+                device.input.add(packet(0x0afe5302, 0x01010101, 1001, 53,
+                    payload = dnsSet(id, false, emptyList(), name)))
+                val query = codec.decode(transport.output.poll(2, TimeUnit.SECONDS), port)
+                val wireId = DnsParser.parse(query.copyOfRange(28, query.size))!!.id
+                val reply = packet(0x01010101, 0x0afe5302, 53, 1001,
+                    payload = dnsSet(wireId, true, listOf(ip), name))
+                transport.input.add(ReceivedDatagram(codec.encode(reply, port), ip, port))
+            }
+            exchange(one, 0x08080808, 6000, 7, "www.example.com")
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            uid.set(22)
+            engine.detach("three", 3)
+            val probe = packet(0x0afe5302, 0x07070707, 2000, 443)
+            device.input.add(probe)
+            assertContentEquals(probe, direct.poll(2, TimeUnit.SECONDS))
+            exchange(two, 0x09090909, 7000, 8, "other.example.net")
+            val fresh = device.output.poll(2, TimeUnit.SECONDS)!!
+            assertTrue(DnsParser.parse(fresh.copyOfRange(28, fresh.size))!!.id == 8)
+            release.countDown()
+            awaitDnsStale(engine, 0)
+            assertTrue(device.output.isEmpty() && engine.dnsCounters.completed == 1L)
+            val unclaimed = packet(0x0afe5302, 0x08080808, 2001, 443)
+            device.input.add(unclaimed)
+            assertContentEquals(unclaimed, direct.poll(2, TimeUnit.SECONDS))
+        } finally { release.countDown(); engine.close() }
+    }
+
     @Test fun dnsRuleSelectionUsesSenderThenDomainAndLeavesUnruledQueryDirect() {
         val device = Device(); val one = Transport(); val two = Transport()
         val directPackets = LinkedBlockingQueue<ByteArray>()

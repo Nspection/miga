@@ -72,6 +72,7 @@ class MultiTunnelEngine(
         data class In(val id: String, val generation: Long, val datagram: ReceivedDatagram, val receivedAtNanos: Long) : Event
         data class DirectIn(val generation: Long, val bytes: ByteArray) : Event
         data class Resolved(val key: FlowKey, val request: Request, val uid: Int) : Event
+        class DnsChecked(val answer: DnsRouting.PendingAnswer, val decoded: Long, val uid: Int) : Event
         class Checked(val batch: ReplyBatch, val uid: Int) : Event
         data class EchoIn(val bytes: ByteArray) : Event
     }
@@ -354,6 +355,11 @@ class MultiTunnelEngine(
                 is Event.Out -> outgoing(event)
                 is Event.Resolved -> finishOwner(event)
                 is Event.Checked -> finishReplies(event)
+                is Event.DnsChecked -> {
+                    pendingReplies--
+                    decodedAt[0] = event.decoded
+                    deliverDns(event.answer, event.uid)
+                }
                 is Event.In -> incoming(event)
                 is Event.DirectIn -> incomingDirect(event)
                 is Event.EchoIn -> {
@@ -760,6 +766,39 @@ class MultiTunnelEngine(
         directCounts = directCounts.copy(rejectedReplies = directCounts.rejectedReplies + 1)
     }
 
+    private fun checkDnsOwner(answer: DnsRouting.PendingAnswer, decoded: Long, observer: ConnectionOwnerResolver) {
+        if (pendingReplies >= 128) {
+            queueDrops.incrementAndGet()
+            return
+        }
+        pendingReplies++
+        try {
+            ownerWorkers.execute {
+                val uid = try { observer.ownerUid(answer.key) } catch (_: Exception) { -1 }
+                if (running.get()) try {
+                    completedOwners.put(Event.DnsChecked(answer, decoded, uid))
+                    available.release()
+                } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            }
+        } catch (_: RejectedExecutionException) {
+            pendingReplies--
+            queueDrops.incrementAndGet()
+        }
+    }
+
+    private fun deliverDns(answer: DnsRouting.PendingAnswer, uid: Int?) {
+        val result = dnsRouting.finishAnswer(answer, uid)
+        if (!result.accepted && uid != null) {
+            update(answer.profile, answer.generation) { it.copy(unknownFlow = it.unknownFlow + 1) }
+            return
+        }
+        val bytes = result.packet ?: return
+        val delay = try { submitToTun(bytes) } catch (_: Exception) { onFatal(); return }
+        update(answer.profile, answer.generation) { stat -> stat.copy(received = stat.received + 1,
+            inboundDelay = stat.inboundDelay.record(delay),
+            lastReplyMillis = clock.elapsedMillis(), unansweredSinceMillis = 0) }
+    }
+
     private fun incoming(event: Event.In) {
         val server = synchronized(lock) { active[event.id]?.server?.takeIf { it.generation == event.generation } } ?: return
         val datagram = event.datagram
@@ -776,16 +815,10 @@ class MultiTunnelEngine(
         if (blockIpv6 && packet.ipv6) return
         if (fullProfileId == null && packet.protocol == 17 && packet.sourcePort == 53 &&
             FlowKey.from(packet).sourceIp == DNS_ADDRESS) {
-            val answer = dnsRouting.answer(packet, event.id, event.generation)
-            if (answer != null) {
-                answer.packet?.let {
-                    val delay = try { submitToTun(it) } catch (_: Exception) { onFatal(); return }
-                    update(event.id, event.generation) { stat -> stat.copy(received = stat.received + 1,
-                        inboundDelay = stat.inboundDelay.record(delay),
-                        lastReplyMillis = clock.elapsedMillis(), unansweredSinceMillis = 0) }
-                }
-                return
-            }
+            val answer = dnsRouting.prepareAnswer(packet, event.id, event.generation) ?: return
+            if (udpObserver == null) deliverDns(answer, null)
+            else checkDnsOwner(answer, decodedAt[0], udpObserver)
+            return
         }
         val wireKey = FlowKey.from(packet).reverse()
         val flow = ServerFlow(event.id, event.generation, wireKey)

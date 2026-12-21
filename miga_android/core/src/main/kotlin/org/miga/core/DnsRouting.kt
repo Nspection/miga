@@ -121,16 +121,45 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
         return legs.map { leg -> Send(leg.id, leg.generation, PacketRewrite.dnsId(packet, leg.wireId)) }
     }
 
+    internal class PendingAnswer(val key: FlowKey, val profile: String, val generation: Long,
+                                val packet: Ipv4Packet, val dns: DnsMessage, val order: Long, val received: Long)
+
     @Synchronized
     fun answer(packet: Ipv4Packet, profile: String, generation: Long): Answer? {
         if (packet.protocol != 17 || packet.sourcePort != 53) return null
+        val candidate = prepareAnswer(packet, profile, generation) ?: return Answer(null, false)
+        return finishAnswer(candidate, null)
+    }
+
+    @Synchronized
+    internal fun prepareAnswer(packet: Ipv4Packet, profile: String, generation: Long): PendingAnswer? {
         val dns = DnsParser.parse(packet.bytes.copyOfRange(packet.headerLength + 8, packet.bytes.size))
-        if (dns == null || !dns.response) { totals = totals.copy(malformed = totals.malformed + 1); return Answer(null, false) }
+        if (dns == null || !dns.response) { totals = totals.copy(malformed = totals.malformed + 1); return null }
         prune()
         val reverse = FlowKey.from(packet).reverse()
         val request = pending.firstOrNull { row -> row.key == reverse && row.question == dns.question &&
             row.legs.any { it.id == profile && it.generation == generation && it.wireId == dns.id } }
-        if (request == null) { totals = totals.copy(stale = totals.stale + 1); return Answer(null, false) }
+        if (request == null) { totals = totals.copy(stale = totals.stale + 1); return null }
+        return PendingAnswer(reverse, profile, generation, packet, dns, request.order, clock.elapsedMillis())
+    }
+
+    @Synchronized
+    internal fun finishAnswer(candidate: PendingAnswer, observedUid: Int?): Answer {
+        val profile = candidate.profile
+        val generation = candidate.generation
+        val packet = candidate.packet
+        val dns = candidate.dns
+        // A new query, policy change, detach or timeout may supersede the request during UID lookup.
+        prune()
+        val request = pending.firstOrNull { it.order == candidate.order }
+        if (request == null || request.legs.none { it.id == profile && it.generation == generation } ||
+            observedUid != null && (observedUid != request.uid ||
+                clock.elapsedMillis() - candidate.received !in 0 until 1000L)) {
+            if (request != null && observedUid != null && observedUid >= 0 && observedUid != request.uid)
+                pending.remove(request)
+            totals = totals.copy(stale = totals.stale + 1)
+            return Answer(null, false)
+        }
         if (dns.truncated || dns.rcode != 0) {
             if (profile == request.primaryProfile && !request.delivered) {
                 pending.remove(request)
@@ -141,7 +170,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
         }
         if (profile == request.primaryProfile) {
             if (request.delivered) { totals = totals.copy(stale = totals.stale + 1); return Answer(null, false) }
-            request.primary = TimedAddresses(dns.addresses, clock.elapsedMillis()); request.delivered = true
+            request.primary = TimedAddresses(dns.addresses, candidate.received); request.delivered = true
             totals = totals.copy(completed = totals.completed + 1)
             val selected = rules.profileFor(request.question.name)
             if (selected != null && selected != request.primaryProfile) {
@@ -158,7 +187,7 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
             return Answer(PacketRewrite.dnsId(packet, request.originalId), true)
         }
         if (profile in request.auxiliary) { totals = totals.copy(stale = totals.stale + 1); return Answer(null, false) }
-        request.auxiliary[profile] = TimedAddresses(dns.addresses, clock.elapsedMillis())
+        request.auxiliary[profile] = TimedAddresses(dns.addresses, candidate.received)
         if (request.primary != null) save(request, profile, generation, request.auxiliary.getValue(profile))
         if (request.delivered && request.auxiliary.size + 1 == request.legs.size) pending.remove(request)
         return Answer(null, true)
