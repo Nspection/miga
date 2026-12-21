@@ -4,6 +4,7 @@
 #include "TunnelRouteCache.h"
 #include <iostream>
 #include <thread>
+#include <string_view>
 #include <map>
 #include <stdexcept>
 
@@ -20,9 +21,12 @@ static std::map<OVERLAPPED*, Pending> pending;
 static int mode = 0;
 static DWORD completionError = 0;
 static const void* lastPayload = nullptr;
-extern "C" BOOL WinDivertSendEx(HANDLE, const VOID* data, UINT size, UINT* sent, UINT64,
+static std::vector<HANDLE> sentHandles;
+extern "C" BOOL WinDivertSendEx(HANDLE handle, const VOID* data, UINT size, UINT* sent, UINT64,
     const WINDIVERT_ADDRESS* address, UINT addressSize, LPOVERLAPPED operation) {
     Check(addressSize >= sizeof(WINDIVERT_ADDRESS) && addressSize <= 64 * sizeof(WINDIVERT_ADDRESS), "async address count");
+    sentHandles.push_back(handle);
+    if (mode == 3) { *sent = size - 1; return TRUE; }
     lastPayload = data;
     if (mode == 1) { *sent = size; return TRUE; }
     if (mode == 2) { SetLastError(ERROR_INVALID_DATA); return FALSE; }
@@ -339,13 +343,125 @@ static void BatchCountersAndReuse() {
         "failed or cancelled batches do not count as successful reinjections");
 }
 
-int main() {
+static void DirectTests() {
+    using Timing = AsyncTunnelSender::Timing;
+    using Clock = AsyncTunnelSender::Clock;
+    const auto first = reinterpret_cast<HANDLE>(1);
+    const auto second = reinterpret_cast<HANDLE>(2);
+    std::vector<DWORD> errors;
+    std::vector<Timing> observed;
+    AsyncTunnelSender sender;
+    sender.SetApi({&WinDivertSendEx, &Result, &Cancel});
+    sender.SetErrorHandler([&](DWORD code) { errors.push_back(code); });
+    sender.SetSubmissionHandler([&](std::span<const Timing> items, Clock::time_point start) {
+        for (const auto& timing : items) {
+            Check(timing.received <= start, "original receive time precedes submission");
+            observed.push_back(timing);
+        }
+    });
+    Check(sender.Reset(), "direct reset");
+    std::vector<uint8_t> data(1400, 42);
+    WINDIVERT_ADDRESS address{};
+    address.Timestamp = 1;
+    address.Network.IfIdx = 7;
+    const Timing earlier{Clock::now() - std::chrono::seconds(1), true};
+    const Timing later{Clock::now(), false};
+    auto direct = [&] { return sender.SendDirect(first, data.data(), data.size(), address, &later); };
+    mode = 0;
+    sentHandles.clear();
+    sender.BeginBatch();
+    Check(direct() && pending.size() == 1 && sentHandles == std::vector<HANDLE>{first},
+        "empty batch submits before SendDirect returns");
+    Check(sender.EndBatch() && sentHandles.size() == 1, "no resubmission at batch end");
+    Check(observed.size() == 1 && observed.front().received == later.received &&
+        !observed.front().waitedForRoute, "single timing preserved");
+    const auto& item = pending.begin()->second;
+    Check(item.expected == data && item.expectedAddresses.size() == 1 &&
+        !std::memcmp(&address, item.address, sizeof(address)), "direct submitted original data and address");
+    address.Timestamp = 2;
+    data.front() = 8;
+    SetEvent(pending.begin()->first->hEvent);
+    sender.Drain();
+    auto counts = sender.TakeCounters();
+    Check(pending.empty() && counts.directSelected == 1 && counts.directSubmitted == 1 &&
+        counts.directCompleted == 1 && counts.failedPackets == 0, "single pending completion");
+
+    for (HANDLE handle : {first, second}) {
+        observed.clear();
+        sentHandles.clear();
+        sender.BeginBatch();
+        address.Timestamp = 1;
+        Check(sender.Send(handle, data.data(), data.size(), &address, 1, &earlier, true) &&
+            sentHandles.empty(), "incoming direct remains queued");
+        address.Timestamp = 2;
+        Check(direct(), "ordered direct flush");
+        const std::vector<HANDLE> expected = handle == first ?
+            std::vector<HANDLE>{first} : std::vector<HANDLE>{second, first};
+        Check(sentHandles == expected && sender.EndBatch() && sentHandles == expected, "handle order");
+        Check(observed.size() == 2 && observed[0].received == earlier.received && observed[0].waitedForRoute &&
+            observed[1].received == later.received && !observed[1].waitedForRoute, "timing order");
+        for (auto& entry : pending) SetEvent(entry.first->hEvent);
+        sender.Drain();
+    }
+
+    sender.TakeCounters();
+    observed.clear();
+    sentHandles.clear();
+    sender.BeginBatch();
+    for (int failure : {2, 3}) {
+        mode = failure;
+        Check(!direct(), "direct failure propagated");
+    }
+    Check(errors == std::vector<DWORD>{ERROR_INVALID_DATA, ERROR_WRITE_FAULT}, "send and short write");
+    Check(!sender.SendDirect(first, data.data(), 0, address) && errors.back() == ERROR_INVALID_PARAMETER,
+        "direct validates length");
+    Check(sender.EndBatch() && sentHandles.size() == 2 && observed.empty(), "no retries or false timing");
+    counts = sender.TakeCounters();
+    Check(counts.directSelected == 3 && !counts.directSubmitted && !counts.directCompleted &&
+        counts.failedPackets == 3 && counts.failedSubmissions == 3, "failed direct counters");
+
+    mode = 0;
+    sender.BeginBatch();
+    for (size_t i = 1; i <= 32; ++i) {
+        address.Timestamp = static_cast<INT64>(i);
+        Check(direct() && pending.size() == i, "fill direct slots including 31 and 32");
+    }
+    Check(!direct() && pending.size() == 32 && observed.size() == 32, "full direct pool refuses once");
+    counts = sender.TakeCounters();
+    Check(counts.directSelected == 33 && counts.directSubmitted == 32 && counts.directCompleted == 0 &&
+        counts.failedPackets == 1 && counts.overflowPackets == 1, "overflow is included in failures");
+    SetEvent(pending.begin()->first->hEvent);
+    Check(direct() && pending.size() == 32, "direct recovers after one completion");
+    sender.RequestStop();
+    Check(!direct(), "stop blocks new direct send");
+    sender.Drain();
+    counts = sender.TakeCounters();
+    Check(pending.empty() && !sender.Busy() && counts.directCompleted == 1 &&
+        counts.failedPackets == 33 && errors.size() == 3, "cancel and stop accounted");
+    Check(sender.Reset(), "restart direct");
+    mode = 1;
+    for (bool batch : {false, true}) {
+        if (batch) sender.BeginBatch();
+        Check(direct() && sender.EndBatch(), "synchronous direct after restart");
+    }
+    counts = sender.TakeCounters();
+    Check(counts.directSelected == 2 && counts.directSubmitted == 2 && counts.directCompleted == 2 &&
+        !counts.failedPackets, "sync counters reset");
+    mode = 0;
+}
+
+int main(int argc, char** argv) {
     try {
-        DatagramTests();
+        DirectTests();
         AsyncTests();
         BatchTests();
         BatchExceptionTests();
         BatchCountersAndReuse();
+        if (argc == 2 && std::string_view(argv[1]) == "--sender-only") {
+            std::cout << "Sender stub tests passed\n";
+            return 0;
+        }
+        DatagramTests();
         TunnelRouteCache routes;
         Check(routes.Start() == NO_ERROR, "route notifications subscribe");
         TunnelRouteCache::Route route;
