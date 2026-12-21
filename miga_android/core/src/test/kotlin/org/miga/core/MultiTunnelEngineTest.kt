@@ -2141,4 +2141,71 @@ class MultiTunnelEngineTest {
             assertNull(directPackets.poll(100, TimeUnit.MILLISECONDS))
         } finally { engine.close() }
     }
+
+    @Test fun fullFlowTableRejectsLateUdpReplyWithoutBlockingAnotherServer() {
+        val device = Device()
+        val a = Transport()
+        val b = Transport()
+        val engine = MultiTunnelEngine(device, ConnectionOwnerResolver { if (it.sourcePort == 20000) 22 else 11 },
+            mapOf(11 to "a", 22 to "b"), "a", { 1000L }, { _, _, _ -> }, { _, _ -> })
+        fun send(port: Int, transport: Transport, endpoint: Int): Int {
+            device.input.add(packet(1, 2, port, 443))
+            val sent = assertNotNull(transport.output.poll(2, TimeUnit.SECONDS))
+            return assertNotNull(Ipv4Packet.parse(codec.decode(sent, endpoint))).sourcePort
+        }
+        fun reply(transport: Transport, ip: Int, port: Int, marker: Int) {
+            val bytes = packet(2, 1, 443, port, payload = byteArrayOf(marker.toByte()))
+            transport.input.add(ReceivedDatagram(codec.encode(bytes, 6000 + ip), ip, 6000 + ip))
+        }
+        engine.start()
+        try {
+            engine.attach(server("a", 1, a, 1, 6001))
+            engine.attach(server("b", 2, b, 2, 6002))
+            repeat(4096) { assertEquals(10000 + it, send(10000 + it, a, 6001)) }
+            assertEquals(20000, send(20000, b, 6002))
+            val replacement = send(10000, a, 6001)
+            assertTrue(replacement in 49152..65535)
+            reply(a, 1, 10000, 1)
+            reply(a, 1, replacement, 2)
+            assertContentEquals(packet(2, 1, 443, 10000, payload = byteArrayOf(2)),
+                device.output.poll(2, TimeUnit.SECONDS))
+            reply(b, 2, 20000, 3)
+            assertContentEquals(packet(2, 1, 443, 20000, payload = byteArrayOf(3)),
+                device.output.poll(2, TimeUnit.SECONDS))
+            assertEquals(0L, engine.inputDrops.queue)
+        } finally { engine.close() }
+    }
+
+    @Test fun retiredUdpOverflowProtectsFirstPortUntilItsOriginalDeadline() {
+        val clock = AtomicLong(1000)
+        val device = Device()
+        val transport = Transport()
+        val engine = MultiTunnelEngine(device, ConnectionOwnerResolver { 11 }, mapOf(11 to "a"),
+            "a", { clock.get() }, { _, _, _ -> }, { _, _ -> }, maxFlows = 1)
+        fun wirePort(port: Int): Int {
+            device.input.add(packet(1, 2, port, 443))
+            val sent = assertNotNull(transport.output.poll(2, TimeUnit.SECONDS))
+            return assertNotNull(Ipv4Packet.parse(codec.decode(sent, 6000))).sourcePort
+        }
+        engine.start()
+        try {
+            engine.attach(server("a", 1, transport, 1, 6000))
+            // With one live pin each new tuple retires its predecessor after allocation.
+            val first = 10000
+            val second = first + 1
+            repeat(8192) { assertEquals(first + it, wirePort(first + it)) }
+            clock.addAndGet(119_999)
+            val translated = wirePort(first) // 8191 retired before allocation.
+            assertTrue(translated in 49152..65535)
+            assertTrue(wirePort(second) in 49152..65535) // 8192 retired.
+            // 8193 retired. The oldest tuple now relies on the overflow deadline.
+            val afterOverflow = wirePort(first)
+            assertTrue(afterOverflow in 49152..65535 && afterOverflow != translated)
+            clock.incrementAndGet()
+            // Rotate the live pin before checking the original tuple at exactly 120 s.
+            assertEquals(second, wirePort(second))
+            assertEquals(first, wirePort(first))
+            assertEquals(0L, engine.inputDrops.queue)
+        } finally { engine.close() }
+    }
 }
