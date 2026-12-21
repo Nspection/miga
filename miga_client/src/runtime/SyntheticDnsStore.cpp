@@ -1,6 +1,7 @@
 #include "runtime/SyntheticDnsStore.h"
 #include "runtime/SyntheticDnsWire.h"
 #include <algorithm>
+#include <bit>
 
 namespace miga::runtime {
 namespace {
@@ -12,6 +13,7 @@ constexpr size_t Capacity = LastAddress - FirstAddress + 1;
 void SyntheticDnsStore::Clear() {
     names_.clear();
     addresses_.clear();
+    occupied_.clear();
     lastAllocated_.store(0, std::memory_order_relaxed);
 }
 
@@ -25,8 +27,20 @@ std::optional<uint32_t> SyntheticDnsStore::FindOrAllocate(std::string_view name,
     if (names_.size() == Capacity)
         return std::nullopt;
 
-    auto address = FirstAddress + static_cast<uint32_t>(std::hash<std::string>{}(key) % Capacity);
-    while (names_.contains(address)) address = address == LastAddress ? FirstAddress : address + 1;
+    // Preserve the original linear probing order, skipping 64 occupied addresses at a time.
+    if (occupied_.empty()) {
+        occupied_.resize((Capacity + 63) / 64);
+        if constexpr (Capacity % 64 != 0) occupied_.back() = ~uint64_t{0} << (Capacity % 64);
+    }
+    const auto start = std::hash<std::string>{}(key) % Capacity;
+    auto word = start / 64;
+    auto freeBits = ~occupied_[word] & (~uint64_t{0} << (start % 64));
+    while (!freeBits) {
+        if (++word == occupied_.size()) word = 0;
+        freeBits = ~occupied_[word];
+    }
+    const auto bit = std::countr_zero(freeBits);
+    const auto address = FirstAddress + static_cast<uint32_t>(word * 64 + bit);
     names_.emplace(address, *normalized);
     try {
         addresses_.emplace(std::move(key), address);
@@ -34,6 +48,7 @@ std::optional<uint32_t> SyntheticDnsStore::FindOrAllocate(std::string_view name,
         names_.erase(address);
         throw;
     }
+    occupied_[word] |= uint64_t{1} << bit;
     lastAllocated_.store((std::max)(LastAllocated(), address), std::memory_order_relaxed);
     return address;
 }

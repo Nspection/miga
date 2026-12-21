@@ -98,6 +98,18 @@ void Store() {
     assert(second && second != first && store.LastAllocated() >= *second && store.LastAllocated() >= *first);
     assert(store.Lookup(*first) && *store.Lookup(*first) == "example.com");
     assert(!store.FindOrAllocate("invalid..example"));
+    SyntheticDnsStore scopedStore;
+    const auto scoped = scopedStore.FindOrAllocate("Example.com", ":1:2:3");
+    const auto dns = scopedStore.FindOrAllocate("example.com", ":4:2:3");
+    const auto source = scopedStore.FindOrAllocate("example.com", ":1:5:3");
+    const auto network = scopedStore.FindOrAllocate("example.com", ":1:2:6");
+    assert(scoped && dns && source && network);
+    assert(scoped != dns && scoped != source && scoped != network);
+    assert(dns != source && dns != network && source != network);
+    assert(scopedStore.FindOrAllocate("example.com", ":1:2:3") == scoped);
+    scopedStore.Clear();
+    assert(!scopedStore.Lookup(*scoped) && !scopedStore.Lookup(*network));
+    assert(scopedStore.FindOrAllocate("example.com", ":1:2:3") == scoped);
     store.Clear();
     assert(!store.Lookup(*first) && !store.LastAllocated());
 }

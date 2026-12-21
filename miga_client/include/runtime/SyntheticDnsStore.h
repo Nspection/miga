@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace miga::runtime {
 class SyntheticDnsStore {
@@ -18,6 +19,8 @@ public:
     static constexpr bool Contains(uint32_t address) { return (address & 0xfffe0000u) == 0xc6120000u; }
 
 private:
+    // One bit per address. No removals until Clear().
+    std::vector<uint64_t> occupied_;
     std::atomic<uint32_t> lastAllocated_{0};
     std::unordered_map<uint32_t, std::string> names_;
     std::unordered_map<std::string, uint32_t> addresses_;
