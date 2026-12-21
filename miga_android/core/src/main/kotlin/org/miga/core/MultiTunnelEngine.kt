@@ -72,7 +72,7 @@ class MultiTunnelEngine(
         data class In(val id: String, val generation: Long, val datagram: ReceivedDatagram, val receivedAtNanos: Long) : Event
         data class DirectIn(val generation: Long, val bytes: ByteArray) : Event
         data class Resolved(val key: FlowKey, val request: Request, val uid: Int) : Event
-        class DnsChecked(val answer: DnsRouting.PendingAnswer, val decoded: Long, val uid: Int) : Event
+        class DnsChecked(val token: Any, val decoded: Long, val uid: Int) : Event
         class Checked(val batch: ReplyBatch, val uid: Int) : Event
         data class EchoIn(val bytes: ByteArray) : Event
     }
@@ -135,7 +135,16 @@ class MultiTunnelEngine(
     private var overflowUntil: LongArray? = null
     private var nextUdpPort = 49152
     private val checking = mutableMapOf<ServerFlow, ReplyBatch>()
+    // Workers hold only the token so detach releases the DNS packet immediately.
+    private val checkingDns = mutableMapOf<Any, DnsRouting.PendingAnswer>()
     private var pendingReplies = 0
+    private var evictedReplies = 0L
+    private var detachedReplies = 0L
+    // Evictions are a subset of inputDrops.queue. Detach cancellations are separate.
+    internal data class ReplyCounters(val pending: Int, val evicted: Long, val detached: Long)
+    internal val replyCounters get() = synchronized(lock) {
+        ReplyCounters(pendingReplies, evictedReplies, detachedReplies)
+    }
     private val watches = LinkedHashMap<FlowKey, Watch>()
     private val observerThread = udpObserver?.let {
         java.util.concurrent.ScheduledThreadPoolExecutor(1) { task -> Thread(task, "miga-udp-watch") }
@@ -248,6 +257,19 @@ class MultiTunnelEngine(
                 } else false
             }
             removePins { _, pin -> pin.id == id && pin.generation == generation }
+            checking.values.removeAll { batch ->
+                if (batch.flow.id != id || batch.flow.generation != generation) return@removeAll false
+                pendingReplies -= batch.packets.size
+                detachedReplies += batch.packets.size
+                batch.packets.clear()
+                true
+            }
+            checkingDns.values.removeAll {
+                if (it.profile != id || it.generation != generation) return@removeAll false
+                pendingReplies--
+                detachedReplies++
+                true
+            }
             dnsRouting?.detach(id, generation)
             current
         }
@@ -356,9 +378,11 @@ class MultiTunnelEngine(
                 is Event.Resolved -> finishOwner(event)
                 is Event.Checked -> finishReplies(event)
                 is Event.DnsChecked -> {
-                    pendingReplies--
+                    val answer = synchronized(lock) {
+                        checkingDns.remove(event.token)?.also { pendingReplies-- }
+                    } ?: continue
                     decodedAt[0] = event.decoded
-                    deliverDns(event.answer, event.uid)
+                    deliverDns(answer, event.uid)
                 }
                 is Event.In -> incoming(event)
                 is Event.DirectIn -> incomingDirect(event)
@@ -766,22 +790,38 @@ class MultiTunnelEngine(
         directCounts = directCounts.copy(rejectedReplies = directCounts.rejectedReplies + 1)
     }
 
-    private fun checkDnsOwner(answer: DnsRouting.PendingAnswer, decoded: Long, observer: ConnectionOwnerResolver) {
+    // Called under lock. Keep all 128 slots usable until another profile actually
+    // needs one. Only shed a tail packet from a profile holding over half the pool.
+    private fun reserveReply(id: String): Boolean {
         if (pendingReplies >= 128) {
             queueDrops.incrementAndGet()
-            return
+            val largest = checking.values.maxByOrNull { it.packets.size } ?: return false
+            val other = largest.flow.id
+            if (other == id || largest.packets.size < 2 ||
+                checking.values.sumOf { if (it.flow.id == other) it.packets.size else 0 } <= 64) return false
+            largest.packets.removeAt(largest.packets.lastIndex)
+            evictedReplies++
+        } else pendingReplies++
+        return true
+    }
+
+    private fun checkDnsOwner(answer: DnsRouting.PendingAnswer, decoded: Long, observer: ConnectionOwnerResolver) {
+        val token = Any()
+        val key = answer.key
+        synchronized(lock) {
+            if (active[answer.profile]?.server?.generation != answer.generation || !reserveReply(answer.profile)) return
+            checkingDns[token] = answer
         }
-        pendingReplies++
         try {
             ownerWorkers.execute {
-                val uid = try { observer.ownerUid(answer.key) } catch (_: Exception) { -1 }
+                val uid = try { observer.ownerUid(key) } catch (_: Exception) { -1 }
                 if (running.get()) try {
-                    completedOwners.put(Event.DnsChecked(answer, decoded, uid))
+                    completedOwners.put(Event.DnsChecked(token, decoded, uid))
                     available.release()
                 } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
             }
         } catch (_: RejectedExecutionException) {
-            pendingReplies--
+            synchronized(lock) { if (checkingDns.remove(token) != null) pendingReplies-- }
             queueDrops.incrementAndGet()
         }
     }
@@ -960,21 +1000,24 @@ class MultiTunnelEngine(
     // Coalesce a bounded burst into one asynchronous owner check. The packet
     // worker alone consumes the batch and writes accepted replies to the TUN.
     private fun checkReply(flow: ServerFlow, key: FlowKey, bytes: ByteArray, now: Long, observer: ConnectionOwnerResolver) {
-        val pending = checking[flow]
-        if (pendingReplies >= 128 || (pending?.packets?.size ?: 0) >= 64) {
-            queueDrops.incrementAndGet()
-            return
+        val batch = synchronized(lock) {
+            val pin = pins[key] ?: return
+            if (wireToOriginal[flow] != key) return
+            val pending = checking[flow]
+            if ((pending?.packets?.size ?: 0) >= 64) {
+                queueDrops.incrementAndGet()
+                return
+            }
+            if (!reserveReply(flow.id)) return
+            if (pending != null) {
+                pending.packets.add(bytes to decodedAt[0])
+                return
+            }
+            ReplyBatch(key, flow, pin, now).also {
+                it.packets.add(bytes to decodedAt[0])
+                checking[flow] = it
+            }
         }
-        if (pending != null) {
-            pending.packets.add(bytes to decodedAt[0])
-            pendingReplies++
-            return
-        }
-        val pin = synchronized(lock) { pins[key] } ?: return
-        val batch = ReplyBatch(key, flow, pin, now)
-        batch.packets.add(bytes to decodedAt[0])
-        checking[flow] = batch
-        pendingReplies++
         try {
             ownerWorkers.execute {
                 val uid = try { observer.ownerUid(key) } catch (_: Exception) { -1 }
@@ -984,8 +1027,7 @@ class MultiTunnelEngine(
                 } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
             }
         } catch (_: RejectedExecutionException) {
-            checking.remove(flow)
-            pendingReplies--
+            synchronized(lock) { if (checking.remove(flow, batch)) pendingReplies-- }
             queueDrops.incrementAndGet()
         }
     }
@@ -993,10 +1035,10 @@ class MultiTunnelEngine(
     private fun finishReplies(result: Event.Checked) {
         val batch = result.batch
         val flow = batch.flow
-        if (!checking.remove(flow, batch)) return
-        pendingReplies -= batch.packets.size
         val now = clock.elapsedMillis()
         val accepted = synchronized(lock) {
+            if (!checking.remove(flow, batch)) return
+            pendingReplies -= batch.packets.size
             val pin = livePin(batch.key, now)
             if (pin !== batch.pin || wireToOriginal[flow] != batch.key || now - batch.started !in 0 until 1000L) false
             else if (pin.uid != result.uid) {
@@ -1091,7 +1133,11 @@ class MultiTunnelEngine(
         }
         queue.clear()
         completedOwners.clear()
-        if (worker?.isAlive != true) checking.clear()
+        if (worker?.isAlive != true) synchronized(lock) {
+            checking.clear()
+            checkingDns.clear()
+            pendingReplies = 0
+        }
         if (errors.isNotEmpty()) throw IOException("Multi-server tunnel cleanup failed").also { failure ->
             errors.forEach(failure::addSuppressed)
         }

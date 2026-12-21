@@ -398,6 +398,120 @@ class MultiTunnelEngineTest {
     @Test fun lateVpnReplyReopenedSocket() = delayedVpnReply(false, sameUid = true)
     @Test fun lateVpnReplySilentOwner() = delayedVpnReply(false, silent = true)
 
+    @Test fun fullReplyBatchesDoNotStarveOtherServersBeforeOrAfterDetach() = fullReplyBatches(detach = true)
+    @Test fun fullReplyBatchesRetainOrderAfterOneCountedEviction() = fullReplyBatches()
+    @Test fun singleOwnerWorkerDrainsBothBatchesBeforeDeadline() = fullReplyBatches(single = true)
+    @Test fun singleOwnerWorkerRejectsExpiredBatchesAndRecovers() = fullReplyBatches(single = true, delay = 1000)
+
+    private fun fullReplyBatches(detach: Boolean = false, single: Boolean = false, delay: Long = 999) {
+        val clock = AtomicLong(1000)
+        val device = Device()
+        val a = Transport()
+        val b = Transport()
+        val entered = CountDownLatch(if (single) 1 else 2)
+        val release = CountDownLatch(1)
+        val returned = CountDownLatch(if (single) 1 else 2)
+        val stats = LinkedBlockingQueue<TunnelStats>()
+        val direct = LinkedBlockingQueue<ByteArray>()
+        val resolver = ConnectionOwnerResolver { when (it.sourcePort) {
+            1001, 1002 -> 11
+            2001 -> 22
+            else -> 33
+        } }
+        val observer = ConnectionOwnerResolver {
+            if (it.sourcePort in 1001..1002 && Thread.currentThread().name == "miga-owner") {
+                entered.countDown()
+                release.await()
+                returned.countDown()
+            }
+            resolver.ownerUid(it)
+        }
+        val profiles = if (single) mapOf(11 to "a") else mapOf(11 to "a", 22 to "b")
+        val engine = MultiTunnelEngine(device, resolver, profiles, if (single) "a" else "b",
+            { clock.get() }, { id, _, stat -> if (id == "a") stats.add(stat) }, { _, _ -> },
+            allowDirect = !single, udpObserver = observer)
+        fun open(port: Int, transport: Transport, endpoint: Int): Int {
+            device.input.add(packet(1, 2, port, 443))
+            val data = assertNotNull(transport.output.poll(2, TimeUnit.SECONDS))
+            return assertNotNull(Ipv4Packet.parse(codec.decode(data, endpoint))).sourcePort
+        }
+        fun reply(transport: Transport, ip: Int, endpoint: Int, wire: Int, marker: Int) {
+            val data = packet(2, 1, 443, wire, payload = byteArrayOf(marker.toByte()))
+            transport.input.add(ReceivedDatagram(codec.encode(data, endpoint), ip, endpoint))
+        }
+        fun control(marker: Int) {
+            val probe = packet(1, 2, 3001, 443, payload = byteArrayOf(marker.toByte()))
+            device.input.add(probe)
+            assertContentEquals(probe, direct.poll(2, TimeUnit.SECONDS))
+            reply(b, 2, 7000, open(2001, b, 7000), marker)
+            val received = device.output.poll(2, TimeUnit.SECONDS)
+            assertContentEquals(packet(2, 1, 443, 2001, payload = byteArrayOf(marker.toByte())),
+                received, "B blocked at step $marker, drops=${engine.inputDrops.queue}")
+            device.input.add(packet(0x0afe5302, 0x01010101, 2001, 53, payload = dns(marker, false)))
+            val query = codec.decode(assertNotNull(b.output.poll(2, TimeUnit.SECONDS)), 7000)
+            val id = DnsParser.parse(query.copyOfRange(28, query.size))!!.id
+            val answer = packet(0x01010101, 0x0afe5302, 53, 2001, payload = dns(id, true, 0x09090909))
+            b.input.add(ReceivedDatagram(codec.encode(answer, 7000), 2, 7000))
+            val fresh = assertNotNull(device.output.poll(2, TimeUnit.SECONDS))
+            assertEquals(marker, DnsParser.parse(fresh.copyOfRange(28, fresh.size))!!.id)
+        }
+        engine.start()
+        try {
+            engine.attach(server("a", 1, a, 1, 6000))
+            if (!single) {
+                engine.attach(server("b", 2, b, 2, 7000))
+                engine.attachDirect(object : DirectPacketStack {
+                    override fun send(packet: ByteArray) = direct.add(packet)
+                    override fun close() = Unit
+                }, 3)
+            }
+            val ports = listOf(open(1001, a, 6000), open(1002, a, 6000))
+            ports.forEachIndexed { index, wire ->
+                repeat(65) { reply(a, 1, 6000, wire, it) }
+                // Invalid endpoint acts as a FIFO barrier without taking a reply slot.
+                reply(a, 9, 6000, wire, 0)
+                awaitStat(stats) { it.unknownEndpoint == index + 1L }
+                assertEquals(index + 1L, engine.inputDrops.queue)
+                assertEquals((index + 1) * 64, engine.replyCounters.pending)
+            }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            // Two per-flow refusals. Only competition for the 129th slot displaces a tail.
+            if (!single) control(1)
+            val drops = if (single) 2L else 3L
+            assertEquals(drops, engine.inputDrops.queue)
+            assertEquals(if (single) 0L else 1L, engine.replyCounters.evicted)
+            if (detach) {
+                engine.detach("a", 1)
+                assertEquals(MultiTunnelEngine.ReplyCounters(0, 1, 127), engine.replyCounters)
+                control(2)
+            }
+            clock.addAndGet(delay)
+            release.countDown()
+            assertTrue(returned.await(2, TimeUnit.SECONDS))
+            if (!detach && delay < 1000) {
+                val replies = List(if (single) 128 else 127) {
+                    assertNotNull(Ipv4Packet.parse(assertNotNull(device.output.poll(2, TimeUnit.SECONDS))))
+                }
+                val groups = replies.groupBy { it.destinationPort }
+                assertEquals(setOf(1001, 1002), groups.keys)
+                assertEquals(if (single) listOf(64, 64) else listOf(63, 64), groups.values.map { it.size }.sorted())
+                groups.values.forEach { packets ->
+                    assertEquals(packets.indices.toList(), packets.map { it.bytes.last().toInt() })
+                }
+            } else if (!detach) awaitStat(stats) { it.unknownFlow == 128L }
+            if (single) {
+                reply(a, 1, 6000, open(1001, a, 6000), 99)
+                assertContentEquals(packet(2, 1, 443, 1001, payload = byteArrayOf(99)),
+                    device.output.poll(2, TimeUnit.SECONDS))
+            } else control(3)
+            assertTrue(device.output.isEmpty())
+            assertEquals(drops, engine.inputDrops.queue)
+            assertEquals(MultiTunnelEngine.ReplyCounters(0, if (single) 0 else 1, if (detach) 127 else 0),
+                engine.replyCounters)
+        } finally { release.countDown(); engine.close() }
+    }
+
+
     @Test fun lateVpnReplyCannotSurviveAnInFlightOwnerCheck() {
         val device = Device()
         val vpn = Transport()
