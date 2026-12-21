@@ -216,6 +216,47 @@ struct V2ServerTests
         assert(s.slotsByClient.empty() && !s.occupiedSlots);
         s.Expire3(now + seconds(1000));
         assert(!s.InUse3(port) && s.replies3.empty() && s.replyExpiry3.empty() && s.relays3.empty());
+
+        // Reconnect with every user slot held by legacy sessions. Neither an
+        // explicit close nor expiry of an unbound allocation may consume a slot.
+        client.id[0] = 3;
+        client.role = ClientRole::Admin;
+        Random(client.secret.data(), client.secret.size());
+        inv.clientId = id.client = client.id;
+        inv.clientSecret = client.secret;
+        assert(s.store.Add(client));
+        auto at = now + seconds(1001);
+        for (unsigned limit : {1u, 2u})
+        {
+            s.maxSessions = limit;
+            for (unsigned i = 0; i < limit; ++i)
+            {
+                auto user = std::make_unique<V2Server::Impl::Session>();
+                user->id[0] = uint8_t(i + 1);
+                user->client[0] = uint8_t(10 + i);
+                s.RegisterLegacy(std::move(user));
+            }
+            const auto occupied = s.slotsByClient;
+            for (unsigned cycle = 0; cycle < 10; ++cycle)
+            {
+                auto [admin, adminKey] = request(first, at, day);
+                const auto wire = v3::EncodeStun(admin, &adminKey);
+                const auto result = s.Admit3(first, wire, at, day);
+                assert(v3::ReadResponse(result, admin, &adminKey, answer) && !answer.error);
+                assert(s.Admit3(first, wire, at, day) == result);
+                assert(s.allocations3.size() == 1 && s.allocations3.at(first).managementOnly);
+                assert(!s.allocations3.at(first).lease);
+                assert(s.occupiedSlots == limit && s.slotsByClient == occupied);
+                if (cycle % 2 == 0) s.Remove3(first);
+                at += seconds(46);
+                s.Expire3(at);
+                assert(s.allocations3.empty() && s.relays3.empty() && s.expiry3.empty());
+                assert(s.occupiedSlots == limit && s.slotsByClient == occupied);
+            }
+            for (auto &entry : s.sessions) s.Close(*entry.second);
+            s.sessions.clear();
+            assert(!s.occupiedSlots && s.slotsByClient.empty());
+        }
     }
 };
 }
