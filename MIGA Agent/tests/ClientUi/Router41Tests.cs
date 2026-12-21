@@ -167,14 +167,31 @@ internal static class Router41Tests
 
     private static void TestIssue(string protocol, string text)
     {
-        string id = Guid.NewGuid().ToString("N"), device = Guid.NewGuid().ToString("N");
+        string id = Guid.NewGuid().ToString("N"), device = new string('b', 32);
         var target = new RouterTarget(id, protocol, "192.0.2.2", 25000, new string('A', 64), true);
         int mutations = 0;
         Guid operation = Guid.Empty;
-        bool lost = true, revoked = false;
+        bool lost = true, revoked = false, disconnected = false;
+        string? revokedId = null;
+        int requests = 0, nextPages = 0;
         Task<JsonElement> Request(Guid op, string scope, string action, IReadOnlyDictionary<string, object?>? fields)
         {
             Require(scope == "access");
+            requests++;
+            if (disconnected) throw new TimeoutException();
+            if (action == "devices" && revokedId != null)
+            {
+                if (fields!.ContainsKey("after"))
+                {
+                    Require((string?)fields["after"] == revokedId);
+                    nextPages++;
+                    throw new TimeoutException();
+                }
+                return Task.FromResult(JsonSerializer.SerializeToElement(new {
+                    rows = new[] { new { id = revokedId, name = "Keenetic", kind = "router", address = "10.1.0.2", revoked = 1 } },
+                    next = revokedId
+                }));
+            }
             if (action == "router")
             {
                 Require(fields!["id"] as string == id && fields.ContainsKey("initiator"));
@@ -217,6 +234,28 @@ internal static class Router41Tests
         current = Open();
         Run("IssueAsync");
         Require(mutations == 2 && Field("config") as string == text);
+        revokedId = new string('a',32);
+        Run("VerifyAsync");
+        Require(nextPages == 1 && Field("offline") is true && Field("config") as string == text && Field("blocked") is false);
+        revokedId = null;
+        Run("VerifyAsync");
+        Require(Field("offline") is false && Field("config") as string == text);
+        var view = (System.Windows.Controls.ContentControl)Field("view")!;
+        view.Content = "fixture";
+        revokedId = device;
+        Run("VerifyAsync");
+        Require(nextPages == 1 && Field("config") == null && Field("blocked") is true && Field("offline") is false && view.Content == null);
+        disconnected = true;
+        int before = requests;
+        foreach (string format in new[] { "text", "qr", "copy", "file" })
+            ((Task)type.GetMethod("FormatAsync", Flags)!.Invoke(current, [format])!).GetAwaiter().GetResult();
+        Run("VerifyAsync");
+        Require(requests == before && mutations == 2 && Field("config") == null && view.Content == null);
+        Console.WriteLine($"PASS {protocol} exact-ID revocation on first page, same-name neighbor timeout, no export or reissue after disconnect");
+        disconnected = false;
+        revokedId = null;
+        current = Open();
+        Run("IssueAsync");
         revoked = true;
         Run("VerifyAsync");
         Require(Field("config") == null && Field("blocked") is true);

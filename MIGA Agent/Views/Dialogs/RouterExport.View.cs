@@ -205,6 +205,7 @@ internal sealed partial class RouterExport
 
     private async Task FormatAsync(string format)
     {
+        if (blocked || !Active || revokePending) return;
         if (config == null) await IssueAsync();
         if (!Active || config == null || !await VerifyAsync()) return;
         if (offline && !Confirm(Offline + "\nИспользовать полученную копию?")) return;

@@ -1267,6 +1267,7 @@ internal static class UnifiedServersTests
         public List<string> SettingsMutations { get; } = [];
         public List<string> InvitationMutations { get; } = [];
         private readonly Dictionary<string, string> settingsReplies = new(StringComparer.Ordinal);
+        internal Action? BeforeCapabilitiesReply;
         internal Func<string, Task<string>>? AccessRequest;
         private bool connected;
 
@@ -1304,6 +1305,7 @@ internal static class UnifiedServersTests
                     return Task.FromResult("");
                 case nameof(ISshManager.ExecuteCheckedAsync) when Capabilities != null &&
                     args is [string command, ..] && command == "miga-server client capabilities --json":
+                    BeforeCapabilitiesReply?.Invoke();
                     return Task.FromResult(Capabilities);
                 case nameof(ISshManager.ExecuteCheckedAsync) when args is [string command, ..] && command == "miga-server server status --json":
                     return Task.FromResult(StatusReply ?? System.Text.Json.JsonSerializer.Serialize(new { running = ServerRunning, version = "1.3.0.1", sessions = 0 }));

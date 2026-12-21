@@ -53,7 +53,7 @@ public partial class AdminPanel
             if (!Available()) throw new AdminTransportUnavailableException();
             if (ssh != null)
             {
-                var channel = await ssh.ReadLiveCardChannelAsync(fingerprint);
+                var channel = await ssh.ReadLiveCardChannelAsync(fingerprint, requireRouterAccess: true);
                 if (channel == null && !Available()) throw new AdminTransportUnavailableException();
                 return channel ?? throw Changed();
             }

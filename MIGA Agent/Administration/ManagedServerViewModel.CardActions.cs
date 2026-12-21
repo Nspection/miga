@@ -24,18 +24,23 @@ public partial class ManagedServerViewModel
         binding.SshFingerprint is { Length: 64 } && binding.SshFingerprint.All(char.IsAsciiHexDigit) &&
         VerifyCardPin(binding.SshHost, binding.SshPort, binding.SshFingerprint);
 
-    internal async Task<ServerAdminChannel?> ReadLiveCardChannelAsync(string fingerprint)
+    internal async Task<ServerAdminChannel?> ReadLiveCardChannelAsync(string fingerprint, bool requireRouterAccess = false)
     {
         if (!HasLiveCardBinding(fingerprint)) return null;
         var inspection = await ServerLifecycle.ExecuteAsync(_sshManager, "inspect");
-        return await ReadInspectedChannelAsync(fingerprint, inspection);
+        return await ReadInspectedChannelAsync(fingerprint, inspection, requireRouterAccess);
     }
 
-    private async Task<ServerAdminChannel?> ReadInspectedChannelAsync(string fingerprint, ServerLifecycle.Result inspection)
+    private async Task<ServerAdminChannel?> ReadInspectedChannelAsync(string fingerprint, ServerLifecycle.Result inspection, bool requireRouterAccess = false)
     {
-        if (!HasLiveCardBinding(fingerprint) || inspection.Status != "installed" ||
+        if (inspection.Status != "installed" ||
             !string.Equals(inspection.ServerFingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
+        {
+            if (requireRouterAccess) throw new ServerAdminAccessException("Сервер не подтвердил привязку службы.");
             return null;
+        }
+        if (!HasLiveCardBinding(fingerprint)) return null;
+        var bindingHost = ConnectedHost();
         var request = ServerAdministration.ViaSsh(_sshManager, () => HasLiveCardBinding(fingerprint));
         JsonElement features;
         try { features = await request(Guid.Empty, "client", "capabilities", null); }
@@ -46,8 +51,16 @@ public partial class ManagedServerViewModel
                 ? JsonSerializer.SerializeToElement(new { management = 0 })
                 : JsonSerializer.SerializeToElement(new { });
         }
-        if (!HasLiveCardBinding(fingerprint) || features.ValueKind != JsonValueKind.Object) return null;
-        return new("SSH", "ssh", ConnectedHost(), features, request, this, SshServiceActive: inspection.Active);
+        // Never downgrade an explicit denial received before disconnect to a transport outage.
+        if (features.ValueKind != JsonValueKind.Object)
+        {
+            if (requireRouterAccess) throw new ServerAdminAccessException("Не удалось проверить права управления.");
+            return null;
+        }
+        var channel = new ServerAdminChannel("SSH", "ssh", bindingHost, features, request, this, SshServiceActive: inspection.Active);
+        if (requireRouterAccess && (!channel.Supports("management") || !channel.Supports("access_v1")))
+            throw new ServerAdminAccessException("Сервер не подтвердил права управления.");
+        return HasLiveCardBinding(fingerprint) ? channel : null;
     }
 
     internal ISshManager CardSshManager => _sshManager;

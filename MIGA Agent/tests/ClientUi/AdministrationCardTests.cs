@@ -739,6 +739,13 @@ internal static class AdministrationCardTests
                 connected => access.Session = connected ? ready : ready with { State = "recovering", AdminReady = false },
                 () => access.Session = ready with { MirrorProfileId = ready.MirrorProfileId == "" ? b : "" });
             access.Session = ready;
+            access.Reply = () =>
+            {
+                service.Status = ServiceControllerStatus.Stopped;
+                return Json("""{"management":1,"access_v1":false}""");
+            };
+            await RequireRouterDenialAsync(routerPanel.BindRouterRequest(routerCard, source));
+            service.Status = ServiceControllerStatus.Running;
             access.Reply = original;
             access.SectionReply = null;
 
@@ -777,6 +784,17 @@ internal static class AdministrationCardTests
         await TestRouterAsync();
     }
 
+    private static async Task RequireRouterDenialAsync(ServerAdminRequest request)
+    {
+        try { await request(Guid.Empty, "access", "inspect", null); }
+        catch (ServerAdminAccessException)
+        {
+            Console.WriteLine("MIGA-41: denied capabilities take precedence over a simultaneous transport loss");
+            return;
+        }
+        throw new Exception("missing permission denial");
+    }
+
     private static async Task VerifyRouterTransportAsync(ServerAdminRequest request, Action<Func<string, JsonElement>> respond,
         Action<bool> connected, Action changeRoute)
     {
@@ -793,6 +811,7 @@ internal static class AdministrationCardTests
                 target_ip = target.Host, entry_ip = target.Host, entry_port = target.Port, protocol = target.Protocol,
                 mirror_ip = (string?)null, certificate_sha256 = target.Certificate, found = true, issued = true });
             if (operation != "devices") { mutations++; throw new Exception("unexpected mutation"); }
+            if (revoked) connected(false);
             return JsonSerializer.SerializeToElement(new { rows = new[] { new { id, kind = "router", address = ip, revoked = revoked ? 1 : 0 } }, next = (string?)null });
         });
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -1401,6 +1420,14 @@ internal static class AdministrationCardTests
                     if (connected) ssh.ConnectAsync(host, 22, "root", "synthetic").GetAwaiter().GetResult();
                     else ssh.Disconnect();
                 }, () => server.AdminMirrorId = "other");
+            server.AdminMirrorId = mirror;
+            var features = fixture.Capabilities;
+            fixture.Capabilities = """{"management":1,"access_v1":false}""";
+            fixture.BeforeCapabilitiesReply = ssh.Disconnect;
+            await RequireRouterDenialAsync(panel.BindRouterRequest(card, source));
+            fixture.BeforeCapabilitiesReply = null;
+            fixture.Capabilities = features;
+            await ssh.ConnectAsync(host, 22, "root", "synthetic");
         }
         server.AdminMirrorId = null;
         fixture.AccessRequest = null;

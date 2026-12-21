@@ -115,7 +115,7 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
     private static bool Flag(JsonElement row, string key) =>
         row.TryGetProperty(key, out var value) && value.ToString() is "True" or "1";
 
-    private async Task<List<JsonElement>> ReadDevicesAsync()
+    private async Task<List<JsonElement>> ReadDevicesAsync(string? expectedId = null)
     {
         var fields = new Dictionary<string, object?> { ["id"] = target.Id };
         string last = "";
@@ -128,6 +128,12 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
             {
                 var key = row.GetProperty("id").GetString()!;
                 if (string.CompareOrdinal(key, last) <= 0) throw new InvalidDataException();
+                // A negative result for this ID is final even if a later page times out.
+                // Absence and positive matches still require the complete ordered list.
+                if (expectedId != null && key == expectedId &&
+                    (row.GetProperty("revoked").GetInt32() != 0 || row.GetProperty("kind").GetString() != "router" ||
+                     expectedId == device && row.GetProperty("address").GetString() != address))
+                    throw new InvalidDataException();
                 last = key;
                 rows.Add(row);
             }
@@ -140,14 +146,12 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
 
     private async Task<JsonElement> FindAsync(string id)
     {
-        var found = (await ReadDevicesAsync()).SingleOrDefault(d => d.GetProperty("id").GetString() == id);
-        if (found.ValueKind != JsonValueKind.Object || found.GetProperty("kind").GetString() != "router" ||
-            found.GetProperty("revoked").GetInt32() != 0) throw new InvalidDataException();
-        return found;
+        return (await ReadDevicesAsync(id)).Single(d => d.GetProperty("id").GetString() == id);
     }
 
     private async Task IssueAsync()
     {
+        if (blocked || device != null) return;
         ReadPending();
         if (pending != null) return;
         var status = await Query("status");
@@ -290,8 +294,7 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
         try
         {
             await CheckRouteAsync();
-            var row = await FindAsync(device!);
-            if (row.GetProperty("address").GetString() != address) throw new InvalidDataException();
+            await FindAsync(device!);
             revokePending = false;
         }
         catch (Exception error) when (TransportFailure(error))
@@ -303,6 +306,7 @@ internal sealed partial class RouterExport(RouterTarget target, ServerAdminReque
         {
             blocked = true;
             config = null;
+            view.Content = null;
             Notice("Не удалось подтвердить сервер, маршрут или устройство. Экспорт заблокирован. Проверьте ключ сервера, порт и ID устройства.");
             return false;
         }
