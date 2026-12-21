@@ -120,7 +120,7 @@ class MigaVpnService : VpnService() {
             val remaining = installed?.profiles?.get(target.profileId)
             verifyAdministrationTransport(transport, administrationTransport(target),
                 (current === this@MigaVpnService && original != null && remaining === original) ||
-                    (current == null && installed == null))
+                    (current == null && installed == null), command, response)
             response
         }
     }

@@ -130,7 +130,10 @@ internal class ProfileAdministration(private val pending: AdminOperationIds, pri
         val operationKey = "$scope/$operation" + if (resource.isEmpty()) "" else "/$resource"
         val response = if (operationId != null) route.request(operationId, command, validate)
         else if (mutation) pending.send(operationKey, { it.adminError() },
-            route.initiator, canonical.toString()) { id -> route.request(id, command, validate) }
+            route.initiator, canonical.toString()) { id ->
+            try { route.request(id, command, validate) }
+            catch (failure: AdministrationTransportLost) { failure.revokeReceipt(command) }
+        }
         else route.request(UUID.randomUUID(), command, validate)
         // An update job can finish with a diagnostic error and a terminal failed state.
         if (scope == "vpn" && response.optString("state") == "failed") return response

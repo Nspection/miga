@@ -110,6 +110,9 @@ internal class RouterExport(
     fun discard(reason: String) {
         config = null
         terminal = true
+        warning = ""
+        picker = null
+        revoke = false
         message = reason
         closing = false
         hide()
@@ -137,9 +140,28 @@ internal class RouterCoordinator(
         val current = owner() ?: throw AdministrationError("admin_route_unavailable")
         if (current != state.owner) throw AdministrationError("admin_route_changed")
     }
+    private fun checkDenials(revoked: Set<RevokedAccess>) {
+        if (state.config == null) return
+        val id = state.device?.getString("id") ?: return
+        if (RevokedAccess(state.route, id) in revoked) throw AdministrationError("device_revoked")
+        if (RevokedAccess(state.route) in revoked) throw AdministrationError("client_revoked")
+    }
+
     private suspend fun command(op: String, args: JSONObject = JSONObject()): JSONObject {
         requireOwner()
-        return request(op, args, null).also { requireOwner() }
+        val response = try { request(op, args, null) }
+        catch (failure: AdministrationTransportLost) {
+            if (state.config != null) {
+                failure.denial?.let { throw AdministrationError(it) }
+                checkDenials(failure.revoked)
+            }
+            throw failure
+        }
+        // Consume a matching revocation before checking the connection again or
+        // requesting the next page. Positive results still require a complete read.
+        if (state.config != null) checkDenials(revokedAccess(op, args, response))
+        requireOwner()
+        return response
     }
     suspend fun confirmManualReview() {
         check(state.legacyUnknown)
@@ -486,9 +508,19 @@ internal fun RouterPane(state: RouterExport, coordinator: RouterCoordinator, con
                         controller.accessCommand("revoke_device", JSONObject().put("id", route).put("device_id", d.getString("id")))
                         discard("Устройство отозвано.")
                     } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) {
-                        coordinator.checkCopy()
-                        if (!terminal) message = "Отзыв не подтверждён. Обновите состояние."
+                    catch (failure: Exception) {
+                        val lost = failure as? AdministrationTransportLost
+                        when {
+                            lost?.denial != null -> discard(adminMessage(AdministrationError(lost.denial)))
+                            lost == null && failure is AdministrationError && failure.code in setOf(
+                                "device_revoked", "device_not_found", "client_revoked", "route_not_found",
+                                "permission_denied", "identity_changed", "identity_unavailable", "session_changed"
+                            ) -> discard(adminMessage(failure))
+                            else -> {
+                                coordinator.checkCopy()
+                                if (!terminal) message = "Отзыв не подтверждён. Обновите состояние."
+                            }
+                        }
                     }
                 }
             }, enabled = enabled) { Text("Отозвать") } })

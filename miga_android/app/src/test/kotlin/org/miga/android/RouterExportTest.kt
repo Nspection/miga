@@ -437,6 +437,85 @@ class RouterExportTest {
         }.isFailure)
     }
 
+    @Test fun receivedRevocationSurvivesInterruptedReadOnlyForExactDeviceOrRoute() = runBlocking {
+        for (stage in listOf("page", "owner", "vpn")) for (scope in listOf("devices", "list")) {
+            for (matching in listOf(true, false)) {
+                var connected = true
+                var pages = 0
+                val view = RouterExport("route", "awg2", "192.0.2.7", "owner", "Keenetic", null)
+                view.config = profile(false)
+                view.port = 51820
+                view.device = JSONObject().put("id", "device").put("address", "10.1.2.4")
+                view.selected = true
+                val token = view.generation
+                val coordinator = RouterCoordinator(view, { if (connected) "owner" else null },
+                    { null }, { error("mutation") }) { op, args, uuid ->
+                    assertNull(uuid)
+                    if (op != scope) {
+                        assertEquals("devices", op)
+                        JSONObject().put("rows", JSONArray().put(JSONObject().put("id", "device")
+                            .put("kind", "router").put("address", "10.1.2.4")))
+                    } else {
+                        pages++
+                        if (args.has("after")) {
+                            connected = false
+                            throw java.net.SocketTimeoutException()
+                        }
+                        val id = if (!matching) "other" else if (op == "devices") "device" else "route"
+                        val row = JSONObject().put("id", id).put("name", "Keenetic").put("revoked", 1)
+                        val response = JSONObject().put("rows", JSONArray().put(row)).put("next", id)
+                        if (stage != "page") connected = false
+                        if (stage == "vpn") verifyAdministrationTransport(Any(), null, true,
+                            JSONObject().put("scope", "access").put("operation", op).put("params", args), response)
+                        response
+                    }
+                }
+                repeat(3) { coordinator.checkCopy() }
+                val case = "$stage $scope $matching"
+                assertEquals(case, matching, view.terminal)
+                assertEquals(case, matching, view.config == null)
+                assertEquals(case, !matching, view.accepts(token))
+                assertEquals(case, if (!matching && stage == "page") 2 else 1, pages)
+                assertEquals(case, if (matching) "" else "Нет связи с сервером. Актуальность конфигурации не проверена", view.warning)
+            }
+        }
+    }
+
+    @Test fun lostVpnChannelKeepsOnlyScopedNegativeEvidence() {
+        fun lost(op: String, response: JSONObject): AdministrationTransportLost {
+            val command = JSONObject().put("scope", "access").put("operation", op)
+                .put("params", JSONObject().put("id", "route").put("device_id", "device"))
+            return runCatching { verifyAdministrationTransport(Any(), null, true, command, response) }
+                .exceptionOrNull() as AdministrationTransportLost
+        }
+        assertEquals(setOf(RevokedAccess("route", "device")),
+            lost("revoke_device", JSONObject().put("ok", true)).revoked)
+        assertTrue(lost("router", JSONObject().put("ok", true).put("config", "private")).revoked.isEmpty())
+        assertEquals("permission_denied", lost("devices", JSONObject().put("error", "permission_denied")).denial)
+        assertNull(lost("devices", JSONObject().put("error", "untrusted")).denial)
+    }
+
+    @Test fun acknowledgedRevokeReleasesOnlyItsOwnJournalOnTransportLoss() = runBlocking {
+        val registry = AdminOperationIds()
+        val command = JSONObject().put("scope", "access").put("operation", "revoke_device")
+            .put("params", JSONObject().put("id", "route").put("device_id", "device"))
+        val lost = AdministrationTransportLost(setOf(RevokedAccess("route", "device")))
+        val result = registry.send("access/revoke_device/route", { "" }, "admin", command.toString()) {
+            lost.revokeReceipt(command)
+        }
+        assertTrue(result.getBoolean("ok"))
+        command.getJSONObject("params").put("device_id", "other")
+        val failure = runCatching {
+            registry.send("access/revoke_device/route", { "" }, "admin", command.toString()) {
+                lost.revokeReceipt(command)
+            }
+        }.exceptionOrNull()
+        assertSame(lost, failure)
+        command.getJSONObject("params").put("device_id", "device")
+        command.put("operation", "reissue")
+        assertSame(lost, runCatching { lost.revokeReceipt(command) }.exceptionOrNull())
+    }
+
     @Test fun statusSupportedBySshWithoutSecretsOnCommandLine() {
         val cmd = JSONObject().put("scope", "access").put("operation", "router_status")
             .put("params", JSONObject().put("initiator", "hidden"))
