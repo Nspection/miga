@@ -29,6 +29,13 @@ public:
     void Probed(const Probe& probe, std::optional<bool> present, Clock::time_point now);
     std::optional<uint32_t> Reverse(const SocketTuple& wire, size_t server, int64_t timestamp, Clock::time_point now) const;
     size_t Size() const;
+    // The network thread owns this index, including mappings retained across reloads.
+    template<class Visitor> void DirectReplyPorts(Visitor visit) const {
+        for (const auto& entry : reverse_) {
+            const auto& key = entry.first;
+            if (!key.server && !visit(key.flow.proto, key.flow.dstPort)) break;
+        }
+    }
     void Clear();
 private:
     struct Flow {

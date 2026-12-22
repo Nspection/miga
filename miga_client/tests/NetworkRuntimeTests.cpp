@@ -791,8 +791,79 @@ struct NetworkRuntimeTests {
         submissions.clear();
         std::cout << "Alternative protocol round trip passed" << std::endl;
     }
+    static void ReplyFilterTests(Logger& logger, ConfigManager& source) {
+        Impl::ReplyFilter plan;
+        plan.localUdp.insert(45000);
+        assert(plan.Add(6, 443) && plan.Add(17, 3478));
+        const auto captured = [&](bool tcp, uint16_t from, uint16_t to, uint8_t flags = 16, bool outbound = false) {
+            auto packet = MakePacket(tcp, from, to);
+            packet.address.Outbound = outbound;
+            if (tcp) packet.bytes->at(33) = flags;
+            assert(WinDivertHelperCompileFilter(plan.Expression().c_str(), WINDIVERT_LAYER_NETWORK, nullptr, 0, nullptr, nullptr));
+            return WinDivertHelperEvalFilter(plan.Expression().c_str(), packet.bytes->data(),
+                static_cast<UINT>(packet.bytes->size()), &packet.address);
+        };
+        assert(captured(true, 443, 51001) && !captured(false, 443, 51001));
+        assert(!captured(true, 3478, 51001) && captured(false, 3478, 51001));
+        assert(captured(false, 53, 51001) && captured(false, 50000, 45000));
+        assert(!captured(false, 50000, 51001) && captured(false, 50000, 51001, 0, true));
+        for (uint8_t flag : {1, 2, 4}) assert(captured(true, 50000, 51001, flag));
+        assert(!captured(true, 50000, 51001) && captured(true, 50000, 51001, 16, true));
+        plan.acks.insert({0xc0000201, 0xcb007101, 50000, 51001});
+        assert(!captured(true, 50000, 51001, 16, true));
+        assert(captured(true, 50001, 51001, 16, true));
+        for (uint8_t flag : {1, 2, 4, 18, 24, 48}) assert(captured(true, 50000, 51001, flag, true));
+        auto payload = MakePacket(true, 50000, 51001);
+        payload.bytes->push_back(1);
+        Write16(payload.bytes->data() + 2, 41);
+        payload.bytes->at(33) = 16;
+        assert(WinDivertHelperEvalFilter(plan.Expression().c_str(), payload.bytes->data(), 41, &payload.address));
+        for (uint16_t port = 50001; port < 50016; ++port) plan.acks.insert({0xc0000201, 0xcb007101, port, 51001});
+        for (uint16_t i = 0; i < 61; ++i) assert(plan.Add(17, 8000 + i));
+        assert(captured(false, 8060, 51001) && !captured(false, 8061, 51001));
+        assert(!plan.Add(17, 8061) && captured(false, 50000, 51001));
+
+        auto runtime = Fixture(logger, source);
+        auto& rt = *runtime;
+        rt.api.open = [](const char*, WINDIVERT_LAYER, INT16, UINT64) -> HANDLE {return INVALID_HANDLE_VALUE;};
+        rt.api.close = [](HANDLE) -> BOOL {return TRUE;};
+        rt.api.shutdown = [](HANDLE, WINDIVERT_SHUTDOWN) -> BOOL {return TRUE;};
+        rt.readers.push_back(reinterpret_cast<HANDLE>(10));
+        Configuration split{};
+        assert(!rt.UpdateReader(split, 17, 443));
+        assert(rt.readers.size() == 1 && rt.installed.services.empty());
+        rt.api.open = [](const char* filter, WINDIVERT_LAYER, INT16, UINT64) -> HANDLE {
+            return std::string_view(filter) == DirectIp::Filter ? reinterpret_cast<HANDLE>(11) : INVALID_HANDLE_VALUE;
+        };
+        assert(rt.UpdateReader(split, 17, 443) && rt.installed.broad);
+        assert(rt.AdvanceReader() && !rt.AdvanceReader());
+        assert(rt.readers.front() == reinterpret_cast<HANDLE>(11));
+        rt.api.open = [](const char*, WINDIVERT_LAYER, INT16, UINT64) -> HANDLE {return reinterpret_cast<HANDLE>(12);};
+        assert(rt.UpdateReader(split) && !rt.installed.broad && rt.AdvanceReader());
+        rt.config = std::make_shared<Configuration>(split);
+        for (uint32_t port = 1; port <= 20; ++port) rt.ackSamples[{1, 2, port, 443}] = {1, port + 12};
+        rt.RankAcks(Clock::now());
+        assert(rt.installed.acks.size() == 16 && rt.installed.acks.contains({1, 2, 20, 443}));
+        assert(!rt.installed.acks.contains({1, 2, 4, 443}) && rt.AdvanceReader());
+        const auto now = Clock::now();
+        rt.RankAcks(now + std::chrono::seconds(9));
+        assert(rt.ackSamples.size() == 20);
+        rt.ackSamples.at({1, 2, 4, 443}).hits = 100;
+        rt.RankAcks(now + std::chrono::seconds(10));
+        assert(rt.installed.acks.empty() && rt.AdvanceReader());
+        rt.ackSamples.at({1, 2, 4, 443}).hits = 100;
+        rt.ackSamples.at({1, 2, 20, 443}).hits = 80;
+        rt.RankAcks(now + std::chrono::seconds(11));
+        assert(rt.installed.acks.contains({1, 2, 4, 443}) && rt.AdvanceReader());
+        assert(rt.ResetAck({1, 2, 20, 443}) && !rt.installed.acks.contains({1, 2, 20, 443}));
+        assert(rt.AdvanceReader());
+        split.fullRoutingServerId = 1;
+        assert(rt.UpdateReader(split) && rt.installed.broad && rt.installed.acks.empty());
+    }
+
     static void Run() {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+        ReplyFilterTests(logger, source);
         assert(RoutingRecovery(logger, source));
         AlternativeProtocol(logger, source);
         RouteRefresh(logger, source);

@@ -16,6 +16,8 @@
 #include "runtime/WindowsSnapshot.h"
 #include <future>
 #include <list>
+#include <set>
+#include <map>
 #include <thread>
 #include <string_view>
 
@@ -207,6 +209,36 @@ struct NetworkRuntime::Impl {
     bool SyntheticAddress(uint32_t ip) const {
         return SyntheticDnsResolver::Contains(*config, ip);
     }
+    using TcpKey = std::array<uint32_t, 4>;
+    static TcpKey TcpIdentity(const SocketTuple& tuple) {
+        return {tuple.localIp, tuple.remoteIp, tuple.localPort, tuple.remotePort};
+    }
+    struct AckSample {
+        uint64_t generation;
+        unsigned hits;
+        Clock::time_point observed = Clock::now();
+    };
+    std::map<TcpKey, AckSample> ackSamples;
+    std::set<TcpKey> selectedAcks;
+    Clock::time_point rankAfter{}, sampleAfter{};
+    void RankAcks(Clock::time_point now);
+    bool ResetAck(const TcpKey& key);
+    struct ReplyFilter {
+        std::set<TcpKey> acks;
+        static constexpr size_t Limit = 64;
+        std::set<std::pair<uint8_t, uint16_t>> services;
+        std::set<uint16_t> localUdp;
+        bool broad = false;
+        bool Add(uint8_t protocol, uint16_t port);
+        std::string Expression() const;
+        bool operator==(const ReplyFilter&) const = default;
+    };
+    // Sends stay on one handle while the network thread drains old readers in order.
+    std::deque<HANDLE> readers;
+    ReplyFilter installed;
+    Clock::time_point refreshAfter{};
+    bool UpdateReader(const Configuration& next, uint8_t protocol = 0, uint16_t port = 0);
+    bool AdvanceReader();
     bool Issue(Receive& receive);
     void ApplyPrepared();
     void PublishConfiguration(std::shared_ptr<const Configuration> next);

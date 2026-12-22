@@ -44,7 +44,48 @@ static void TestDelayedConnect(uint64_t parent, bool sameProcess, bool ambiguous
     assert(result.route.kind == FlowRoute::Kind::Direct && result.owner == reused);
 }
 
+static void TestRepeatedLookup() {
+    auto directory = std::make_unique<SocketDirectory>();
+    FlowTable flows(*directory);
+    const auto now = Clock::now();
+    PacketView a;
+    a.tuple = {17, 1, 51000, 2, 443};
+    PacketView b = a;
+    b.tuple.localPort += 64;
+    RouteDecision tunnel;
+    tunnel.ownerIndependent = true;
+    tunnel.route = {FlowRoute::Kind::Tunnel, 7, 0};
+    assert(flows.Commit(a, 100, tunnel, now));
+    assert(flows.Commit(b, 101, {}, now));
+    for (int i = 0; i < 3; ++i) {
+        assert(flows.Lookup(a, 103, now).route.serverId == 7);
+        assert(flows.Lookup(a, 99, now).action == FlowTable::Action::Drop);
+        const auto direct = flows.Lookup(b, 103, now);
+        assert(direct.action == FlowTable::Action::Send && direct.route.kind == FlowRoute::Kind::Direct);
+    }
+    assert(flows.Lookup(a, 104, now).route.serverId == 7);
+    flows.Servers({});
+    assert(flows.Lookup(a, 105, now).route.kind == FlowRoute::Kind::Unavailable);
+    assert(flows.Commit(a, 106, {}, now));
+    assert(flows.Lookup(a, 107, now).route.kind == FlowRoute::Kind::Direct);
+    const auto later = now + std::chrono::minutes(21);
+    flows.Cleanup(later);
+    assert(flows.Lookup(a, 108, later).action == FlowTable::Action::Classify);
+    assert(flows.Commit(a, 109, tunnel, later));
+    assert(flows.Lookup(a, 110, later).route.serverId == 7);
+    flows.Clear();
+    assert(flows.Lookup(a, 111, later).action == FlowTable::Action::Classify);
+    a.tuple.ipv6 = true;
+    b = a;
+    b.tuple.remote6[15] = 1;
+    assert(flows.Commit(a, 112, tunnel, later));
+    assert(flows.Commit(b, 112, {}, later));
+    assert(flows.Lookup(a, 113, later).route.serverId == 7);
+    assert(flows.Lookup(b, 113, later).route.kind == FlowRoute::Kind::Direct);
+}
+
 int main() {
+    TestRepeatedLookup();
     TestDelayedConnect(0, true, false);
     TestDelayedConnect(145541, true, false);
     TestDelayedConnect(123, true, false);
@@ -112,6 +153,7 @@ int main() {
     probingSockets->Probed(ownerProbes[0], false, idleAgain);
     probingFlows.Probed(routeProbes[0], false, idleAgain);
     assert(!probeOwner->activity->present && probingFlows.Size() == 0);
+    assert(probingFlows.Lookup(packet, 1003, idleAgain).action == FlowTable::Action::Classify);
     auto seedSockets = std::make_unique<SocketDirectory>(); FlowTable seeded(*seedSockets);
     auto seedOwner = seedSockets->Observe(packet.tuple,
         std::make_shared<const SocketOwner>(SocketOwner{process, 60, 1100}), now);
