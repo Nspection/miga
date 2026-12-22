@@ -27,19 +27,31 @@ std::span<const uint8_t> Payload(const Packet& packet) {
 
 Packet MakePacket(const WINDIVERT_ADDRESS& address, const SocketTuple& tuple, bool outbound,
     std::span<const uint8_t> payload, PacketBufferPool& buffers, Clock::time_point now) {
-    std::vector<uint8_t> bytes(28 + payload.size());
-    bytes[0] = 0x45;
-    bytes[8] = 64;
-    bytes[9] = 17;
-    Write16(bytes.data() + 2, static_cast<uint16_t>(bytes.size()));
-    Write32(bytes.data() + 12, tuple.localIp);
-    Write32(bytes.data() + 16, tuple.remoteIp);
-    Write16(bytes.data() + 20, tuple.localPort);
-    Write16(bytes.data() + 22, tuple.remotePort);
-    Write16(bytes.data() + 24, static_cast<uint16_t>(bytes.size() - 20));
-    std::copy(payload.begin(), payload.end(), bytes.begin() + 28);
+    const size_t header = tuple.ipv6 ? 40 : 20;
+    const auto udpLength = static_cast<uint16_t>(8 + payload.size());
+    std::vector<uint8_t> bytes(header + udpLength);
+    if (tuple.ipv6) {
+        bytes[0] = 0x60;
+        Write16(bytes.data() + 4, udpLength);
+        bytes[6] = 17;
+        bytes[7] = 64;
+        std::copy(tuple.local6.begin(), tuple.local6.end(), bytes.begin() + 8);
+        std::copy(tuple.remote6.begin(), tuple.remote6.end(), bytes.begin() + 24);
+    } else {
+        bytes[0] = 0x45;
+        bytes[8] = 64;
+        bytes[9] = 17;
+        Write16(bytes.data() + 2, static_cast<uint16_t>(bytes.size()));
+        Write32(bytes.data() + 12, tuple.localIp);
+        Write32(bytes.data() + 16, tuple.remoteIp);
+    }
+    Write16(bytes.data() + header, tuple.localPort);
+    Write16(bytes.data() + header + 2, tuple.remotePort);
+    Write16(bytes.data() + header + 4, udpLength);
+    std::copy(payload.begin(), payload.end(), bytes.begin() + header + 8);
     Packet packet{buffers.Copy(bytes.data(), bytes.size()), address, {}, now};
     packet.address.Outbound = outbound;
+    packet.address.IPv6 = tuple.ipv6;
     packet.address.Loopback = (tuple.localIp >> 24) == 127 && (tuple.remoteIp >> 24) == 127;
     packet.view.Read(bytes.data(), bytes.size());
     return packet;
@@ -240,7 +252,8 @@ bool SyntheticDnsResolver::StartQuery(const Key& key, const Packet& origin, Pack
     if (wire.empty()) return false;
     const SocketTuple tuple{17, key.source, Port(), key.upstream, 53};
     QueryState state{key, tuple, origin.address, std::move(wire), now + queryLifetime, wakeAddress};
-    state.ticket = std::make_shared<Ticket>(id, true, state.expires);
+    const auto routeRevision = origin.view.tuple.ipv6 && !key.server ? revision_ : 0;
+    state.ticket = std::make_shared<Ticket>(id, true, state.expires, routeRevision);
     const auto position = queries_.emplace(id, std::move(state)).first;
     pending_.emplace(key, id);
     deadlines_.Set(id, now + retryDelay);
@@ -257,7 +270,12 @@ void SyntheticDnsResolver::QueueQuery(const QueryState& state, PacketBufferPool&
     Clock::time_point now, Outputs& outputs) {
     const auto server = state.key.server;
     const FlowRoute route = server ? FlowRoute{FlowRoute::Kind::Tunnel, server, 0} : FlowRoute{};
-    outputs.push_back({MakePacket(state.address, state.tuple, true, state.wire, buffers, now), route, state.ticket});
+    auto address = state.address;
+    if (address.IPv6) {
+        address.Network.IfIdx = state.key.interfaceIndex;
+        address.Network.SubIfIdx = 0;
+    }
+    outputs.push_back({MakePacket(address, state.tuple, true, state.wire, buffers, now), route, state.ticket});
 }
 
 const SyntheticDnsResolver::Answer* SyntheticDnsResolver::Resolve(const Key& key, const Packet& origin,
@@ -272,8 +290,7 @@ const SyntheticDnsResolver::Answer* SyntheticDnsResolver::Resolve(const Key& key
 void SyntheticDnsResolver::Reply(const Packet& query, std::span<const uint8_t> wire,
     PacketBufferPool& buffers, Outputs& outputs) {
     if (wire.empty()) return;
-    const auto& tuple = query.view.tuple;
-    outputs.push_back({MakePacket(query.address, {17, tuple.remoteIp, 53, tuple.localIp, tuple.localPort},
+    outputs.push_back({MakePacket(query.address, query.view.IncomingTuple(),
         false, wire, buffers, Clock::now()), {}});
 }
 
@@ -329,19 +346,26 @@ void SyntheticDnsResolver::CompleteLookup(const Key& lookupKey, const Key& key, 
 }
 
 bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& config, PacketBufferPool& buffers,
-    Clock::time_point now, Outputs& outputs, size_t replyServer) {
+    Clock::time_point now, Outputs& outputs, size_t replyServer, TunnelRouteCache* routes) {
     const auto question = ParseSyntheticDnsQuestion(Payload(packet));
     if (!question || question->requiresPassthrough || !(question->flags & 0x0100) || question->type != 1 ||
         packet.address.Loopback || (packet.view.tuple.remoteIp >> 24) == 127) return false;
     const auto normalized = NormalizeSyntheticDnsName(question->name);
     if (!normalized || !Qualified(*normalized)) return false;
+    const auto& tuple = packet.view.tuple;
+    TunnelRouteCache::Ipv4Dns upstream{tuple.remoteIp, tuple.localIp, packet.address.Network.IfIdx};
+    if (tuple.ipv6) {
+        if (!routes || config.fullRoutingServerId || !Port()) return false;
+        const auto paired = routes->PairedRouterDns(tuple.remote6, packet.address.Network.IfIdx);
+        if (!paired) return false;
+        upstream = *paired;
+    }
     Cleanup(now, config, buffers, outputs);
     if (!Configure(config) || listeners_ >= maxListeners) {
         FailClient(packet, buffers, outputs);
         return true;
     }
-    const auto upstream = packet.view.tuple.remoteIp;
-    Key key{*normalized, 0, upstream, packet.view.tuple.localIp, packet.address.Network.IfIdx};
+    Key key{*normalized, 0, upstream.upstream, upstream.source, upstream.interfaceIndex};
     const auto* domain = config.Domain(*normalized);
     // Other applications' process rules do not make a domain public. A
     // competing static IP rule still requires the original direct lookup.

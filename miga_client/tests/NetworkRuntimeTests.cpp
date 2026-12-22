@@ -50,6 +50,7 @@ namespace {
 std::vector<std::vector<uint8_t>> submissions;
 std::mutex submissionMutex;
 bool lastSubmissionOutbound = false;
+WINDIVERT_ADDRESS lastSubmissionAddress{};
 struct SendState {DWORD length; bool cancelled = false;};
 std::unordered_map<OVERLAPPED*, SendState> pendingSends;
 BOOL PendingSend(HANDLE, const VOID*, UINT length, UINT*, UINT64,
@@ -103,7 +104,8 @@ BOOL ShutdownMock(HANDLE, WINDIVERT_SHUTDOWN) {return TRUE;}
 BOOL SendMock(HANDLE, const VOID* data, UINT length, UINT* sent, UINT64,
     const WINDIVERT_ADDRESS* metadata, UINT addresses, OVERLAPPED*) {
     std::lock_guard lock(submissionMutex);
-    lastSubmissionOutbound = metadata[addresses / sizeof(WINDIVERT_ADDRESS) - 1].Outbound != 0;
+    lastSubmissionAddress = metadata[addresses / sizeof(WINDIVERT_ADDRESS) - 1];
+    lastSubmissionOutbound = lastSubmissionAddress.Outbound != 0;
     size_t offset = 0;
     for (UINT i = 0; i < addresses / sizeof(WINDIVERT_ADDRESS); ++i) {
         const auto size = Ipv4BatchPacketLength(static_cast<const uint8_t*>(data), length, offset);
@@ -501,6 +503,15 @@ struct SyntheticDnsResolverTestAccess {
 
 struct TunnelRouteCacheTestAccess {
     static void Change(TunnelRouteCache& routes, uint32_t index) { routes.Changed(index); }
+    static bool SameRouter(const MIB_IPNET_ROW2& neighbor4, const MIB_IPNET_ROW2* neighbor6, const Ip6& server) {
+        return TunnelRouteCache::SameRouter(neighbor4, neighbor6, server);
+    }
+    static void SetPairedDns(TunnelRouteCache& routes, const Ip6& server,
+        uint32_t interfaceIndex, TunnelRouteCache::Ipv4Dns ipv4) {
+        routes.routerDns_ = {{server, interfaceIndex, ipv4}};
+        routes.routerDnsRevision_ = routes.Revision();
+        routes.routerDnsChecked_ = Clock::now();
+    }
 };
 
 struct NetworkRuntimeTests {

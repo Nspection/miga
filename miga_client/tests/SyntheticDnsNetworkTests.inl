@@ -500,6 +500,142 @@
         runtime->config = split;
         runtime->published.store(split);
         before = submissions.size();
+        {
+            const Ip6 router{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x52, 0xff, 0x20, 0xff, 0xfe, 0xe8, 0xa0, 0xa9};
+            const Ip6 client{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2};
+            MIB_IPNET_ROW2 neighbor4{};
+            const std::array<uint8_t, 6> mac{0x50, 0xff, 0x20, 0xe8, 0xa0, 0xa9};
+            std::copy(mac.begin(), mac.end(), neighbor4.PhysicalAddress);
+            neighbor4.PhysicalAddressLength = static_cast<ULONG>(mac.size());
+            neighbor4.State = NlnsReachable;
+            auto neighbor6 = neighbor4;
+            assert(TunnelRouteCacheTestAccess::SameRouter(neighbor4, &neighbor6, router));
+            assert(TunnelRouteCacheTestAccess::SameRouter(neighbor4, nullptr, router));
+            assert(!TunnelRouteCacheTestAccess::SameRouter(neighbor4, nullptr, client));
+            ++neighbor6.PhysicalAddress[0];
+            assert(!TunnelRouteCacheTestAccess::SameRouter(neighbor4, &neighbor6, router));
+            auto unknownNeighbor = neighbor4;
+            unknownNeighbor.State = NlnsIncomplete;
+            assert(!TunnelRouteCacheTestAccess::SameRouter(unknownNeighbor, &neighbor4, router));
+            assert(!TunnelRouteCacheTestAccess::SameRouter(neighbor4, &unknownNeighbor, router));
+            const auto request = [&](uint16_t id, const char* name = "dual-stack.example",
+                uint16_t type = 1, uint32_t index = 7, bool unknown = false) {
+                const auto wire = BuildSyntheticDnsQuery(name, type, id);
+                Packet packet{};
+                packet.bytes = std::make_shared<std::vector<uint8_t>>(48 + wire.size());
+                auto& bytes = *packet.bytes;
+                bytes[0] = 0x60;
+                Write16(bytes.data() + 4, static_cast<uint16_t>(wire.size() + 8));
+                bytes[6] = 17;
+                bytes[7] = 64;
+                std::copy(client.begin(), client.end(), bytes.begin() + 8);
+                std::copy(router.begin(), router.end(), bytes.begin() + 24);
+                if (unknown) ++bytes[39];
+                Write16(bytes.data() + 40, 53300);
+                Write16(bytes.data() + 42, 53);
+                Write16(bytes.data() + 44, static_cast<uint16_t>(wire.size() + 8));
+                std::copy(wire.begin(), wire.end(), bytes.begin() + 48);
+                packet.address.Outbound = packet.address.IPv6 = 1;
+                packet.address.Timestamp = 200;
+                packet.address.Network.IfIdx = index;
+                packet.address.Network.SubIfIdx = 3;
+                assert(packet.view.Read(bytes.data(), bytes.size()));
+                return packet;
+            };
+            auto& routes = runtime->windowsRoutes;
+            TunnelRouteCacheTestAccess::SetPairedDns(routes, router, 7, {resolver, 0xc0000201, 7});
+            const auto lookup = [&](Packet packet) {
+                observe(packet, 111, "chrome.exe");
+                const auto count = submissions.size();
+                receive(packet);
+                assert(submissions.size() == count + 1 && lastSubmissionOutbound);
+                return unwrap(submissions.back(), 1);
+            };
+            const auto expectResponse = [&](uint16_t id) {
+                const auto& reply = submissions.back();
+                assert(!lastSubmissionOutbound && lastSubmissionAddress.IPv6 && lastSubmissionAddress.UDPChecksum &&
+                    lastSubmissionAddress.Network.IfIdx == 7 && lastSubmissionAddress.Network.SubIfIdx == 3);
+                PacketView view;
+                assert(view.Read(reply.data(), reply.size()));
+                assert(view.tuple.ipv6 && view.tuple.local6 == router && view.tuple.remote6 == client &&
+                    view.tuple.localPort == 53 && view.tuple.remotePort == 53300);
+                const auto wire = std::span<const uint8_t>(reply).subspan(48);
+                const auto message = ReadSyntheticDnsResponse(wire);
+                assert(Read16(wire.data()) == id && message && message->addresses.size() == 1);
+                const auto ip = message->addresses.front().first;
+                assert(SyntheticDnsStore::Contains(ip));
+                return ip;
+            };
+            const auto upstream = lookup(request(2001));
+            assert(Read32(upstream.data() + 16) == resolver);
+            const auto count = submissions.size();
+            fromServer(answer(upstream, shared, 120), 1);
+            assert(submissions.size() == count + 1);
+            const auto firstIp = expectResponse(2001);
+
+            receive(request(2002));
+            assert(submissions.size() == count + 2 && expectResponse(2002) == firstIp);
+
+            const auto passthrough = [&](Packet packet) {
+                const auto count = submissions.size();
+                receive(packet);
+                assert(submissions.size() == count + 1 && lastSubmissionOutbound &&
+                    submissions.back() == *packet.bytes);
+            };
+            passthrough(request(2003, "dual-stack.example", 28));
+            passthrough(request(2004, "nas.home.arpa"));
+            passthrough(request(2005, "nas"));
+            passthrough(request(2006, "dual-stack.example", 1, 8));
+            passthrough(request(2007, "dual-stack.example", 1, 7, true));
+            split->dnsResolverEnabled = false;
+            passthrough(request(2008));
+            split->dnsResolverEnabled = true;
+
+            auto directRequest = request(2010, "dual-stack-direct.example");
+            Write16(directRequest.bytes->data() + 40, 53301);
+            assert(directRequest.view.Read(directRequest.bytes->data(), directRequest.bytes->size()));
+            const auto directCount = submissions.size();
+            receive(directRequest);
+            assert(submissions.size() == directCount + 3);
+            const auto helper = submissions[directCount];
+            assert(Read32(helper.data() + 12) == 0xc0000201 && Read32(helper.data() + 16) == resolver);
+            receive(answer(helper, shared));
+            assert(submissions.size() == directCount + 4 && !lastSubmissionOutbound);
+            const auto& directReply = submissions.back();
+            assert(Read16(directReply.data() + 42) == 53301 && Read16(directReply.data() + 48) == 2010);
+            assert(lastSubmissionAddress.Network.IfIdx == 7 && lastSubmissionAddress.IPv6);
+
+            SyntheticDnsResolver::Outputs retry;
+            auto delayed = request(2011, "dual-stack-route-change.example");
+            const auto now = Clock::now();
+            auto& dnsResolver = runtime->syntheticDns;
+            assert(dnsResolver.Query(delayed, *split, runtime->buffers, now, retry, 0, &routes));
+            const auto directTicket = retry.front().ticket;
+            assert(directTicket->networkRevision == routes.Revision());
+            retry.clear();
+            // A more specific route can appear on an unrelated interface.
+            TunnelRouteCacheTestAccess::Change(routes, 8);
+            dnsResolver.SetNetworkRevision(routes);
+            dnsResolver.Cleanup(now + std::chrono::seconds(2), *split, runtime->buffers, retry);
+            const auto retryDirect = std::find_if(retry.begin(), retry.end(), [&](const auto& item) {
+                return item.ticket == directTicket;
+            });
+            assert(retryDirect != retry.end());
+            const auto retryCount = submissions.size();
+            runtime->SendDns(*retryDirect);
+            assert(submissions.size() == retryCount);
+            Pump(*runtime);
+
+            TunnelRouteCacheTestAccess::Change(routes, 7);
+            const auto changedResolver = uint32_t(0xc0a80301);
+            TunnelRouteCacheTestAccess::SetPairedDns(routes, router, 7, {changedResolver, 0xc0000201, 7});
+            for (auto& [id, route] : runtime->routes) route.revision = routes.Revision();
+            const auto changed = lookup(request(2009));
+            assert(Read32(changed.data() + 16) == changedResolver);
+            fromServer(answer(changed, shared + 1, 120), 1);
+            assert(expectResponse(2009) != firstIp);
+        }
+        before = submissions.size();
         auto tunnelDns = dns(BuildSyntheticDnsQuery(tunnelName, 1, 1001), {17, 0xc0000201, 53001, resolver, 53}, true);
         observe(tunnelDns, 110, "chrome.exe");
         auto& assignedSession = split->servers[0].transport->session;

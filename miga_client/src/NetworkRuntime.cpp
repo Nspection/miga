@@ -622,7 +622,8 @@ void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
         auto address = packet.address;
         auto bytes = packet.bytes->data();
         WinDivertHelperCalcChecksums(bytes, static_cast<UINT>(packet.view.length), &address, 0);
-        if (reinject.SendDirect(network, bytes, packet.view.length, address, nullptr)) return;
+        if ((!item.ticket->networkRevision || item.ticket->networkRevision == windowsRoutes.Revision()) &&
+            reinject.SendDirect(network, bytes, packet.view.length, address, nullptr)) return;
     } else if (auto server = config->ById(route.serverId); server && server->transport->ReadyForDns()) {
         auto ready = routes.find(route.serverId);
         if (ready != routes.end() && ready->second.mtu && ready->second.revision == windowsRoutes.Revision()) {
@@ -1664,7 +1665,11 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
     bool allowSyntheticDns, Clock::time_point capturedAt, bool waitedForRoute) {
     const bool synthetic = SyntheticAddress(view.tuple.remoteIp);
     if (synthetic && !config->dnsResolverEnabled) {Drop("synthetic_dns_disabled"); return;}
-    if (!view.tuple.ipv6 && allowSyntheticDns && config->dnsResolverEnabled && !synthetic && view.tuple.protocol == 17 && view.tuple.remotePort == 53) {
+    const auto& remote6 = view.tuple.remote6;
+    const bool routerDns = view.tuple.ipv6 && !config->fullRoutingServerId &&
+        remote6[0] == 0xfe && (remote6[1] & 0xc0) == 0x80;
+    if ((!view.tuple.ipv6 || routerDns) && allowSyntheticDns && config->dnsResolverEnabled && !synthetic &&
+        view.tuple.protocol == 17 && view.tuple.remotePort == 53) {
         auto current = config;
         Packet packet{buffers.Copy(bytes, view.length), address, view, Clock::now(), capturedAt, !config->fullRoutingServerId};
         if (!classifierCommands.TryPush([this, packet = std::move(packet), current] {
@@ -1676,7 +1681,7 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
             const auto* server = owner ? current->Process(owner->owner->process->Name()) : nullptr;
             syntheticDns.SetNetworkRevision(windowsRoutes);
             const auto handled = syntheticDns.Query(packet, *current, buffers, now, output,
-                server ? server->transport->id : 0);
+                server ? server->transport->id : 0, &windowsRoutes);
             FlushDns(current, {});
             if (handled && output.empty()) return;
             networkCommands.Push([this, packet, current, handled, output = std::move(output), now,

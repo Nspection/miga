@@ -25,6 +25,7 @@ public:
         uint16_t id;
         bool synthetic;
         Clock::time_point expires;
+        uint64_t networkRevision = 0;
     };
     struct Output { Packet packet; FlowRoute route; std::shared_ptr<const Ticket> ticket{}; };
     static Packet Failure(Packet packet);
