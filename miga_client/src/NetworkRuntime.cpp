@@ -15,7 +15,7 @@ void TranslateDirect(uint8_t* bytes, const PacketView& view, WINDIVERT_ADDRESS& 
     WinDivertHelperCalcChecksums(bytes, static_cast<UINT>(view.length), &address, 0);
 }
 
-void RejectSyntheticConnection(const Packet& packet, AsyncTunnelSender& sender, HANDLE network) {
+void RejectConnection(const Packet& packet, AsyncTunnelSender& sender, HANDLE network, bool established) {
     const auto& view = packet.view;
     const auto& tuple = view.tuple;
     if (!packet.address.Outbound || tuple.ipv6 || (tuple.protocol != 6 && tuple.protocol != 17)) return;
@@ -25,16 +25,19 @@ void RejectSyntheticConnection(const Packet& packet, AsyncTunnelSender& sender, 
     const auto* original = packet.bytes->data();
     size_t length;
     if (tuple.protocol == 6) {
-        if (!view.syn || (view.tcp.flags & 0x15)) return;
+        if (established) {
+            if ((view.tcp.flags & 0x16) != 0x10) return;
+        } else if (!view.syn || (view.tcp.flags & 0x15)) return;
         const auto tcpHeader = size_t(original[view.header + 12] >> 4) * 4;
         const auto payload = static_cast<uint32_t>(view.length - view.header - tcpHeader);
         length = 40;
         data[9] = IPPROTO_TCP;
         Write16(data + 20, tuple.remotePort);
         Write16(data + 22, tuple.localPort);
-        Write32(data + 28, view.tcp.sequence + payload + 1);
+        if (established) Write32(data + 24, view.tcp.acknowledgment);
+        else Write32(data + 28, view.tcp.sequence + payload + 1);
         data[32] = 0x50;
-        data[33] = 0x14;
+        data[33] = established ? 0x04 : 0x14;
     } else {
         length = 28 + view.header + 8;
         data[9] = IPPROTO_ICMP;
@@ -844,9 +847,10 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
     if (logger->isEnabled(LOGGER_LEVEL_WARNING))
         candidate.stages.Switch(PacketStages::ClassifierQueue, Clock::now());
     const auto packet = candidate;
+    const bool recheck = flows.NeedsRecheck(key);
     auto current = config;
     const auto request = ++nextRequest;
-    if (!classifierCommands.TryPush([this, packet, current, request, key, finalPass = group.finalClassification] {
+    if (!classifierCommands.TryPush([this, packet, current, request, key, recheck, finalPass = group.finalClassification] {
         auto active = published.load();
         if (!active || active->version != current->version) {
             networkCommands.Push([this, key, request, version = current->version] {
@@ -904,7 +908,7 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                 if (bypass) decision.reason = "agent_control";
                 dnsQuery = !bypass && !forced && packet.view.tuple.protocol == 17 && packet.view.tuple.remotePort == 53;
                 if (dnsQuery) dnsOutput = dns.Query(packet, *current, processName, buffers, now);
-                else if (!bypass && !forced && !(packet.view.tuple.protocol == 6 && !packet.view.syn)) {
+                else if (!bypass && !forced && (recheck || packet.view.tuple.protocol != 6 || packet.view.syn)) {
                     if (packet.view.tuple.ipv6) {
                         if (const auto* server = dns.Select6(*current, processName, packet.view.tuple.remote6, now, &decision.reason))
                             decision.route = {FlowRoute::Kind::Tunnel, server->transport->id};
@@ -1003,6 +1007,19 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
     if (decision.owner && diagnostics.enabled.load(std::memory_order_relaxed) &&
         (diagnostics.Selected(decision.owner->owner->process) || diagnostics.TracksPort(first.view.tuple)))
         diagnostics.Observe(first.view.tuple, decision.owner->owner->process, decision.route, decision.reason);
+    // An established direct TCP stream cannot migrate to a different source IP.
+    // Reject locally and leave any subsequent SYN for fresh classification.
+    if (key.proto == 6 && !first.view.syn && flows.NeedsRecheck(key) &&
+        decision.route.kind != FlowRoute::Kind::Direct) {
+        RejectConnection(first, reinject, network, true);
+        while (!group.packets.empty() && !group.packets.front().view.syn) {
+            Take(group);
+            Drop("direct_tcp_policy_changed");
+        }
+        if (group.packets.empty()) RemoveWaiting(key);
+        else Request(key);
+        return;
+    }
     if (SyntheticAddress(first.view.tuple.remoteIp) &&
         decision.route.kind == FlowRoute::Kind::Unavailable) {
         bool firstRejected = true;
@@ -1012,7 +1029,7 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
             if (rejected.view.tuple.remotePort == 53 && request.Read(rejected) && !request.response)
                 Send(DnsClassifier::Failure(rejected), {}, true);
             else {
-                if (firstRejected && decision.negativeDnsAnswer) RejectSyntheticConnection(rejected, reinject, network);
+                if (firstRejected && decision.negativeDnsAnswer) RejectConnection(rejected, reinject, network, false);
                 Drop(decision.reason);
             }
             firstRejected = false;
@@ -2017,6 +2034,7 @@ void NetworkRuntime::Impl::ApplyPrepared() {
     std::unordered_set<size_t> ids;
     for (const auto& server : config->servers) ids.insert(server.transport->id);
     flows.Servers(ids);
+    flows.RecheckRoutes(routingChanged);
     logger->setLevel(config->logLevel);
     if (prepared->completion) prepared->completion->set_value(true);
     prepared.reset();

@@ -5,6 +5,21 @@ FlowTable::FlowTable(SocketDirectory& sockets) : sockets_(sockets) { flows_.rese
 
 void FlowTable::SetProbeHandler(ProbeHandler handler) { probe_ = std::move(handler); }
 
+void FlowTable::RecheckRoutes(bool preserveTranslations) {
+    for (auto& [key, flow] : flows_) {
+        // Keep established tunnels pinned for TCP. UDP can change route on its next datagram.
+        if ((flow.route.kind == FlowRoute::Kind::Direct ||
+            (key.proto == 17 && flow.route.kind == FlowRoute::Kind::Tunnel)) &&
+            !(preserveTranslations && flow.route.translatedIp))
+            flow.recheck = true;
+    }
+}
+
+bool FlowTable::NeedsRecheck(const FlowKey& key) const {
+    auto it = flows_.find(key);
+    return it != flows_.end() && it->second.recheck;
+}
+
 void FlowTable::Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_point now) {
     PacketView packet; packet.tuple = tuple;
     RouteDecision decision; decision.owner = sockets_.Find(tuple, timestamp, false, now);
@@ -28,6 +43,7 @@ FlowTable::Decision FlowTable::Lookup(const PacketView& packet, int64_t timestam
         (!flow.owner || flow.successor->owner != flow.owner->owner);
     if (packet.tuple.protocol == 6 && !replaced && Usable(flow, 6, now) &&
         (!packet.syn || (flow.seeded && !flow.syn) || (flow.syn && *flow.syn == packet.tcp.sequence))) {
+        if (flow.recheck) return {Action::Classify, {}, flow.id, {}, "policy_changed"};
         if (packet.syn && !flow.syn) flow.syn = packet.tcp.sequence;
         Touch(flow, packet.tuple, timestamp, now, &packet.tcp, false);
         return {Action::Send, flow.route, flow.id, flow.owner, "saved_tcp_route"};
@@ -35,6 +51,7 @@ FlowTable::Decision FlowTable::Lookup(const PacketView& packet, int64_t timestam
     if (packet.tuple.protocol == 17 && !replaced && now < Due(flow, 17) &&
         (flow.ownerIndependent || (flow.owner && flow.owner->Eligible(packet.tuple, timestamp, false, Millis(now))) ||
             (!flow.owner && flow.route.kind == FlowRoute::Kind::Direct))) {
+        if (flow.recheck) return {Action::Classify, {}, flow.id, {}, "policy_changed"};
         Touch(flow, packet.tuple, timestamp, now, nullptr, false);
         return {Action::Send, flow.route, flow.id, flow.owner, "saved_udp_route"};
     }
@@ -81,6 +98,8 @@ bool FlowTable::Commit(const PacketView& packet, int64_t timestamp, const RouteD
     }
     if (existing != flows_.end()) RemoveReverse(key, existing->second);
     Flow flow;
+    if (packet.tuple.protocol == 6 && !packet.syn && existing != flows_.end() && existing->second.recheck)
+        flow.syn = existing->second.syn;
     flow.id = ++nextId_;
     flow.first = timestamp;
     if (!decision.ownerIndependent) flow.owner = decision.owner;
@@ -100,7 +119,7 @@ FlowTable::Decision FlowTable::Expire(const PacketView& packet, int64_t timestam
     auto decision = Lookup(packet, timestamp, now);
     if (decision.action == Action::Send || decision.action == Action::Drop) return decision;
     auto found = flows_.find(FlowKey::From(packet.tuple));
-    if (found != flows_.end() && (found->second.route.kind != FlowRoute::Kind::Direct ||
+    if (found != flows_.end() && (found->second.recheck || found->second.route.kind != FlowRoute::Kind::Direct ||
         found->second.route.translatedIp || (packet.tuple.protocol == 6 && (packet.syn || found->second.successor)))) {
         const char* reason = "tcp_generation_unresolved";
         if (packet.tuple.protocol != 6) reason = found->second.route.kind == FlowRoute::Kind::Direct ?

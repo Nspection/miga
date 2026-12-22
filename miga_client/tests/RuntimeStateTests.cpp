@@ -42,6 +42,11 @@ static void TestDelayedConnect(uint64_t parent, bool sameProcess, bool ambiguous
     result = flows.Lookup(ack, 161, now);
     assert(result.action == FlowTable::Action::Send && result.generation != generation);
     assert(result.route.kind == FlowRoute::Kind::Direct && result.owner == reused);
+    flows.RecheckRoutes(false);
+    assert(flows.Lookup(ack, 162, now).action == FlowTable::Action::Classify);
+    assert(flows.Expire(ack, 162, now).action == FlowTable::Action::Drop);
+    assert(flows.Commit(ack, 162, {{}, reused}, now));
+    assert(flows.Lookup(ack, 163, now).action == FlowTable::Action::Send);
 }
 
 static void TestRepeatedLookup() {
@@ -63,7 +68,13 @@ static void TestRepeatedLookup() {
         const auto direct = flows.Lookup(b, 103, now);
         assert(direct.action == FlowTable::Action::Send && direct.route.kind == FlowRoute::Kind::Direct);
     }
-    assert(flows.Lookup(a, 104, now).route.serverId == 7);
+    flows.RecheckRoutes(false);
+    assert(flows.Lookup(a, 104, now).action == FlowTable::Action::Classify);
+    assert(flows.Expire(a, 104, now).action == FlowTable::Action::Drop);
+    assert(flows.Commit(a, 104, tunnel, now));
+    assert(flows.Lookup(b, 104, now).action == FlowTable::Action::Classify);
+    assert(flows.Expire(b, 104, now).action == FlowTable::Action::Drop);
+    assert(flows.Commit(b, 104, {}, now));
     flows.Servers({});
     assert(flows.Lookup(a, 105, now).route.kind == FlowRoute::Kind::Unavailable);
     assert(flows.Commit(a, 106, {}, now));

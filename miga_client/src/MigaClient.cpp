@@ -18,8 +18,17 @@ bool RecordAppliedConfig(const std::string& revision, bool fullRouting) {
     receipt << revision << '\n' << GetCurrentProcessId() << ':' << ++sequence
         << "\nrouting_mode=" << (fullRouting ? "full" : "split");
     receipt.close();
-    if (receipt && MoveFileExW(temporaryReceipt, appliedConfig, MOVEFILE_REPLACE_EXISTING))
-        return true;
+    // A concurrent reader can briefly deny replacement after the new policy is live.
+    // Retry publication only, never reapply the configuration or advance its sequence.
+    if (receipt) {
+        for (DWORD delay = 5; ; delay *= 2) {
+            if (MoveFileExW(temporaryReceipt, appliedConfig, MOVEFILE_REPLACE_EXISTING)) return true;
+            const auto error = GetLastError();
+            if (delay > 160 || (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED &&
+                error != ERROR_LOCK_VIOLATION)) break;
+            Sleep(delay);
+        }
+    }
     DeleteFileW(temporaryReceipt);
     return false;
 }
