@@ -864,7 +864,6 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     fun setProtocolLimit(limit: ProtocolLimit) = change(offerSplit = false) {
         repository.setProtocolLimit(limit)
     }
-    fun setStrictFullMode(strict: Boolean) = change { repository.setStrictFullMode(strict) }
     fun selectProfile(id: String) = change { repository.selectProfile(id) }
     fun togglePackage(name: String) = change { repository.togglePackage(name) }
     fun assignPackage(name: String, profileId: String?, approved: Map<String, String> = emptyMap()) =

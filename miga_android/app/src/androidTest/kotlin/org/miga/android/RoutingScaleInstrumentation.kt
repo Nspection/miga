@@ -65,7 +65,7 @@ class RoutingScaleInstrumentation : Instrumentation() {
         val ports = parseServerQrForLab(fixture)
         val lab = ServerSession("10.0.2.2", 0x0a000202, ports[0], ports[1], fixture)
         return SessionSettings(mapOf(profileId to lab), original.assignments, original.dnsProfileId,
-            original.captureMode, original.ipv4Rules, original.domainRules, original.strictFullMode, original.source)
+            original.captureMode, original.ipv4Rules, original.domainRules, original.source)
     }
 
     private fun parseServerQrForLab(text: String): IntArray {

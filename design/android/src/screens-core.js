@@ -77,7 +77,7 @@
     if (A.ui.applyError) center += '<div class="error-text fs14">' + esc(A.ui.applyError) + '</div>';
     if (A.ui.applying) center += '<div class="progress indeterminate"><i></i></div>';
     if (shown && model.enabledVpnProfiles(shown).length > 0 && !shown.full.enabled) center += C.textbtn('Выбрать, что направить через VPN', 'goRoutes');
-    if (shown.full.enabled) center += '<div class="full-scope fs14">' + (shown.full.strict ? 'Публичный IPv4 TCP/UDP и системный DNS идут через сервер. IPv6 и локальные сети заблокированы. При обрыве туннельный трафик блокируется.' : 'Публичный IPv4 TCP/UDP и системный DNS идут через сервер. Публичный IPv6 доступен при поддержке IPv6 сервером и протоколом (2.2 или 3.0). Иначе IPv6 блокируется. Локальная сеть доступна напрямую. Запрос приложения к локальному DNS также может идти напрямую. При обрыве туннельный трафик блокируется.') + '</div>';
+    if (shown.full.enabled) center += '<div class="full-scope fs14">Публичный IPv4 TCP/UDP и системный DNS идут через сервер. Публичный IPv6 идёт через сервер при его поддержке. Иначе IPv6 для трафика через VPN блокируется. Локальная сеть и локальный DNS доступны напрямую. При обрыве туннельный трафик блокируется.</div>';
     return '<div class="tunnel-page">' + inner + '<div class="scroll tunnel-center">' + center + '</div></div>';
   };
 
@@ -166,7 +166,6 @@
     if (A.ui.ruleSourceDraft == null) { A.ui.ruleSourceDraft = s.ruleSource; A.ui.ruleSourceMsg = ''; }
     html += C.variantPanel('<div class="route-source-field">' + C.tf('Источник правил', A.ui.ruleSourceDraft, 'ui.ruleSourceDraft', { placeholder: 'https://', disabled: locked, live: false, id: 'rule-source' }) + '</div><div class="settings-source-actions">' + C.textbtn('Сохранить', 'saveRuleSource', {}, { disabled: locked }) + C.textbtn('Вернуть источник по умолчанию', 'resetRuleSource', {}, { disabled: locked }) + '</div>' + (A.ui.ruleSourceMsg ? '<div class="px12 fs14" style="padding-bottom:10px">' + esc(A.ui.ruleSourceMsg) + '</div>' : ''), 'settings-source-panel');
     html += '<div class="variant-panel settings-theme-panel" style="overflow:visible;position:relative">' + C.variantRow({ label: 'Тема', detail: model.themeLabel(s.theme.choice), act: 'toggleThemeMenu', disabled: locked }) + (A.ui.dash.themeMenu ? '<div class="menu-pop" style="right:8px;left:8px;top:48px;min-width:0">' + ['SYSTEM', 'LIGHT', 'DARK'].map((ch) => '<button type="button" class="menu-item ' + (String(s.theme.choice).toUpperCase() === ch ? 'selected' : '') + '" data-act="setTheme" data-choice="' + ch + '"><span class="grow">' + model.themeLabel(ch) + '</span>' + (String(s.theme.choice).toUpperCase() === ch ? C.icon('check', 18) : '') + '</button>').join('') + '</div>' : '') + '</div>';
-    html += C.variantPanel('<div class="split-row" style="padding:5px 12px"><span class="split-label compose-body">Блокировать IPv6 и локальные сети</span>' + C.switchHtml(saved.full.strict, 'toggleStrictFull', {}, { disabled: locked, aria: 'Строгий полный режим' }) + '</div>');
     let diag = C.variantRow({ label: 'Диагностика', detail: 'Проверка выбранного подключения', act: 'openDiagnostics' }) + C.divider + C.variantRow({ label: 'Параметры соединения', act: 'toggleConnectionDetails' });
     if (A.ui.connectionDetails) {
       diag += '<div class="stack gap8 pad12">';
@@ -197,7 +196,7 @@
     Object.keys(st.servers).forEach((id) => {
       const srv = st.servers[id], name = (saved.profiles.find((p) => p.id === id) || {}).name || id;
       body += '<div class="stack gap4" style="margin-top:6px"><div class="fs16 medium">' + esc(name) + ' · ' + esc(model.connectionLabel(srv.state)) + '</div>';
-      if (srv.revision === 22) body += '<div class="fs14">' + (saved.full && saved.full.enabled && saved.full.strict ? 'Протокол 2.2 · IPv6 заблокирован строгим режимом' : 'Протокол 2.2 · согласована передача публичного IPv6') + '</div>';
+      if (srv.revision === 22) body += '<div class="fs14">Протокол 2.2 · согласована передача публичного IPv6</div>';
       else if (srv.revision === 20 || srv.revision === 21) body += '<div class="fs14">Протокол 2.' + (srv.revision - 20) + ' · выбранный IPv6 заблокирован, IPv4 доступен по правилам</div>';
       if (srv.refusalReason) body += '<div class="fs14">' + esc(model.busyDescription(srv.refusalReason, srv.retryAfterMs)) + '</div>';
       body += '<div class="fs14">Пакеты: отправлено ' + srv.stats.sent + ', получено ' + srv.stats.received + '</div>';
@@ -233,7 +232,6 @@
   ACT.addConnection = () => { A.ui.editor = 'ADD'; A.ui.editingId = null; A.ui.invite = { message: '', busy: false }; };
   ACT.toggleThemeMenu = () => { A.ui.dash.themeMenu = !A.ui.dash.themeMenu; A.ui.dash.limitMenu = false; };
   ACT.setTheme = (d) => { A.state.theme.choice = d.choice; A.state.theme.committedChoice = d.choice; A.ui.dash.themeMenu = false; A.persist(); };
-  ACT.toggleStrictFull = () => { A.state.settings.full.strict = !A.state.settings.full.strict; };
   ACT.toggleConnectionDetails = () => { A.ui.connectionDetails = !A.ui.connectionDetails; };
   ACT.toggleLimitMenu = () => { A.ui.dash.limitMenu = !A.ui.dash.limitMenu; A.ui.dash.themeMenu = false; };
   ACT.setProtocol = (d) => { A.state.settings.protocolLimit = d.limit; A.ui.dash.limitMenu = false; };

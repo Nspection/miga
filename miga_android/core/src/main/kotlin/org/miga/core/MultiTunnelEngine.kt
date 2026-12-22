@@ -75,14 +75,9 @@ class MultiTunnelEngine(
     private val auxiliaryDnsTcp: ((DnsRouting.TcpQuery) -> Unit)? = null,
     private val fullProfileId: String? = null,
     private val packetClockNanos: () -> Long = System::nanoTime,
-    strictFullMode: Boolean = false,
     private val exchangeEcho: ((DirectEcho) -> ByteArray?)? = null,
     private val udpObserver: ConnectionOwnerResolver? = null,
 ) : Closeable {
-    // The strict full-tunnel option predates 2.2 and explicitly denies IPv6.
-    // Keep ::/0 captured by VpnService so the OS cannot bypass this policy.
-    private val blockIpv6 = fullProfileId != null && strictFullMode
-
     init { require(queueCapacity > 0 && maxFlows > 0 && flowTtlMillis > 0) }
 
     private sealed interface Event {
@@ -430,7 +425,7 @@ class MultiTunnelEngine(
         if (echo == null) { malformedOutgoing.incrementAndGet(); return }
         val exchange = exchangeEcho
         // Android cannot identify an ICMP owner. A possible application assignment must fail closed.
-        val directAllowed = allowDirect && fullProfileId == null && !(blockIpv6 && echo.ipv6) &&
+        val directAllowed = allowDirect && fullProfileId == null &&
             uidProfiles.isEmpty() && routePolicy.decide(0, echo.destination) == RouteDecision.Direct &&
             dnsRouting?.lookup(echo.destination, null, synchronized(lock) {
                 active.mapValues { it.value.server.generation }
@@ -527,7 +522,6 @@ class MultiTunnelEngine(
         }
         if (bytes.size > TunnelPacketLimits.MAX_INNER_PACKET) { oversizedOutgoing.incrementAndGet(); return }
         val packet = Ipv4Packet.parseOwned(bytes) ?: return directOther(bytes)
-        if (blockIpv6 && packet.ipv6) return
         val key = FlowKey.from(packet)
         if (fullProfileId != null && !PublicRoutes.isPublic(key.destination)) return
         val syn = if (packet.protocol == 6 && bytes[packet.headerLength + 13].toInt() and 0x12 == 2)
@@ -625,6 +619,12 @@ class MultiTunnelEngine(
             return
         }
         val server = (target as Target.Server).value
+        // A selected IPv6 flow may only use the confirmed VPN session. Do not defer it
+        // or retry on DIRECT while that session is unavailable or supports IPv4 only.
+        if (packet.ipv6 && !server.codec.ipv6Ready) {
+            update(server.profileId, server.generation) { it.copy(encodeDrops = it.encodeDrops + 1) }
+            return
+        }
         val maxMss = (TunnelPacketLimits.MAX_INNER_PACKET - packet.headerLength - packet.transportHeaderLength)
             .coerceAtMost(TunnelPacketLimits.TUNNEL_MAX_MSS)
         if (maxMss < 1) return
@@ -786,7 +786,6 @@ class MultiTunnelEngine(
             rejectDirectReply(); return
         }
         val packet = Ipv4Packet.parse(event.bytes) ?: run { rejectDirectReply(); return }
-        if (blockIpv6 && packet.ipv6) { rejectDirectReply(); return }
         val key = FlowKey.from(packet).reverse()
         val now = clock.elapsedMillis()
         val owned = synchronized(lock) {
@@ -944,7 +943,6 @@ class MultiTunnelEngine(
         val decoded = server.codec.decode(datagram.bytes, datagram.sourcePort, decodedAt) ?: return
         val packet = Ipv4Packet.parse(decoded)
         if (packet == null) { update(event.id, event.generation) { it.copy(malformed = it.malformed + 1) }; return }
-        if (blockIpv6 && packet.ipv6) return
         if (fullProfileId == null && packet.protocol == 17 && packet.sourcePort == 53 &&
             FlowKey.from(packet).sourceIp == DNS_ADDRESS) {
             val answer = dnsRouting.prepareAnswer(packet, event.id, event.generation) ?: return

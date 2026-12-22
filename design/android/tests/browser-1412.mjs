@@ -127,10 +127,10 @@ await test('server row: rename, toggle and delete a connection', async () => {
   s = await state(); assert(!s.settings.profiles.some((p) => p.id === nlId), 'profile still exists after delete'); assert(!Object.values(s.settings.assignments).includes(nlId), 'assignments were not cleaned'); errorsFresh();
 });
 
-await test('theme, strict mode, width 360/480 and fontScale are live and persisted', async () => {
+await test('theme, IPv6 settings, width 360/480 and fontScale are live and persisted', async () => {
   await scenario('work'); await click('[data-act="openSettings"]'); eq((await ui()).page, 'settings');
   await click('[data-act="toggleThemeMenu"]'); await click('[data-act="setTheme"][data-choice="DARK"]'); assert(await page.eval('document.querySelector("#phone-frame").dataset.dark === "true"'));
-  await click('[data-act="toggleStrictFull"]'); assert((await state()).settings.full.strict === true);
+  assert(!(await text()).includes("Блокировать IPv6 и локальные сети"));
   await click('[data-act="toggleThemeMenu"]'); await click('[data-act="setTheme"][data-choice="LIGHT"]'); assert(await page.eval('document.querySelector("#phone-frame").dataset.dark === "false"'));
   await setSelect('h-width', '360'); assert(await page.eval('document.querySelector("#phone-frame").getBoundingClientRect().width === 360'));
   await setSelect('h-width', '480'); assert(await page.eval('document.querySelector("#phone-frame").getBoundingClientRect().width === 480'));
@@ -206,9 +206,9 @@ await test('back with dirty draft opens exit prompt; refuse restores applied dra
 });
 
 await test('localStorage persists committed settings; reset clears it', async () => {
-  await scenario('work'); await click('[data-act="toggleSplit"]'); await click('[data-act="openSettings"]'); await click('[data-act="toggleStrictFull"]');
+  await scenario('work'); await click('[data-act="toggleSplit"]'); await click('[data-act="openSettings"]');
   await page.navigate(base); await wait('!!window.MigaDesign && !!window.MigaDesign.api'); await sleep(280);
-  assert((await state()).settings.full.strict === true, 'strict draft/settings did not survive reload'); assert((await state()).settings.full.enabled === true, 'split setting did not survive reload');
+  assert((await state()).settings.full.enabled === true, 'split setting did not survive reload');
   await page.eval('MigaDesign.api.resetAll()'); await sleep(200); eq((await state()).settings.full.enabled, false); errorsFresh();
 });
 

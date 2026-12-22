@@ -1,5 +1,5 @@
 {
-  "when": "2026-12-19T12:38:00.040Z",
+  "when": "2026-12-22T13:04:55.467Z",
   "browser": "Chrome headless, isolated profile",
   "results": [
     {
@@ -27,7 +27,7 @@
       "ok": true
     },
     {
-      "name": "theme, strict mode, width 360/480 and fontScale are live and persisted",
+      "name": "theme, IPv6 settings, width 360/480 and fontScale are live and persisted",
       "ok": true
     },
     {
@@ -120,7 +120,8 @@
     },
     {
       "name": "administration: edit/disconnect/revoke invitation, log level, UDP/time and control-port change",
-      "ok": true
+      "ok": false,
+      "error": "Runtime.evaluate: Error: visible enabled selector not found: [data-act=\"adminToggleInviteAdmin\"]\n    at <anonymous>:3:33\n    at <anonymous>:5:5"
     },
     {
       "name": "settings updates row and local manifest path (stand flag visible only in QA panel)",

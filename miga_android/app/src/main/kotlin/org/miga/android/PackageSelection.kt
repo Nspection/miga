@@ -44,7 +44,8 @@ internal fun SavedSettings.exportablePackage(theme: ThemeChoice): UserPackage {
     }
     val primary = primaryVpnProfile?.id ?: full.profileId ?: activeProfileId
     val mode = primary?.takeIf { id -> rows.any { it.id == id } }?.let { SharedRouting(it, !full.enabled) }
-    return UserPackage(rows, "android", mode, settings = SharedAndroidSettings(theme, full.strict))
+    // Keep the retired field in the v2 format for older readers.
+    return UserPackage(rows, "android", mode, settings = SharedAndroidSettings(theme, strictFullMode = false))
 }
 
 internal fun UserPackage.includeAccess(id: String, invitation: String): UserPackage {

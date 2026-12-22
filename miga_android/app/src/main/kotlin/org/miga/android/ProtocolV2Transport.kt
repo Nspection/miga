@@ -463,6 +463,14 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         if (handle == 0L) throw SocketException("Cannot initialize mirrored MIGA transport")
     }
 
+    override val ipv6Ready: Boolean get() = synchronized(lock) {
+        if (confirmedPort() == 0) return@synchronized false
+        active3?.let { path ->
+            val status = path.status
+            return@synchronized status.startsWith("ready/") && status.endsWith("/dual")
+        }
+        handle != 0L && ProtocolV2Native.negotiatedRevision(handle) == 22
+    }
     override val port: Int get() = synchronized(lock) { confirmedPort() }
     override fun encode(packet: ByteArray, port: Int): ByteArray? = synchronized(lock) {
         active3?.let { return@synchronized if (port != 0 && port == confirmedPort()) it.encode(packet) else null }

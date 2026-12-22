@@ -50,7 +50,7 @@ internal class RoutingListsRepositoryTest {
                 val result = runCatching { repository.snapshot(emptySet(), direct, committed) }
                 assertTrue(result.exceptionOrNull() is IllegalArgumentException)
             }
-            assertFalse(routingDefaults(repository.setStrictFullMode(true)).full.enabled)
+            assertFalse(routingDefaults(repository.setProtocolLimit(ProtocolLimit.V21)).full.enabled)
             val explicit = routingDefaults(repository.configureRouting(profile.id, true))
             assertEquals(CaptureMode.FULL_PUBLIC_IPV4, repository.snapshot(emptySet(), true, explicit).captureMode)
             assertFalse(routingDefaults(repository.configureRouting(profile.id, false)).full.enabled)

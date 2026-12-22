@@ -1178,7 +1178,6 @@ class SettingsRepository(
         }
     }
 
-    suspend fun setStrictFullMode(strict: Boolean) = mutate { it.copy(full = it.full.copy(strict = strict)) }
 
     suspend fun setProtocolLimit(limit: ProtocolLimit) = mutate(allowDuringSession = true) {
         it.copy(protocolLimit = limit)
@@ -1387,7 +1386,7 @@ class SettingsRepository(
             require(!profile.requiresInvitation) { "Введите новое приглашение MIGA для сервера ${profile.name}" }
             val session = sessionFor(saved, profile)
             return@withLock SessionSettings(mapOf(profile.id to session), emptyMap(), captureMode = CaptureMode.FULL_PUBLIC_IPV4,
-                strictFullMode = saved.full.strict, source = saved)
+                source = saved)
         }
         // App-only routing must leave unassigned UIDs on their physical network.
         val plan = RoutePlan(saved)

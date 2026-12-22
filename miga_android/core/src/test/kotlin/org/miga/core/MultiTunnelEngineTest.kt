@@ -78,6 +78,7 @@ class MultiTunnelEngineTest {
         return bytes
     }
     private class TestCodec(override val port: Int = 6000) : SessionCodec {
+        override val ipv6Ready = true
         override fun encode(packet: ByteArray, port: Int) = ByteArray(8) + packet
         override fun decode(datagram: ByteArray, port: Int) = datagram.copyOfRange(8, datagram.size)
     }
@@ -725,33 +726,121 @@ class MultiTunnelEngineTest {
     @Test fun udpRechecksUid() = checkOwnerChange(17)
     @Test fun temporaryUnknownRetriesPromptly() = checkOwnerChange(17, -1)
 
-    @Test fun strictFullModeBlocksIpv6BothWaysButKeepsIpv4AndOptionalDualStack() {
-        for (strict in listOf(true, false)) {
+    @Test fun firstIpv6ConnectionsUseOnlyTheChosenServerWhileIpv4RemainsAvailable() {
+        for (full in listOf(false, true)) for (supportsIpv6 in listOf(false, true)) {
             val device = Device()
-            val chosen = Transport()
-            val engine = MultiTunnelEngine(device, { error("Full mode does not use UID routes") },
-                emptyMap(), "", { 1000L }, { _, _, _ -> }, { _, _ -> },
-                fullProfileId = "chosen", strictFullMode = strict)
-            engine.start()
-            try {
-                engine.attach(server("chosen", 1, chosen, 7, codec.port))
-                for (protocol in listOf(6, 17)) {
-                    val v6 = packet6(1, protocol, 35000)
-                    val v4 = packet(0x0afe5302, 0x08080808, 35000, 443, protocol)
-                    device.input.add(v6)
-                    device.input.add(v4)
-                    fun next() = codec.decode(chosen.output.poll(2, TimeUnit.SECONDS) ?: error("No request"), codec.port)
-                    if (!strict) assertTrue(v6.contentEquals(next()))
-                    assertTrue(v4.contentEquals(next()))
-                    val reply6 = packet6(1, protocol, 35000, reply = true)
-                    val reply4 = packet(0x08080808, 0x0afe5302, 443, 35000, protocol)
-                    for (reply in listOf(reply6, reply4))
-                        chosen.input.add(ReceivedDatagram(codec.encode(reply, codec.port), 7, codec.port))
-                    if (!strict) assertTrue(reply6.contentEquals(device.output.poll(2, TimeUnit.SECONDS)))
-                    assertTrue(reply4.contentEquals(device.output.poll(2, TimeUnit.SECONDS)))
+            val vpn = Transport()
+            val direct = LinkedBlockingQueue<ByteArray>()
+            val stats = LinkedBlockingQueue<TunnelStats>()
+            val selected = if (full) emptyMap() else mapOf(42 to "chosen")
+            val engine = MultiTunnelEngine(device, { 42 }, selected, "chosen", { 1000L },
+                { _, _, value -> stats.add(value) }, { _, _ -> }, allowDirect = true,
+                fullProfileId = "chosen".takeIf { full })
+            val negotiatedCodec = object : SessionCodec by codec {
+                override val ipv6Ready = supportsIpv6
+                override fun encode(packet: ByteArray, port: Int): ByteArray {
+                    check(ipv6Ready || Ipv4Packet.u8(packet, 0) ushr 4 != 6) { "IPv6 reached an unconfirmed codec" }
+                    return codec.encode(packet, port)
                 }
-            } finally { engine.close() }
+            }
+            engine.use {
+                engine.start()
+                engine.attachDirect(object : DirectPacketStack {
+                    override fun send(packet: ByteArray) = direct.add(packet)
+                    override fun close() = Unit
+                }, 1)
+                val firstIpv6 = listOf(packet6(1, 17, 35000), packet6(1, 6, 35001).also {
+                    it[53] = 0x02
+                    Checksum.writeTransport(it, 40, 6)
+                })
+                for (request in firstIpv6) device.input.add(request)
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                while (engine.directCounters.serverUnavailable < firstIpv6.size && System.nanoTime() < deadline)
+                    Thread.yield()
+                assertEquals(firstIpv6.size.toLong(), engine.directCounters.serverUnavailable)
+                assertTrue(direct.isEmpty())
+
+                engine.attach(ServerTransport("chosen", 1, vpn, negotiatedCodec, 7))
+                for (request in firstIpv6) device.input.add(request)
+                val v4 = packet(0x0afe5302, 0x08080808, 35002, 443)
+                device.input.add(v4)
+                val count = if (supportsIpv6) firstIpv6.size + 1 else 1
+                val forwarded = List(count) {
+                    codec.decode(assertNotNull(vpn.output.poll(2, TimeUnit.SECONDS)), codec.port)
+                }.map { assertNotNull(Ipv4Packet.parse(it)) }
+                assertTrue(forwarded.any { !it.ipv6 })
+                assertEquals(if (supportsIpv6) setOf(6, 17) else emptySet(),
+                    forwarded.filter { it.ipv6 }.map { it.protocol }.toSet())
+                if (!supportsIpv6) awaitStat(stats) { it.encodeDrops == firstIpv6.size.toLong() }
+                assertTrue(direct.isEmpty() && vpn.output.isEmpty())
+            }
         }
+    }
+
+    @Test fun aaaaDomainRouteKeepsFirstQuicPacketOutOfDirectOnIpv4OnlyServer() {
+        val device = Device()
+        val vpn = Transport()
+        val direct = LinkedBlockingQueue<ByteArray>()
+        val stats = LinkedBlockingQueue<TunnelStats>()
+        val serverIp = 0x08080808
+        val ipv4Only = object : SessionCodec by codec {
+            override val ipv6Ready = false
+        }
+        val engine = MultiTunnelEngine(device, { 42 }, emptyMap(), "chosen", { 1000L },
+            { _, _, value -> stats.add(value) }, { _, _ -> }, allowDirect = true,
+            domainRules = DomainRuleSet(listOf(DomainRule("rule", "chosen", "www.example.com"))))
+        fun question(id: Int, response: Boolean) = dnsSet(id, response, emptyList()).also {
+            it[it.size - 3] = 28
+            if (response) it[7] = 1
+        }
+        engine.use {
+            engine.start()
+            engine.attach(ServerTransport("chosen", 1, vpn, ipv4Only, serverIp))
+            engine.attachDirect(object : DirectPacketStack {
+                override fun send(packet: ByteArray) = direct.add(packet)
+                override fun close() = Unit
+            }, 1)
+            device.input.add(packet(0x0afe5302, 0x01010101, 53000, 53, payload = question(7, false)))
+            val request = codec.decode(assertNotNull(vpn.output.poll(2, TimeUnit.SECONDS)), codec.port)
+            val wireId = requireNotNull(DnsParser.parse(request.copyOfRange(28, request.size))).id
+            val quic = packet6(1, 17, 35000)
+            val rdata = quic.copyOfRange(24, 40)
+            val answer = question(wireId, true) +
+                byteArrayOf(0xc0.toByte(), 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16) + rdata
+            val reply = packet(0x01010101, 0x0afe5302, 53, 53000, payload = answer)
+            vpn.input.add(ReceivedDatagram(codec.encode(reply, codec.port), serverIp, codec.port))
+            assertNotNull(device.output.poll(2, TimeUnit.SECONDS))
+            device.input.add(quic)
+            awaitStat(stats) { it.encodeDrops == 1L }
+            assertTrue(vpn.output.isEmpty() && direct.isEmpty())
+        }
+    }
+
+    @Test fun fullModeKeepsIpv4AndIpv6RepliesOnTheirFlows() {
+        val device = Device()
+        val chosen = Transport()
+        val engine = MultiTunnelEngine(device, { error("Full mode does not use UID routes") },
+            emptyMap(), "", { 1000L }, { _, _, _ -> }, { _, _ -> },
+            fullProfileId = "chosen")
+        engine.start()
+        try {
+            engine.attach(server("chosen", 1, chosen, 7, codec.port))
+            for (protocol in listOf(6, 17)) {
+                val v6 = packet6(1, protocol, 35000)
+                val v4 = packet(0x0afe5302, 0x08080808, 35000, 443, protocol)
+                device.input.add(v6)
+                device.input.add(v4)
+                fun next() = codec.decode(chosen.output.poll(2, TimeUnit.SECONDS) ?: error("No request"), codec.port)
+                assertTrue(v6.contentEquals(next()))
+                assertTrue(v4.contentEquals(next()))
+                val reply6 = packet6(1, protocol, 35000, reply = true)
+                val reply4 = packet(0x08080808, 0x0afe5302, 443, 35000, protocol)
+                for (reply in listOf(reply6, reply4))
+                    chosen.input.add(ReceivedDatagram(codec.encode(reply, codec.port), 7, codec.port))
+                assertTrue(reply6.contentEquals(device.output.poll(2, TimeUnit.SECONDS)))
+                assertTrue(reply4.contentEquals(device.output.poll(2, TimeUnit.SECONDS)))
+            }
+        } finally { engine.close() }
     }
 
     private fun echo(v6: Boolean): ByteArray {
@@ -783,14 +872,14 @@ class MultiTunnelEngineTest {
     }
 
     @Test fun echoRequiresAnUnambiguousDirectRoute() {
-        for (mode in listOf("direct", "full", "strict", "assigned")) {
+        for (mode in listOf("direct", "full", "assigned")) {
             val device = Device()
             val transport = Transport()
             val lookups = AtomicInteger()
             val engine = MultiTunnelEngine(device, { lookups.incrementAndGet(); 123 }, if (mode == "assigned") mapOf(123 to "server") else emptyMap(),
                 "server", { 0L }, { _, _, _ -> }, { _, _ -> }, allowDirect = true,
-                fullProfileId = "server".takeIf { mode == "full" || mode == "strict" },
-                strictFullMode = mode == "strict", exchangeEcho = { request ->
+                fullProfileId = "server".takeIf { mode == "full" },
+                exchangeEcho = { request ->
                     request.message.copyOf().also {
                         it[0] = if (request.ipv6) 129.toByte() else 0
                         Ipv4Packet.put16(it, 4, 777)
@@ -1048,9 +1137,11 @@ class MultiTunnelEngineTest {
         }
     }
 
-    @Test fun defaultFullRoutesPreserveSystemLanAndStrictCapturesIt() {
-        assertTrue(PublicRoutes.fullCaptureCidrs(true) == listOf(Ipv4Cidr(0, 0)))
-        assertTrue(PublicRoutes.fullCaptureCidrs(false) == PublicRoutes.publicCidrs())
+    @Test fun fullRoutesPreserveSystemLan() {
+        val routes = PublicRoutes.publicCidrs()
+        for (local in listOf(0x0a000001, 0xa9fe0001.toInt(), 0xc0a80101.toInt()))
+            assertTrue(routes.none { PublicRoutes.contains(it, local) })
+        assertTrue(routes.any { PublicRoutes.contains(it, 0x08080808) })
     }
 
     private fun awaitStat(queue: LinkedBlockingQueue<TunnelStats>, predicate: (TunnelStats) -> Boolean) {

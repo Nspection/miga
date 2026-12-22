@@ -4500,7 +4500,6 @@ window.recovery39 = (() =&gt; {
       const choice = String(pack.settings.theme || theme).toUpperCase();
       if (choice !== theme) changes.push('Тема: ' + model.themeLabel(theme) + ' → ' + model.themeLabel(choice));
       theme = choice;
-      if (typeof pack.settings.strictFullMode === 'boolean') next.full.strict = pack.settings.strictFullMode;
     }
     const primary = selection.routing &amp;&amp; pack.routing ? mapping.get(pack.routing.primary) : null;
     if (primary) {
@@ -4550,7 +4549,7 @@ window.recovery39 = (() =&gt; {
       platform: 'android', servers: rows };
     if (selection.settings) {
       const name = theme.toLowerCase();
-      pack.settings = { theme: name.charAt(0).toUpperCase() + name.slice(1), strict_full_mode: !!settings.full.strict };
+      pack.settings = { theme: name.charAt(0).toUpperCase() + name.slice(1), strict_full_mode: false };
     }
     if (primary &amp;&amp; rows.some((row) =&gt; row.id === primary.id)) pack.routing = { primary: primary.id, split: !settings.full.enabled };
     requireThat(rows.length || pack.settings);
@@ -5793,7 +5792,7 @@ window.recovery39 = (() =&gt; {
     if (A.ui.applyError) center += '&lt;div class=&quot;error-text fs14&quot;&gt;' + esc(A.ui.applyError) + '&lt;/div&gt;';
     if (A.ui.applying) center += '&lt;div class=&quot;progress indeterminate&quot;&gt;&lt;i&gt;&lt;/i&gt;&lt;/div&gt;';
     if (shown &amp;&amp; model.enabledVpnProfiles(shown).length &gt; 0 &amp;&amp; !shown.full.enabled) center += C.textbtn('Выбрать, что направить через VPN', 'goRoutes');
-    if (shown.full.enabled) center += '&lt;div class=&quot;full-scope fs14&quot;&gt;' + (shown.full.strict ? 'Публичный IPv4 TCP/UDP и системный DNS идут через сервер. IPv6 и локальные сети заблокированы. При обрыве туннельный трафик блокируется.' : 'Публичный IPv4 TCP/UDP и системный DNS идут через сервер. Публичный IPv6 доступен при поддержке IPv6 сервером и протоколом (2.2 или 3.0). Иначе IPv6 блокируется. Локальная сеть доступна напрямую. Запрос приложения к локальному DNS также может идти напрямую. При обрыве туннельный трафик блокируется.') + '&lt;/div&gt;';
+    if (shown.full.enabled) center += '&lt;div class=&quot;full-scope fs14&quot;&gt;Публичный IPv4 TCP/UDP и системный DNS идут через сервер. Публичный IPv6 идёт через сервер при его поддержке. Иначе IPv6 для трафика через VPN блокируется. Локальная сеть и локальный DNS доступны напрямую. При обрыве туннельный трафик блокируется.&lt;/div&gt;';
     return '&lt;div class=&quot;tunnel-page&quot;&gt;' + inner + '&lt;div class=&quot;scroll tunnel-center&quot;&gt;' + center + '&lt;/div&gt;&lt;/div&gt;';
   };
 
@@ -5882,7 +5881,6 @@ window.recovery39 = (() =&gt; {
     if (A.ui.ruleSourceDraft == null) { A.ui.ruleSourceDraft = s.ruleSource; A.ui.ruleSourceMsg = ''; }
     html += C.variantPanel('&lt;div class=&quot;route-source-field&quot;&gt;' + C.tf('Источник правил', A.ui.ruleSourceDraft, 'ui.ruleSourceDraft', { placeholder: 'https://', disabled: locked, live: false, id: 'rule-source' }) + '&lt;/div&gt;&lt;div class=&quot;settings-source-actions&quot;&gt;' + C.textbtn('Сохранить', 'saveRuleSource', {}, { disabled: locked }) + C.textbtn('Вернуть источник по умолчанию', 'resetRuleSource', {}, { disabled: locked }) + '&lt;/div&gt;' + (A.ui.ruleSourceMsg ? '&lt;div class=&quot;px12 fs14&quot; style=&quot;padding-bottom:10px&quot;&gt;' + esc(A.ui.ruleSourceMsg) + '&lt;/div&gt;' : ''), 'settings-source-panel');
     html += '&lt;div class=&quot;variant-panel settings-theme-panel&quot; style=&quot;overflow:visible;position:relative&quot;&gt;' + C.variantRow({ label: 'Тема', detail: model.themeLabel(s.theme.choice), act: 'toggleThemeMenu', disabled: locked }) + (A.ui.dash.themeMenu ? '&lt;div class=&quot;menu-pop&quot; style=&quot;right:8px;left:8px;top:48px;min-width:0&quot;&gt;' + ['SYSTEM', 'LIGHT', 'DARK'].map((ch) =&gt; '&lt;button type=&quot;button&quot; class=&quot;menu-item ' + (String(s.theme.choice).toUpperCase() === ch ? 'selected' : '') + '&quot; data-act=&quot;setTheme&quot; data-choice=&quot;' + ch + '&quot;&gt;&lt;span class=&quot;grow&quot;&gt;' + model.themeLabel(ch) + '&lt;/span&gt;' + (String(s.theme.choice).toUpperCase() === ch ? C.icon('check', 18) : '') + '&lt;/button&gt;').join('') + '&lt;/div&gt;' : '') + '&lt;/div&gt;';
-    html += C.variantPanel('&lt;div class=&quot;split-row&quot; style=&quot;padding:5px 12px&quot;&gt;&lt;span class=&quot;split-label compose-body&quot;&gt;Блокировать IPv6 и локальные сети&lt;/span&gt;' + C.switchHtml(saved.full.strict, 'toggleStrictFull', {}, { disabled: locked, aria: 'Строгий полный режим' }) + '&lt;/div&gt;');
     let diag = C.variantRow({ label: 'Диагностика', detail: 'Проверка выбранного подключения', act: 'openDiagnostics' }) + C.divider + C.variantRow({ label: 'Параметры соединения', act: 'toggleConnectionDetails' });
     if (A.ui.connectionDetails) {
       diag += '&lt;div class=&quot;stack gap8 pad12&quot;&gt;';
@@ -5913,7 +5911,7 @@ window.recovery39 = (() =&gt; {
     Object.keys(st.servers).forEach((id) =&gt; {
       const srv = st.servers[id], name = (saved.profiles.find((p) =&gt; p.id === id) || {}).name || id;
       body += '&lt;div class=&quot;stack gap4&quot; style=&quot;margin-top:6px&quot;&gt;&lt;div class=&quot;fs16 medium&quot;&gt;' + esc(name) + ' · ' + esc(model.connectionLabel(srv.state)) + '&lt;/div&gt;';
-      if (srv.revision === 22) body += '&lt;div class=&quot;fs14&quot;&gt;' + (saved.full &amp;&amp; saved.full.enabled &amp;&amp; saved.full.strict ? 'Протокол 2.2 · IPv6 заблокирован строгим режимом' : 'Протокол 2.2 · согласована передача публичного IPv6') + '&lt;/div&gt;';
+      if (srv.revision === 22) body += '&lt;div class=&quot;fs14&quot;&gt;Протокол 2.2 · согласована передача публичного IPv6&lt;/div&gt;';
       else if (srv.revision === 20 || srv.revision === 21) body += '&lt;div class=&quot;fs14&quot;&gt;Протокол 2.' + (srv.revision - 20) + ' · выбранный IPv6 заблокирован, IPv4 доступен по правилам&lt;/div&gt;';
       if (srv.refusalReason) body += '&lt;div class=&quot;fs14&quot;&gt;' + esc(model.busyDescription(srv.refusalReason, srv.retryAfterMs)) + '&lt;/div&gt;';
       body += '&lt;div class=&quot;fs14&quot;&gt;Пакеты: отправлено ' + srv.stats.sent + ', получено ' + srv.stats.received + '&lt;/div&gt;';
@@ -5949,7 +5947,6 @@ window.recovery39 = (() =&gt; {
   ACT.addConnection = () =&gt; { A.ui.editor = 'ADD'; A.ui.editingId = null; A.ui.invite = { message: '', busy: false }; };
   ACT.toggleThemeMenu = () =&gt; { A.ui.dash.themeMenu = !A.ui.dash.themeMenu; A.ui.dash.limitMenu = false; };
   ACT.setTheme = (d) =&gt; { A.state.theme.choice = d.choice; A.state.theme.committedChoice = d.choice; A.ui.dash.themeMenu = false; A.persist(); };
-  ACT.toggleStrictFull = () =&gt; { A.state.settings.full.strict = !A.state.settings.full.strict; };
   ACT.toggleConnectionDetails = () =&gt; { A.ui.connectionDetails = !A.ui.connectionDetails; };
   ACT.toggleLimitMenu = () =&gt; { A.ui.dash.limitMenu = !A.ui.dash.limitMenu; A.ui.dash.themeMenu = false; };
   ACT.setProtocol = (d) =&gt; { A.state.settings.protocolLimit = d.limit; A.ui.dash.limitMenu = false; };
@@ -8705,7 +8702,7 @@ window.recovery39 = (() =&gt; {
         &amp;&amp; A.confirmNameBeforeLeaving(act,ds)) return;
     const fn = ACT[act]; if (!fn) { if (global.console &amp;&amp; console.warn) console.warn('MIGA: no action', act); return; }
     if (A.state.routingFault &amp;&amp; M.routeMessages &amp;&amp; /^(switchRoutingMode|switchRulesMode|switchMode|openCatalog$|updateListFromCatalog|deleteList|openRoutingPicker|routingAddAnother|toggleRoutingRow|listConfirmRun|advanced|openAdvancedProfilePicker|openEditRule|deleteAdvancedRule|editIpSave|editDomainSave|resolve|setAssignedOnly)/.test(act)) { A.toast(M.routeMessages.unavailable); M.render(); return; }
-    if (A.state.routingFault &amp;&amp; M.routeMessages &amp;&amp; /^(setProtocol|toggleStrictFull|toggleSplit|splitEnable|requestApply|applyChanges|toggleServerEnabled|toggleProfileEnabled|renameProfileSave|saveServerDetailsName|choosePrimary)$/.test(act)) { A.toast(M.routeMessages.unavailable); M.render(); return; }
+    if (A.state.routingFault &amp;&amp; M.routeMessages &amp;&amp; /^(setProtocol|toggleSplit|splitEnable|requestApply|applyChanges|toggleServerEnabled|toggleProfileEnabled|renameProfileSave|saveServerDetailsName|choosePrimary)$/.test(act)) { A.toast(M.routeMessages.unavailable); M.render(); return; }
     const routingAction = /^(choosePrimary|simple.*(?:Submit|Confirm|Save|Apply)|pickOption|advancedUnassign|edit(?:Ip|Domain)Save|deleteAdvancedRule|ruleTransferConfirm|listConfirmRun|toggleRoutingRow|resolveConfirm)/.test(act);
     const before = routingAction ? model.clone(A.state.settings) : null;
     let r; try { r = fn(ds || {}, el, ev); } catch (err) { if (global.console) console.error('MIGA action failed:', act, err); A.toast('Внутренняя ошибка имитации: ' + (err &amp;&amp; err.message || err)); M.render(); return; }

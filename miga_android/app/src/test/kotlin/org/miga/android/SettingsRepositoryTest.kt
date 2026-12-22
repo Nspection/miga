@@ -65,7 +65,7 @@ class SettingsRepositoryTest {
         assertEquals(moved, SettingsRepository(store, secrets) { false }.load())
 
         editor.discard()
-        val changed = draft.setStrictFullMode(true)
+        val changed = draft.setFullMode(true)
         assertThrows(IllegalArgumentException::class.java) { runBlocking { draft.commitRoutes(shown, moved) } }
         assertEquals(changed, draft.load())
     }
@@ -370,13 +370,14 @@ class SettingsRepositoryTest {
         val legacyDocument = store.value
         repository.setFullMode(true)
         repository.setFullProfile(second)
-        assertFalse(repository.snapshot(emptySet(), false).strictFullMode)
-        repository.setStrictFullMode(true)
+        val baseline = repository.snapshot(emptySet(), false)
+        store.preferences = store.preferences.copy(strict = true)
         val full = repository.snapshot(emptySet(), false)
         assertEquals(CaptureMode.FULL_PUBLIC_IPV4, full.captureMode)
         assertEquals(setOf(second), full.profiles.keys)
         assertTrue(full.packages.isEmpty() && full.domainRules.isEmpty() && full.ipv4Rules.isEmpty())
-        assertTrue(full.strictFullMode)
+        assertEquals(baseline.profiles.keys, full.profiles.keys)
+        assertEquals(baseline.assignments, full.assignments)
         assertEquals(legacyDocument, store.value)
         assertFalse(SettingsCodec.decode(store.value).full.enabled)
         repository.setFullMode(false)

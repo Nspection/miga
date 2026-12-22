@@ -249,12 +249,10 @@ class MigaVpnService : VpnService() {
         val builder = Builder().setSession("M.I.G.A.").setMtu(TunnelPacketLimits.TUN_MTU)
             .setBlocking(false).addAddress("10.254.83.2", 32).addDnsServer("1.1.1.1")
             .setUnderlyingNetworks(null)
-        val full = settings.captureMode == CaptureMode.FULL_PUBLIC_IPV4
-        val strict = full && settings.strictFullMode
-        builder.addAddress("fd53:4d49:4741:1::2", 128)
-        if (strict) builder.addRoute("::", 0) else builder.addRoute("2000::", 3)
-        val routes = if (full) PublicRoutes.fullCaptureCidrs(strict) else PublicRoutes.publicCidrs()
-        for (route in routes) builder.addRoute(route.address.toAddress(), route.prefix)
+        // Always capture public IPv6 for apps covered by this VPN, even before
+        // the server is ready. The engine gates selected packets on capability.
+        builder.addAddress("fd53:4d49:4741:1::2", 128).addRoute("2000::", 3)
+        for (route in PublicRoutes.publicCidrs()) builder.addRoute(route.address.toAddress(), route.prefix)
         val assignments = settings.captureAssignments()
         val installedPackages = if (assignments.isEmpty()) emptyMap()
             else packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }
@@ -544,7 +542,6 @@ class MigaVpnService : VpnService() {
             domainRules = org.miga.core.DomainRuleSet(if (settings.captureMode == CaptureMode.PUBLIC_IPV4_RULES)
                 settings.domainRules else emptyList(), skipConflicts = true),
             fullProfileId = if (full) settings.profiles.keys.single() else null,
-            strictFullMode = settings.strictFullMode,
             udpObserver = if (full) null else resolver,
             exchangeEcho = { request -> exchangeDirectEcho(this, request) },
             auxiliaryDnsTcp = { query -> auxiliaryDnsTcp?.submit(query) })

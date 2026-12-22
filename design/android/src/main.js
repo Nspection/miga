@@ -147,7 +147,7 @@
         && A.confirmNameBeforeLeaving(act,ds)) return;
     const fn = ACT[act]; if (!fn) { if (global.console && console.warn) console.warn('MIGA: no action', act); return; }
     if (A.state.routingFault && M.routeMessages && /^(switchRoutingMode|switchRulesMode|switchMode|openCatalog$|updateListFromCatalog|deleteList|openRoutingPicker|routingAddAnother|toggleRoutingRow|listConfirmRun|advanced|openAdvancedProfilePicker|openEditRule|deleteAdvancedRule|editIpSave|editDomainSave|resolve|setAssignedOnly)/.test(act)) { A.toast(M.routeMessages.unavailable); M.render(); return; }
-    if (A.state.routingFault && M.routeMessages && /^(setProtocol|toggleStrictFull|toggleSplit|splitEnable|requestApply|applyChanges|toggleServerEnabled|toggleProfileEnabled|renameProfileSave|saveServerDetailsName|choosePrimary)$/.test(act)) { A.toast(M.routeMessages.unavailable); M.render(); return; }
+    if (A.state.routingFault && M.routeMessages && /^(setProtocol|toggleSplit|splitEnable|requestApply|applyChanges|toggleServerEnabled|toggleProfileEnabled|renameProfileSave|saveServerDetailsName|choosePrimary)$/.test(act)) { A.toast(M.routeMessages.unavailable); M.render(); return; }
     const routingAction = /^(choosePrimary|simple.*(?:Submit|Confirm|Save|Apply)|pickOption|advancedUnassign|edit(?:Ip|Domain)Save|deleteAdvancedRule|ruleTransferConfirm|listConfirmRun|toggleRoutingRow|resolveConfirm)/.test(act);
     const before = routingAction ? model.clone(A.state.settings) : null;
     let r; try { r = fn(ds || {}, el, ev); } catch (err) { if (global.console) console.error('MIGA action failed:', act, err); A.toast('Внутренняя ошибка имитации: ' + (err && err.message || err)); M.render(); return; }

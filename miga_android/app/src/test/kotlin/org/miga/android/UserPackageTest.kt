@@ -53,6 +53,22 @@ class UserPackageTest {
         }
     }
 
+    @Test fun legacyStrictFlagIsAcceptedAndHasNoEffectOnImportedSettings() = runBlocking {
+        val oldPackage = UserPackage(emptyList(), "android", null,
+            settings = SharedAndroidSettings(ThemeChoice.DARK, strictFullMode = true))
+        val decoded = decode(UserPackageCodec.encode(oldPackage))
+        assertEquals(true, decoded.settings?.strictFullMode)
+        val fixture = Fixture()
+        val preview = fixture.repo.previewPackage(decoded, false, false)
+        assertEquals(ThemeChoice.DARK, decoded.settings?.theme)
+        assertFalse(preview.after.full.strict)
+
+        val before = fixture.repo.load()
+        val oldLocalSettings = before.copy(full = before.full.copy(strict = true))
+        val exported = decode(UserPackageCodec.encode(oldLocalSettings.exportablePackage(ThemeChoice.DARK)))
+        assertEquals(SharedAndroidSettings(ThemeChoice.DARK, strictFullMode = false), exported.settings)
+    }
+
     @Test fun firstInvitationCanStartWithoutRulesAndRespectsSavedRouting() = runBlocking {
         val clean = Fixture()
         val invitation = testInvitation()

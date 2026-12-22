@@ -535,7 +535,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         }
                     }
                     shownSettings?.full?.takeIf { it.enabled }?.let { full ->
-                        Text(stringResource(if (full.strict) R.string.full_scope_strict else R.string.full_scope))
+                        Text(stringResource(R.string.full_scope))
                     }
                 }
                 Page.PRIMARY_SERVER -> PageColumn(base) {
@@ -711,17 +711,6 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                         if (choice == theme) RadioButton(true, onClick = null)
                                     })
                                 }
-                            }
-                        }
-                    }
-                    saved?.let { settings ->
-                        VariantPanel {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(stringResource(R.string.full_strict), Modifier.weight(1f))
-                                Switch(settings.full.strict, model::setStrictFullMode, enabled = !applying,
-                                    modifier = Modifier.semantics { contentDescription = "Строгий полный режим" })
                             }
                         }
                     }
@@ -1265,9 +1254,7 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
         val name = saved?.profiles?.firstOrNull { it.id == id }?.name ?: id
         Text("$name · ${connectionLabel(server.state)}", style = MaterialTheme.typography.titleMedium)
         when (server.revision) {
-            22 -> Text(if (saved?.full?.let { it.enabled && it.strict } == true)
-                "Протокол 2.2 · IPv6 заблокирован строгим режимом"
-                else "Протокол 2.2 · согласована передача публичного IPv6")
+            22 -> Text("Протокол 2.2 · согласована передача публичного IPv6")
             20, 21 -> Text("Протокол 2." + (server.revision - 20) + " · выбранный IPv6 заблокирован, IPv4 доступен по правилам")
         }
         if (server.refusalReason != 0) Text(busyDescription(server.refusalReason, server.retryAfterMs))

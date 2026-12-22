@@ -30,7 +30,6 @@ class SessionSettings(
     val captureMode: CaptureMode = CaptureMode.ASSIGNED_APPS,
     ipv4Rules: List<StaticIpv4Rule> = emptyList(),
     domainRules: List<DomainRule> = emptyList(),
-    val strictFullMode: Boolean = false,
     val source: SavedSettings? = null,
 ) {
     private val profileSnapshot = profiles.toMap()
@@ -45,12 +44,12 @@ class SessionSettings(
     internal fun withoutUnusedProfile(id: String): SessionSettings {
         require(id !in profileSnapshot)
         return SessionSettings(profileSnapshot, assignmentSnapshot, dnsProfileId, captureMode,
-            rulesSnapshot, domainsSnapshot, strictFullMode, source?.withoutProfile(id))
+            rulesSnapshot, domainsSnapshot, source?.withoutProfile(id))
     }
     internal fun withControlPorts(id: String, profile: ServerSession, saved: SavedSettings): SessionSettings {
         require(id in profileSnapshot)
         return SessionSettings(profileSnapshot + (id to profile), assignmentSnapshot, dnsProfileId, captureMode,
-            rulesSnapshot, domainsSnapshot, strictFullMode, saved)
+            rulesSnapshot, domainsSnapshot, saved)
     }
     // Compatibility accessors for the single-profile validator and its regression tests.
     private val first: ServerSession get() = profiles.values.first()

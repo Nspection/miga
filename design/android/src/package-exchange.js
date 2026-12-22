@@ -197,7 +197,6 @@
       const choice = String(pack.settings.theme || theme).toUpperCase();
       if (choice !== theme) changes.push('Тема: ' + model.themeLabel(theme) + ' → ' + model.themeLabel(choice));
       theme = choice;
-      if (typeof pack.settings.strictFullMode === 'boolean') next.full.strict = pack.settings.strictFullMode;
     }
     const primary = selection.routing && pack.routing ? mapping.get(pack.routing.primary) : null;
     if (primary) {
@@ -247,7 +246,7 @@
       platform: 'android', servers: rows };
     if (selection.settings) {
       const name = theme.toLowerCase();
-      pack.settings = { theme: name.charAt(0).toUpperCase() + name.slice(1), strict_full_mode: !!settings.full.strict };
+      pack.settings = { theme: name.charAt(0).toUpperCase() + name.slice(1), strict_full_mode: false };
     }
     if (primary && rows.some((row) => row.id === primary.id)) pack.routing = { primary: primary.id, split: !settings.full.enabled };
     requireThat(rows.length || pack.settings);

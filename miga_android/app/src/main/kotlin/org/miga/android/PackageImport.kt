@@ -198,10 +198,6 @@ internal suspend fun planImport(old: SavedSettings, pack: UserPackage, replace: 
         }
     }
     var full = old.full
-    pack.settings?.strictFullMode?.let { strict ->
-        if (strict != full.strict) changes += "Строгий режим: ${if (strict) "включить" else "выключить"}"
-        full = full.copy(strict = strict)
-    }
     var active = old.activeProfileId ?: profiles.firstOrNull()?.id?.takeIf { mapping.isNotEmpty() }
     if (applyRouting && pack.routing?.primary in mapping) {
         checkNotNull(pack.routing)
