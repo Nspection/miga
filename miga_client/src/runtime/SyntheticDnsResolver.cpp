@@ -389,6 +389,23 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
     return true;
 }
 
+// Established TCP must keep its original peer even if the DNS cache expired or changed.
+void SyntheticDnsResolver::RecheckDirectTcp(uint32_t syntheticIp, uint32_t peer, const Configuration& config,
+    const std::string& process, RouteDecision& decision, std::optional<size_t> serverOverride) const {
+    decision.route = {FlowRoute::Kind::Unavailable};
+    decision.reason = "synthetic_address_unavailable";
+    const auto* name = store_.Lookup(syntheticIp);
+    if (!name || !config.dnsResolverEnabled || config.fullRoutingServerId) return;
+    if (serverOverride) {
+        if (*serverOverride) return;
+    } else if (config.Process(process) || (Public(peer) && config.Static(peer)) || config.Domain(*name)) {
+        decision.reason = "synthetic_tcp_policy_changed";
+        return;
+    }
+    decision.route = {FlowRoute::Kind::Direct, 0, peer};
+    decision.reason = "synthetic_tcp_peer_retained";
+}
+
 void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& config, const std::string& process,
     PacketBufferPool& buffers, Clock::time_point now, RouteDecision& decision, Outputs& outputs, std::optional<size_t> serverOverride) {
     decision.route = {FlowRoute::Kind::Unavailable};

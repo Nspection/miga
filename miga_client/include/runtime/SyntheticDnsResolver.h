@@ -32,6 +32,8 @@ public:
     void Cleanup(Clock::time_point now, const Configuration& config, PacketBufferPool& buffers, Outputs& outputs);
     bool Query(const Packet& packet, const Configuration& config, PacketBufferPool& buffers,
         Clock::time_point now, Outputs& outputs, size_t replyServer = 0);
+    void RecheckDirectTcp(uint32_t syntheticIp, uint32_t peer, const Configuration& config,
+        const std::string& process, RouteDecision& decision, std::optional<size_t> serverOverride) const;
     void Route(const Packet& packet, const Configuration& config, const std::string& process,
         PacketBufferPool& buffers, Clock::time_point now, RouteDecision& decision, Outputs& outputs,
         std::optional<size_t> serverOverride = std::nullopt);

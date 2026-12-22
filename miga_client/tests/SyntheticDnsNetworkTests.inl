@@ -430,6 +430,68 @@
         assert(submissions.size() == before + 2);
         assert(Read32(submissions.back().data() + 12) == directIp);
 
+        // Use distinct established streams so a reset never becomes the next case's input.
+        for (uint16_t i = 1; i <= 3; ++i) {
+            auto syn = MakePacket(true, static_cast<uint16_t>(53220 + i));
+            Write32(syn.bytes->data() + 16, directIp);
+            readPacket(syn);
+            observe(syn, 200 + i, "unrelated.exe");
+            receive(syn);
+            assert(lastSubmissionOutbound && Read32(submissions.back().data() + 16) == shared);
+        }
+        const auto ackFor = [&](uint16_t localPort) {
+            auto ack = MakePacket(true, localPort);
+            Write32(ack.bytes->data() + 16, directIp);
+            (*ack.bytes)[33] = 0x10;
+            Write32(ack.bytes->data() + 28, 8765);
+            readPacket(ack);
+            return ack;
+        };
+        const auto reloadRules = [&](auto edit) {
+            auto next = std::make_shared<Configuration>(*runtime->config);
+            ++next->version;
+            edit(*next);
+            next->Index();
+            runtime->config = next;
+            runtime->published.store(next);
+            runtime->flows.RecheckRoutes();
+        };
+        reloadRules([](Configuration& cfg) {cfg.servers[0].rules.processRules = {"different.exe"};});
+        before = submissions.size();
+        receive(ackFor(53200));
+        assert(submissions.size() == before + 1 && lastSubmissionOutbound &&
+            Read32(submissions.back().data() + 16) == shared && submissions.back()[33] == 0x10);
+        receive(directReply);
+        assert(submissions.size() == before + 2 && submissions.back() == expectedReply);
+        const auto expectReset = [&](uint16_t localPort) {
+            const auto count = submissions.size();
+            receive(ackFor(localPort));
+            assert(submissions.size() == count + 1 && !lastSubmissionOutbound);
+            const auto& rst = submissions.back();
+            assert(rst.size() == 40 && rst[33] == 4 && Read32(rst.data() + 12) == directIp &&
+                Read16(rst.data() + 22) == localPort && Read32(rst.data() + 24) == 8765);
+        };
+        reloadRules([](Configuration& cfg) {cfg.servers[0].rules.processRules = {"unrelated.exe"};});
+        expectReset(53221);
+        reloadRules([&](Configuration& cfg) {
+            cfg.servers[0].rules.processRules.clear();
+            cfg.servers[0].rules.domainRules = {directName};
+        });
+        expectReset(53222);
+        reloadRules([](Configuration& cfg) {
+            cfg.servers[0].rules.domainRules.clear();
+            cfg.dnsResolverEnabled = false;
+        });
+        before = submissions.size();
+        receive(ackFor(53223));
+        assert(submissions.size() == before);
+        reloadRules([&](Configuration& cfg) {
+            cfg.dnsResolverEnabled = true;
+            cfg.servers[0].rules.staticIPRule.ipRanges = {{shared, shared}};
+        });
+        expectReset(53223);
+        reloadRules([](Configuration& cfg) {cfg.servers[0].rules.staticIPRule.ipRanges.clear();});
+
         auto split = std::make_shared<Configuration>(*runtime->config);
         ++split->version;
         split->servers[0].rules.processRules = {"chrome.exe"};

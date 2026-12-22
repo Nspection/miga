@@ -5,19 +5,19 @@ FlowTable::FlowTable(SocketDirectory& sockets) : sockets_(sockets) { flows_.rese
 
 void FlowTable::SetProbeHandler(ProbeHandler handler) { probe_ = std::move(handler); }
 
-void FlowTable::RecheckRoutes(bool preserveTranslations) {
+void FlowTable::RecheckRoutes() {
     for (auto& [key, flow] : flows_) {
         // Keep established tunnels pinned for TCP. UDP can change route on its next datagram.
-        if ((flow.route.kind == FlowRoute::Kind::Direct ||
-            (key.proto == 17 && flow.route.kind == FlowRoute::Kind::Tunnel)) &&
-            !(preserveTranslations && flow.route.translatedIp))
+        if (flow.route.kind == FlowRoute::Kind::Direct ||
+            (key.proto == 17 && flow.route.kind == FlowRoute::Kind::Tunnel))
             flow.recheck = true;
     }
 }
 
-bool FlowTable::NeedsRecheck(const FlowKey& key) const {
+std::optional<FlowRoute> FlowTable::RouteToRecheck(const FlowKey& key) const {
     auto it = flows_.find(key);
-    return it != flows_.end() && it->second.recheck;
+    if (it == flows_.end() || !it->second.recheck) return {};
+    return it->second.route;
 }
 
 void FlowTable::Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_point now) {

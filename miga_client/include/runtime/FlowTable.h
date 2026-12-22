@@ -24,8 +24,8 @@ public:
     Decision Expire(const PacketView& packet, int64_t timestamp, Clock::time_point now);
     std::optional<uint32_t> Inbound(const PacketView& packet, int64_t timestamp, size_t server,
         Clock::time_point now, bool reverse = false, bool* conflict = nullptr);
-    void RecheckRoutes(bool preserveTranslations);
-    bool NeedsRecheck(const FlowKey& key) const;
+    void RecheckRoutes();
+    std::optional<FlowRoute> RouteToRecheck(const FlowKey& key) const;
     void Servers(const std::unordered_set<size_t>& live);
     void Cleanup(Clock::time_point now, size_t budget = 128);
     void Probed(const Probe& probe, std::optional<bool> present, Clock::time_point now);

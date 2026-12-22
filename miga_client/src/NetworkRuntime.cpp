@@ -847,7 +847,7 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
     if (logger->isEnabled(LOGGER_LEVEL_WARNING))
         candidate.stages.Switch(PacketStages::ClassifierQueue, Clock::now());
     const auto packet = candidate;
-    const bool recheck = flows.NeedsRecheck(key);
+    const auto recheck = flows.RouteToRecheck(key);
     auto current = config;
     const auto request = ++nextRequest;
     if (!classifierCommands.TryPush([this, packet, current, request, key, recheck, finalPass = group.finalClassification] {
@@ -890,7 +890,12 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                     serverOverride = 0;
                 else if (diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.Route(process, forcedRoute))
                     serverOverride = forcedRoute.serverId;
-                syntheticDns.Route(packet, *current, processName, buffers, now, decision, dnsOutput, serverOverride);
+                if (recheck && key.proto == 6 && !packet.view.syn && recheck->kind == FlowRoute::Kind::Direct &&
+                    recheck->translatedIp) {
+                    syntheticDns.RecheckDirectTcp(key.dstIp, recheck->translatedIp, *current, processName, decision, serverOverride);
+                } else {
+                    syntheticDns.Route(packet, *current, processName, buffers, now, decision, dnsOutput, serverOverride);
+                }
                 if (decision.route.translatedIp && serverOverride)
                     decision.reason = *serverOverride ? "diagnostic_override" : "synthetic_direct_bypass";
             } else {
@@ -1009,7 +1014,7 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
         diagnostics.Observe(first.view.tuple, decision.owner->owner->process, decision.route, decision.reason);
     // An established direct TCP stream cannot migrate to a different source IP.
     // Reject locally and leave any subsequent SYN for fresh classification.
-    if (key.proto == 6 && !first.view.syn && flows.NeedsRecheck(key) &&
+    if (key.proto == 6 && !first.view.syn && flows.RouteToRecheck(key) &&
         decision.route.kind != FlowRoute::Kind::Direct) {
         RejectConnection(first, reinject, network, true);
         while (!group.packets.empty() && !group.packets.front().view.syn) {
@@ -2034,7 +2039,7 @@ void NetworkRuntime::Impl::ApplyPrepared() {
     std::unordered_set<size_t> ids;
     for (const auto& server : config->servers) ids.insert(server.transport->id);
     flows.Servers(ids);
-    flows.RecheckRoutes(routingChanged);
+    flows.RecheckRoutes();
     logger->setLevel(config->logLevel);
     if (prepared->completion) prepared->completion->set_value(true);
     prepared.reset();
