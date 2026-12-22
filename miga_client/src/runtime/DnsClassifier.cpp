@@ -215,10 +215,13 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
         return {{packet, target ? FlowRoute{FlowRoute::Kind::Tunnel, target->transport->id, 0} : FlowRoute{}}};
     }
     if (passthrough && !primary) return {};
-    // Match Select: a process assignment takes priority over every IP or
-    // domain rule. Only a domain decision may require another IPv4 answer.
+    // Match Select6 when the resolver itself is covered by an IPv6 IP rule.
+    if (!primary && packet.view.tuple.ipv6) primary = config.Static(packet.view.tuple.remote6);
+    // Only a domain decision may require another IPv4 answer.
     const bool domainDecision = !primary;
     if (domainDecision) primary = config.Domain(message.question);
+    if (!primary && packet.view.tuple.ipv6)
+        primary = Select6(config, {}, packet.view.tuple.remote6, now, nullptr);
     if (!primary) return {{packet, {}}};
     auto group = std::make_shared<Group>();
     group->client = packet;
@@ -283,38 +286,40 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
         queries_.erase(found);
         group.answers[serverId] = {message.addresses, now};
         if (group.passthrough) {
+            message.addresses.clear();
             Write16(packet.bytes->data() + packet.view.header + 8, group.original);
             if (group.originalResolver) {
                 Write32(packet.bytes->data() + 12, group.originalResolver);
                 packet.view.tuple.localIp = group.originalResolver;
             }
-            return packet;
-        }
-        const auto actual = group.answers.find(group.primary);
-        if (actual != group.answers.end()) {
-            for (const auto& answer : group.answers) {
-                if (!config.ById(answer.first) || answer.second.addresses.empty()) continue;
-                for (size_t i = 0; i < actual->second.addresses.size(); ++i) {
-                    const auto original = actual->second.addresses[i];
-                    const auto translated = answer.second.addresses[i % answer.second.addresses.size()];
-                    const MappingKey key{original.first, answer.first};
-                    const auto expires = (std::min)(actual->second.received + std::chrono::seconds(original.second),
-                        answer.second.received + std::chrono::seconds(translated.second));
-                    if (translations_.size() < 65536 || translations_.count(key)) {
-                        translations_[key] = {translated.first, expires};
-                        translationDeadlines_.Set(key, expires);
-                    } else ++overflows_;
+        } else {
+            const auto actual = group.answers.find(group.primary);
+            if (actual != group.answers.end()) {
+                for (const auto& answer : group.answers) {
+                    if (!config.ById(answer.first) || answer.second.addresses.empty()) continue;
+                    for (size_t i = 0; i < actual->second.addresses.size(); ++i) {
+                        const auto original = actual->second.addresses[i];
+                        const auto translated = answer.second.addresses[i % answer.second.addresses.size()];
+                        const MappingKey key{original.first, answer.first};
+                        const auto expires = (std::min)(actual->second.received + std::chrono::seconds(original.second),
+                            answer.second.received + std::chrono::seconds(translated.second));
+                        if (translations_.size() < 65536 || translations_.count(key)) {
+                            translations_[key] = {translated.first, expires};
+                            translationDeadlines_.Set(key, expires);
+                        } else ++overflows_;
+                    }
                 }
             }
+            if (serverId != group.primary) return {};
+            Write16(packet.bytes->data() + packet.view.header + 8, group.original);
         }
-        if (serverId != group.primary) return {};
-        Write16(packet.bytes->data() + packet.view.header + 8, group.original);
     }
     if (const auto* domain = config.Domain(message.question)) {
         for (const auto& address : message.addresses6) {
             const MappingKey key{0, domain->transport->id, address.first};
-            const auto expires = now + std::chrono::seconds(address.second);
-            Remember(key, message.question, expires);
+            // A zero TTL still permits the caller to connect with this answer.
+            const auto expires = now + std::chrono::seconds(address.second ? address.second : 5u);
+            if (!Remember(key, message.question, expires)) return {};
         }
         for (const auto& address : message.addresses) {
             const MappingKey key{address.first, domain->transport->id};
@@ -325,16 +330,17 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
     return packet;
 }
 
-void DnsClassifier::Remember(const MappingKey& key, const std::string& question, Clock::time_point expires) {
+bool DnsClassifier::Remember(const MappingKey& key, const std::string& question, Clock::time_point expires) {
     auto found = dynamic_.find(key);
     if (dynamicDeadlines_.Size() >= 65536 && (found == dynamic_.end() || !found->second.contains(question))) {
         ++overflows_;
-        return;
+        return false;
     }
     auto& current = dynamic_[key][question];
     // Clients may still hold the earlier answer for its full TTL.
     current = (std::max)(current, expires);
     dynamicDeadlines_.Set({key, question}, current);
+    return true;
 }
 
 void DnsClassifier::Cleanup(Clock::time_point now) {

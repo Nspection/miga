@@ -1158,6 +1158,7 @@ struct NetworkRuntimeTests {
         DelayedConnect(*runtime);
         V2SessionAddressTests(logger, source);
         DualStackSessionTests(logger, source);
+        Ipv6PolicyTests(logger, source);
         UnicodeProcessRules();
         DnsTests();
         DnsReuseTests();
@@ -1380,6 +1381,184 @@ struct NetworkRuntimeTests {
         for (size_t i = 0; i < 8; ++i) runtime->DrainSessions();
         assert(runtime->sessionWaiting.empty() && runtime->sessionWaitingBytes == 0 && submissions.size() == before);
     }
+    static void Ipv6PolicyTests(Logger& logger, ConfigManager& source) {
+        const auto packet6 = [](uint8_t protocol) {
+            auto packet = MakePacket(protocol == 6);
+            packet.address.IPv6 = 1;
+            auto& data = *packet.bytes;
+            data.assign(protocol == 6 ? 60 : 48, 0);
+            data[0] = 0x60; data[5] = uint8_t(data.size() - 40); data[6] = protocol; data[7] = 64;
+            data[8] = 0x20; data[9] = 1; data[23] = 8; data[24] = 0x26; data[39] = 1;
+            Write16(data.data() + 40, 5000); Write16(data.data() + 42, 443);
+            if (protocol == 6) { data[52] = 0x50; data[53] = 2; }
+            else data[45] = 8;
+            assert(packet.view.Read(data.data(), data.size()));
+            return packet;
+        };
+        const auto aaaaReply = [](const Ip6& destination) {
+            auto reply = DnsPacket(1234, true, {0});
+            auto& data = *reply.bytes;
+            const auto questionType = data.size() - 20;
+            const auto answer = data.size() - 16;
+            data.resize(data.size() + 12);
+            Write16(data.data() + questionType, 28);
+            Write16(data.data() + answer + 2, 28);
+            Write32(data.data() + answer + 6, 0);
+            Write16(data.data() + answer + 10, 16);
+            std::copy(destination.begin(), destination.end(), data.begin() + answer + 12);
+            Write16(data.data() + 2, uint16_t(data.size()));
+            Write16(data.data() + 24, uint16_t(data.size() - 20));
+            return reply;
+        };
+        const auto observe = [](Impl& runtime, const Packet& packet, const char* name) {
+            runtime.directory.Observe(packet.view.tuple, std::make_shared<const SocketOwner>(
+                SocketOwner{Identity(100, name), 1, 100}), Clock::now());
+        };
+        for (const bool selected : {true, false}) {
+            auto runtime = Fixture(logger, source);
+            auto packet = packet6(6);
+            (*packet.bytes)[53] = 0x10;
+            assert(packet.view.Read(packet.bytes->data(), packet.bytes->size()));
+            observe(*runtime, packet, selected ? "chrome.exe" : "direct.exe");
+            runtime->flows.Seed(packet.view.tuple, 150, Clock::now());
+            const auto before = submissions.size();
+            Receive(*runtime, packet); Pump(*runtime);
+            assert(submissions.size() == before + (selected ? 0 : 1));
+            if (!selected) assert(submissions.back() == *packet.bytes);
+        }
+        {
+            auto runtime = Fixture(logger, source);
+            auto packet = packet6(17);
+            for (auto& server : runtime->config->servers) server.rules.processRules.clear();
+            const auto destination = packet.view.tuple.remote6;
+            runtime->config->servers[0].rules.staticIPRule.ranges6.emplace_back(destination, destination);
+            runtime->config->Index();
+            const auto before = submissions.size();
+            // The classifier may still have the request when the owner deadline fires.
+            Receive(*runtime, packet);
+            auto key = FlowKey::From(packet.view.tuple);
+            runtime->waiting.at(key).packets.front().received -= std::chrono::seconds(6);
+            runtime->waitingDeadlines.Set(key, Clock::now());
+            runtime->ExpireWaiting(); Pump(*runtime);
+            assert(submissions.size() == before && runtime->pendingPackets == 0);
+            assert(runtime->flows.Lookup(packet.view, 200, Clock::now()).route.serverId == 1);
+
+            auto echo = packet6(17);
+            (*echo.bytes)[6] = 58; (*echo.bytes)[40] = 128; (*echo.bytes)[41] = 0;
+            Receive(*runtime, echo); Pump(*runtime);
+            assert(submissions.size() == before);
+        }
+        {
+            auto runtime = Fixture(logger, source);
+            for (auto& server : runtime->config->servers) server.rules.processRules.clear();
+            runtime->config->servers[0].rules.domainRules = {"example.com"};
+            runtime->config->Index();
+
+            auto packet = packet6(17);
+            auto selected = aaaaReply(packet.view.tuple.remote6);
+            auto unrelated = aaaaReply(packet.view.tuple.remote6);
+            (*unrelated.bytes)[41] = 'f';
+            size_t queued = 0;
+            while (runtime->classifierCommands.TryPush([] {})) ++queued;
+            assert(queued);
+            const auto before = submissions.size();
+            Receive(*runtime, selected);
+            assert(submissions.size() == before);
+            Receive(*runtime, unrelated);
+            assert(submissions.size() == before + 1 && submissions.back() == *unrelated.bytes);
+            Pump(*runtime);
+            assert(submissions.size() == before + 1);
+
+            Receive(*runtime, selected);
+            assert(submissions.size() == before + 1);
+            Pump(*runtime);
+            assert(submissions.size() == before + 2 && submissions.back() == *selected.bytes);
+            Receive(*runtime, packet); Pump(*runtime);
+            assert(submissions.size() == before + 2);
+            assert(runtime->flows.Lookup(packet.view, 200, Clock::now()).route.serverId == 1);
+        }
+        for (const uint8_t protocol : {6, 17}) {
+            auto runtime = Fixture(logger, source);
+            auto packet = packet6(protocol);
+            auto key = FlowKey::From(packet.view.tuple);
+            const auto before = submissions.size();
+            Receive(*runtime, packet); Pump(*runtime);
+            assert(runtime->pendingPackets == 1 && submissions.size() == before);
+            runtime->waiting.at(key).packets.front().received -= std::chrono::seconds(6);
+            for (int deadline = 0; deadline < 2; ++deadline) {
+                runtime->waitingDeadlines.Set(key, Clock::now());
+                runtime->ExpireWaiting(); Pump(*runtime);
+            }
+            assert(runtime->pendingPackets == 0 && submissions.size() == before);
+        }
+        enum class ServerState { Connecting, Ipv4Only, DualStack };
+        for (const uint8_t protocol : {6, 17}) for (const bool domain : {false, true}) {
+            for (const auto state : {ServerState::Connecting, ServerState::Ipv4Only, ServerState::DualStack}) {
+                auto runtime = Fixture(logger, source);
+                auto packet = packet6(protocol);
+                if (domain) {
+                    for (auto& server : runtime->config->servers) server.rules.processRules.clear();
+                    runtime->config->servers[0].rules.domainRules = {"example.com"};
+                } else observe(*runtime, packet, "chrome.exe");
+                runtime->config->Index();
+                auto& transport = *runtime->config->ById(1)->transport;
+                miga::v2::Invitation invitation;
+                transport.session = std::make_shared<miga::v2::V2Transport>(invitation, transport.destination, INVALID_SOCKET);
+                auto& session = Native(transport.session);
+                const bool supported = state == ServerState::DualStack;
+                if (state != ServerState::Connecting)
+                    miga::v2::ProtocolV2SessionTestAccess::Ready(session, 20001, supported);
+
+                if (domain) { Receive(*runtime, aaaaReply(packet.view.tuple.remote6)); Pump(*runtime); }
+                const auto before = submissions.size();
+                Receive(*runtime, packet); Pump(*runtime);
+                assert(submissions.size() == before + (supported ? 1 : 0));
+                assert(runtime->flows.Lookup(packet.view, 200, Clock::now()).route.serverId == 1);
+                if (state == ServerState::Connecting) {
+                    assert(runtime->sessionWaiting.size() == 1);
+                    miga::v2::ProtocolV2SessionTestAccess::Ready(session, 20001);
+                    runtime->DrainSessions();
+                    assert(submissions.size() == before);
+                }
+                if (supported) assert((submissions.back()[0] >> 4) == 4);
+
+                auto ipv4 = MakePacket(protocol == 6, 5001);
+                if (domain) Receive(*runtime, DnsPacket(1235, true, {ipv4.view.tuple.remoteIp}));
+                observe(*runtime, ipv4, domain ? "direct.exe" : "chrome.exe");
+                const auto beforeIpv4 = submissions.size();
+                Receive(*runtime, ipv4); Pump(*runtime);
+                assert(submissions.size() == beforeIpv4 + 1 && submissions.back() != *ipv4.bytes);
+                assert(runtime->flows.Lookup(ipv4.view, 200, Clock::now()).route.serverId == 1);
+
+                auto direct = packet6(protocol);
+                (*direct.bytes)[39] = 2;
+                Write16(direct.bytes->data() + 40, 5002);
+                assert(direct.view.Read(direct.bytes->data(), direct.bytes->size()));
+                observe(*runtime, direct, "direct.exe");
+                const auto beforeDirect = submissions.size();
+                Receive(*runtime, direct); Pump(*runtime);
+                assert(submissions.size() == beforeDirect + 1 && submissions.back() == *direct.bytes);
+            }
+        }
+        {
+            auto config = ConfigurationFixture();
+            auto query4 = DnsPacket(1234, false);
+            auto query = packet6(17);
+            auto& data = *query.bytes;
+            data.resize(40 + query4.bytes->size() - 20);
+            std::copy(query4.bytes->begin() + 20, query4.bytes->end(), data.begin() + 40);
+            Write16(data.data() + 4, uint16_t(data.size() - 40));
+            assert(query.view.Read(data.data(), data.size()));
+            const auto resolver = query.view.tuple.remote6;
+            config.servers[1].rules.staticIPRule.ranges6.emplace_back(resolver, resolver);
+            config.Index();
+            DnsClassifier dns;
+            PacketBufferPool pool;
+            const auto output = dns.Query(query, config, "direct.exe", pool, Clock::now());
+            assert(output.size() == 1 && output.front().route.serverId == 2);
+        }
+    }
+
     static void DualStackSessionTests(Logger& logger, ConfigManager& source) {
         using namespace miga::v2;
         for (const bool supported : {false, true}) for (const auto protocol : {6, 17}) {
@@ -2360,6 +2539,7 @@ int main(int argc, char** argv) {
         NetworkRuntimeTests::SummaryPreservesPendingTests(logger, source);
         NetworkRuntimeTests::ReloadTests(logger, source);
         NetworkRuntimeTests::DualStackSessionTests(logger, source);
+        NetworkRuntimeTests::Ipv6PolicyTests(logger, source);
         return NetworkRuntimeTests::RoutingRecovery(logger, source) ? 0 : 1;
     }
     if (option == "--alternate-protocol") {

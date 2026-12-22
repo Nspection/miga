@@ -72,7 +72,7 @@ private:
         }
     };
     using Dynamic = std::unordered_map<std::string, Clock::time_point>;
-    void Remember(const MappingKey&, const std::string&, Clock::time_point);
+    bool Remember(const MappingKey&, const std::string&, Clock::time_point);
     std::optional<uint16_t> Allocate(Clock::time_point now, bool auxiliary);
     std::unordered_set<uint16_t> auxiliaryIds_;
     void ResetIds();

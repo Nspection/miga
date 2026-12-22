@@ -878,7 +878,8 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                 decision.reason = "echo_vpn_or_unknown_owner";
             } else if (synthetic) {
                 syntheticDns.Route(packet, *current, {}, buffers, now, decision, dnsOutput);
-            } else if (!tuple.ipv6 && dns.Select(*current, {}, tuple.remoteIp, now, &decision.reason)) {
+            } else if (tuple.ipv6 ? dns.Select6(*current, {}, tuple.remote6, now, &decision.reason) :
+                dns.Select(*current, {}, tuple.remoteIp, now, &decision.reason)) {
                 decision.route = {FlowRoute::Kind::Unavailable};
             }
         } else if (synthetic) {
@@ -914,7 +915,7 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                 if (bypass) decision.reason = "agent_control";
                 dnsQuery = !bypass && !forced && packet.view.tuple.protocol == 17 && packet.view.tuple.remotePort == 53;
                 if (dnsQuery) dnsOutput = dns.Query(packet, *current, processName, buffers, now);
-                else if (!bypass && !forced && (recheck || packet.view.tuple.protocol != 6 || packet.view.syn)) {
+                else if (!bypass && !forced && (recheck || packet.view.tuple.ipv6 || packet.view.tuple.protocol != 6 || packet.view.syn)) {
                     if (packet.view.tuple.ipv6) {
                         if (const auto* server = dns.Select6(*current, processName, packet.view.tuple.remote6, now, &decision.reason))
                             decision.route = {FlowRoute::Kind::Tunnel, server->transport->id};
@@ -933,7 +934,9 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
         }
         if (!owner && packet.view.tuple.ipv6 && current->processes.empty()) {
             decision.ownerIndependent = true;
-            if (const auto* server = dns.Select6(*current, {}, packet.view.tuple.remote6, now, &decision.reason))
+            dnsQuery = packet.view.tuple.protocol == 17 && packet.view.tuple.remotePort == 53;
+            if (dnsQuery) dnsOutput = dns.Query(packet, *current, {}, buffers, now);
+            else if (const auto* server = dns.Select6(*current, {}, packet.view.tuple.remote6, now, &decision.reason))
                 decision.route = {FlowRoute::Kind::Tunnel, server->transport->id};
         }
         // A forced DNS route can share a socket with classified queries. Track it by ID too.
@@ -1177,7 +1180,7 @@ void NetworkRuntime::Impl::ExpireWaiting() {
             // Invalidate any outstanding result before retrying the same generation.
             if (!group.finalClassification && !group.readyGeneration && !head.failure &&
                 (directory.Find(head.view.tuple, head.address.Timestamp, head.view.syn, now) ||
-                 (!head.view.tuple.ipv6 && config->Static(head.view.tuple.remoteIp)))) {
+                 head.view.tuple.ipv6 || config->Static(head.view.tuple.remoteIp))) {
                 group.finalClassification = true;
                 Request(key);
                 break;
@@ -1192,7 +1195,7 @@ void NetworkRuntime::Impl::ExpireWaiting() {
                 Drop("synthetic_resolution_timeout");
                 continue;
             }
-            if (packet.view.tuple.ipv6 && !config->processes.empty()) {
+            if (packet.view.tuple.ipv6) {
                 Drop("ipv6_owner_unresolved");
                 continue;
             }
@@ -1429,15 +1432,24 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRES
             Drop("full_routing_direct_inbound");
             return;
         }
-        if (view.tuple.protocol == 17 && view.tuple.localPort == 53 && config->hasDomainRules) {
-            Packet packet{buffers.Copy(bytes, view.length), address, view, Clock::now()};
-            if (!classifierCommands.TryPush([this, packet = std::move(packet)]() mutable {
-                auto active = published.load(); if (!active) return;
-                dns.Response(std::move(packet), 0, *active, Clock::now());
-            })) ++dnsObservationsLost;
-        }
         if (auto original = flows.Inbound(view, address.Timestamp, 0, Clock::now(), config->dnsResolverEnabled)) {
             TranslateDirect(bytes, view, address, *original, true);
+        }
+        if (view.tuple.protocol == 17 && view.tuple.localPort == 53 && config->hasDomainRules) {
+            DnsMessage message;
+            const bool guarded = message.Read(bytes, view) && !message.addresses6.empty() && config->Domain(message.question);
+            auto current = config;
+            Packet packet{buffers.Copy(bytes, view.length), address, view, Clock::now()};
+            if (!classifierCommands.TryPush([this, packet = std::move(packet), current, guarded]() mutable {
+                auto active = published.load();
+                if (!active || (guarded && active != current)) return;
+                auto response = dns.Response(std::move(packet), 0, *active, Clock::now());
+                if (guarded && response) networkCommands.Push([this, packet = std::move(*response), current] {
+                    if (!prepared && config == current) Send(packet, {}, false);
+                });
+            })) ++dnsObservationsLost;
+            // An exposed AAAA answer must already have its route in the classifier.
+            if (guarded) return;
         }
         reinject.SendDirect(network, bytes, size, address); return;
     }

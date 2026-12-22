@@ -23,7 +23,12 @@ std::optional<FlowRoute> FlowTable::RouteToRecheck(const FlowKey& key) const {
 void FlowTable::Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_point now) {
     PacketView packet; packet.tuple = tuple;
     RouteDecision decision; decision.owner = sockets_.Find(tuple, timestamp, false, now);
-    if (Commit(packet, timestamp, decision, now)) flows_.at(FlowKey::From(tuple)).seeded = true;
+    if (Commit(packet, timestamp, decision, now)) {
+        auto& flow = flows_.at(FlowKey::From(tuple));
+        flow.seeded = true;
+        // Existing IPv6 sockets still need a policy decision before any packet is sent.
+        flow.recheck = tuple.ipv6;
+    }
 }
 
 FlowTable::Decision FlowTable::Lookup(const PacketView& packet, int64_t timestamp, Clock::time_point now) {
