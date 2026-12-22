@@ -1067,7 +1067,8 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
         }
     } else {
         if (decision.route.translatedIp && decision.route.kind == FlowRoute::Kind::Direct &&
-            !UpdateReader(*config, first.view.tuple.protocol, first.view.tuple.remotePort)) {
+            !UpdateReader(*config, first.view.tuple.protocol, first.view.tuple.remotePort,
+                decision.route.translatedIp)) {
             first.failure = "reply_filter_unavailable";
             return;
         }
@@ -1772,10 +1773,12 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
     Defer(bytes, view.length, address, view, {capturedAt, waitedForRoute || result.action != FlowTable::Action::Send});
 }
 
-bool NetworkRuntime::Impl::ReplyFilter::Add(uint8_t protocol, uint16_t port) {
+bool NetworkRuntime::Impl::ReplyFilter::Add(uint8_t protocol, uint16_t port, uint32_t remoteIp) {
     if (protocol != 6 && protocol != 17) broad = true;
-    if (!broad) services.emplace(protocol, port);
-    if (services.size() + localUdp.size() > Limit) broad = true;
+    if (broad) return false;
+    if (remoteIp) endpoints.emplace(protocol, port, remoteIp);
+    else services.emplace(protocol, port);
+    if (services.size() + endpoints.size() + localUdp.size() > Limit) broad = true;
     return !broad;
 }
 
@@ -1787,6 +1790,10 @@ std::string NetworkRuntime::Impl::ReplyFilter::Expression() const {
     for (auto [protocol, port] : services) {
         filter += protocol == 6 ? " or tcp.SrcPort == " : " or udp.SrcPort == ";
         filter += std::to_string(port);
+    }
+    for (auto [protocol, port, remoteIp] : endpoints) {
+        filter += " or (ip.SrcAddr == " + Ip(remoteIp) +
+            (protocol == 6 ? " and tcp.SrcPort == " : " and udp.SrcPort == ") + std::to_string(port) + ")";
     }
     filter += ")";
     if (!acks.empty()) {
@@ -1804,19 +1811,28 @@ std::string NetworkRuntime::Impl::ReplyFilter::Expression() const {
     return filter;
 }
 
-bool NetworkRuntime::Impl::UpdateReader(const Configuration& next, uint8_t protocol, uint16_t port) {
+bool NetworkRuntime::Impl::UpdateReader(const Configuration& next, uint8_t protocol, uint16_t port, uint32_t remoteIp) {
     // Disabled when using a single legacy handle (also used by the mock driver).
     if (readers.empty()) return true;
-    if (protocol && (installed.broad || installed.services.contains({protocol, port}))) return true;
-    ReplyFilter plan;
-    plan.broad = next.fullRoutingServerId || next.inboundPorts.size() >= ReplyFilter::Limit;
-    if (!plan.broad) {
+    if (protocol && (installed.broad || installed.services.contains({protocol, port}) ||
+        installed.endpoints.contains({protocol, port, remoteIp}))) return true;
+
+    const auto makePlan = [&](bool useEndpoints) {
+        ReplyFilter plan;
+        plan.broad = next.fullRoutingServerId || next.inboundPorts.size() >= ReplyFilter::Limit;
+        if (plan.broad) return plan;
         for (const auto& entry : next.inboundPorts) plan.localUdp.insert(entry.first);
         if (auto dnsPort = syntheticDns.Port()) plan.localUdp.insert(dnsPort);
-        if (protocol) plan.Add(protocol, port);
-        flows.DirectReplyPorts([&](uint8_t proto, uint16_t service) {return plan.Add(proto, service);});
-    }
-    if (!plan.broad) plan.acks = selectedAcks;
+        if (protocol) plan.Add(protocol, port, useEndpoints ? remoteIp : 0);
+        // Cover the new wire endpoint before Commit inserts its reverse mapping and the packet is sent.
+        flows.DirectReplyEndpoints([&](const FlowKey& wire) {
+            return plan.Add(wire.proto, wire.dstPort, useEndpoints && !wire.ipv6 ? wire.dstIp : 0);
+        });
+        if (!plan.broad) plan.acks = selectedAcks;
+        return plan;
+    };
+    auto plan = makePlan(true);
+    if (plan.broad && !plan.endpoints.empty()) plan = makePlan(false);
     if (plan == installed || (plan.broad && installed.broad)) return true;
     // Bound churn during bursts. Widen once and retry narrowing after a quiet period.
     if (readers.size() >= 2) {
@@ -1827,6 +1843,11 @@ bool NetworkRuntime::Impl::UpdateReader(const Configuration& next, uint8_t proto
     readers.push_back(INVALID_HANDLE_VALUE);
     auto& handle = readers.back();
     if (!plan.broad) handle = open(plan.Expression().c_str());
+    if (handle == INVALID_HANDLE_VALUE && !plan.broad && !plan.endpoints.empty()) {
+        plan = makePlan(false);
+        if (plan == installed) {readers.pop_back(); return true;}
+        if (!plan.broad) handle = open(plan.Expression().c_str());
+    }
     if (handle == INVALID_HANDLE_VALUE) {
         plan.broad = true;
         if (installed.broad) {readers.pop_back(); return true;}

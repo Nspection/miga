@@ -861,9 +861,72 @@ struct NetworkRuntimeTests {
         assert(rt.UpdateReader(split) && rt.installed.broad && rt.installed.acks.empty());
     }
 
+    static void ReplyEndpointTests(Logger& logger, ConfigManager& source) {
+        constexpr uint32_t firstPeer = 0xc6336401, secondPeer = 0xc6336402, tunnelPeer = 0xc6336403;
+        auto runtime = Fixture(logger, source);
+        auto& rt = *runtime;
+        rt.api.close = [](HANDLE) -> BOOL {return TRUE;};
+        rt.api.shutdown = [](HANDLE, WINDIVERT_SHUTDOWN) -> BOOL {return TRUE;};
+        rt.readers.push_back(reinterpret_cast<HANDLE>(10));
+        Configuration split{};
+        const auto validFilter = [](const char* filter) {
+            return WinDivertHelperCompileFilter(filter, WINDIVERT_LAYER_NETWORK, nullptr, 0, nullptr, nullptr);
+        };
+        rt.api.open = [](const char* filter, WINDIVERT_LAYER, INT16, UINT64) -> HANDLE {
+            assert(WinDivertHelperCompileFilter(filter, WINDIVERT_LAYER_NETWORK, nullptr, 0, nullptr, nullptr));
+            return reinterpret_cast<HANDLE>(11);
+        };
+        const auto now = Clock::now();
+        const auto commit = [&](uint16_t localPort, uint32_t peer, size_t server = 0) {
+            auto packet = MakePacket(false, localPort, 3478);
+            const auto route = server ? FlowRoute::Kind::Tunnel : FlowRoute::Kind::Direct;
+            assert(rt.flows.Commit(packet.view, 200, {{route, server, peer}, {}}, now));
+        };
+        const auto captured = [&](uint32_t peer, uint16_t port, bool tcp = false, bool outbound = false) {
+            auto packet = MakePacket(tcp, port, 51001);
+            Write32(packet.bytes->data() + 12, peer);
+            packet.address.Outbound = outbound;
+            if (tcp) packet.bytes->at(33) = 16;
+            const auto expression = rt.installed.Expression();
+            assert(validFilter(expression.c_str()));
+            return WinDivertHelperEvalFilter(expression.c_str(), packet.bytes->data(),
+                static_cast<UINT>(packet.bytes->size()), &packet.address);
+        };
+
+        // The pending endpoint must be captured even before a reverse mapping exists.
+        assert(rt.UpdateReader(split, 17, 3478, firstPeer) && rt.AdvanceReader());
+        assert(captured(firstPeer, 3478) && !captured(secondPeer, 3478));
+        assert(!captured(firstPeer, 3479) && !captured(firstPeer, 3478, true));
+        assert(captured(secondPeer, 53) && captured(secondPeer, 3478, false, true));
+        commit(51001, firstPeer);
+        commit(51002, tunnelPeer, 1);
+        rt.flows.RecheckRoutes();
+        assert(rt.UpdateReader(split, 17, 3478, secondPeer) && rt.AdvanceReader());
+        assert(captured(firstPeer, 3478) && captured(secondPeer, 3478));
+        assert(!captured(tunnelPeer, 3478) && !captured(0xcb007101, 3478));
+
+        // Reject the endpoint expression and accept the legacy port expression.
+        rt.api.open = [](const char* filter, WINDIVERT_LAYER, INT16, UINT64) -> HANDLE {
+            if (std::string_view(filter).find("ip.SrcAddr ==") != std::string_view::npos) return INVALID_HANDLE_VALUE;
+            return reinterpret_cast<HANDLE>(12);
+        };
+        assert(rt.UpdateReader(split, 17, 3478, tunnelPeer) && rt.AdvanceReader());
+        assert(!rt.installed.broad && rt.installed.endpoints.empty() && captured(tunnelPeer, 3478));
+
+        // Many reverse mappings may still fit in a single legacy port rule.
+        for (uint16_t i = 0; i < Impl::ReplyFilter::Limit; ++i) commit(52000 + i, firstPeer + 10 + i);
+        rt.api.open = [](const char*, WINDIVERT_LAYER, INT16, UINT64) -> HANDLE {
+            assert(false); // The existing port filter already covers every reply.
+            return INVALID_HANDLE_VALUE;
+        };
+        assert(rt.UpdateReader(split));
+        assert(rt.readers.size() == 1 && rt.installed.services.size() == 1 && rt.installed.endpoints.empty());
+    }
+
     static void Run() {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
         ReplyFilterTests(logger, source);
+        ReplyEndpointTests(logger, source);
         assert(RoutingRecovery(logger, source));
         AlternativeProtocol(logger, source);
         RouteRefresh(logger, source);
@@ -2301,6 +2364,15 @@ int main(int argc, char** argv) {
         ConfigManager source(&logger);
         NetworkRuntimeTests::AdminLifecycle(logger, source);
         WSACleanup();
+        return 0;
+    }
+    if (option == "--reply-filter") {
+        Logger logger;
+        logger.enable(LOGGER_LEVEL_NONE, false);
+        ConfigManager source(&logger);
+        NetworkRuntimeTests::ReplyFilterTests(logger, source);
+        NetworkRuntimeTests::ReplyEndpointTests(logger, source);
+        std::cout << "Windows reply filters passed\n";
         return 0;
     }
     if (option == "--packet-delay") {

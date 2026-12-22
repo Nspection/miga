@@ -17,6 +17,7 @@
 #include <future>
 #include <list>
 #include <set>
+#include <tuple>
 #include <map>
 #include <thread>
 #include <string_view>
@@ -227,9 +228,10 @@ struct NetworkRuntime::Impl {
         std::set<TcpKey> acks;
         static constexpr size_t Limit = 64;
         std::set<std::pair<uint8_t, uint16_t>> services;
+        std::set<std::tuple<uint8_t, uint16_t, uint32_t>> endpoints;
         std::set<uint16_t> localUdp;
         bool broad = false;
-        bool Add(uint8_t protocol, uint16_t port);
+        bool Add(uint8_t protocol, uint16_t port, uint32_t remoteIp = 0);
         std::string Expression() const;
         bool operator==(const ReplyFilter&) const = default;
     };
@@ -237,7 +239,7 @@ struct NetworkRuntime::Impl {
     std::deque<HANDLE> readers;
     ReplyFilter installed;
     Clock::time_point refreshAfter{};
-    bool UpdateReader(const Configuration& next, uint8_t protocol = 0, uint16_t port = 0);
+    bool UpdateReader(const Configuration& next, uint8_t protocol = 0, uint16_t port = 0, uint32_t remoteIp = 0);
     bool AdvanceReader();
     bool Issue(Receive& receive);
     void ApplyPrepared();
