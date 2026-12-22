@@ -12,6 +12,25 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+// A worker may hand off one already admitted reply before it returns. Reserve
+// only those slots, keeping the admission limit at 128 even during a handoff.
+internal class OwnerWorkers(parallelism: Int) {
+    private val pool = ThreadPoolExecutor(parallelism, parallelism, 10, TimeUnit.SECONDS,
+        ArrayBlockingQueue<Runnable>(128 + parallelism)) { task -> Thread(task, "miga-owner") }
+        .apply { allowCoreThreadTimeOut(true) }
+
+    @Synchronized fun execute(task: Runnable) {
+        if (pool.queue.size >= 128) throw RejectedExecutionException()
+        pool.execute(task)
+    }
+
+    @Synchronized fun handoff(task: Runnable) {
+        if (!pool.isShutdown) pool.execute(task)
+    }
+
+    @Synchronized fun shutdownNow() { pool.shutdownNow() }
+}
+
 fun interface ConnectionOwnerResolver { fun ownerUid(flow: FlowKey): Int }
 
 interface DirectPacketStack : Closeable {
@@ -170,9 +189,7 @@ class MultiTunnelEngine(
     // The OS-filtered single-UID path has just one possible application.
     // Mixed mode must let other applications progress while a lookup is blocked.
     private val ownerParallelism = if (!allowDirect && uidProfiles.size == 1) 1 else 3
-    private val ownerWorkers = ThreadPoolExecutor(ownerParallelism, ownerParallelism, 10, TimeUnit.SECONDS,
-        ArrayBlockingQueue<Runnable>(128)) { task -> Thread(task, "miga-owner") }
-        .apply { allowCoreThreadTimeOut(true) }
+    private val ownerWorkers = OwnerWorkers(ownerParallelism)
     private val echoWorkers = ThreadPoolExecutor(0, 8, 10, TimeUnit.SECONDS, SynchronousQueue()) {
         task -> Thread(task, "miga-direct-echo")
     }
@@ -257,6 +274,7 @@ class MultiTunnelEngine(
                 } else false
             }
             removePins { _, pin -> pin.id == id && pin.generation == generation }
+            deferredChecks.removeAll { it.id == id && it.generation == generation }
             checking.values.removeAll { batch ->
                 if (batch.flow.id != id || batch.flow.generation != generation) return@removeAll false
                 pendingReplies -= batch.packets.size
@@ -790,8 +808,53 @@ class MultiTunnelEngine(
         directCounts = directCounts.copy(rejectedReplies = directCounts.rejectedReplies + 1)
     }
 
-    // Called under lock. Rebalance only on saturation. Never evict a DNS check
-    // or the first packet of a batch whose owner lookup is already running.
+    // Every queued check owns a slot in pendingReplies. Keep a worker available
+    // for another profile or an outgoing packet whose owner is still unknown.
+    private class ReplyCheck(val id: String, val generation: Long, val batch: ReplyBatch?, val dnsToken: Any?, val run: () -> Unit)
+    private val deferredChecks = ArrayDeque<ReplyCheck>()
+    private val activeChecks = mutableMapOf<Pair<String, Long>, Int>()
+
+    private fun scheduleCheck(id: String, generation: Long, batch: ReplyBatch?, dnsToken: Any? = null, run: () -> Unit) {
+        synchronized(lock) {
+            if (active[id]?.server?.generation != generation) return
+            val check = ReplyCheck(id, generation, batch, dnsToken, run)
+            if (ownerParallelism == 1) {
+                ownerWorkers.execute { performCheck(check) }
+                return
+            }
+            val session = id to generation
+            val count = activeChecks[session] ?: 0
+            if (count >= ownerParallelism - 1) {
+                deferredChecks.addLast(check)
+                return
+            }
+            ownerWorkers.execute { runChecks(check) }
+            activeChecks[session] = count + 1
+        }
+    }
+
+    private fun performCheck(check: ReplyCheck) {
+        if (synchronized(lock) { active[check.id]?.server?.generation == check.generation }) check.run()
+    }
+
+    private fun runChecks(current: ReplyCheck) {
+        performCheck(current)
+        val next = synchronized(lock) {
+            val pending = deferredChecks.firstOrNull { it.id == current.id && it.generation == current.generation }
+            if (pending == null) {
+                val session = current.id to current.generation
+                val remaining = activeChecks.getValue(session) - 1
+                if (remaining == 0) activeChecks.remove(session) else activeChecks[session] = remaining
+                return
+            }
+            deferredChecks.remove(pending)
+            pending
+        }
+        ownerWorkers.handoff { runChecks(next) }
+    }
+
+    // Called under lock. Rebalance only on saturation. Keep running checks intact.
+    // Prefer dropping duplicate packets, then deferred singletons, then deferred DNS.
     private fun reserveReply(id: String): Boolean {
         if (pendingReplies >= 128) {
             queueDrops.incrementAndGet()
@@ -814,8 +877,21 @@ class MultiTunnelEngine(
                     best = count
                 }
             }
-            val largest = donor ?: return false
-            largest.packets.removeAt(largest.packets.lastIndex)
+            val largest = donor
+            if (largest != null) {
+                largest.packets.removeAt(largest.packets.lastIndex)
+            } else {
+                // A full queue can also consist entirely of one-packet flows.
+                val victim = deferredChecks.lastOrNull {
+                    it.batch?.packets?.size == 1 && (totals[it.id] ?: 0) >= minimum
+                } ?: deferredChecks.lastOrNull {
+                    it.dnsToken != null && (totals[it.id] ?: 0) >= minimum
+                } ?: return false
+                deferredChecks.remove(victim)
+                val batch = victim.batch
+                if (batch != null) checking.remove(batch.flow, batch)
+                else checkingDns.remove(checkNotNull(victim.dnsToken))
+            }
             evictedReplies++
         } else pendingReplies++
         return true
@@ -829,7 +905,7 @@ class MultiTunnelEngine(
             checkingDns[token] = answer
         }
         try {
-            ownerWorkers.execute {
+            scheduleCheck(answer.profile, answer.generation, null, token) {
                 val uid = try { observer.ownerUid(key) } catch (_: Exception) { -1 }
                 if (running.get()) try {
                     completedOwners.put(Event.DnsChecked(token, decoded, uid))
@@ -1035,7 +1111,7 @@ class MultiTunnelEngine(
             }
         }
         try {
-            ownerWorkers.execute {
+            scheduleCheck(flow.id, flow.generation, batch) {
                 val uid = try { observer.ownerUid(key) } catch (_: Exception) { -1 }
                 if (running.get()) try {
                     completedOwners.put(Event.Checked(batch, uid))
@@ -1126,6 +1202,7 @@ class MultiTunnelEngine(
         val (old, oldDirect) = synchronized(lock) {
             val servers = active.values.toList()
             val stack = direct
+            deferredChecks.clear()
             active.clear(); serverSnapshot = emptyMap(); direct = null; pins.clear(); wireToOriginal.clear(); unknown.clear()
             auxiliaryPorts.clear(); retiredAuxiliaryPorts.clear()
             watches.clear(); retiredUdp.clear(); overflowUntil = null

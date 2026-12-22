@@ -466,7 +466,65 @@ class MultiTunnelEngineTest {
     @Test fun singleOwnerWorkerDrainsBothBatchesBeforeDeadline() = fullReplyBatches(single = true)
     @Test fun singleOwnerWorkerRejectsExpiredBatchesAndRecovers() = fullReplyBatches(single = true, delay = 1000)
 
-    private fun fullReplyBatches(detach: Boolean = false, single: Boolean = false, delay: Long = 999) {
+    @Test fun handoffGoesBehindEarlierOutboundChecks() {
+        val workers = OwnerWorkers(1)
+        val release = CountDownLatch(1)
+        val order = LinkedBlockingQueue<Int>()
+        try {
+            workers.execute {
+                release.await()
+                workers.handoff { order.add(2) }
+            }
+            workers.execute { order.add(1) }
+            release.countDown()
+            assertEquals(1, order.poll(2, TimeUnit.SECONDS))
+            assertEquals(2, order.poll(2, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+            workers.shutdownNow()
+        }
+    }
+
+    @Test fun fullOwnerQueueKeepsAllOutboundChecksAndThreeHandoffs() {
+        val workers = OwnerWorkers(3)
+        val entered = CountDownLatch(3)
+        val release = CountDownLatch(1)
+        val handed = CountDownLatch(3)
+        val drain = CountDownLatch(1)
+        val done = CountDownLatch(3)
+        val outbound = CountDownLatch(128)
+        try {
+            repeat(3) {
+                workers.execute {
+                    entered.countDown()
+                    release.await()
+                    workers.handoff { done.countDown() }
+                    handed.countDown()
+                    drain.await()
+                }
+            }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            repeat(128) { workers.execute { outbound.countDown() } }
+            assertTrue(runCatching { workers.execute {} }.exceptionOrNull() is
+                java.util.concurrent.RejectedExecutionException)
+            release.countDown()
+            assertTrue(handed.await(2, TimeUnit.SECONDS))
+            assertEquals(128L, outbound.count)
+            drain.countDown()
+            assertTrue(done.await(2, TimeUnit.SECONDS))
+            assertTrue(outbound.await(2, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+            drain.countDown()
+            workers.shutdownNow()
+        }
+    }
+
+    @Test fun singletonRepliesDoNotBlockOtherProfiles() = fullReplyBatches(singles = true)
+
+    @Test fun fullDnsChecksDoNotBlockOtherProfiles() = fullReplyBatches(dnsBurst = true)
+
+    private fun fullReplyBatches(detach: Boolean = false, single: Boolean = false, delay: Long = 999, singles: Boolean = false, dnsBurst: Boolean = false) {
         val clock = AtomicLong(1000)
         val device = Device()
         val a = Transport()
@@ -477,12 +535,12 @@ class MultiTunnelEngineTest {
         val stats = LinkedBlockingQueue<TunnelStats>()
         val direct = LinkedBlockingQueue<ByteArray>()
         val resolver = ConnectionOwnerResolver { when (it.sourcePort) {
-            1001, 1002 -> 11
+            in 1001..1129 -> 11
             2001 -> 22
             else -> 33
         } }
         val observer = ConnectionOwnerResolver {
-            if (it.sourcePort in 1001..1002 && Thread.currentThread().name == "miga-owner") {
+            if (it.sourcePort in 1001..1128 && Thread.currentThread().name == "miga-owner") {
                 entered.countDown()
                 release.await()
                 returned.countDown()
@@ -527,6 +585,51 @@ class MultiTunnelEngineTest {
                     override fun send(packet: ByteArray) = direct.add(packet)
                     override fun close() = Unit
                 }, 3)
+            }
+            if (dnsBurst) {
+                device.input.add(packet(0x0afe5302, 0x01010101, 1001, 53, payload = dns(17, false)))
+                val request = codec.decode(assertNotNull(a.output.poll(2, TimeUnit.SECONDS)), 6000)
+                // Consume the auxiliary DNS request before reading B's first UDP flow.
+                val helper = codec.decode(assertNotNull(b.output.poll(2, TimeUnit.SECONDS)), 7000)
+                assertEquals(53, assertNotNull(Ipv4Packet.parse(helper)).destinationPort)
+                val id = DnsParser.parse(request.copyOfRange(28, request.size))!!.id
+                val answer = packet(0x01010101, 0x0afe5302, 53, 1001, payload = dns(id, true, 0x09090909))
+                repeat(2) { burst ->
+                    repeat(64) { a.input.add(ReceivedDatagram(codec.encode(answer, 6000), 1, 6000)) }
+                    reply(a, 9, 6000, 1001, 0)
+                    awaitStat(stats) { it.unknownEndpoint == burst + 1L }
+                }
+                assertTrue(entered.await(2, TimeUnit.SECONDS))
+                assertEquals(128, engine.replyCounters.pending)
+                control(1)
+                clock.addAndGet(250)
+                control(2)
+                assertEquals(MultiTunnelEngine.ReplyCounters(127, 1, 0), engine.replyCounters)
+                engine.detach("a", 1)
+                assertEquals(MultiTunnelEngine.ReplyCounters(0, 1, 127), engine.replyCounters)
+                return
+            }
+            if (singles) {
+                val wires = (1001..1128).map { open(it, a, 6000) }
+                wires.chunked(64).forEachIndexed { index, group ->
+                    group.forEach { reply(a, 1, 6000, it, 1) }
+                    reply(a, 9, 6000, group.first(), 0)
+                    awaitStat(stats) { it.unknownEndpoint == index + 1L }
+                }
+                assertTrue(entered.await(2, TimeUnit.SECONDS))
+                assertEquals(128, engine.replyCounters.pending)
+                control(1)
+                assertEquals(MultiTunnelEngine.ReplyCounters(127, 1, 0), engine.replyCounters)
+                engine.detach("a", 1)
+                control(2)
+                // Reuse the profile while the old generation is still blocked.
+                val replacement = Transport()
+                engine.attach(server("a", 4, replacement, 1, 6000))
+                reply(replacement, 1, 6000, open(1129, replacement, 6000), 3)
+                assertContentEquals(packet(2, 1, 443, 1129, payload = byteArrayOf(3)),
+                    device.output.poll(2, TimeUnit.SECONDS))
+                assertEquals(MultiTunnelEngine.ReplyCounters(0, 1, 127), engine.replyCounters)
+                return
             }
             val ports = listOf(open(1001, a, 6000), open(1002, a, 6000))
             ports.forEachIndexed { index, wire ->
