@@ -20,9 +20,11 @@ Protected READY/STATUS bodies contain accepted bound data/keepalive count and ge
 
 ## IPv6
 
-IPv6 forwarding is optional. The VPS needs working public IPv6, a default IPv6 route on the configured egress interface, `net.ipv6.conf.all.forwarding=1`, and IPv6 NAT support through `ip6tables`. The administrator must enable forwarding and ensure that the default route survives router advertisement changes. The service leaves host forwarding settings unchanged.
+IPv6 forwarding is optional. The service uses the host's existing IPv6 addresses, routes, forwarding and Router Advertisement policy. The administrator enables `net.ipv6.conf.all.forwarding=1` and configures the egress interface to retain its default route.
 
-At startup MIGA adds a route to `fd53:4d49:4741::/96` through `tun_miga` and configures the IPv6 MIGA_V2_FORWARD and MIGA_V2_NAT chains. Only after successful setup does the server advertise [data revision 2.2](../PROTOCOL_V2_IMPLEMENTATION.md#ipv6-data-revision-22). IPv4 remains available when IPv6 setup is unavailable. The server checks the full virtual source prefix, session assignment and public destination in `2000::/3`. Return packets use the full virtual destination. The server clears IPv6 conntrack state before reusing an assignment. The DNS resolver setting still refers to IPv4 and can return both A and AAAA records.
+At startup the service checks for IPv6 forwarding, a default route on the configured egress, and a usable IPv6 source selected by the kernel. The route lookup sends no packets. The service also checks for existing routes that overlap the tunnel prefix in the ULA range. When the checks succeed, it adds the route to `fd53:4d49:4741::/96` through `tun_miga` and configures the existing IPv6 `MIGA_V2_FORWARD` and `MIGA_V2_NAT` chains. It offers [data revision 2.2](../PROTOCOL_V2_IMPLEMENTATION.md#ipv6-data-revision-22) and the Transport 3 IPv6 capability after setup succeeds. IPv4 remains available when IPv6 setup is unavailable.
+
+The server checks the full virtual source prefix, session assignment and public destination in `2000::/3`. Return packets use the full virtual destination. The server clears IPv6 conntrack state before reusing an assignment. The DNS resolver setting still refers to IPv4 and can return both A and AAAA records.
 
 ## Resource bounds
 

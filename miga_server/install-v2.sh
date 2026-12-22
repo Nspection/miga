@@ -158,7 +158,13 @@ if active and current.get('protocol') == 2:
         if target.startswith('socket:[') and target.endswith(']'):
             owned_inodes.add(target[8:-1])
 for table in ('/proc/net/udp', '/proc/net/udp6'):
-    for line in Path(table).read_text().splitlines()[1:]:
+    try:
+        rows = Path(table).read_text().splitlines()[1:]
+    except FileNotFoundError:
+        if table == '/proc/net/udp6':
+            continue
+        raise
+    for line in rows:
         fields = line.split()
         port = int(fields[1].rsplit(':', 1)[1], 16)
         if ports[0] <= port <= ports[1] and fields[9] not in owned_inodes:

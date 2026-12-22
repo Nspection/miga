@@ -378,6 +378,12 @@ int Command(std::vector<std::string> arguments, std::string *output, int input)
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
+bool OptionalUdp6TableMissing(const char *path)
+{
+    struct stat entry{};
+    return std::strcmp(path, "/proc/net/udp6") == 0 && stat(path, &entry) != 0 && errno == ENOENT;
+}
+
 bool RunCommand(const std::vector<std::string> &arguments)
 {
     return Command(arguments, nullptr) == 0;
@@ -853,6 +859,8 @@ bool V2Server::Impl::Initialize(const std::string &path)
         for (const auto *table : {"/proc/net/udp", "/proc/net/udp6"})
         {
             std::ifstream sockets(table);
+            if (!sockets && OptionalUdp6TableMissing(table))
+                continue;
             std::string line;
             if (!sockets || !std::getline(sockets, line))
                 return false;
@@ -1181,6 +1189,8 @@ Json V2Server::Impl::CheckControlRange(const ControlRange &range)
     for (const auto *table : {"/proc/net/udp", "/proc/net/udp6"})
     {
         std::ifstream sockets(table);
+        if (!sockets && OptionalUdp6TableMissing(table))
+            continue;
         std::string line;
         if (!std::getline(sockets, line))
             return Json{{"error", "control_ports_check_failed"}};

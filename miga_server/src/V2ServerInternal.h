@@ -582,8 +582,29 @@ class V2Server::Impl
         std::string forwarding, route;
         const std::string prefix = "fd53:4d49:4741::/96";
         if (!Capture({"sysctl", "-n", "net.ipv6.conf.all.forwarding"}, forwarding) || forwarding != "1\n" ||
-            !Capture({"ip", "-6", "route", "show", "default", "dev", interface}, route) || route.empty() ||
-            !RunCommand({"ip", "-6", "route", "add", prefix, "dev", "tun_miga"}))
+            !Capture({"ip", "-6", "route", "show", "table", "all", "default", "dev", interface}, route) || route.empty() ||
+            !Capture({"ip", "-6", "route", "show", "table", "all", "root", prefix}, route) || !route.empty() ||
+            !Capture({"ip", "-6", "route", "show", "table", "all", "root", "fc00::/7", "match", prefix}, route) ||
+            !route.empty())
+            return false;
+
+        // Check kernel routing and source selection without sending a packet.
+        if (!Capture({"ip", "-6", "route", "get", "2000::1", "oif", interface}, route))
+            return false;
+        std::istringstream fields(route);
+        std::string field, source;
+        while (fields >> field)
+            if (field == "src")
+            {
+                fields >> source;
+                break;
+            }
+        in6_addr address{};
+        if (inet_pton(AF_INET6, source.c_str(), &address) != 1 ||
+            ((address.s6_addr[0] & 0xe0) != 0x20 && (address.s6_addr[0] & 0xfe) != 0xfc))
+            return false;
+
+        if (!RunCommand({"ip", "-6", "route", "add", prefix, "dev", "tun_miga"}))
             return false;
         RunCommand({"ip6tables", "-w", "-N", "MIGA_V2_FORWARD"});
         RunCommand({"ip6tables", "-w", "-t", "nat", "-N", "MIGA_V2_NAT"});
