@@ -355,10 +355,18 @@ public sealed partial class ServerClientsWindow
         if (item.PeerId == null || MirrorChannel == null ||
             Mirrors.SingleOrDefault(option => option.Id == item.PeerId && option.Host == peerHost) is not { } mirror)
             return false;
-        if (route.Binding is not { Length: 64 } verifiedBinding)
-            return item.ClosedHere && await SyncRouteAsync(route);
         var peerChannel = await MirrorChannel(mirror);
         var peer = await peerChannel(Guid.Empty, "access", "inspect", key);
+        if (route.Binding is not { Length: 64 } verifiedBinding)
+        {
+            if (!own.Closed || route.Target != null || channel == null || !LegacyMirrorClosed(peer, route.Id, peerHost))
+                return false;
+            var receipt = await peerChannel(Guid.Empty, "access", "receipt", key);
+            if (receipt.GetProperty("id").GetString() != route.Id) return false;
+            await channel(Guid.NewGuid(), "access", "confirm", receipt.Deserialize<Dictionary<string, object?>>());
+            var confirmed = await peerChannel(Guid.Empty, "access", "inspect", key);
+            return own.Complete && LegacyMirrorClosed(confirmed, route.Id, peerHost);
+        }
         if (!MatchesPeer(peer, route.Id, verifiedBinding, route.Target == null)) return false;
         if (item.PeerRevision == null)
         {
@@ -380,4 +388,9 @@ public sealed partial class ServerClientsWindow
         await ConfirmProofAsync(peerChannel, route.Id, peer, localState);
         return false;
     }
+
+    private static bool LegacyMirrorClosed(JsonElement state, string id, string host) =>
+        Flag(state, "found") && Flag(state, "revoked") && state.GetProperty("id").GetString() == id &&
+        state.GetProperty("mode").GetString() == "mirror" && state.GetProperty("mirror_ip").GetString() == host &&
+        state.GetProperty("pending").ToString() is "False" or "0";
 }

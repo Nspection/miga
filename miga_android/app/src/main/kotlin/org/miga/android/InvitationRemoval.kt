@@ -185,13 +185,24 @@ internal suspend fun advanceInvitationRemoval(
         val peer = peers.singleOrNull {
             it.id == record.opt("peer") && it.identity?.publicKey == record.opt("peer_key") && it.address == original.peerIp
         } ?: return false
-        if (original.isNull("binding"))
-            return own.closed && reconcileAccess(context, model, controller, card.address, original, listOf(peer))
         return withEntry(context, model, peer) { remote ->
             val bound = remote.currentRemovalRoute()
             suspend fun request(op: String, params: JSONObject, id: UUID?): JSONObject =
                 remote.request("access", op, JSONObject().put("params", params), route = bound, operationId = id)
             val there = request("inspect", query, null)
+            if (original.isNull("binding")) {
+                fun closedMirror(row: JSONObject) = row.flag("found") && row.flag("revoked") &&
+                    row.optString("id") == id && row.optString("mode") == "mirror" &&
+                    row.optString("mirror_ip") == peer.address && row.optString("target_ip") == card.address &&
+                    (row.opt("pending") == 0 || row.opt("pending") == false)
+                if (!own.closed || original.isTransit || local == null || !closedMirror(there))
+                    return@withEntry JSONObject().put("complete", false)
+                val receipt = request("receipt", query, null)
+                if (receipt.optString("id") != id) return@withEntry JSONObject().put("complete", false)
+                send("confirm", receipt, null)
+                val confirmed = request("inspect", query, null)
+                return@withEntry JSONObject().put("complete", own.complete && closedMirror(confirmed))
+            }
             if (!there.flag("found") || !original.matchesPeer(there, card.address))
                 return@withEntry JSONObject().put("complete", false)
             if (!record.has("peer_revision")) checkpoint("peer_revision", there.getLong("revision"))
