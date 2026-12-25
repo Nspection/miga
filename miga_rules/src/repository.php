@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/security.php';
 
-const SCHEMA = 7;
+const SCHEMA = 8;
 const CONFIG = __DIR__ . '/../config.php';
 const MODES = ['open' => 'Открытая', 'moderated' => 'С одобрением администратора', 'invite' => 'Только по приглашению'];
 const CLIENTS = ['windows' => 'Windows', 'android' => 'Android'];
@@ -12,6 +12,9 @@ const PLATFORMS = CLIENTS + ['universal' => 'Универсальный'];
 function ensure(bool $ok, string $message = 'Некорректные данные'): void {
     if (!$ok) throw new InvalidArgumentException($message);
 }
+
+final class ForbiddenException extends InvalidArgumentException {}
+final class NotFoundException extends InvalidArgumentException {}
 
 final class RulesDatabase extends PDO {
     public function __construct(public readonly string $prefix, string $dsn, string $user, string $password) {
@@ -75,7 +78,8 @@ function migrate(PDO $db, int $version): void {
         sql($db, "CREATE TABLE IF NOT EXISTS miga_lists (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, author_id BIGINT UNSIGNED NOT NULL,
             name VARCHAR(100) NOT NULL, platform VARCHAR(10) NOT NULL, version INT UNSIGNED NOT NULL,
-            rules MEDIUMTEXT NOT NULL, updated TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            rules MEDIUMTEXT NOT NULL, published TINYINT NOT NULL DEFAULT 1,
+            updated TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             UNIQUE KEY author_list (author_id,platform,name), INDEX browse (platform,id),
             FOREIGN KEY (author_id) REFERENCES miga_users(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
@@ -154,6 +158,12 @@ function migrate(PDO $db, int $version): void {
             ('smtp.save','smtp.test','mail.failed','email.confirm','reset.request')");
         sql($db, 'UPDATE miga_settings SET version=7 WHERE id=1 AND version=6');
     }
+    if ($version < 8) {
+        if (!sql($db, "SHOW COLUMNS FROM miga_lists LIKE 'published'")->fetch()) {
+            sql($db, 'ALTER TABLE miga_lists ADD COLUMN published TINYINT NOT NULL DEFAULT 1');
+        }
+        sql($db, 'UPDATE miga_settings SET version=8 WHERE id=1 AND version=7');
+    }
 }
 
 function importKey(PDO $db, int $id): string {
@@ -169,7 +179,7 @@ function confirmImport(PDO $db, array $request): void {
     ensure($id > 0 && is_string($key) && is_string($device) && preg_match('/^[a-f0-9]{64}$/D', $device));
     ensure(hash_equals(importKey($db, $id), $key));
     ensure((bool)sql($db, "SELECT l.id FROM miga_lists l JOIN miga_users u ON l.author_id=u.id
-        WHERE l.id=? AND u.state='active'", [$id])->fetchColumn());
+        WHERE l.id=? AND u.state='active' AND l.published=1", [$id])->fetchColumn());
     $digest = hash('sha256', $key . $device, true);
     if (sql($db, 'SELECT 1 FROM miga_imports WHERE list_id=? AND digest=?', [$id, $digest])->fetchColumn()) return;
     throttle($db, 'imports', origin(), 120, 3600);
@@ -315,7 +325,7 @@ function publish(PDO $db, int $user, string $name, string $platform, array $inpu
     ensure((bool)preg_match('/^[^\pC]{1,100}$/uD', $name), 'Укажите название до 100 символов');
     $payload = json_encode(rules($platform, $input), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
     if ($id === 0) {
-        sql($db, 'INSERT INTO miga_lists(author_id,name,platform,version,rules) VALUES(?,?,?,1,?)',
+        sql($db, 'INSERT INTO miga_lists(author_id,name,platform,version,rules,published) VALUES(?,?,?,1,?,1)',
             [$user,$name,$platform,$payload]);
     } else {
         $changed = sql($db, 'UPDATE miga_lists SET name=?,rules=?,version=version+1 WHERE id=? AND author_id=? AND platform=? AND version=?',
@@ -330,7 +340,7 @@ function catalog(PDO $db, string $platform, string $query, int $id, int $page, b
         JSON_LENGTH(l.rules,'$.apps') + JSON_LENGTH(l.rules,'$.domains') + JSON_LENGTH(l.rules,'$.ips') AS rule_count" : '';
     if ($summary) $counts .= ',(SELECT COUNT(*) FROM miga_imports i WHERE i.list_id=l.id) AS downloads';
     $select = 'SELECT l.id,l.name,l.platform,l.version,u.name AS author' . ($id ? ',l.rules' : '') . $counts .
-        " FROM miga_lists l JOIN miga_users u ON u.id=l.author_id WHERE u.state='active'";
+        " FROM miga_lists l JOIN miga_users u ON u.id=l.author_id WHERE u.state='active' AND l.published=1";
     $args = [];
     if ($platform !== '') {
         $select .= $includeUniversal && isset(CLIENTS[$platform]) ? " AND l.platform IN (?, 'universal')" : ' AND l.platform=?';
@@ -353,4 +363,112 @@ function catalog(PDO $db, string $platform, string $query, int $id, int $page, b
         }
     }
     return $rows;
+}
+
+function authorLists(PDO $db, int $userId): array {
+    ensure($userId > 0);
+    $rows = sql($db, "SELECT l.id,l.author_id,l.name,l.platform,l.version,l.published,
+        (SELECT COUNT(*) FROM miga_imports i WHERE i.list_id=l.id) AS downloads,
+        JSON_LENGTH(l.rules,'$.apps') + JSON_LENGTH(l.rules,'$.domains') + JSON_LENGTH(l.rules,'$.ips') AS rule_count
+        FROM miga_lists l WHERE l.author_id=? ORDER BY l.id DESC", [$userId])->fetchAll();
+    foreach ($rows as &$row) {
+        $row['id'] = (int)$row['id'];
+        $row['author_id'] = (int)$row['author_id'];
+        $row['version'] = (int)$row['version'];
+        $row['published'] = (int)$row['published'];
+        $row['downloads'] = (int)$row['downloads'];
+        $row['rule_count'] = (int)$row['rule_count'];
+    }
+    return $rows;
+}
+
+function adminLists(PDO $db, bool $isAdmin, string $query = '', string $status = 'all', string $platform = '', int $page = 1, int $perPage = 20): array {
+    if (!$isAdmin) throw new ForbiddenException('Доступ запрещён');
+    if ($status === '') $status = 'all';
+    ensure(in_array($status, ['all', 'published', 'unpublished'], true));
+    ensure($platform === '' || isset(PLATFORMS[$platform]));
+    ensure(strlen($query) <= 400 && $perPage >= 1 && $perPage <= 100);
+    if ($page < 1 || $page > 100000) $page = 1;
+
+    $where = [];
+    $args = [];
+    if ($status === 'published') $where[] = 'l.published=1';
+    elseif ($status === 'unpublished') $where[] = 'l.published=0';
+    if ($platform !== '') {
+        $where[] = 'l.platform=?';
+        $args[] = $platform;
+    }
+    if ($query !== '') {
+        $idRaw = ltrim($query, '#');
+        $idVal = $idRaw !== '' ? filter_var($idRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
+        if ($idVal !== false) {
+            $where[] = '(LOCATE(?,l.name)>0 OR LOCATE(?,u.name)>0 OR l.id=?)';
+            $args[] = $query;
+            $args[] = $query;
+            $args[] = (int)$idVal;
+        } else {
+            $where[] = '(LOCATE(?,l.name)>0 OR LOCATE(?,u.name)>0)';
+            $args[] = $query;
+            $args[] = $query;
+        }
+    }
+
+    $whereSql = $where ? (' WHERE ' . implode(' AND ', $where)) : '';
+    $allCount = (int)sql($db, 'SELECT COUNT(*) FROM miga_lists')->fetchColumn();
+    $total = (int)sql($db, 'SELECT COUNT(*) FROM miga_lists l JOIN miga_users u ON u.id=l.author_id' . $whereSql, $args)->fetchColumn();
+    $pages = max(1, (int)ceil($total / $perPage));
+    if ($page > $pages) $page = $pages;
+    $offset = ($page - 1) * $perPage;
+
+    $rows = sql($db, "SELECT l.id,l.author_id,l.name,l.platform,l.version,l.published,u.name AS author,
+        (SELECT COUNT(*) FROM miga_imports i WHERE i.list_id=l.id) AS downloads,
+        JSON_LENGTH(l.rules,'$.apps') + JSON_LENGTH(l.rules,'$.domains') + JSON_LENGTH(l.rules,'$.ips') AS rule_count
+        FROM miga_lists l JOIN miga_users u ON u.id=l.author_id" . $whereSql .
+        " ORDER BY l.id DESC LIMIT $perPage OFFSET $offset", $args)->fetchAll();
+    foreach ($rows as &$row) {
+        $row['id'] = (int)$row['id'];
+        $row['author_id'] = (int)$row['author_id'];
+        $row['version'] = (int)$row['version'];
+        $row['published'] = (int)$row['published'];
+        $row['downloads'] = (int)$row['downloads'];
+        $row['rule_count'] = (int)$row['rule_count'];
+    }
+    return ['items' => $rows, 'total' => $total, 'all_count' => $allCount, 'page' => $page, 'pages' => $pages];
+}
+
+function manageableList(PDO $db, int $id, int $userId, bool $isAdmin = false, bool $authorOnly = false): array {
+    if ($userId <= 0) throw new ForbiddenException('Доступ запрещён');
+    if ($id <= 0) throw new NotFoundException('Список не найден');
+    $row = sql($db, 'SELECT l.id,l.author_id,l.name,l.platform,l.version,l.rules,l.published,u.name AS author,
+        (SELECT COUNT(*) FROM miga_imports i WHERE i.list_id=l.id) AS downloads
+        FROM miga_lists l JOIN miga_users u ON u.id=l.author_id WHERE l.id=?', [$id])->fetch();
+    if (!$row) throw new NotFoundException('Список не найден');
+    $isAuthor = (int)$row['author_id'] === $userId;
+    if ($authorOnly ? !$isAuthor : (!$isAuthor && !$isAdmin)) {
+        throw new ForbiddenException('Доступ запрещён');
+    }
+    $row['id'] = (int)$row['id'];
+    $row['author_id'] = (int)$row['author_id'];
+    $row['version'] = (int)$row['version'];
+    $row['published'] = (int)$row['published'];
+    $row['downloads'] = (int)$row['downloads'];
+    return $row;
+}
+
+function setListPublished(PDO $db, int $id, int $userId, bool $isAdmin, bool $published): array {
+    $row = manageableList($db, $id, $userId, $isAdmin);
+    $target = $published ? 1 : 0;
+    $changed = $row['published'] !== $target;
+    if ($changed) {
+        sql($db, 'UPDATE miga_lists SET published=? WHERE id=?', [$target, $id]);
+        $row['published'] = $target;
+    }
+    $row['changed'] = $changed;
+    return $row;
+}
+
+function deleteList(PDO $db, int $id, int $userId, bool $isAdmin): array {
+    $row = manageableList($db, $id, $userId, $isAdmin);
+    sql($db, 'DELETE FROM miga_lists WHERE id=?', [$id]);
+    return $row;
 }

@@ -2,8 +2,10 @@
 declare(strict_types=1);
 
 function adminPage(PDO $db, array $user, array $options): void {
+    if (empty($user['admin'])) throw new ForbiddenException('Доступ запрещён');
     $sections = [
         'users'=>['users','Пользователи'],
+        'lists'=>['list','Публикации'],
         'settings'=>['settings','Настройки'],
     ];
     $section = $_GET['section'] ?? 'users';
@@ -20,10 +22,112 @@ function adminPage(PDO $db, array $user, array $options): void {
     echo '<hr><a href="?p=audit">',icon('shield'),'Журнал безопасности</a>',
         '<a href="?p=upgrade">',icon('update'),'Мастер обновления</a></aside><div class="admin-content">';
     match ($section) {
+        'lists'=>listManagement($db,$user),
         'settings'=>portalSettings($db,$options),
         default=>userManagement($db,$user,$options['registration'])
     };
     echo '</div></div>';
+}
+
+function listManagement(PDO $db, array $user): void {
+    $q = is_string($_GET['q'] ?? null) ? trim($_GET['q']) : '';
+    if (preg_match('/^.{0,100}/us', $q, $match)) $q = $match[0];
+    $status = is_string($_GET['status'] ?? null) ? $_GET['status'] : '';
+    if (!in_array($status, ['published', 'unpublished'], true)) $status = '';
+    $platform = is_string($_GET['platform'] ?? null) ? $_GET['platform'] : '';
+    if (!isset(PLATFORMS[$platform])) $platform = '';
+    $page = (int)($_GET['page'] ?? 1);
+    if ($page < 1 || $page > 100000) $page = 1;
+
+    $baseQuery = ['p' => 'admin', 'section' => 'lists'];
+    $filterParams = [];
+    if ($q !== '') $filterParams['q'] = $q;
+    if ($status !== '') $filterParams['status'] = $status;
+    if ($platform !== '') $filterParams['platform'] = $platform;
+    if ($page > 1) $filterParams['page'] = (string)$page;
+
+    $deleteId = (int)($_GET['delete'] ?? 0);
+    if ($deleteId > 0) {
+        $deleteItem = manageableList($db, $deleteId, (int)$user['id'], true);
+        deleteConfirmCard($deleteItem, '?' . http_build_query($baseQuery + $filterParams), 'admin', $filterParams);
+    }
+
+    $data = adminLists($db, !empty($user['admin']), $q, $status === '' ? 'all' : $status, $platform, $page, 20);
+    echo '<section class="panel admin-lists-panel"><div class="admin-lists-head">',
+        '<h2>', icon('book'), 'Публикации всех авторов <small>', $data['total'], ' из ', $data['all_count'], '</small></h2></div>',
+        '<div class="admin-lists-note">';
+    preserveNote('Администратор может снять с публикации, повторно опубликовать или навсегда удалить любой список. Правила, уже импортированные в MIGA на Windows и Android, остаются на устройствах пользователей.');
+    echo '</div><form class="admin-lists-filters" method="get">',
+        '<input type="hidden" name="p" value="admin"><input type="hidden" name="section" value="lists">',
+        '<label>', icon('search'), '<input name="q" type="search" maxlength="100" placeholder="Поиск по названию, автору или ID" aria-label="Поиск публикаций" value="', h($q), '"></label>',
+        '<select name="status" aria-label="Фильтр по статусу">',
+        '<option value=""', $status === '' ? ' selected' : '', '>Все статусы</option>',
+        '<option value="published"', $status === 'published' ? ' selected' : '', '>Опубликован</option>',
+        '<option value="unpublished"', $status === 'unpublished' ? ' selected' : '', '>Снят с публикации</option></select>',
+        '<select name="platform" aria-label="Фильтр по платформе">',
+        '<option value=""', $platform === '' ? ' selected' : '', '>Все платформы</option>';
+    foreach (PLATFORMS as $key => $label) {
+        echo '<option value="', h($key), '"', $platform === $key ? ' selected' : '', '>', h($label), '</option>';
+    }
+    echo '</select><button type="submit" class="secondary">Применить</button></form>';
+    if ($q !== '' || $status !== '' || $platform !== '') {
+        echo '<a class="reset" href="?p=admin&amp;section=lists">Сбросить фильтры</a>';
+    }
+    if (!$data['items']) {
+        echo '<div class="empty">', icon('book'), '<h2>Публикации не найдены</h2>',
+            '<p>', $data['all_count'] ? 'Попробуйте изменить поисковый запрос или сбросить фильтры.' : 'В репозитории пока нет списков правил.', '</p>';
+        if ($q !== '' || $status !== '' || $platform !== '') {
+            echo '<a href="?p=admin&amp;section=lists">Сбросить фильтры</a>';
+        }
+        echo '</div>';
+    } else {
+        echo '<table class="admin-lists-table"><thead><tr>',
+            '<th>Список</th><th>Автор</th><th>Платформа</th><th>Версия</th><th>Скач.</th><th>Статус</th><th>Действия</th>',
+            '</tr></thead><tbody>';
+        foreach ($data['items'] as $item) {
+            $isUnpub = $item['published'] === 0;
+            echo '<tr><td><div class="admin-list-title">', h($item['name']), '</div>',
+                '<div class="admin-list-sub"><span>ID #', h($item['id']), '</span>',
+                '<span>Правил · ', h($item['rule_count']), '</span>';
+            if (!$isUnpub) {
+                echo '<a href="?id=', h($item['id']), '">Открыть ссылку</a>';
+            } else {
+                echo '<a href="?id=', h($item['id']), '">Проверить ссылку</a>';
+            }
+            echo '</div></td>',
+                '<td><span class="mobile">Автор · </span><b>', h($item['author']), '</b></td>',
+                '<td>', badge($item['platform']), '</td>',
+                '<td><span class="mobile">Версия · </span>v', h($item['version']), '</td>',
+                '<td><span class="mobile">Скачиваний · </span>', h($item['downloads']), '</td>',
+                '<td>', statusBadge($item['published']), '</td>',
+                '<td><div class="admin-row-actions">';
+            echo '<form method="post" class="inline-form"><input type="hidden" name="csrf" value="', h($_SESSION['csrf']), '">',
+                '<input type="hidden" name="action" value="', $isUnpub ? 'list-republish' : 'list-unpublish', '">',
+                '<input type="hidden" name="id" value="', h($item['id']), '">',
+                '<input type="hidden" name="return_to" value="admin">';
+            foreach ($filterParams as $k => $v) {
+                echo '<input type="hidden" name="', h($k), '" value="', h($v), '">';
+            }
+            if ($isUnpub) {
+                echo '<button type="submit" class="btn-sm">', icon('tick'), 'Опубликовать снова</button>';
+            } else {
+                echo '<button type="submit" class="secondary btn-sm">', icon('eyeOff'), 'Снять с публикации</button>';
+            }
+            echo '</form>',
+                '<a class="button danger-outline btn-sm" href="?', h(http_build_query($baseQuery + $filterParams + ['delete' => $item['id']])), '">',
+                icon('trash'), 'Удалить</a></div></td></tr>';
+        }
+        echo '</tbody></table>';
+        echo '<div class="pager"><span>Всего списков · ', $data['total'], ' (страница ', $data['page'], ' из ', $data['pages'], ')</span>';
+        $pageBase = $baseQuery;
+        if ($q !== '') $pageBase['q'] = $q;
+        if ($status !== '') $pageBase['status'] = $status;
+        if ($platform !== '') $pageBase['platform'] = $platform;
+        if ($data['page'] > 1) echo '<a href="?', h(http_build_query($pageBase + ['page' => $data['page'] - 1])), '">← Назад</a>';
+        if ($data['page'] < $data['pages']) echo '<a href="?', h(http_build_query($pageBase + ['page' => $data['page'] + 1])), '">Дальше →</a>';
+        echo '</div>';
+    }
+    echo '</section>';
 }
 
 function portalSettings(PDO $db, array $options): void {

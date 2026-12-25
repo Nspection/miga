@@ -49,9 +49,14 @@ function param(string $key): string {
     return $value;
 }
 
-function go(string $page, string $message = '', string $section = ''): never {
+function go(string $page, string $message = '', string $section = '', array $extra = []): never {
     $_SESSION['message'] = $message;
-    header('Location: ?p=' . rawurlencode($page) . ($section === '' ? '' : '&section=' . rawurlencode($section)), true, 303);
+    $query = ['p' => $page];
+    if ($section !== '') $query['section'] = $section;
+    foreach ($extra as $k => $v) {
+        if ($v !== '' && $v !== null) $query[$k] = $v;
+    }
+    header('Location: ?' . http_build_query($query), true, 303);
     exit;
 }
 
@@ -163,11 +168,54 @@ function handle(PDO $db, string $action, ?array $user, int $version): void {
         $message = $state === 'active' ? 'Теперь можно войти.' : 'Заявка отправлена администратору.';
         go('login', $message);
     }
+    if (in_array($action, ['list-unpublish', 'list-republish', 'list-delete'], true)) {
+        if ($user === null) throw new ForbiddenException('Доступ запрещён');
+        throttle($db, 'list-manage', (string)$user['id'], 60, 3600);
+        $listId = (int)param('id');
+        $userId = (int)$user['id'];
+        $isAdmin = !empty($user['admin']);
+        if ($action === 'list-unpublish') {
+            $item = setListPublished($db, $listId, $userId, $isAdmin, false);
+            if ($item['changed']) recordEvent($db, 'list.unpublish', $userId, $listId);
+            $msg = $item['changed']
+                ? 'Список «' . $item['name'] . '» снят с публикации и убран из каталога. Уже импортированные правила на Windows и Android сохранены.'
+                : 'Список «' . $item['name'] . '» уже снят с публикации.';
+        } elseif ($action === 'list-republish') {
+            $item = setListPublished($db, $listId, $userId, $isAdmin, true);
+            if ($item['changed']) recordEvent($db, 'list.republish', $userId, $listId);
+            $msg = $item['changed']
+                ? 'Список «' . $item['name'] . '» (#' . $listId . ', v' . $item['version'] . ') снова опубликован в каталоге по прежней ссылке.'
+                : 'Список «' . $item['name'] . '» уже опубликован.';
+        } else {
+            $item = deleteList($db, $listId, $userId, $isAdmin);
+            recordEvent($db, 'list.delete', $userId, $listId);
+            $msg = 'Список «' . $item['name'] . '» (#' . $listId . ') удалён навсегда. Ссылка и API больше не работают; уже импортированные на устройствах правила сохранены.';
+        }
+        if ($isAdmin && param('return_to') === 'admin') {
+            $extra = [];
+            foreach (['q', 'status', 'platform', 'page'] as $k) {
+                $val = trim(param($k));
+                if ($val !== '') $extra[$k] = $val;
+            }
+            go('admin', $msg, 'lists', $extra);
+        }
+        $editId = (int)param('edit_id');
+        if ($action !== 'list-delete' && $editId > 0) {
+            go('publish', $msg, '', ['id' => $editId]);
+        }
+        go('publish', $msg);
+    }
     ensure($user !== null, 'Войдите в учётную запись');
     if ($action === 'publish') {
         throttle($db, 'publish', (string)$user['id'], 30, 3600);
-        publish($db, (int)$user['id'], trim(param('name')), param('platform'), $_POST, (int)param('id'), (int)param('version'));
-        recordEvent($db, 'publish', (int)$user['id'], (int)param('id') ?: (int)$db->lastInsertId());
+        $listId = (int)param('id');
+        publish($db, (int)$user['id'], trim(param('name')), param('platform'), $_POST, $listId, (int)param('version'));
+        $targetId = $listId ?: (int)$db->lastInsertId();
+        recordEvent($db, 'publish', (int)$user['id'], $targetId);
+        $saved = sql($db, 'SELECT name,version,published FROM miga_lists WHERE id=?', [$targetId])->fetch();
+        if ($saved && (int)$saved['published'] === 0) {
+            go('publish', 'Сохранена новая версия v' . $saved['version'] . ' списка «' . $saved['name'] . '». Статус остался «Снят с публикации» — нажмите «Опубликовать снова», чтобы вернуть в каталог.', '', ['id' => $targetId]);
+        }
         go('catalog', 'Список опубликован');
     }
     ensure(!empty($user['admin']), 'Нет прав администратора');
@@ -345,15 +393,36 @@ function page(PDO $db, string $page, ?array $user, int $version): void {
         }
         publicShareCards();
     } elseif ($page === 'admin') {
-        ensure(!empty($user['admin']), 'Нет доступа');
+        if (empty($user['admin'])) throw new ForbiddenException('Доступ запрещён');
         adminPage($db,$user,$options);
     } elseif ($page === 'publish') {
         $id = (int)($_GET['id'] ?? 0);
-        $row = $id ? sql($db, 'SELECT * FROM miga_lists WHERE id=? AND author_id=?',[$id,$user['id']])->fetch() : [];
-        ensure($row !== false, 'Нет доступа к публикации');
+        $row = $id ? manageableList($db, $id, (int)$user['id'], false, true) : [];
         $values = $id ? json_decode($row['rules'], true, 8, JSON_THROW_ON_ERROR) : [];
-        echo '<h1>', $id ? 'Новая версия списка' : 'Опубликовать список', '</h1>';
-        echo '<div class="layout editor"><section class="panel">';
+        $deleteId = (int)($_GET['delete'] ?? 0);
+        $deleteItem = $deleteId ? manageableList($db, $deleteId, (int)$user['id'], !empty($user['admin'])) : null;
+        echo '<div class="editor-head-row"><h1>', $id ? 'Новая версия списка' : 'Опубликовать список', '</h1>';
+        if ($id) echo '<a class="button secondary" href="?p=publish">', icon('plus'), 'Создать новый список</a>';
+        echo '</div>';
+        if ($deleteItem) {
+            deleteConfirmCard($deleteItem, $id ? '?p=publish&id=' . $id : '?p=publish', 'publish');
+        }
+        echo '<div class="layout editor-layout editor"><section class="panel">';
+        if ($id) {
+            $isPublished = (int)$row['published'] === 1;
+            echo '<div class="editor-status-banner', $isPublished ? '' : ' unpublished', '">';
+            if ($isPublished) {
+                echo '<span>Редактирование <b>#', h($id), '</b> · текущая версия v', h($row['version']), ' · ', statusBadge(1), '</span>';
+            } else {
+                echo '<span><b>Список снят с публикации</b> · новая версия v', h((int)$row['version'] + 1), ' сохранится как «Снят с публикации» до нажатия «Опубликовать снова».</span>';
+            }
+            echo '<form method="post" class="inline-form"><input type="hidden" name="csrf" value="', h($_SESSION['csrf']), '">',
+                '<input type="hidden" name="action" value="', $isPublished ? 'list-unpublish' : 'list-republish', '">',
+                '<input type="hidden" name="id" value="', h($id), '">',
+                '<input type="hidden" name="edit_id" value="', h($id), '">',
+                '<button type="submit" class="', $isPublished ? 'secondary ' : '', 'btn-sm">',
+                $isPublished ? 'Снять с публикации' : 'Опубликовать снова', '</button></form></div>';
+        }
         form('publish');
         echo '<input type="hidden" name="id" value="',$id,'"><input type="hidden" name="version" value="',(int)($row['version'] ?? 0),'">';
         field('name','Название','text',$row['name'] ?? '');
@@ -362,16 +431,40 @@ function page(PDO $db, string $page, ?array $user, int $version): void {
         echo '<label class="apps">Процессы Windows (.exe) или пакеты Android<textarea rows="4" name="apps" placeholder=" ">',h(implode("\n",$values['apps'] ?? [])),'</textarea></label>';
         foreach (['domains'=>'Доменные маски','ips'=>'IPv4, CIDR или диапазоны'] as $key=>$label)
             echo '<label>',h($label),'<textarea rows="4" name="',$key,'">',h(implode("\n",$values[$key] ?? [])),'</textarea></label>';
-        submit('Опубликовать');
-        echo '</section><aside class="panel"><h2>Мои публикации</h2>';
-        if ($id) echo '<a class="more" href="?p=publish">',icon('plus'),'Новый список</a>';
-        $mine = sql($db,'SELECT l.id,l.name,l.version,l.platform,
-            (SELECT COUNT(*) FROM miga_imports i WHERE i.list_id=l.id) AS downloads
-            FROM miga_lists l WHERE l.author_id=? ORDER BY l.id DESC',[$user['id']])->fetchAll();
-        if (!$mine) echo '<p>Здесь появятся ваши списки. Выберите список, чтобы опубликовать новую версию.</p>';
-        foreach ($mine as $item) {
-            echo '<a class="mine" href="?p=publish&amp;id=',h($item['id']),'"><b>',h($item['name']),'</b>',
-                '<small>',h(PLATFORMS[$item['platform']]),' · v',h($item['version']),' · Скачиваний ',h($item['downloads']),'</small>',icon('arrow'),'</a>';
+        echo '<div class="editor-submit-row"><button>', ($id && (int)$row['published'] === 0) ? 'Сохранить новую версию' : 'Опубликовать', '</button>';
+        if ($id) echo '<a class="button secondary" href="?p=publish">Отменить редактирование</a>';
+        echo '</div></form>';
+        $mine = authorLists($db, (int)$user['id']);
+        echo '</section><aside class="panel"><div class="pub-panel-head"><h2>Мои публикации <small>', count($mine), '</small></h2>';
+        if ($id) echo '<a class="pub-new-link" href="?p=publish">', icon('plus'), 'Новый</a>';
+        echo '</div>';
+        preserveNote('Снятие с публикации и удаление убирают список из каталога и по прямой ссылке, но <b>не стирают уже импортированные правила</b> на Windows и Android.');
+        if (!$mine) {
+            echo '<div class="empty pub-empty">', icon('book'), '<h2>Публикаций пока нет</h2>',
+                '<p>Здесь появятся ваши списки. Заполните форму слева, чтобы опубликовать первый список правил.</p></div>';
+        } else {
+            echo '<div class="pub-list">';
+            foreach ($mine as $item) {
+                $isUnpub = $item['published'] === 0;
+                echo '<article class="pub-item', $id === $item['id'] ? ' is-editing' : '', '">',
+                    '<div class="pub-item-top"><div><div class="pub-item-title">', h($item['name']), '</div>',
+                    '<div class="pub-item-meta"><span>#', h($item['id']), '</span><span>', h(PLATFORMS[$item['platform']]),
+                    '</span><span>v', h($item['version']), '</span><span>Скачиваний · ', h($item['downloads']), '</span></div></div>',
+                    statusBadge($item['published']), '</div>',
+                    '<div class="pub-item-actions">',
+                    '<a class="button secondary btn-sm" href="?p=publish&amp;id=', h($item['id']), '">', icon('edit'), 'Редактировать</a>',
+                    '<form method="post" class="inline-form"><input type="hidden" name="csrf" value="', h($_SESSION['csrf']), '">',
+                    '<input type="hidden" name="action" value="', $isUnpub ? 'list-republish' : 'list-unpublish', '">',
+                    '<input type="hidden" name="id" value="', h($item['id']), '">';
+                if ($id > 0) echo '<input type="hidden" name="edit_id" value="', h($id), '">';
+                echo '<button type="submit" class="', $isUnpub ? '' : 'secondary ', 'btn-sm">',
+                    $isUnpub ? icon('tick') . 'Опубликовать снова' : icon('eyeOff') . 'Снять с публикации', '</button></form>',
+                    '<a class="button danger-outline btn-sm" href="?p=publish&amp;delete=', h($item['id']), ($id > 0 ? '&amp;id=' . h($id) : ''), '">',
+                    icon('trash'), 'Удалить</a>',
+                    '<a class="button plain btn-sm pub-link-btn" href="?id=', h($item['id']), '" title="Проверить прямую ссылку ?id=', h($item['id']), '">',
+                    icon('link'), 'Ссылка</a></div></article>';
+            }
+            echo '</div>';
         }
         echo '</aside></div>';
     } else showCatalog($db, $user);
@@ -413,7 +506,11 @@ try {
     $current = 'error';
     ob_clean();
     if ($e instanceof Throttled) header('Retry-After: ' . $e->retry);
-    http_response_code($e instanceof Throttled ? 429 : ($e instanceof InvalidArgumentException ? 400 : 500));
+    $code = $e instanceof Throttled ? 429
+        : ($e instanceof ForbiddenException ? 403
+            : ($e instanceof NotFoundException ? 404
+                : ($e instanceof InvalidArgumentException ? 400 : 500)));
+    http_response_code($code);
     $back = match ($action) {
         'login','register','verify'=>'?p=' . $action,
         'install'=>'?p=admin-account',
@@ -422,12 +519,21 @@ try {
         'admin-reset','invite','review'=>'?p=admin',
         'reset'=>'?p=login',
         'publish'=>'?p=publish',
+        'list-unpublish','list-republish','list-delete'=> (($_POST['return_to'] ?? '') === 'admin' ? '?p=admin&section=lists' : '?p=publish'),
         'upgrade'=>'?p=upgrade',
         default=>'?'
     };
-    echo '<h1>Действие не выполнено</h1><p>',h($e instanceof InvalidArgumentException || $e instanceof Throttled ? $e->getMessage() :
-        ($e->getCode() === '23000' ? 'Такое имя уже занято' : 'Проверьте подключение к базе данных и параметры запроса')),
-        '</p><a href="',h($back),'">Вернуться</a>';
+    if ($code === 403 || $code === 404) {
+        echo '<section class="panel error-card" role="alert">',
+            '<span class="error-code">HTTP ', $code, '</span>',
+            '<h1>', $code === 403 ? 'Доступ запрещён' : 'Список не найден', '</h1>',
+            '<p>', h($e->getMessage()), '</p>',
+            '<div class="error-actions"><a class="button secondary" href="', h($back), '">Вернуться</a></div></section>';
+    } else {
+        echo '<h1>Действие не выполнено</h1><p>',h($e instanceof InvalidArgumentException || $e instanceof Throttled ? $e->getMessage() :
+            ($e->getCode() === '23000' ? 'Такое имя уже занято' : 'Проверьте подключение к базе данных и параметры запроса')),
+            '</p><a href="',h($back),'">Вернуться</a>';
+    }
 }
 $content = ob_get_clean();
 ?>
@@ -443,7 +549,7 @@ $content = ob_get_clean();
     'register'=>'Регистрация', 'upgrade'=>'Обновление', 'setup'=>'Установка', default=>'Каталог правил'
 })?> · M.I.G.A.</title>
 <link rel="icon" type="image/x-icon" href="favicon.ico?v=2">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <?php navigation($current, $user); ?>

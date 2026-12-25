@@ -22,7 +22,7 @@ BUNDLE = Path(__file__).with_name("miga_rules.zip")
 RULES = "miga-rules"
 UNIT = RULES + ".service"
 PHP_CHECK = 'exit(PHP_VERSION_ID>=80200 && extension_loaded("pdo_mysql") && extension_loaded("session") ? 0 : 1);'
-PORTAL_SCHEMA = 7
+PORTAL_SCHEMA = 8
 
 
 class PortalError(Exception):

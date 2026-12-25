@@ -167,7 +167,9 @@ function auditPage(PDO $db, ?array $user): void {
         'password.change'=>'Пароль изменён', 'password.reset'=>'Пароль восстановлен',
         'register'=>'Регистрация', 'settings'=>'Настройки изменены', 'invite'=>'Создано приглашение',
         'review.active'=>'Заявка одобрена', 'review.rejected'=>'Заявка отклонена',
-        'publish'=>'Список опубликован', 'upgrade'=>'Обновлена база данных'
+        'publish'=>'Список опубликован', 'list.unpublish'=>'Список снят с публикации',
+        'list.republish'=>'Список опубликован снова', 'list.delete'=>'Список удалён навсегда',
+        'upgrade'=>'Обновлена база данных'
     ];
     echo '<a class="back" href="?p=admin">',icon('back'),'К управлению</a><h1>Журнал безопасности</h1>',
         '<p>Последние 100 событий. Время указано в UTC.</p><section class="panel audit">';

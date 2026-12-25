@@ -141,9 +141,10 @@ function testMigrationFromSix(PDO $db): void {
     check($legacyAudit === 5);
     sql($db,'UPDATE miga_settings SET version=6 WHERE id=1');
     migrate($db,6);
-    check(schema($db) === 7);
+    check(schema($db) === 8);
     check(!tableExists($db,'contacts') && !tableExists($db,'smtp'));
     check(tableExists($db,'resets') && tableExists($db,'downloads'));
+    check((bool)sql($db,"SHOW COLUMNS FROM miga_lists LIKE 'published'")->fetch());
     $row = sql($db,'SELECT digest,expires FROM miga_resets WHERE user_id=?',[$id])->fetch();
     check($row && hash_equals($row['digest'],$digest) && (int)$row['expires'] === $until);
     check((int)$db->query("SELECT COUNT(*) FROM miga_audit WHERE event IN
@@ -156,10 +157,132 @@ function testMigrationFromSix(PDO $db): void {
     check((int)$db->query('SELECT COUNT(*) FROM miga_imports')->fetchColumn() === $imports);
     check((int)$db->query('SELECT COUNT(*) FROM miga_import_key')->fetchColumn() === $importKeys);
     migrate($db,6);
-    check(schema($db) === 7);
+    check(schema($db) === 8);
     $next = bin2hex(random_bytes(16));
     finishAccountChange($db,'reset',$token,$next);
     check((bool)checkPassword($db,'MigrationUser',$next));
+}
+
+function testMigrationFromSeven(PDO $db): void {
+    $lists = (int)$db->query('SELECT COUNT(*) FROM miga_lists')->fetchColumn();
+    $imports = (int)$db->query('SELECT COUNT(*) FROM miga_imports')->fetchColumn();
+    $importKeys = (int)$db->query('SELECT COUNT(*) FROM miga_import_key')->fetchColumn();
+    $downloads = (int)$db->query('SELECT COUNT(*) FROM miga_downloads')->fetchColumn();
+    $audit = (int)$db->query('SELECT COUNT(*) FROM miga_audit')->fetchColumn();
+    $settings = sql($db, 'SELECT registration,windows_url,android_url FROM miga_settings WHERE id=1')->fetch();
+    check($lists >= 1 && $imports >= 1 && $importKeys === 1);
+
+    sql($db, 'ALTER TABLE miga_lists DROP COLUMN published');
+    sql($db, 'UPDATE miga_settings SET version=7 WHERE id=1');
+    check(schema($db) === 7);
+
+    migrate($db, 7);
+    check(schema($db) === 8);
+    check((bool)sql($db, "SHOW COLUMNS FROM miga_lists LIKE 'published'")->fetch());
+    check((int)$db->query('SELECT COUNT(*) FROM miga_lists WHERE published=1')->fetchColumn() === $lists);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_imports')->fetchColumn() === $imports);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_import_key')->fetchColumn() === $importKeys);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_downloads')->fetchColumn() === $downloads);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_audit')->fetchColumn() === $audit);
+    $afterSettings = sql($db, 'SELECT registration,windows_url,android_url FROM miga_settings WHERE id=1')->fetch();
+    check($afterSettings === $settings);
+
+    // Idempotent re-run when column already exists.
+    migrate($db, 7);
+    check(schema($db) === 8);
+}
+
+function testListLifecycle(PDO $db): void {
+    $pass = bin2hex(random_bytes(16));
+    sql($db, "INSERT INTO miga_users(name,password_hash,state,admin) VALUES(?,?,'active',0)",
+        ['AuthorOne', password_hash($pass, PASSWORD_DEFAULT)]);
+    $authorId = (int)$db->lastInsertId();
+    sql($db, "INSERT INTO miga_users(name,password_hash,state,admin) VALUES(?,?,'active',0)",
+        ['OtherUser', password_hash($pass, PASSWORD_DEFAULT)]);
+    $otherId = (int)$db->lastInsertId();
+    sql($db, "INSERT INTO miga_users(name,password_hash,state,admin) VALUES(?,?,'active',1)",
+        ['AdminOne', password_hash($pass, PASSWORD_DEFAULT)]);
+    $adminId = (int)$db->lastInsertId();
+
+    publish($db, $authorId, 'Author Win List', 'windows', ['apps' => 'app.exe', 'domains' => 'example.com', 'ips' => ''], 0, 0);
+    $winId = (int)$db->lastInsertId();
+    publish($db, $otherId, 'Other Android List', 'android', ['apps' => 'com.example.app', 'domains' => '', 'ips' => ''], 0, 0);
+    $otherListId = (int)$db->lastInsertId();
+
+    $origKey = importKey($db, $winId);
+    $importReq = ['id' => $winId, 'key' => $origKey, 'device' => hash('sha256', 'device-win-1')];
+    $otherImportReq = ['id' => $otherListId, 'key' => importKey($db, $otherListId), 'device' => hash('sha256', 'device-and-1')];
+    confirmImport($db, $importReq);
+    confirmImport($db, $otherImportReq);
+    check((int)sql($db, 'SELECT COUNT(*) FROM miga_imports WHERE list_id=?', [$winId])->fetchColumn() === 1);
+
+    // Visible in catalog before unpublish.
+    check(count(catalog($db, '', 'Author Win', 0, 1, true, true)) === 1);
+    check(count(catalog($db, '', '', $winId, 1)) === 1);
+
+    // Guest (0) and foreign user get ForbiddenException; non-existent ID gets NotFoundException.
+    rejected(fn() => manageableList($db, $winId, 0, false), ForbiddenException::class);
+    rejected(fn() => setListPublished($db, $winId, 0, false, false), ForbiddenException::class);
+    rejected(fn() => deleteList($db, $winId, 0, false), ForbiddenException::class);
+    rejected(fn() => adminLists($db, false), ForbiddenException::class);
+
+    rejected(fn() => manageableList($db, $winId, $otherId, false), ForbiddenException::class);
+    rejected(fn() => setListPublished($db, $winId, $otherId, false, false), ForbiddenException::class);
+    rejected(fn() => deleteList($db, $winId, $otherId, false), ForbiddenException::class);
+    rejected(fn() => manageableList($db, $otherListId, $adminId, true, true), ForbiddenException::class);
+
+    rejected(fn() => manageableList($db, 999999, $authorId, false), NotFoundException::class);
+    rejected(fn() => setListPublished($db, 999999, $authorId, false, false), NotFoundException::class);
+    rejected(fn() => deleteList($db, 999999, $adminId, true), NotFoundException::class);
+
+    // Author unpublishes their list.
+    $totalBefore = (int)$db->query('SELECT COUNT(*) FROM miga_lists')->fetchColumn();
+    $unpub = setListPublished($db, $winId, $authorId, false, false);
+    check($unpub['changed'] === true && $unpub['published'] === 0);
+    check((int)$db->query('SELECT COUNT(*) FROM miga_lists')->fetchColumn() === $totalBefore);
+    check(importKey($db, $winId) === $origKey);
+    check((int)sql($db, 'SELECT COUNT(*) FROM miga_imports WHERE list_id=?', [$winId])->fetchColumn() === 1);
+
+    // Hidden from catalog, search, direct lookup, and confirmImport.
+    check(catalog($db, '', 'Author Win', 0, 1, true, true) === []);
+    check(catalog($db, '', '', $winId, 1) === []);
+    rejected(fn() => confirmImport($db, ['id' => $winId, 'key' => $origKey, 'device' => hash('sha256', 'device-win-2')]));
+
+    // Author sees it in authorLists() with published=0.
+    $mine = authorLists($db, $authorId);
+    check(count($mine) === 1 && $mine[0]['id'] === $winId && $mine[0]['published'] === 0 && $mine[0]['downloads'] === 1);
+
+    // Admin filter queries (search by name, author, ID, status, platform).
+    $admAll = adminLists($db, true, '', 'all', '', 1, 20);
+    $admUnpub = adminLists($db, true, (string)$winId, 'unpublished', 'windows', 1, 20);
+    $admPub = adminLists($db, true, 'AuthorOne', 'published', '', 1, 20);
+    check($admAll['total'] >= 2 && count($admUnpub['items']) === 1 && $admUnpub['items'][0]['id'] === $winId);
+    check($admPub['total'] === 0);
+
+    // Editing an unpublished list increments version and keeps published=0.
+    publish($db, $authorId, 'Author Win List v2', 'windows', ['apps' => "app.exe\napp2.exe", 'domains' => 'example.org', 'ips' => ''], $winId, 1);
+    $edited = manageableList($db, $winId, $authorId, false);
+    check($edited['version'] === 2 && $edited['published'] === 0 && $edited['name'] === 'Author Win List v2');
+    check(catalog($db, '', '', $winId, 1) === []);
+    rejected(fn() => confirmImport($db, ['id' => $winId, 'key' => $origKey, 'device' => hash('sha256', 'device-win-3')]));
+
+    // Admin republishes the list -> same ID, v2, same importKey & preserved imports.
+    $repub = setListPublished($db, $winId, $adminId, true, true);
+    check($repub['changed'] === true && $repub['published'] === 1);
+    $found = catalog($db, '', '', $winId, 1);
+    check(count($found) === 1 && $found[0]['version'] === 2 && $found[0]['name'] === 'Author Win List v2');
+    check(importKey($db, $winId) === $origKey);
+    confirmImport($db, ['id' => $winId, 'key' => $origKey, 'device' => hash('sha256', 'device-win-4')]);
+    check((int)sql($db, 'SELECT COUNT(*) FROM miga_imports WHERE list_id=?', [$winId])->fetchColumn() === 2);
+
+    // Permanent delete removes list & cascades miga_imports, preserving other lists.
+    $deleted = deleteList($db, $winId, $authorId, false);
+    check($deleted['id'] === $winId);
+    check(catalog($db, '', '', $winId, 1) === []);
+    rejected(fn() => confirmImport($db, ['id' => $winId, 'key' => $origKey, 'device' => hash('sha256', 'device-win-5')]));
+    rejected(fn() => manageableList($db, $winId, $authorId, false), NotFoundException::class);
+    check((int)sql($db, 'SELECT COUNT(*) FROM miga_imports WHERE list_id=?', [$winId])->fetchColumn() === 0);
+    check((int)sql($db, 'SELECT COUNT(*) FROM miga_imports WHERE list_id=?', [$otherListId])->fetchColumn() === 1);
 }
 
 function testSecurity(PDO $db): void {
@@ -174,7 +297,8 @@ function testSecurity(PDO $db): void {
         rejected(fn()=>checkAccount($invalidLogin, str_repeat('a',12)));
     migrate($db, 0);
     check(schema($db) === SCHEMA);
-    check(SCHEMA === 7 && tableExists($db,'resets') && tableExists($db,'downloads'));
+    check(SCHEMA === 8 && tableExists($db,'resets') && tableExists($db,'downloads'));
+    check((bool)sql($db,"SHOW COLUMNS FROM miga_lists LIKE 'published'")->fetch());
     check(!tableExists($db,'contacts') && !tableExists($db,'smtp'));
     foreach (['smtp','mail','confirm'] as $removed) check(!is_file(__DIR__ . '/../src/' . $removed . '.php'));
     testCaptcha($db);
@@ -233,6 +357,8 @@ function testSecurity(PDO $db): void {
     check((int)$db->query("SELECT COUNT(*) FROM miga_downloads WHERE platform='windows'")->fetchColumn() === 1);
     $options = sql($db,'SELECT windows_url,android_url FROM miga_settings WHERE id=1')->fetch();
     check($options['windows_url'] === $saved['windows_url'] && $options['android_url'] === $saved['android_url']);
+    testMigrationFromSeven($db);
+    testListLifecycle($db);
     echo "Security checks passed\n";
 }
 

@@ -28,6 +28,11 @@ function icon(string $key): string {
         'copy' => 'M8 8h12v13H8zM4 16H3V3h12v1',
         'tick' => 'M4 12l5 5L20 6',
         'close' => 'M6 6l12 12M18 6 6 18',
+        'eyeOff' => 'M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 4.2A10 10 0 0 1 21 12c-.7 1.3-1.6 2.4-2.6 3.3M6.6 6.6C4.8 7.9 3.5 9.8 3 12a10 10 0 0 0 11.1 5.8',
+        'trash' => 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
+        'edit' => 'M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 7.5l3 3',
+        'info' => 'M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20zM12 16v-4M12 8h.01',
+        'alert' => 'M12 3L2 20h20L12 3zM12 10v4M12 17h.01',
     ];
     return '<svg aria-hidden="true" class="icon i-'.$key.'" viewBox="0 0 24 24"><path d="'.$paths[$key].'"/></svg>';
 }
@@ -125,6 +130,36 @@ function badge(string $platform): string {
     return '<span class="badge '.h($platform).'">'.icon($platform).h(PLATFORMS[$platform]).'</span>';
 }
 
+function statusBadge(int $published): string {
+    return $published
+        ? '<span class="status-badge published"><span class="dot"></span>Опубликован</span>'
+        : '<span class="status-badge unpublished"><span class="dot"></span>Снят с публикации</span>';
+}
+
+function preserveNote(string $html): void {
+    echo '<div class="preserve-note">', icon('info'), '<div>', $html, '</div></div>';
+}
+
+function deleteConfirmCard(array $item, string $cancelHref, string $returnTo, array $extraHidden = []): void {
+    echo '<section class="panel confirm-dialog confirm-panel" role="alertdialog" aria-labelledby="confirmTitle">',
+        '<div class="confirm-head"><span class="confirm-icon">', icon('alert'), '</span>',
+        '<div><h2 id="confirmTitle">Удалить список навсегда?</h2><small>Это действие необратимо</small></div></div>',
+        '<div class="confirm-target"><strong>', h($item['name']), '</strong>',
+        '<small>ID #', h($item['id']), ' · Автор: ', h($item['author']), ' · ',
+        h(PLATFORMS[$item['platform']] ?? $item['platform']), ' · v', h($item['version']), '</small></div>',
+        '<p>Список исчезнет из каталога, «Моих публикаций» и панели управления. Старая ссылка и API для этого ID больше не будут работать.</p>';
+    preserveNote('<b>Импортированные правила сохранятся:</b> удаление не стирает правила, которые пользователи уже импортировали на устройства Windows и Android.');
+    echo '<div class="confirm-buttons">',
+        '<a class="button secondary" href="', h($cancelHref), '">Отмена</a>';
+    form('list-delete');
+    echo '<input type="hidden" name="id" value="', h($item['id']), '">',
+        '<input type="hidden" name="return_to" value="', h($returnTo), '">';
+    foreach ($extraHidden as $k => $v) {
+        if ($v !== '') echo '<input type="hidden" name="', h($k), '" value="', h($v), '">';
+    }
+    echo '<button type="submit" class="danger">', icon('trash'), 'Удалить навсегда</button></form></div></section>';
+}
+
 function guide(): void {
     ?>
     <aside class="panel guide">
@@ -153,7 +188,18 @@ function showCatalog(PDO $db, ?array $user): void {
     $filters = ['q'=>$q,'platform'=>$platform,'page'=>$num];
     if ($id) {
         echo '<a class="back" href="?', h(http_build_query($filters)), '">',icon('back'),'К каталогу</a>';
-        if (!$items) { echo '<h1>Список не найден</h1>'; return; }
+        if (!$items) {
+            http_response_code(404);
+            echo '<section class="panel error-card" role="alert">',
+                '<span class="error-code">HTTP 404</span>',
+                '<h1>Список не найден или снят с публикации</h1>',
+                '<p>Запрошенный список правил (ID #', h($id), ') отсутствует, был снят с публикации автором или удалён администратором. Скачивание и импорт по этой ссылке недоступны.</p>';
+            preserveNote('Если вы ранее импортировали этот список в MIGA на Windows или Android, уже сохранённые на устройстве правила продолжают работать и не удаляются.');
+            echo '<div class="error-actions"><a class="button" href="?">', icon('grid'), 'Перейти в каталог</a>';
+            if ($user) echo '<a class="button secondary" href="?p=publish">', icon('book'), 'Мои публикации</a>';
+            echo '</div></section>';
+            return;
+        }
         $item = $items[0];
         echo '<div class="layout"><div><div class="heading"><h1>',h($item['name']),'</h1>',badge($item['platform']),'</div>',
             '<p class="meta">Автор · ',h($item['author']),' <span>Версия · ',h($item['version']),'</span>',
@@ -192,7 +238,7 @@ function showCatalog(PDO $db, ?array $user): void {
             if (!$items) echo '<div class="empty">',icon('search'),'<h2>Списки не найдены</h2><a href="?">Открыть весь каталог</a></div>';
             else {
                 ?>
-                <table>
+                <table class="catalog-table">
                     <thead><tr><th>Название</th><th>Автор</th><th>Платформа</th><th>Правил</th><th>Версия</th><th title="Устройства, на которых сохранён список">Скачиваний</th><th aria-label="Просмотр"></th></tr></thead>
                     <tbody>
                     <?php foreach ($items as $item): ?>
