@@ -1195,6 +1195,9 @@ public partial class AdminPanel
                 {
                     TargetIdentity = card.Fingerprint,
                     BindRouterRequest = source => BindRouterRequest(card, source),
+                    BindRemovalRequest = async (initiator, binding) => (await FindChannelAsync(card,
+                        candidate => candidate.RemovalBinding == binding, requiredInitiator: initiator)).Request,
+                    SupersedeRevocation = card.Operations.SupersedeRevocation,
                     SyncPinnedInvitations = AdminModel is { } admin && card.Fingerprint is { } fingerprint
                         ? send => admin.SyncPinnedInvitationsAsync(fingerprint, send) : null,
                     Mirrors = cards.Where(c => c != card && c.HasIdentity && c.Fingerprint != card.Fingerprint &&

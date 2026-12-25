@@ -64,6 +64,19 @@ enum class Admission
     Unavailable
 };
 
+struct ClientRemoval
+{
+    bool complete = false;
+    bool blocked = false;
+    bool revoked = false;
+    bool disabled = false;
+    bool expired = false;
+    bool pendingClaim = false;
+    bool managedRoute = false;
+    uint64_t revision = 0;
+    bool found = false;
+};
+
 enum class PortReservation
 {
     Reserved,
@@ -103,6 +116,10 @@ class ClientStore
                 std::optional<ClientRole> role = std::nullopt, std::optional<uint64_t> revision = std::nullopt,
                 std::optional<int64_t> expiresAt = std::nullopt);
     bool Revoke(const ClientId &id, std::optional<uint64_t> revision = std::nullopt);
+    bool ReadRemoval(const ClientId &id, ClientRemoval &state);
+    std::string DeleteClient(const ClientId &id, uint64_t revision, const ClientId *initiator);
+    bool PendingClientRemovals(std::vector<ClientId> &ids);
+    bool CompleteClientRemoval(const ClientId &id);
     Admission Admit(const ClientId &client, const ClientId &request, const std::vector<uint8_t> &fingerprint,
                     uint32_t address, uint16_t port, int64_t requestTime, int64_t now, uint32_t maxSessions);
     bool Purge(int64_t now);

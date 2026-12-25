@@ -193,6 +193,11 @@ bool ValidSessionAdminRequest(const Json &command)
                 command["id"].is_string());
     if (scope != "client")
         return false;
+    if (operation == "delete" || operation == "delete_status")
+        return command.size() == (operation == "delete" ? 4u : 3u) &&
+               command.contains("id") && command["id"].is_string() &&
+               (operation != "delete" || (command.contains("revision") &&
+                ValidUnsigned(command["revision"], std::numeric_limits<int64_t>::max())));
     if (operation == "claim")
         return command.size() == 4 && LowerHexField(command, "id", 32) && LowerHexField(command, "secret", 64);
     const bool add = operation == "add";
@@ -1523,6 +1528,13 @@ void V2Server::Impl::MaintainControlChange(Clock::time_point now)
 void V2Server::Impl::Maintain()
 {
     const auto now = Clock::now();
+    std::vector<Id> removals;
+    if (store.PendingClientRemovals(removals))
+        for (const auto &id : removals)
+        {
+            CloseClientSessions(id, true);
+            store.CompleteClientRemoval(id);
+        }
     const auto utc = static_cast<uint64_t>(std::time(nullptr));
     MaintainControlChange(now);
     const auto serviceTime = ServiceTime();
@@ -2650,7 +2662,11 @@ Json V2Server::Impl::AdminCommand(const Json &command, uid_t peerUid)
         return AdminCommand(canonical, peerUid);
     }
     if (!command.contains("request_id"))
+    {
+        if (command.value("operation", std::string()) == "delete")
+            return Json{{"error", "invalid_request"}};
         return DispatchAdminCommand(command, nullptr, {}, AdminResponseLimit);
+    }
     Id request{};
     if (!ReadAdminId(command.at("request_id").get<std::string>(), request))
         return Json{{"error", "invalid_request"}};
@@ -2763,7 +2779,8 @@ Json V2Server::Impl::ExecuteAdminCommand(const Json &command, const ClientId *in
     const bool removal = scope == "lifecycle" && (operation == "prepare" || operation == "commit");
     if ((removal || scope == "vpn") && (!initiator || !socket))
         return Json{{"error", "permission_denied"}};
-    const bool mutation = issuing || prepare || removal || operation == "update" || operation == "revoke" ||
+    const bool deleteClient = scope == "client" && operation == "delete";
+    const bool mutation = issuing || prepare || removal || deleteClient || operation == "update" || operation == "revoke" ||
                           operation == "disconnect" || operation == "set" || operation == "sync_time" ||
                           operation == "pause" || operation == "start" || operation == "restart";
     if (issuing)
@@ -2800,7 +2817,8 @@ Json V2Server::Impl::ExecuteAdminCommand(const Json &command, const ClientId *in
                 });
             }
             // The same invitation can be used by several devices. Never replay another socket's self marker.
-            if (issuing || scope == "udp_probe" || operation == "capabilities" || (scope == "session" && operation == "list") ||
+            if (issuing || deleteClient || operation == "delete_status" ||
+                scope == "udp_probe" || operation == "capabilities" || (scope == "session" && operation == "list") ||
                 (!mutation && previous->second.maximumPayload != maximumPayload))
                 return std::nullopt;
             return previous->second.result;
@@ -2826,7 +2844,7 @@ Json V2Server::Impl::ExecuteAdminCommand(const Json &command, const ClientId *in
         case AdminMutationClaim::Existing:
             if (prepare)
                 return Json{{"error", "probe_expired"}};
-            if (!issuing)
+            if (!issuing && !deleteClient)
                 return Json{{"error", "operation_outcome_unknown"}};
             break;
         case AdminMutationClaim::New: break;
@@ -3387,6 +3405,32 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
         return OnControlOwner([&] { return SessionsCommand(command, operation, initiator, maximumPayload, socket); });
     if (scope != "client" && scope != "client_roles")
         return Json{{"error", "unknown_scope"}};
+    if (operation == "delete" || operation == "delete_status")
+    {
+        if (!ValidSessionAdminRequest(command))
+            return Json{{"error", "invalid_request"}};
+        Id id{};
+        if (!ReadEncodedId(command.at("id").get<std::string>(), id))
+            return Json{{"error", "invalid_id"}};
+        if (operation == "delete")
+        {
+            const auto error = database.DeleteClient(id, command.at("revision").get<uint64_t>(), initiator);
+            if (!error.empty())
+                return Json{{"error", error}};
+            OnControlOwner([&] { CloseClientSessions(id, true); });
+            database.CompleteClientRemoval(id);
+        }
+        ClientRemoval state;
+        if (!database.ReadRemoval(id, state))
+            return Json{{"error", "database_unavailable"}};
+        if (state.blocked)
+            return Json{{"state", state.complete ? "removed" : "blocked"}, {"revision", state.revision}};
+        if (!state.found)
+            return Json{{"state", "absent"}};
+        return Json{{"state", "existing"}, {"revision", state.revision}, {"revoked", state.revoked},
+                    {"disabled", state.disabled}, {"expired", state.expired}, {"one_time", state.pendingClaim},
+                    {"managed_route", state.managedRoute}};
+    }
     if (operation == "list")
     {
         Id after{};
@@ -3458,7 +3502,7 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
                     {"removal_receipt", inspection && static_cast<bool>(receiptCapture)},
                     {"vpn_update", static_cast<bool>(updateCapture) && ::access("/usr/local/libexec/miga-vpn-update.py", R_OK) == 0},
                     {"access_v1", ::access((directory + "/access.sock").c_str(), F_OK) == 0},
-                    {"add_request_id", true}, {"client_roles", true}, {"management", 1},
+                    {"add_request_id", true}, {"client_roles", true}, {"client_delete_v1", true}, {"management", 1},
                     {"udp_probe_port", initiator != nullptr}, {"udp_probe_report", initiator != nullptr}, {"admin_claim", true}, {"client_expiry", true}, {"vpn_control", true}, {"session_self", true}, {"server_restart", !instanceId.empty()},
                     {"current_session_id", socket ? Json(Base64(socket->adminSession.data(), socket->adminSession.size())) : Json(nullptr)},
                     {"control_ports", 1}, {"scopes", {"client", "session", "settings", "server", "udp_probe", "control_ports"}}};
@@ -3610,21 +3654,32 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
         if (!database.Revoke(id, revision))
             return Json{{"error", "client_revoke_failed"}};
     }
-    OnControlOwner([&] {
-        Revoke3(id);
-        for (auto it = sessions.begin(); it != sessions.end();)
+    OnControlOwner([&] { CloseClientSessions(id, false); });
+    return Json{{"ok", true}};
+}
+
+void V2Server::Impl::CloseClientSessions(const Id &id, bool invalidateTickets)
+{
+    if (invalidateTickets)
+        for (auto it = probeTickets.begin(); it != probeTickets.end();)
         {
-            if (it->second->client == id)
-            {
-                Close(*it->second);
-                it = sessions.erase(it);
-            }
+            if (it->second.initiator == id)
+                it = probeTickets.erase(it);
             else
                 ++it;
         }
-        Publish();
-    });
-    return Json{{"ok", true}};
+    Revoke3(id);
+    for (auto it = sessions.begin(); it != sessions.end();)
+    {
+        if (it->second->client == id)
+        {
+            Close(*it->second);
+            it = sessions.erase(it);
+        }
+        else
+            ++it;
+    }
+    Publish();
 }
 
 void V2Server::Impl::PollAdmin(bool acceptReady)

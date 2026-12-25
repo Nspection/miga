@@ -197,7 +197,13 @@ bool ClientStore::Open(const std::string &path)
                  "CREATE TABLE IF NOT EXISTS service_clock(id INTEGER PRIMARY KEY CHECK(id=1),"
                  "boot TEXT NOT NULL,base INTEGER NOT NULL,tick INTEGER NOT NULL);"
                  "CREATE TABLE IF NOT EXISTS addresses(value INTEGER PRIMARY KEY);"
-                 "CREATE TABLE IF NOT EXISTS ports(value INTEGER PRIMARY KEY);") ||
+                 "CREATE TABLE IF NOT EXISTS ports(value INTEGER PRIMARY KEY);"
+                 "CREATE TABLE IF NOT EXISTS deleted_clients(client BLOB PRIMARY KEY REFERENCES clients(id),"
+                 "revision INTEGER NOT NULL,complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;"
+                 "CREATE INDEX IF NOT EXISTS pending_client_removals ON deleted_clients(client) WHERE complete=0;"
+                 "CREATE TRIGGER IF NOT EXISTS keep_deleted_client_revoked BEFORE UPDATE OF revoked ON clients "
+                 "WHEN NEW.revoked=0 AND EXISTS(SELECT 1 FROM deleted_clients WHERE client=OLD.id) "
+                 "BEGIN SELECT RAISE(ABORT,'client_deleted'); END;") ||
         !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='claimed_from'",
                       "ALTER TABLE clients ADD COLUMN claimed_from BLOB") ||
         !EnsureColumn(db_, "SELECT 1 FROM pragma_table_info('clients') WHERE name='ingress'",
@@ -522,7 +528,8 @@ bool ClientStore::List(std::vector<ClientRecord> &records)
 {
     records.clear();
     Statement query(db_, "SELECT id,secret,name,max_connections,revoked,role,revision,name_revision,limit_revision,"
-                         "role_revision,expires_at,pending_claim,ingress FROM clients ORDER BY name,id");
+                         "role_revision,expires_at,pending_claim,ingress FROM clients "
+                         "WHERE NOT EXISTS(SELECT 1 FROM deleted_clients WHERE client=id) ORDER BY name,id");
     if (!query.value)
         return false;
     int status;
@@ -587,6 +594,105 @@ bool ClientStore::Revoke(const ClientId &id, std::optional<uint64_t> revision)
     return query.value && Bind(query.value, 1, id) &&
            (!revision || sqlite3_bind_int64(query.value, 2, static_cast<sqlite3_int64>(*revision)) == SQLITE_OK) &&
            sqlite3_step(query.value) == SQLITE_DONE &&
+           sqlite3_changes(db_) == 1;
+}
+
+bool ClientStore::ReadRemoval(const ClientId &id, ClientRemoval &state)
+{
+    state = {};
+    Statement query(db_, "SELECT c.revoked,c.disabled,c.expires_at,c.pending_claim,c.ingress,c.revision,"
+                         "d.revision,d.complete FROM clients c LEFT JOIN deleted_clients d ON d.client=c.id WHERE c.id=?");
+    if (!query.value || !Bind(query.value, 1, id))
+        return false;
+    const int result = sqlite3_step(query.value);
+    if (result == SQLITE_DONE)
+        return true;
+    if (result != SQLITE_ROW)
+        return false;
+    state.found = true;
+    state.revoked = sqlite3_column_int(query.value, 0) != 0;
+    state.disabled = sqlite3_column_int(query.value, 1) != 0;
+    const auto expiresAt = sqlite3_column_int64(query.value, 2);
+    state.expired = expiresAt > 0 && expiresAt <= std::time(nullptr);
+    state.pendingClaim = sqlite3_column_int(query.value, 3) != 0;
+    state.managedRoute = sqlite3_column_int64(query.value, 4) != 0;
+    state.blocked = sqlite3_column_type(query.value, 6) != SQLITE_NULL;
+    state.complete = sqlite3_column_int(query.value, 7) != 0;
+    state.revision = static_cast<uint64_t>(sqlite3_column_int64(query.value, state.blocked ? 6 : 5));
+    if (!state.managedRoute)
+    {
+        Statement table(db_, "SELECT 1 FROM sqlite_master WHERE name='access_routes' AND type='table'");
+        if (!table.value)
+            return false;
+        const int exists = sqlite3_step(table.value);
+        if (exists != SQLITE_ROW)
+            return exists == SQLITE_DONE;
+        Statement route(db_, "SELECT 1 FROM access_routes WHERE mode='target' AND "
+                             "json_extract(data,'$.client')=lower(hex(coalesce("
+                             "(SELECT claimed_from FROM clients WHERE id=?1),?1))) LIMIT 1");
+        if (!route.value || !Bind(route.value, 1, id))
+            return false;
+        const int linked = sqlite3_step(route.value);
+        if (linked != SQLITE_ROW && linked != SQLITE_DONE)
+            return false;
+        state.managedRoute = linked == SQLITE_ROW;
+    }
+    return true;
+}
+
+std::string ClientStore::DeleteClient(const ClientId &id, uint64_t revision, const ClientId *initiator)
+{
+    if (initiator && id == *initiator)
+        return "permission_denied";
+    if (!Execute("BEGIN IMMEDIATE"))
+        return "database_unavailable";
+    Transaction transaction(db_);
+    if (initiator)
+    {
+        const auto authorized = ReadActiveAdmin(*initiator);
+        if (!authorized) return "database_unavailable";
+        if (!*authorized) return "permission_denied";
+    }
+    ClientRemoval state;
+    if (!ReadRemoval(id, state))
+        return "database_unavailable";
+    if (!state.found)
+        return "client_not_found";
+    if (state.managedRoute)
+        return "access_update_required";
+    if (revision != state.revision)
+        return "revision_conflict";
+    if (state.blocked)
+        return "";
+    Statement pending(db_, "INSERT INTO deleted_clients(client,revision) VALUES(?,?)");
+    if (!pending.value || !Bind(pending.value, 1, id) ||
+        sqlite3_bind_int64(pending.value, 2, static_cast<sqlite3_int64>(revision)) != SQLITE_OK ||
+        sqlite3_step(pending.value) != SQLITE_DONE || !Revoke(id, revision) || !Execute("COMMIT"))
+        return "database_unavailable";
+    return "";
+}
+
+bool ClientStore::PendingClientRemovals(std::vector<ClientId> &ids)
+{
+    ids.clear();
+    Statement query(db_, "SELECT client FROM deleted_clients WHERE complete=0 LIMIT 64");
+    if (!query.value)
+        return false;
+    int result;
+    while ((result = sqlite3_step(query.value)) == SQLITE_ROW)
+    {
+        auto &id = ids.emplace_back();
+        if (sqlite3_column_bytes(query.value, 0) != static_cast<int>(id.size()))
+            return false;
+        std::memcpy(id.data(), sqlite3_column_blob(query.value, 0), id.size());
+    }
+    return result == SQLITE_DONE;
+}
+
+bool ClientStore::CompleteClientRemoval(const ClientId &id)
+{
+    Statement query(db_, "UPDATE deleted_clients SET complete=1 WHERE client=?");
+    return query.value && Bind(query.value, 1, id) && sqlite3_step(query.value) == SQLITE_DONE &&
            sqlite3_changes(db_) == 1;
 }
 

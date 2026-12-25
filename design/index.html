@@ -45,6 +45,22 @@
       <button type="button" id="referenceStageButton" aria-pressed="false">Кадр 1920×1080 для сравнения</button>
     </div>
 
+    <section class="host-toolbar" aria-label="Макет MIGA-45">
+      <strong>MIGA-45 · Удаление приглашений</strong>
+      <label>Условия макета
+        <select id="condition45">
+          <option value="">Без ошибок</option>
+          <option value="offline">Нет связи с основным сервером</option>
+          <option value="partial">Зеркало недоступно</option>
+          <option value="lost">Ответ потерян</option>
+          <option value="denied">Нет прав</option>
+          <option value="conflict">Приглашение изменилось</option>
+          <option value="legacy">Сервер 1.4.7</option>
+        </select>
+      </label>
+      <button type="button" id="open45">Открыть</button>
+      <button type="button" id="restart45" disabled>Перезапуск приложения</button>
+    </section>
     <div class="host-toolbar"><strong>MIGA-33 · Зеркало</strong>
 <label>Условия <select id="fault33"><option value="ok">Доступно</option><option value="none">Нет подходящих серверов</option><option value="offline">Первое подключение не удалось</option><option value="removed">Finland удалён</option><option value="old">Finland несовместим</option></select></label>
 <span>Тестовые серверы · Finland и Germany</span></div>
@@ -120,8 +136,10 @@
 <script src="src/device30.js"></script>
 <script src="review/lab30.js"></script>
 <script src="src/recovery39.js"></script>
+<script src="src/removal45.js"></script>
 <script src="src/win1412/access37.js"></script>
 <script src="review/flow41.js"></script>
 <script src="review/lab37.js"></script>
+<script src="review/lab45.js"></script>
 </body>
 </html>

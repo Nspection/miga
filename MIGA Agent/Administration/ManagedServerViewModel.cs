@@ -72,11 +72,26 @@ namespace MIGA_Agent.ViewModels
         [RelayCommand]
         private Task ManageClients() => RunCardActionAsync("clients", async () =>
         {
-            new ServerClientsWindow(_sshManager, ImportClientInvitationAsync, server: DisplayName,
-                syncLocalInvitations: SyncLocalInvitations)
-                { Owner = Application.Current.MainWindow }.ShowDialog();
+            var (request, identity) = BoundInvitationAdministration();
+            new ServerClientsWindow(request, ImportClientInvitationAsync, server: DisplayName,
+                syncLocalInvitations: SyncLocalInvitations, ssh: _sshManager)
+                { Owner = Application.Current.MainWindow, TargetIdentity = identity }.ShowDialog();
             await RefreshQuickProfilesAsync();
         });
+
+        private (ServerAdminRequest Request, string? Identity) BoundInvitationAdministration()
+        {
+            var fingerprint = _sshManager.ConnectedHostFingerprint;
+            var user = connectedUser;
+            var host = connectedHost;
+            var vpn = CardFingerprint;
+            var mirror = AdminMirrorId;
+            bool Current() => IsSshConnected && connectedHost == host && connectedUser == user &&
+                ServerIp == host && ServerSshUser == user && AdminMirrorId == mirror &&
+                _sshManager.ConnectedHostFingerprint == fingerprint && (vpn == null || HasLiveCardBinding(vpn));
+            var key = fingerprint == null ? null : $"ssh/{ServerId}/{fingerprint}/{host}/{user}/{vpn}/{mirror}";
+            return (ServerAdministration.ViaSsh(_sshManager, Current), key);
+        }
 
         [RelayCommand]
         private async Task CheckCardStatus()
@@ -98,11 +113,12 @@ namespace MIGA_Agent.ViewModels
 
             async Task ShowAsync()
             {
-                var request = ServerAdministration.ViaSsh(_sshManager);
+                var (request, identity) = BoundInvitationAdministration();
                 if (await SupportsUnifiedManagementAsync(request))
                 {
                     new ServerManagementWindow(request, ConnectedHost(), DisplayName, ImportClientInvitationAsync,
-                        sshDiagnostics: () => Task.FromResult(_sshManager), viaMirror: AdminMirrorId != null)
+                        sshDiagnostics: () => Task.FromResult(_sshManager), viaMirror: AdminMirrorId != null,
+                        clientRemovalIdentity: identity)
                     {
                         Owner = Application.Current.MainWindow
                     }.ShowDialog();

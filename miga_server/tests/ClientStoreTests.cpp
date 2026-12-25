@@ -118,6 +118,69 @@ void CheckLegacyRoles(const std::string &path)
     assert(unlink(path.c_str()) == 0);
 }
 
+void CheckInvitationRemoval(const std::string &path)
+{
+    const ClientId admin{1}, expired{2}, disabled{3}, revoked{4}, unclaimed{5}, other{6};
+    {
+        ClientStore store;
+        assert(store.Open(path));
+        assert(store.Add(ClientRecord{admin, {}, "Admin", 1, false, ClientRole::Admin}));
+        ClientRecord past{expired, {}, "Tablet"};
+        past.expiresAt = 1;
+        assert(store.Add(past));
+        assert(store.Add(ClientRecord{disabled, {}, "Tablet"}));
+        assert(store.Add(ClientRecord{revoked, {}, "Legacy"}));
+        ClientRecord pending{unclaimed, {}, "Pending", 1, false, ClientRole::Admin};
+        pending.pendingClaim = true;
+        assert(store.Add(pending));
+        assert(store.Add(ClientRecord{other, {}, "Tablet"}));
+        assert(store.Revoke(revoked, 0));
+        sqlite3 *db = nullptr;
+        assert(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+        assert(sqlite3_exec(db, "UPDATE clients SET disabled=1 WHERE id=X'03000000000000000000000000000000'",
+                            nullptr, nullptr, nullptr) == SQLITE_OK);
+        ClientRemoval state;
+        assert(store.ReadRemoval(expired, state) && state.found && state.expired && !state.revoked && !state.blocked);
+        assert(store.ReadRemoval(disabled, state) && state.found && state.disabled && !state.revoked);
+        assert(store.ReadRemoval(revoked, state) && state.found && state.revoked && !state.blocked);
+        assert(store.ReadRemoval(unclaimed, state) && state.found && state.pendingClaim);
+        assert(store.ReadRemoval(ClientId{99}, state) && !state.found);
+        assert(store.DeleteClient(admin, 0, &admin) == "permission_denied");
+        assert(store.DeleteClient(expired, 0, &other) == "permission_denied");
+        assert(store.DeleteClient(expired, 1, &admin) == "revision_conflict");
+        std::vector<ClientRecord> listed;
+        assert(store.ListActive(nullptr, 10, listed) && listed.size() == 5);
+        assert(store.List(listed) && listed.size() == 6);
+        assert(store.DeleteClient(expired, 0, &admin).empty());
+        assert(store.DeleteClient(disabled, 0, &admin).empty());
+        assert(store.DeleteClient(revoked, 1, &admin).empty());
+        assert(store.DeleteClient(unclaimed, 0, &admin).empty());
+        assert(store.ReadRemoval(expired, state) && state.blocked && !state.complete && state.revision == 0);
+        assert(!store.ClaimInvitation(unclaimed, ClientId{42}, AccessSecret{1}));
+        assert(!store.Update(expired, {}, {}, {}, {}, 0));
+        assert(sqlite3_exec(db, "UPDATE clients SET revoked=0,disabled=0", nullptr, nullptr, nullptr) == SQLITE_CONSTRAINT);
+        assert(sqlite3_close(db) == SQLITE_OK);
+    }
+    {
+        ClientStore store;
+        assert(store.Open(path));
+        std::vector<ClientId> pending;
+        assert(store.PendingClientRemovals(pending) && pending == (std::vector<ClientId>{expired, disabled, revoked, unclaimed}));
+        for (const auto &id : pending)
+            assert(store.CompleteClientRemoval(id));
+        assert(store.PendingClientRemovals(pending) && pending.empty());
+        assert(store.DeleteClient(expired, 0, &admin).empty());
+        ClientRemoval state;
+        assert(store.ReadRemoval(expired, state) && state.blocked && state.complete);
+        assert(!store.Add(ClientRecord{expired, {}, "Repeat"}));
+        std::vector<ClientRecord> listed;
+        assert(store.ListActive(nullptr, 10, listed) && listed.size() == 2);
+        assert(store.List(listed) && listed.size() == 2);
+        assert(store.ReadRemoval(other, state) && state.found && !state.blocked && state.revision == 0);
+    }
+    assert(unlink(path.c_str()) == 0);
+}
+
 int main()
 {
     ClientStore unopened;
@@ -196,6 +259,7 @@ int main()
         assert(store.Admit(record.id, request, fingerprint, 1, 2000, 2601, 2601, 1) == Admission::Accepted);
     }
     assert(unlink(capacityPath.c_str()) == 0);
+    CheckInvitationRemoval(std::string(directory) + "/removal.sqlite3");
     assert(rmdir(directory) == 0);
     std::cout << "client_store_tests_passed" << std::endl;
 }

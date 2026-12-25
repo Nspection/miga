@@ -104,6 +104,68 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(0, self.mirror.sql("SELECT count(*) FROM clients").fetchone()[0])
         return result
 
+    def enable_route_removal(self, service):
+        with service.db:
+            service.sql("CREATE TABLE deleted_clients(client BLOB PRIMARY KEY,revision INTEGER NOT NULL,"
+                        "complete INTEGER NOT NULL DEFAULT 0)")
+
+    async def test_delete_miga_waits_for_native_session_cleanup(self):
+        self.enable_route_removal(self.target)
+        rid = (await self.target.execute(request("create", dict(name="Tablet", protocol="miga"))))["id"]
+        row = self.target.route(rid)
+        client = bytes.fromhex(row["client"])
+        revision = row["revision"]
+        delete = request("delete", dict(id=rid, revision=revision))
+        state = await self.target.execute(delete)
+        self.assertEqual(state, dict(state="closing", revision=revision))
+        self.assertEqual((1,), tuple(self.target.sql("SELECT revoked FROM clients WHERE id=?", (client,)).fetchone()))
+        self.assertEqual(await self.target.execute(delete), state)
+        changed = dict(delete, params=dict(id=rid, revision=revision + 1))
+        with self.assertRaisesRegex(api.Error, "request_conflict"):
+            await self.target.execute(changed)
+        with self.target.db:
+            self.target.sql("UPDATE deleted_clients SET complete=1 WHERE client=?", (client,))
+        await self.target.reconcile()
+        self.assertEqual(await self.target.execute(request("delete_status", dict(id=rid))),
+                         dict(state="removed", revision=revision))
+
+    async def test_delete_direct_awg_preserves_other_peers(self):
+        self.enable_route_removal(self.target)
+        create = dict(name="Router", protocol="awg2")
+        first = (await self.target.execute(request("create", create)))["id"]
+        other = (await self.target.execute(request("create", create)))["id"]
+        for rid in (first, other):
+            await self.target.execute(request("router", dict(id=rid, name="router")))
+        self.assertEqual(len(self.engine.peers), 2)
+        revision = self.target.route(first)["revision"]
+        deleted = await self.target.execute(request("delete", dict(id=first, revision=revision)))
+        self.assertEqual(deleted, dict(state="removed", revision=revision))
+        self.assertEqual(len(self.engine.peers), 1)
+        self.assertEqual(self.target.sql("SELECT revoked FROM access_devices WHERE route=?", (other,)).fetchone()[0], 0)
+        self.assertFalse(self.target.route(other)["revoked"])
+
+    async def test_delete_reserved_mirror_with_proof_after_target_cleanup(self):
+        self.enable_route_removal(self.target)
+        self.enable_route_removal(self.mirror)
+        offer = await self.target.execute(request("create", dict(name="Tablet", protocol="miga",
+                                                                  mirror_ip="127.0.0.3")))
+        rid = offer["route_id"]
+        reservation = await self.mirror.execute(request("reserve", offer))
+        local = await self.target.execute(request("inspect", dict(id=rid)))
+        deleted = await self.target.execute(request("delete", dict(id=rid, revision=local["revision"])))
+        self.assertEqual(deleted["state"], "removed")
+        with self.assertRaisesRegex(api.Error, "permission_denied"):
+            await self.target.execute(request("commit", reservation))
+        local = await self.target.execute(request("inspect", dict(id=rid)))
+        peer = await self.mirror.execute(request("inspect", dict(id=rid)))
+        self.assertEqual(local["binding"], peer["binding"])
+        self.assertIsNotNone(local["proof"])
+        peer_delete = request("delete", dict(id=rid, revision=peer["revision"]))
+        self.assertIn((await self.mirror.execute(peer_delete))["state"], {"blocked", "removed"})
+        await self.mirror.execute(request("confirm", dict(id=rid, proof=local["proof"])))
+        await self.mirror.reconcile()
+        self.assertEqual((await self.mirror.execute(peer_delete))["state"], "removed")
+
     async def test_preflight_reserves_nothing(self):
         p = dict(protocol="miga", limit=0, mirror_ip="127.0.0.3")
         self.target.runtime.write_text(json.dumps(dict(self.target.status(), max_sessions=10)))

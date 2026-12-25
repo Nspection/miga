@@ -1180,7 +1180,84 @@ class Access:
         for r, engine in routes:
             if engine in snapshots:
                 self.sample(r, snapshots[engine])
+        for row in self.sql("SELECT id,mode FROM access_routes WHERE revoked=1 "
+                            "AND json_extract(data,'$.delete_revision') IS NOT NULL "
+                            "AND (json_extract(data,'$.delete_closed') IS NULL OR "
+                            "(pending=0 AND json_extract(data,'$.delete_cleaned') IS NULL))").fetchall():
+            try:
+                await self.finish_delete(self.route(row["id"], row["mode"]))
+            except (Error,) + FAILURES:
+                self.engine_errors[row["id"]] = "identity_cleanup_failed"
         self.publish_policy(status)
+
+    def delete_supported(self):
+        return self.sql("SELECT 1 FROM sqlite_master WHERE name='deleted_clients' AND type='table'").fetchone() is not None
+
+    async def finish_delete(self, r):
+        rid = r["id"]
+        if r.get("client"):
+            original = bytes.fromhex(r["client"])
+            if self.sql("""SELECT 1 FROM clients c JOIN deleted_clients d ON c.id=d.client
+                            WHERE (c.id=? OR c.claimed_from=?) AND d.complete=0""",
+                        (original, original)).fetchone():
+                return
+        if r["protocol"] in VERSIONS and r["mode"] == "target":
+            await self.retire(r)
+            engine = self.engines.get((VERSIONS[r["protocol"]], rid if r.get("mirror_ip") else None))
+            if engine and engine.ready():
+                peers = engine.stats()
+                if any(row[0] in peers for row in self.sql("SELECT public FROM access_devices WHERE route=?", (rid,))):
+                    return
+        r["delete_closed"] = True
+        if not r["pending"]:
+            await self.cleanup(rid)
+            if not (self.root / rid).exists():
+                r["delete_cleaned"] = True
+        with self.db:
+            self.save(r)
+
+    def delete_state(self, r):
+        if not r["revoked"] or "delete_revision" not in r:
+            state = "existing"
+        elif not r.get("delete_closed"):
+            state = "closing"
+        elif r["pending"] or not r.get("delete_cleaned"):
+            state = "blocked"
+        else:
+            state = "removed"
+        return dict(state=state, revision=r.get("delete_revision", r["revision"]))
+
+    async def delete_route(self, p, actor):
+        require(set(p) == {"id", "revision"} and type(p["revision"]) is int)
+        with self.db:
+            self.sql("BEGIN IMMEDIATE")
+            self.authorize(actor)
+            row = self.sql("SELECT mode FROM access_routes WHERE id=?", (identifier(p["id"]),)).fetchone()
+            require(row, "access_not_found")
+            r = self.route(p["id"], row["mode"])
+            require(p["revision"] in (r["revision"], r.get("delete_revision")), "revision_conflict")
+            if "delete_revision" not in r:
+                if r.get("client"):
+                    original = bytes.fromhex(r["client"])
+                    ids = self.sql("SELECT id,revision FROM clients WHERE id=? OR claimed_from=?",
+                                   (original, original)).fetchall()
+                    require(all(c["id"].hex() != actor for c in ids), "permission_denied")
+                    for c in ids:
+                        self.sql("INSERT OR IGNORE INTO deleted_clients(client,revision) VALUES(?,?)", tuple(c))
+                        self.sql("UPDATE clients SET revoked=1,revision=revision+1 WHERE id=? AND revoked=0", (c["id"],))
+                self.sql("UPDATE access_devices SET revoked=1 WHERE route=? AND revoked=0", (r["id"],))
+                r["delete_revision"] = r["revision"]
+                r.pop("queued_expiry", None)
+                r.pop("proposal", None)
+                r["pending"] = r["pending"] if r["revoked"] else int(bool(r.get("peer")))
+                r["revoked"] = 1
+                r["revision"] += 1
+                self.save(r)
+        link = self.links.pop(r["id"], None)
+        if link:
+            await link.close()
+        await self.reconcile(r["id"])
+        return self.delete_state(self.route(p["id"], r["mode"]))
 
     async def propagate(self, r):
         try:
@@ -1468,6 +1545,7 @@ class Access:
                                   x["protocol"] in VERSIONS), doc["sessions"])
             relayed = self.aggregate(x["active"] for x in rows if "target_ip" in x)
             return dict(recovery_v1=True, dependencies_v1=True, preflight_v1=True,
+                        route_delete_v1=self.delete_supported(),
                         export_v1=True, snapshot_v1=True, snapshot=token, ip=doc["ip"],
                         server_time=int(time.time()), own=own, transit=relayed,
                         total=self.aggregate((own, relayed)),
@@ -1573,9 +1651,14 @@ class Access:
             return self.dependencies(p)
         if op == "preflight":
             return self.preflight(p)
+        if op == "delete_status":
+            require(self.delete_supported(), "unknown_operation")
+            require(set(p) == {"id"})
+            row = self.sql("SELECT mode FROM access_routes WHERE id=?", (identifier(p["id"]),)).fetchone()
+            return self.delete_state(self.route(p["id"], row["mode"])) if row else dict(state="absent")
         if op in ("ports", "check_ports"):
             return await self.port_settings(op, p, actor)
-        require(op in {"set_ports", "inspect", "list", "devices", "status", "receipt", "confirm", "update", "revoke", "cancel", "revoke_device",
+        require(op in {"set_ports", "inspect", "list", "devices", "status", "receipt", "confirm", "update", "revoke", "cancel", "revoke_device", "delete",
                        "router", "device", "reissue", "create", "reserve", "commit"}, "unknown_operation")
         if op == "receipt":
             r = self.route(p["id"], "mirror")
@@ -1609,6 +1692,9 @@ class Access:
         else:
             with self.db:
                 self.sql("INSERT INTO access_ops VALUES(?,?,?,NULL)", (request, actor, fingerprint))
+        if op == "delete":
+            require(self.delete_supported(), "unknown_operation")
+            return await self.delete_route(p, actor)
         if op == "set_ports":
             result = await self.port_settings(op, p, actor)
         elif op == "confirm":

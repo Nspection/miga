@@ -86,6 +86,14 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--invitation-removal"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga-invitation-removal-");
+                    await InvitationRemovalTests.RunAsync(directory.FullName);
+                    Console.WriteLine("MIGA-45 Windows invitation removal fixtures passed");
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--composition-frames", var frames])
                 {
                     await CompositionFrames.Run(frames);

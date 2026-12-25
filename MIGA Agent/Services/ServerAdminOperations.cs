@@ -12,6 +12,11 @@ internal sealed record ServerAdminChannel(string Label, string Initiator, string
 
     internal bool IsOwnVpnClient(string clientId) => Initiator == "vpn:" + clientId;
 
+    internal string RemovalBinding => Ssh is { } ssh
+        ? "ssh:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{ssh.ServerId}/{ssh.ServerSshUser}/{ssh.AdminMirrorId}")))
+        : $"{Initiator}/{ProfileId}";
+
     internal string? ClientRoleRestriction => !Supports("client_roles")
         ? "Этот канал не поддерживает изменение роли приглашения."
         : SshServiceActive == false ? "Изменение роли по SSH доступно при запущенной службе MIGA." : null;
@@ -30,7 +35,7 @@ internal sealed record ServerAdminChannel(string Label, string Initiator, string
             throw new ServerAdminAccessException("Для одноразовых приглашений администратора обновите MIGA на сервере.");
         if (!Initiator.StartsWith("vpn:", StringComparison.Ordinal) ||
             fields?.GetValueOrDefault("id") is not string encodedId ||
-            (operation is not ("disconnect" or "revoke") && !(operation == "update" && (editsRole || editsExpiry)))) return;
+            (operation is not ("disconnect" or "revoke" or "delete") && !(operation == "update" && (editsRole || editsExpiry)))) return;
         if (IsOwnVpnClient(Models.ProtocolInvitation.ParseClientId(encodedId)))
             throw new ServerAdminAccessException(
                 "Сеансы, отзыв и роль собственного приглашения доступны по SSH или из другого административного VPN-профиля.");
@@ -62,6 +67,13 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
     internal bool HasPending => pending.Count > 0;
     internal bool HasSeveralPending => pending.Count > 1;
     internal event Action? Changed;
+
+    internal void SupersedeRevocation(string initiator, string clientId)
+    {
+        if (pending.RemoveAll(item => item is { Scope: "client", Operation: "revoke" } &&
+            item.Initiator == initiator && item.Fields?.GetValueOrDefault("id") as string == clientId) != 0)
+            Changed?.Invoke();
+    }
 
     internal void SelectNext()
     {

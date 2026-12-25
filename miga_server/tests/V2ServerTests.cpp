@@ -1577,6 +1577,34 @@ exit 0
                 return *found;
             };
             assert(liveRow(controlId)["role"] == "user");
+            const auto oldInvitation = cli({"miga-server", "client", "add", "--name", "Tablet", "--limit", "5"});
+            const auto expiredId = oldInvitation.at("id").get<std::string>();
+            Invitation expired;
+            assert(ParseInvitation(oldInvitation.at("invitation"), expired));
+            assert(impl.AdminDatabase().Update(expired.clientId, {}, {}, {}, 0, 1));
+            assert(liveRow(expiredId)["revision"] == 1);
+            assert(cli({"miga-server", "client", "revoke", "--id", expiredId}, 1)["error"] == "client_not_found");
+            assert(liveRow(expiredId)["expires_at"] == 1);
+            assert(cli({"miga-server", "client", "capabilities"})["client_delete_v1"] == true);
+            const auto status = [&](const std::string &id) { return cli({"miga-server", "client", "delete_status", "--id", id}); };
+            assert(status(expiredId)["expired"] == true && status(expiredId)["state"] == "existing");
+            const std::string deleteRequest(32, 'd');
+            assert(cli({"miga-server", "client", "delete", "--id", expiredId, "--revision", "0",
+                        "--request-id", std::string(32, 'b')}, 1)["error"] == "revision_conflict");
+            const std::vector<std::string> deleteExpired{"miga-server", "client", "delete", "--id", expiredId,
+                                                          "--revision", "1", "--request-id", deleteRequest};
+            assert(cli(deleteExpired)["state"] == "removed");
+            assert(cli(deleteExpired)["state"] == "removed" && status(expiredId)["state"] == "removed");
+            assert(cli({"miga-server", "client", "delete", "--id", controlId, "--revision", "0",
+                        "--request-id", deleteRequest}, 1)["error"] == "request_conflict");
+            const auto remaining = cli({"miga-server", "client", "list", "--json"});
+            assert(std::none_of(remaining.begin(), remaining.end(), [&](const auto &row) { return row["id"] == expiredId; }));
+            assert(liveRow(controlId)["role"] == "user");
+            const auto freshInvitation = cli({"miga-server", "client", "add", "--name", "Tablet", "--limit", "5"});
+            const auto freshId = freshInvitation.at("id").get<std::string>();
+            assert(status(freshId)["revision"] == 0);
+            assert(cli({"miga-server", "client", "delete", "--id", freshId, "--revision", "0",
+                        "--request-id", std::string(32, 'f')})["state"] == "removed");
             const auto oneTime = cli({"miga-server", "client", "add", "--role", "admin", "--one-time",
                                       "--name", "One-time", "--limit", "1", "--request-id", std::string(32, 'e')});
             Invitation pending;

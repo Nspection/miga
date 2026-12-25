@@ -466,3 +466,5 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
 .access37-code {white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.45;padding:12px;background:var(--surface-container);border-radius:9px;margin:0}
 .access37-qr {width:min(100%,260px);margin:auto;background:white;border-radius:10px;padding:8px}
 .access37-qr svg {display:block;width:100%;height:auto}
+.removal45-note { margin:8px 0; overflow-wrap:anywhere }
+.removal45-editor-note { padding:0 12px }

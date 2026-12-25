@@ -1,5 +1,6 @@
 using System.IO;
 using System.Globalization;
+using System.Collections.ObjectModel;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
@@ -152,6 +153,9 @@ public sealed partial class ServerClientsWindow : Window
         var listHeader = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
         DockPanel.SetDock(listHeader, Dock.Top);
         list.Children.Add(listHeader);
+        DockPanel.SetDock(removalSummary, Dock.Top);
+        AutomationProperties.SetLiveSetting(removalSummary, AutomationLiveSetting.Polite);
+        list.Children.Add(removalSummary);
         var commands = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,16,0) };
         listHeader.Children.Add(commands);
         var begin = new Button { Content = "Создать приглашение", Margin = new Thickness(0, 0, 8, 4), Padding = new Thickness(12, 7, 12, 7) };
@@ -213,6 +217,7 @@ public sealed partial class ServerClientsWindow : Window
             foreach (var button in selectedActions) button.IsEnabled = clients.SelectedItem is ClientRow { HasDetails: true }
                 and not ClientRow { Route: { Issued:false } or { Revoked:true } };
             if (clients.SelectedItem != null) ShowEditor();
+            UpdateRemovalPresentation();
         };
         Grid.SetRow(scroll, 1);
         scroll.Visibility = Visibility.Collapsed;
@@ -288,6 +293,8 @@ public sealed partial class ServerClientsWindow : Window
         Grid.SetColumn(roleField, 1);
         access.Children.Add(roleField);
         AddRouteFields(fields, access);
+        AutomationProperties.SetLiveSetting(removalDetail, AutomationLiveSetting.Polite);
+        fields.Children.Add(removalDetail);
         fields.Children.Add(actions);
         create = new Button { Content = "Создать", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 36 };
         create.Click += async (_, _) => await RunAsync(AddAsync);
@@ -303,7 +310,8 @@ public sealed partial class ServerClientsWindow : Window
         Accent(save);
         selectedActions.Add(save);
         selectedActions.Add(AddButton("Отключить текущие сеансы…", () => SelectedAsync("disconnect")));
-        selectedActions.Add(AddButton("Отозвать доступ…", () => SelectedAsync("revoke")));
+        deleteInvitation = AddButton(RemoveInvitationLabel, () => SelectedAsync("revoke"));
+        UpdateRemovalPresentation();
         foreach (var button in selectedActions) button.IsEnabled = false;
 
         AddRouteActions(fields);
@@ -348,8 +356,10 @@ public sealed partial class ServerClientsWindow : Window
             }
             catch (SshCommandFailure) when (ssh != null) { }
             settingsGroup.Visibility = !editing && (modern || ssh != null) ? Visibility.Visible : Visibility.Collapsed;
+            LoadRemovals();
             await RefreshAsync();
             await RestoreAttemptAsync();
+            StartRemovalLoop();
         });
         };
         content.Loaded += initialize;
@@ -422,8 +432,14 @@ public sealed partial class ServerClientsWindow : Window
         roleField.Visibility = Visibility.Visible;
         bool promote = clients.SelectedItem is ClientRow { Role: "user" } && role.IsChecked == true;
         bool cancelClaim = clients.SelectedItem is ClientRow { Pending: true } && role.IsChecked != true;
-        if (saveChanges != null) saveChanges.Content = promote ? "Новое приглашение администратора…" :
-            cancelClaim ? "Отозвать приглашение…" : "Сохранить изменения";
+        if (saveChanges != null)
+        {
+            saveChanges.Content = promote ? "Новое приглашение администратора…" : "Сохранить изменения";
+            saveChanges.IsEnabled = !cancelClaim &&
+                clients.SelectedItem is ClientRow { HasDetails: true, Editable: true, Route: null or
+                    { Issued: true, Revoked: false, Pending: false } } row &&
+                (!removals.TryGetValue(RemovalKey(row), out var removal) || removal.Stopped);
+        }
         if (clients.SelectedItem is ClientRow selected)
             foreach (var action in selectedActions.Where(b => b != saveChanges))
                 action.Visibility = selected is { Editable: false } or { Route: { Revoked: true } or { Issued: false } } || cancelClaim || (selected.Pending || selected.Route?.Awg == true) && Equals(action.Content, "Отключить текущие сеансы…")
@@ -433,7 +449,7 @@ public sealed partial class ServerClientsWindow : Window
         role.IsEnabled = supportsClientRoles && clients.SelectedItem is not ClientRow { HasDetails: false } && (restriction == null || canClearDraft);
         roleHint.Text = restriction ?? (promote
             ? "Администратор получит отдельное одноразовое приглашение. У остальных сохранится обычный VPN."
-            : cancelClaim ? "Отзовите это приглашение до активации. Для обычного VPN выдайте новое."
+            : cancelClaim ? "Удалите это приглашение. Для обычного VPN выдайте новое."
             : role.IsChecked == true
             ? "Один администратор на одном устройстве. Может управлять и удалять MIGA с подтверждением."
             : "Только подключение к VPN.");
@@ -560,9 +576,10 @@ public sealed partial class ServerClientsWindow : Window
             ScheduleRefresh();
         }
         emptyList.Text = complete ? "Приглашений пока нет" : "Не удалось загрузить список";
+        OverlayRemovals(rows);
         rows = rows.OrderBy(row => row.Name, StringComparer.Ordinal).ToList();
         string? selectedId = (clients.SelectedItem as ClientRow)?.Id;
-        clients.ItemsSource = rows;
+        clients.ItemsSource = new ObservableCollection<ClientRow>(rows);
         emptyList.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (selectedId != null)
         {
@@ -680,10 +697,7 @@ public sealed partial class ServerClientsWindow : Window
             return;
         }
         if (row.Pending && role.IsChecked != true)
-        {
-            await SelectedAsync("revoke");
-            return;
-        }
+            throw new ServerAdminAccessException("Для прекращения выдачи удалите приглашение.");
         GuardOwnRoute(row);
         var patch = Options(row);
         if (patch.Count == 0) return;
@@ -697,18 +711,13 @@ public sealed partial class ServerClientsWindow : Window
     private async Task SelectedAsync(string operation)
     {
         if (clients.SelectedItem is not ClientRow { HasDetails: true } row) return;
-        if (operation == "revoke" && row.Route != null)
+        if (operation == "revoke")
         {
-            await RemoveRouteAsync(row);
+            await RemoveInvitationAsync(row);
             return;
         }
-        var warning = operation == "revoke" ? await DependencyWarningAsync(row) : "";
-        if (!MessageDialog.Confirm(DialogOwner, operation == "revoke"
-            ? warning + (row.Pending ? "Отозвать одноразовое приглашение? Активировать его больше не получится. При необходимости выдайте новое приглашение VPN."
-                : "Отозвать доступ и закрыть все его подключения? Повторный вход по этому приглашению станет невозможен.")
-            : "Отключить текущие сеансы? Устройство сможет подключиться снова.", Title)) return;
+        if (!MessageDialog.Confirm(DialogOwner, "Отключить текущие сеансы? Устройство сможет подключиться снова.", Title)) return;
         var fields = new Dictionary<string, object?> { ["id"] = row.Id };
-        if (operation == "revoke" && row.Revision.HasValue) fields["revision"] = row.Revision.Value;
         await MutateSelectionAsync(operation, fields, OptionsForDraft(row));
     }
 

@@ -71,11 +71,6 @@ public sealed partial class ServerClientsWindow
         {
             if (clients.SelectedItem is not ClientRow { Route: { } route } row) return;
             if (route.Revoked) return;
-            if (!route.Issued || route.Target != null)
-            {
-                await RemoveRouteAsync(row);
-                return;
-            }
             GuardOwnRoute(row);
             if (!route.Disabled && await DependencyWarningAsync(row) is { Length: > 0 } warning &&
                 !MessageDialog.Confirm(DialogOwner, warning + "Отключить администратора?", Title)) return;
@@ -102,8 +97,8 @@ public sealed partial class ServerClientsWindow
         bool readOnly = route is { Revoked:true } or { Issued:false } or { Target:not null };
         issueRouter.Visibility = showDevices.Visibility = route?.Awg == true && !readOnly ? Visibility.Visible : Visibility.Collapsed;
         issueRouter.IsEnabled = route is { Issued:true, Disabled:false, Pending:false };
-        toggleAccess.Visibility = route == null || route.Revoked ? Visibility.Collapsed : Visibility.Visible;
-        toggleAccess.Content = route is { Issued:false } ? "Отменить настройку" : route?.Target != null ? "Удалить с зеркала" : route?.Disabled == true ? "Включить" : "Отключить";
+        toggleAccess.Visibility = route is { Revoked: false, Issued: true, Target: null } ? Visibility.Visible : Visibility.Collapsed;
+        toggleAccess.Content = route?.Disabled == true ? "Включить" : "Отключить";
         extra.Visibility = readOnly ? Visibility.Collapsed : Visibility.Visible;
         if (saveChanges != null) saveChanges.IsEnabled = !readOnly && row?.HasDetails == true && route?.Pending != true;
         if (row == null)
@@ -241,7 +236,7 @@ public sealed partial class ServerClientsWindow
                 Flag(item, "creator_inactive"), item.TryGetProperty("actor_expires_at", out var expiry) &&
                     expiry.ValueKind == JsonValueKind.Number ? expiry.GetInt64() : 0,
                 item.TryGetProperty("limit_mode", out var mode) && mode.GetString() == "shared");
-            if (route.Revoked)
+            if (route.Revoked && !removals.ContainsKey(route.Id))
             {
                 if (attempt?.Create.ToString("N") == route.Id)
                 {

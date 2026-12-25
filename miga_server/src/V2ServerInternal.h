@@ -411,6 +411,7 @@ class V2Server::Impl
     bool InUse3(uint16_t port) const;
     void Remove3(const Endpoint3 &endpoint);
     void Revoke3(const Id &client);
+    void CloseClientSessions(const Id &id, bool invalidateTickets);
     void Expire3(Clock::time_point now);
     bool Full(const ClientRecord &client, BusyReason &reason) const;
     Bytes Admit3(const Endpoint3 &endpoint, const Bytes &wire, Clock::time_point now, uint64_t day);

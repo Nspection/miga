@@ -30,7 +30,7 @@ internal partial class MessageDialog : Window
 
     private Controls.MirrorPicker? deviceMirror;
 
-    internal static bool ConfirmAction(Window owner, string message, string title, string accept, string decline,
+    internal static bool ConfirmAction(Window? owner, string message, string title, string accept, string decline,
         Controls.MirrorPicker? mirror = null)
     {
         var dialog = new MessageDialog(owner, message, title, confirmation: true, defaultYes: false);

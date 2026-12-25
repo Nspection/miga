@@ -1,7 +1,8 @@
 // MIGA-37. Local, inert examples only. No networking, filesystem, clipboard or real credentials.
 (() => {
   'use strict';
-  const R=window.recovery39;
+  const R=window.recovery39, D=window.removal45;
+  let removal;
   const M = window.MigaDesign, app = M.win1412, S = M.win1412servers;
   const state = app.getState, esc = M.win1412view.esc;
   const protocols = ['MIGA', 'AmneziaWG 2.0', 'AmneziaWG 3.1'];
@@ -63,7 +64,7 @@
     });
     st.serversAdmin.selectedId=records[screen==='mirror'?1:0].id;
     S.syncServerContext(st);
-    const a=st.access37={screen,fault,page:'list',index:0,serial:100};
+    const a=st.access37={screen,fault,design45:screen==='deletion45',page:'list',index:0,serial:100};
     const r=a.current=server().rows[0];
     if (screen==='mirror') a.transit=/^transit39[013]$/.test(fault)?Number(fault.at(-1)):0;
     if (fault==='expired') {r.expired=true; r.devices.forEach(d=>d.active=false);}
@@ -127,6 +128,40 @@
     render();
     if(screen==='awgPorts') document.querySelector('[data-awg-ports]')?.scrollIntoView({block:'nearest'});
   }
+  function start45(condition,theme) {
+    removal?.dispose();
+    removal=D.create(entry=>{
+      const a=model();
+      if (!a?.design45) return;
+      const s=state().serversAdmin.records.map(record=>record.demo37).find(record=>record?.design45);
+      if (!s) return;
+      if (entry.closed) {
+        s.rows=s.rows.filter(r=>r.id!==entry.id);
+        if (a.current?.id===entry.id && a.page==='edit') move('list');
+      }
+      render(true);
+    },condition);
+    restart45(theme);
+  }
+  function restart45(theme=state().themePreference) {
+    start('deletion45','',theme);
+    const s=server();
+    s.limit=64;
+    s.design45=true;
+    s.rows=D.fixtures.filter(x=>!removal.closed(x.id)).map(x=>{
+      const r=invite(target(),x.name,x.id,x.mirror?'Finland':'',x.protocol||0,x.limit);
+      Object.assign(r,{expired:x.state==='expired',enabled:x.state!=='disabled',revoked:x.state==='revoked',
+        pending39:x.state==='unfinished',stalled45:x.state==='stalled'});
+      r.devices=Array.from({length:x.sessions||0},(_,i)=>device(120+i,'Устройство '+(i+1),true));
+      return r;
+    });
+    model().current=s.rows[0];
+    render();
+  }
+  function removalStatus(r) {
+    const text=removal.status(r.id);
+    return text ? `<p class="miga45-status" role="${removal.statusRole(r.id)}">${esc(text)}</p>` : '';
+  }
   function render(keep=false) {
     const selector=model().dialog?'.a37-dialog':'.a37-panel';
     const y=keep?document.querySelector(selector)?.scrollTop:0;
@@ -171,6 +206,7 @@
   const green = r => !r.deleted && !r.revoked && !r.expired && r.enabled;
   function list() {
     const s=server(),a=model();
+    if(a.design45&&s.design45) return list45(s);
     return '<div class="a39-summary"><div class="a39-actions">'+primary('create','Создать приглашение')+button('refresh','Обновить приглашения')+'</div>'+stats()+'</div><div class="a39-list">'+status()+
       (a.stats41&&problem('stats')?warning('Нет данных · сервер не передал статистику по приглашениям.'):'')+
       (R.queue(s,a.fault)?warning(esc(R.queue(s,a.fault))):'')+
@@ -190,6 +226,29 @@
           <span class="a37-end">${r.unknown||problem('stats')?'Нет данных':`${a.stats41&&awg(r)?'Сеансов':'Подключения'} ${s.paused?0:count(r)} / ${limits(r)}${note('Устройств · '+r.devices.filter(d=>!d.revoked).length)}`}</span>
         </button>`;
       }).join('')+pager(s.rows.length,a.index)+'</div>'+limitsFooter(s,a);
+  }
+  function list45(s) {
+    const entries=s.rows.map(r=>`<button type="button" class="a37-entry" data-do37="open:${r.id}">
+      <span class="w1412-inv-icon">${esc(r.name[0])}</span>
+      <span><b>${esc(r.name)}</b>${note(`${protocols[r.protocol]} · ${r.via?'Через зеркало · '+r.via:'Напрямую'} · VPN · ${r.stalled45?'Удаление не завершено':stateLabel(r)}`)}${removalStatus(r)}</span>
+      <span class="a37-end">Сеансов ${count(r)} / ${limits(r)} ›</span>
+    </button>`).join('');
+    return '<div class="a39-summary">'+row(primary('create','Создать приглашение'),button('refresh','Обновить приглашения'))+stats()+'</div>'+
+      '<div class="a39-list">'+status()+removal.notices().map(text=>`<p class="miga45-status" role="status">${esc(text)}</p>`).join('')+
+      (entries||note('Пока нет приглашений'))+'</div>'+limitsFooter(s,model());
+  }
+  function editor45(r,d) {
+    const busy=removal.busy(r.id);
+    return row(link('list','‹ К приглашениям'))+'<h2>Изменить приглашение</h2>'+
+      note('ID DEMO-'+r.id+' · ревизия 0')+removalStatus(r)+
+      '<fieldset class="miga45-editor" '+(busy?'disabled':'')+'>'+
+      row(field('name','Имя',d.name),field('limit','Количество',d.limit,'number','min="0" max="512"'))+
+      '<details class="miga45-extra" open><summary>Дополнительно</summary><div>'+
+      note('Количество — предел одновременных подключений по приглашению. При 0 действует общий лимит сервера.')+
+      row(field('days','Срок в днях (0 — бессрочно, пусто — без изменения)',d.days,'number','min="0"'),
+        check('role','Администратор',d.role))+note('Только подключение к VPN.')+'</div></details>'+
+      row(primary('save','Сохранить изменения'),button('disconnect','Отключить текущие сеансы…'),
+        button('delete45',D.label))+ '</fieldset>'+status();
   }
   const mirrorLabel = name => name ? name+' · '+ips[hosts.indexOf(name)] : '';
   function mirrorField(d) {
@@ -251,6 +310,7 @@
   },true);
   function editor(editing) {
     const a=model(),d=a.draft;
+    if(editing&&a.design45) return editor45(a.current,d);
     const extra = editing ? '' : '<div class="a37-connection">'+select('protocol','Протокол',protocols.map((label,index)=>[index,label]),d.protocol,d.role)+
       mirrorField(d)+'</div>'+
       (d.role?note('Одноразовое приглашение на одно устройство. Управление и удаление MIGA доступны только через MIGA.'):
@@ -433,9 +493,11 @@
     const days=d.timed?+d.days:0;
     if(editing) {
       const r=a.current;
-      Object.assign(r,{name:d.name.trim(),limit:+d.limit,...(keepExpiry?{}:{days,until:until(days),expired:false})});
+      const preserveExpiry=keepExpiry||(a.design45&&d.days==='');
+      const updatedDays=a.design45?+d.days:days;
+      Object.assign(r,{name:d.name.trim(),limit:+d.limit,...(a.design45?{role:d.role}:{}),...(preserveExpiry?{}:{days:updatedDays,until:until(updatedDays),expired:false})});
       if(r.limit) r.devices.filter(x=>x.active).slice(r.limit).forEach(x=>x.active=false);
-      move('devices');
+      move(a.design45?'list':'devices');
       say('Изменения сохранены.');
     } else {
       const r=invite(target(),d.name.trim(),++a.serial,d.via,d.protocol,+d.limit);
@@ -514,7 +576,17 @@
       case 'no': a.confirm=null; break;
       case 'close': a.dialog=null; a.media=null; a.shared=null; a.replacing=false; break;
       case 'list': case 'devices': case 'maintenance': move(action); a.more=false; break;
-      case 'open': a.current=s.rows.find(x=>x.id===+param); move('devices'); a.more=false; break;
+      case 'open':
+        a.current=s.rows.find(x=>x.id===+param);
+        move(a.design45?'edit':'devices');
+        if (a.design45) a.draft={...a.current,days:''};
+        a.more=false;
+        break;
+      case 'delete45':
+        if (removal.busy(r.id)) break;
+        if (!confirmed) return ask(id,D.label+'?',esc(D.confirm(r.name,r.via,r.pending39)),D.label);
+        removal.remove(r.id,r.name,!!r.via,r.expired);
+        break;
       case 'remove39':
         if(R.blocked[a.fault]) return fail(R.blocked[a.fault]);
         if(!confirmed) return ask(id,R.label(r)+'?',esc(r.name)+' · '+R.detail(r),R.label(r));
@@ -753,7 +825,8 @@
       card.situationOverride='Управление восстановлено · SSH через Finland';
       render();
     },
-    start,clients,overlays,
+    start,clients,overlays,start45,restart45,
+    condition45(value){if(model()?.design45) removal.condition(value);},
     localMirrorAllowed(id,element) {
       if(!model()) return true;
       const name=id==='vps-fi'?'Finland':'Germany';

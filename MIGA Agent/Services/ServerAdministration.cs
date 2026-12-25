@@ -28,6 +28,7 @@ internal static class ServerAdministration
     [
         ("client", "capabilities"), ("client", "list"), ("client", "add"), ("client", "update"),
         ("client", "disconnect"), ("client", "revoke"), ("session", "list"), ("session", "disconnect"),
+        ("client", "delete"), ("client", "delete_status"),
         ("settings", "get"), ("settings", "set"), ("server", "status"), ("server", "version"),
         ("server", "restart"), ("server", "pause"), ("server", "start"), ("server", "network"), ("server", "time"), ("server", "sync_time"), ("udp_probe", "prepare"),
         ("control_ports", "get"), ("control_ports", "check"), ("control_ports", "begin"),
@@ -53,7 +54,8 @@ internal static class ServerAdministration
         if (scope == "access")
         {
             if (operation is not ("inspect" or "preflight" or "dependencies" or "receipt" or "confirm" or "ports" or "check_ports" or "set_ports" or "create" or "reserve" or "commit" or "list" or "devices" or "status" or
-                "update" or "cancel" or "revoke" or "revoke_device" or "router" or "reissue" or "router_status"))
+                "update" or "cancel" or "revoke" or "revoke_device" or "router" or "reissue" or "router_status" or
+                "delete" or "delete_status"))
                 throw new InvalidDataException();
             if (verifyBinding?.Invoke() == false) throw new ServerAdminAccessException("Не удалось подтвердить привязку к службе MIGA.");
             var id = requestId == Guid.Empty ? Guid.NewGuid() : requestId;

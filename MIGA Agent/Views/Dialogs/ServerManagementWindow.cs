@@ -39,7 +39,8 @@ internal sealed class ServerManagementWindow : Window
                                     ServerManagementSection section = ServerManagementSection.All,
                                     Func<string, bool>? canDisconnectClient = null,
                                     Func<Guid, string, string, Task<JsonElement>>? disconnectSession = null,
-                                    Func<Task<ISshManager>>? sshDiagnostics = null, bool viaMirror = false)
+                                    Func<Task<ISshManager>>? sshDiagnostics = null, bool viaMirror = false,
+                                    string? clientRemovalIdentity = null)
     {
         this.request = section == ServerManagementSection.All ? ServerAdministration.WithMutationRetries(request) : request;
         Title = (section switch
@@ -61,7 +62,8 @@ internal sealed class ServerManagementWindow : Window
         body.Children.Add(tools);
         var invitations = Add(tools, "Приглашения", () =>
         {
-            new ServerClientsWindow(this.request, import ?? (_ => Task.CompletedTask), server: server) { Owner = DialogOwner }.ShowDialog();
+            new ServerClientsWindow(this.request, import ?? (_ => Task.CompletedTask), server: server)
+                { Owner = DialogOwner, TargetIdentity = clientRemovalIdentity }.ShowDialog();
             return Task.CompletedTask;
         });
         invitations.Visibility = section == ServerManagementSection.All ? Visibility.Visible : Visibility.Collapsed;

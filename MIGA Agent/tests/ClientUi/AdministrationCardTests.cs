@@ -1092,10 +1092,11 @@ internal static class AdministrationCardTests
                 role.IsChecked = !old;
                 await RenderAsync(window);
                 Require(Buttons(editor).Any(b => b.IsVisible && Equals(b.Content,
-                    index == 0 ? "Новое приглашение администратора…" : "Отозвать приглашение…")), "unsafe role change " + page);
+                    index == 0 ? "Новое приглашение администратора…" : "Удалить приглашение")), "unsafe role change " + page);
                 if (page == "pending")
-                    Require(Buttons(editor).Count(b => b.IsVisible && b.Content is string text && text.StartsWith("Отозвать")) == 1,
-                        "duplicate pending revoke");
+                    Require(Buttons(editor).Count(b => b.IsVisible && Equals(b.Content, "Удалить приглашение")) == 1 &&
+                        Buttons(editor).Any(b => b.IsVisible && Equals(b.Content, "Сохранить изменения") && !b.IsEnabled),
+                        "pending invitation must use the single deletion action");
                 UnifiedServersTests.Capture(window, $"miga16-{page}-{theme}.png");
                 role.IsChecked = old;
                 Click(Buttons(editor).Single(b => Equals(b.Content, "‹ К приглашениям")));

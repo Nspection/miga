@@ -83,3 +83,11 @@
 .a39-actions { display:flex; gap:8px; max-width:100%; align-items:stretch }
 .a39-actions button { min-width:0; overflow-wrap:anywhere }
 .a39-footer { display:flex; align-items:center; justify-content:space-between; margin-top:12px; gap:8px; flex-wrap:wrap }
+/* MIGA-45 uses the same shell and control styling as the invitation editor. */
+.miga45-editor .a37-field { flex:1 1 220px; min-width:0 }
+.miga45-extra { margin:10px 0; background:var(--w-subtle); border:1px solid var(--w-card-stroke); border-radius:4px }
+.miga45-extra summary { cursor:pointer; padding:10px; min-height:20px }
+.miga45-extra>div { padding:0 10px 8px }
+.miga45-status { margin:8px 0; overflow-wrap:anywhere }
+.miga45-status[role="alert"] { color:var(--w-text) }
+.a37-entry .miga45-status { margin:4px 0 0 }
