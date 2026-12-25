@@ -1,4 +1,5 @@
 using System.IO;
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -35,10 +36,12 @@ public sealed partial class ServerClientsWindow
     internal Action<string, string>? SupersedeRevocation { get; init; }
 
     private readonly Dictionary<string, Removal> removals = new(StringComparer.Ordinal);
+    private readonly HashSet<string> closedRemovals = new(StringComparer.Ordinal);
+    private readonly HashSet<Guid> removalWorkers = [];
+    private static readonly ConcurrentDictionary<string, byte> RunningRemovalSteps = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Windows.Controls.TextBlock removalSummary = new() { TextWrapping = TextWrapping.Wrap };
     private readonly System.Windows.Controls.TextBlock removalDetail = new() { TextWrapping = TextWrapping.Wrap };
     private System.Windows.Controls.Button deleteInvitation = null!;
-    private bool removalLoop;
 
     private string RemovalPath(Removal item) => JournalPath + ".remove-" +
         Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(RemovalKey(item.Row))));
@@ -107,6 +110,7 @@ public sealed partial class ServerClientsWindow
 
     private void OverlayRemovals(List<ClientRow> rows)
     {
+        rows.RemoveAll(row => closedRemovals.Contains(RemovalKey(row)));
         foreach (var item in removals.Values)
         {
             var index = rows.FindIndex(row => RemovalKey(row) == RemovalKey(item.Row));
@@ -146,34 +150,34 @@ public sealed partial class ServerClientsWindow
         removals[key] = item;
         if (row.Route == null) SupersedeRevocation?.Invoke(initiator, row.Id);
         UpdateRemovalPresentation();
-        StartRemovalLoop();
+        StartRemovalWorkers();
     }
 
-    private async void StartRemovalLoop()
+    private bool IsCurrentRemoval(Removal item) =>
+        !closed && removals.TryGetValue(RemovalKey(item.Row), out var current) && ReferenceEquals(item, current);
+
+    private void StartRemovalWorkers()
     {
-        if (removalLoop || closed) return;
-        removalLoop = true;
+        if (closed || !root.IsLoaded) return;
+        foreach (var item in removals.Values.Where(item => !item.Stopped).ToArray())
+            _ = RunRemovalAsync(item);
+    }
+
+    private async Task RunRemovalAsync(Removal item)
+    {
+        if (!removalWorkers.Add(item.Id)) return;
+        var gate = TargetIdentity == null ? item.Id.ToString("N") : RemovalPath(item);
         int delay = 2;
         try
         {
-            while (!closed && root.IsLoaded && removals.Values.Any(item => !item.Stopped))
+            while (IsCurrentRemoval(item) && !item.Stopped)
             {
-                var actions = removals.Values.Where(item => !item.Stopped).ToArray();
-                var before = actions.Count(item => item.ClosedHere);
-                await Task.WhenAll(actions.Select(AdvanceRemovalAsync));
-                if (closed) break;
-                UpdateRemovalPresentation();
-                if (actions.Count(item => item.ClosedHere) != before || actions.Any(item => !removals.ContainsKey(RemovalKey(item.Row))))
+                if (RunningRemovalSteps.TryAdd(gate, 0))
                 {
-                    if (clients.SelectedItem is ClientRow selected &&
-                        actions.Any(item => item.ClosedHere && RemovalKey(item.Row) == RemovalKey(selected)))
-                        showList?.Invoke();
-                    if (clients.ItemsSource is ObservableCollection<ClientRow> rows)
-                        foreach (var row in rows.Where(row => actions.Any(item =>
-                                     item.ClosedHere && RemovalKey(item.Row) == RemovalKey(row))).ToArray())
-                            rows.Remove(row);
-                    if (!editing && !running) await RefreshClientsOnlyAsync();
+                    try { await AdvanceRemovalAsync(item); }
+                    finally { RunningRemovalSteps.TryRemove(gate, out _); }
                 }
+                if (!IsCurrentRemoval(item) || item.Stopped) break;
                 await Task.Delay(TimeSpan.FromSeconds(delay) + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 500)));
                 delay = Math.Min(delay * 2, 60);
             }
@@ -182,7 +186,25 @@ public sealed partial class ServerClientsWindow
         {
             if (!closed) notifications.Show("Приглашения", "Не удалось сохранить состояние удаления.", NotificationKind.Warning);
         }
-        finally { removalLoop = false; }
+        finally { removalWorkers.Remove(item.Id); }
+    }
+
+    private void RenderRemoval(Removal item)
+    {
+        if (item.ClosedHere)
+        {
+            var key = RemovalKey(item.Row);
+            closedRemovals.Add(key);
+            if (clients.SelectedItem is ClientRow selected && RemovalKey(selected) == key)
+                showList?.Invoke();
+            if (clients.ItemsSource is ObservableCollection<ClientRow> rows)
+            {
+                foreach (var row in rows.Where(row => RemovalKey(row) == key).ToArray())
+                    rows.Remove(row);
+                emptyList.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+        UpdateRemovalPresentation();
     }
 
     private async Task AdvanceRemovalAsync(Removal item)
@@ -194,7 +216,7 @@ public sealed partial class ServerClientsWindow
             Task<ServerAdminRequest> Channel() => BindRemovalRequest == null ? Task.FromResult(request) :
                 BindRemovalRequest(item.Initiator, item.Binding);
             done = item.Row.Route == null ? await RemoveClientAsync(item, await Channel()) : await RemoveAccessAsync(item, Channel);
-            if (item.ClosedHere && item.Row.Route is { } route && attempt?.Create.ToString("N") == route.Id)
+            if (IsCurrentRemoval(item) && item.ClosedHere && item.Row.Route is { } route && attempt?.Create.ToString("N") == route.Id)
             {
                 if (!route.Issued && attempt.Draft.MirrorId != null) QueueMirrorCheck(attempt);
                 else ForgetAttempt();
@@ -217,13 +239,17 @@ public sealed partial class ServerClientsWindow
                 ? "Доступ закрыт на втором сервере. Ждём связи с основным сервером." : WaitingForServer;
         }
 
+        if (!IsCurrentRemoval(item)) return;
         if (!done)
         {
             SaveRemoval(item);
+            RenderRemoval(item);
             return;
         }
         if (TargetIdentity != null) File.Delete(RemovalPath(item));
         removals.Remove(key);
+        item.ClosedHere = true;
+        RenderRemoval(item);
         notifications.Show("Приглашения", "Приглашение удалено.", NotificationKind.Success);
     }
 
@@ -244,7 +270,7 @@ public sealed partial class ServerClientsWindow
                     throw new SshCommandFailure("""{"error":"revision_conflict"}""", 1);
                 state = (await channel(item.Id, "client", "delete", fields)).GetProperty("state").GetString();
             }
-            item.ClosedHere = state is "blocked" or "removed";
+            item.ClosedHere |= state is "blocked" or "removed";
             item.Status = "Сверяем результат удаления…";
             return state == "removed";
         }
@@ -260,7 +286,7 @@ public sealed partial class ServerClientsWindow
                 var response = await channel(Flag(features, "management") || item.Initiator != "ssh" ? item.LegacyId : Guid.Empty,
                     "client", "revoke", fields);
                 item.LegacyAccepted = Flag(response, "ok");
-                SaveRemoval(item);
+                if (IsCurrentRemoval(item)) SaveRemoval(item);
             }
             catch (SshCommandFailure error) when (error.ServerErrorCode is "client_not_found" or "client_revoked" or "operation_outcome_unknown")
             {
@@ -334,7 +360,7 @@ public sealed partial class ServerClientsWindow
                 route.Binding is { Length: 64 } binding && !MatchesPeer(local, route.Id, binding, route.Target != null))
                 throw new SshCommandFailure("""{"error":"revision_conflict"}""", 1);
             own = await Apply(channel, local, item.Id, item.Row.Revision);
-            item.ClosedHere = own.Closed;
+            item.ClosedHere |= own.Closed;
         }
         catch (SshCommandFailure error) when (error.ServerErrorCode is "revision_conflict" or "request_conflict" or "permission_denied" or "admin_identity_changed")
         {
@@ -351,12 +377,20 @@ public sealed partial class ServerClientsWindow
             item.Status = own.Closed ? "Доступ закрыт. Завершаем очистку на сервере." : "Сверяем результат удаления…";
             return own.Complete;
         }
-        if (item.ClosedHere) item.Status = WaitingForPeer;
+        if (!IsCurrentRemoval(item)) return false;
+        if (item.ClosedHere)
+        {
+            item.Status = WaitingForPeer;
+            SaveRemoval(item);
+            RenderRemoval(item);
+        }
         if (item.PeerId == null || MirrorChannel == null ||
             Mirrors.SingleOrDefault(option => option.Id == item.PeerId && option.Host == peerHost) is not { } mirror)
             return false;
         var peerChannel = await MirrorChannel(mirror);
+        if (!IsCurrentRemoval(item)) return false;
         var peer = await peerChannel(Guid.Empty, "access", "inspect", key);
+        if (!IsCurrentRemoval(item)) return false;
         if (route.Binding is not { Length: 64 } verifiedBinding)
         {
             if (!own.Closed || route.Target != null || channel == null || !LegacyMirrorClosed(peer, route.Id, peerHost))

@@ -103,9 +103,23 @@ internal fun checkAccessStatus(status: JSONObject, count: Long, mirrored: Boolea
 internal class AccessJournal(context: Context, private val key: String) {
     private val files = ProtectedFiles(context, "access-drafts", "miga_access_drafts_v1")
     private val ref = UUID.nameUUIDFromBytes(key.encodeToByteArray()).toString()
-    fun load() = if (files.exists(ref)) JSONObject(files.read(ref, key)) else null
-    fun save(value: JSONObject) = files.put(ref, key, value.toString(), true)
-    fun clear() = files.delete(ref)
+    private companion object {
+        val storageLock = Any()
+    }
+
+    fun load() = synchronized(storageLock) {
+        if (files.exists(ref)) JSONObject(files.read(ref, key)) else null
+    }
+    fun save(value: JSONObject) = synchronized(storageLock) { files.put(ref, key, value.toString(), true) }
+    fun clear() = synchronized(storageLock) { files.delete(ref) }
+
+    fun finishRemovedDraft(route: JSONObject): Boolean = synchronized(storageLock) {
+        val current = load() ?: return@synchronized false
+        if (current.getString("id").replace("-", "") != route.getString("id")) return@synchronized false
+        if (!route.flag("issued") && !current.isNull("mirror")) defer(current, route.opt("binding") as? String)
+        clear()
+        true
+    }
 
     // Cleanup must not occupy the single creation draft or prevent another route.
     private val cleanupFolder = "access-cleanup/$ref"

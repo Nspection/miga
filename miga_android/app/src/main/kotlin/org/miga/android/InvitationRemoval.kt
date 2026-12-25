@@ -2,9 +2,11 @@ package org.miga.android
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 internal const val DELETE_INVITATION = "Удалить приглашение"
 private const val WAITING_SERVER = "Ждём связи с основным сервером"
@@ -13,6 +15,9 @@ private const val PEER_CLOSED = "Доступ закрыт на втором с�
 private const val LEGACY = "Для полного удаления обновите MIGA на сервере."
 
 internal class InvitationRemovals(context: Context, private val server: String) {
+    private companion object {
+        val journalLock = Any()
+    }
     private val ref = UUID.nameUUIDFromBytes(server.encodeToByteArray())
     private val folder = "invitation-removals/$ref"
     private val directory = File(context.noBackupFilesDir, folder)
@@ -21,16 +26,28 @@ internal class InvitationRemovals(context: Context, private val server: String) 
     private fun ref(record: JSONObject) = UUID.nameUUIDFromBytes(
         removalKey(record.getJSONObject("row")).encodeToByteArray()).toString()
 
-    fun load() = directory.list().orEmpty().mapNotNull { id ->
-        runCatching { JSONObject(files.read(id, "$server/$id")).takeIf { ref(it) == id } }.getOrNull()
+    private fun read(id: String) = JSONObject(files.read(id, "$server/$id")).takeIf { ref(it) == id }
+
+    fun load() = synchronized(journalLock) {
+        directory.list().orEmpty().mapNotNull { id -> runCatching { read(id) }.getOrNull() }
     }
 
-    fun save(record: JSONObject) {
+    fun enqueue(record: JSONObject): JSONObject = synchronized(journalLock) {
         val id = ref(record)
+        val current = if (files.exists(id)) read(id) else null
+        if (current != null && !current.flag("stopped")) return@synchronized current
         files.put(id, "$server/$id", record.toString(), true)
+        record
     }
 
-    fun complete(record: JSONObject) = files.delete(ref(record))
+    fun update(record: JSONObject, complete: Boolean): Boolean = synchronized(journalLock) {
+        val id = ref(record)
+        if (!files.exists(id) || read(id)?.optString("operation") != record.getString("operation"))
+            return@synchronized false
+        if (complete) files.delete(id)
+        else files.put(id, "$server/$id", record.toString(), true)
+        true
+    }
 
     fun prepare(row: JSONObject, name: String, initiator: String, peer: AdministrationCard?): JSONObject {
         val target = JSONObject()
@@ -49,14 +66,55 @@ internal class InvitationRemovals(context: Context, private val server: String) 
 
 internal fun removalKey(row: JSONObject): String = (if (row.has("protocol")) "access/" else "client/") + row.getString("id")
 
-internal fun withInvitationRemovals(rows: List<JSONObject>, removals: List<JSONObject>): List<JSONObject> {
-    val items = rows.associateByTo(linkedMapOf(), ::removalKey)
+internal fun withInvitationRemovals(rows: List<JSONObject>, removals: List<JSONObject>,
+                                    confirmed: Set<String> = emptySet()): List<JSONObject> {
+    val items = rows.filterNot { removalKey(it) in confirmed }.associateByTo(linkedMapOf(), ::removalKey)
     for (removal in removals) {
         val row = removal.getJSONObject("row")
-        if (removal.flag("closed")) items.remove(removalKey(row))
-        else if (!removal.flag("stopped")) items.putIfAbsent(removalKey(row), row)
+        val key = removalKey(row)
+        if (removal.flag("closed")) items.remove(key)
+        else if (!removal.flag("stopped") && key !in confirmed) items.putIfAbsent(key, row)
     }
     return items.values.toList()
+}
+
+private val activeRemovalSteps = ConcurrentHashMap.newKeySet<Pair<String, String>>()
+
+internal suspend fun runInvitationRemoval(
+    server: String,
+    initial: JSONObject,
+    advance: suspend (JSONObject, suspend () -> Unit) -> Boolean,
+    publish: suspend (JSONObject, Boolean) -> Boolean,
+) {
+    val record = JSONObject(initial.toString())
+    val key = server to removalKey(record.getJSONObject("row"))
+    var backoff = 2000L
+    var published = record.toString()
+    // A rejected write means this worker no longer owns the journal record.
+    suspend fun commit(complete: Boolean) {
+        val data = record.toString()
+        if (!complete && data == published) return
+        if (!publish(JSONObject(data), complete)) throw CancellationException("Removal was superseded")
+        published = data
+    }
+    while (!record.flag("stopped")) {
+        if (activeRemovalSteps.add(key)) {
+            try {
+                val done = advance(record) { commit(false) }
+                commit(done)
+                if (done || record.flag("stopped")) return
+            } finally { activeRemovalSteps.remove(key) }
+        }
+        delay(backoff + kotlin.random.Random.nextLong(0, 500))
+        backoff = (backoff * 2).coerceAtMost(60000)
+    }
+}
+
+internal suspend fun beforeMirrorCleanup(record: JSONObject, localClosed: Boolean, publish: suspend () -> Unit) {
+    if (localClosed || record.flag("closed")) {
+        record.put("closed", true).put("status", WAITING_PEER)
+        publish()
+    }
 }
 
 private data class RemovalState(val closed: Boolean, val complete: Boolean)
@@ -92,7 +150,7 @@ internal suspend fun advanceInvitationRemoval(
                     throw AdministrationError("revision_conflict")
                 state = request("delete", target, operation("operation")).getString("state")
             }
-            record.put("closed", state == "removed" || state == "blocked")
+            record.put("closed", record.flag("closed") || state == "removed" || state == "blocked")
             status("Сверяем результат удаления…")
             return state == "removed"
         }
@@ -176,12 +234,12 @@ internal suspend fun advanceInvitationRemoval(
             status(if (record.flag("closed")) WAITING_PEER else WAITING_SERVER)
             RemovalState(record.flag("closed"), false)
         }
-        record.put("closed", own.closed)
         if (original.peerIp == null) {
+            record.put("closed", record.flag("closed") || own.closed)
             status(if (own.closed) "Доступ закрыт. Завершаем очистку на сервере." else "Сверяем результат удаления…")
             return own.complete
         }
-        if (own.closed) status(WAITING_PEER)
+        beforeMirrorCleanup(record, own.closed, save)
         val peer = peers.singleOrNull {
             it.id == record.opt("peer") && it.identity?.publicKey == record.opt("peer_key") && it.address == original.peerIp
         } ?: return false

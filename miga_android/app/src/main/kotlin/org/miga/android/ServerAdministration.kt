@@ -358,6 +358,7 @@ internal class AdministrationScreenState {
     val details = mutableStateOf("")
     val tab = mutableIntStateOf(0)
     val clients = mutableStateOf<List<JSONObject>?>(null)
+    val confirmedRemovals = mutableStateOf(emptySet<String>())
     val sessions = mutableStateOf(emptyList<JSONObject>())
     val selected = mutableStateOf<JSONObject?>(null)
     val name = mutableStateOf("")
@@ -406,6 +407,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     val journal = remember(card.id) { AccessJournal(context.applicationContext, card.id) }
     val removalJournal = remember(card.id) { InvitationRemovals(context.applicationContext, card.id) }
     var pendingRemovals by remember(card.id) { mutableStateOf(emptyList<JSONObject>()) }
+    var confirmedRemovals by state.confirmedRemovals
     var progress by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var serverTime by remember(card.id) { mutableStateOf<Long?>(null) }
@@ -502,7 +504,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
             return
         }
         if (latestAccess.route?.initiator != owner) return
-        clients = withInvitationRemovals(snapshot.rows, pendingRemovals)
+        clients = withInvitationRemovals(snapshot.rows, pendingRemovals, confirmedRemovals)
         usage = snapshot.status
         if (access.accessV1 && usage == null)
             error = "Приглашения загружены без сводки. Общая статистика недоступна. Обновите приглашения."
@@ -610,48 +612,53 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     LaunchedEffect(card.id) {
         val restored = withContext(Dispatchers.IO) { removalJournal.load() }
         pendingRemovals = (pendingRemovals + restored).distinctBy { removalKey(it.getJSONObject("row")) }
-        clients = clients?.let { withInvitationRemovals(it, pendingRemovals) }
+        clients = clients?.let { withInvitationRemovals(it, pendingRemovals, confirmedRemovals) }
     }
-    LaunchedEffect(access.route?.initiator, pendingRemovals.map { it.getString("operation") }) {
-        var pause = 2000L
-        while (pendingRemovals.any { !it.flag("stopped") }) {
-            for (savedRemoval in pendingRemovals.toList()) {
-                if (savedRemoval.flag("stopped")) continue
-                val removal = JSONObject(savedRemoval.toString())
-                val done = advanceInvitationRemoval(context, model, controller, latestCard, latestEntries, removal) {
-                    withContext(Dispatchers.IO) { removalJournal.save(removal) }
-                }
-                withContext(Dispatchers.IO) {
-                    if (done) removalJournal.complete(removal) else removalJournal.save(removal)
-                }
-                val key = removalKey(removal.getJSONObject("row"))
-                val operation = removal.getString("operation")
-                pendingRemovals = pendingRemovals.mapNotNull { item ->
-                    if (item.getString("operation") != operation) item else if (done) null else removal
-                }
-                if (done || removal.flag("closed")) {
-                    val savedAttempt = state.savedAttempt
+    for (savedRemoval in pendingRemovals) key("invitation-removal", savedRemoval.getString("operation")) {
+        LaunchedEffect(Unit) {
+            try {
+                runInvitationRemoval(card.id, savedRemoval, advance = { removal, publish ->
+                    advanceInvitationRemoval(context, model, controller, latestCard, latestEntries, removal, publish)
+                }, publish = publish@{ removal, done ->
+                    val updated = withContext(Dispatchers.IO) { removalJournal.update(removal, done) }
+                    if (!updated) return@publish false
                     val removedRow = removal.getJSONObject("row")
-                    if (savedAttempt != null && savedAttempt.optString("id").replace("-", "") == removedRow.getString("id")) {
-                        withContext(Dispatchers.IO) {
-                            if (!removedRow.flag("issued") && !savedAttempt.isNull("mirror"))
-                                journal.defer(savedAttempt, removedRow.opt("binding") as? String)
-                            journal.clear()
+                    val key = removalKey(removedRow)
+                    val operation = removal.getString("operation")
+                    if (done || removal.flag("closed")) {
+                        val firstClose = key !in confirmedRemovals
+                        confirmedRemovals += key
+                        clients = clients?.filter { removalKey(it) != key }
+                        if (selected?.let(::removalKey) == key) {
+                            edit(null)
+                            invitationEditor = false
                         }
-                        state.savedAttempt = null
-                        if (state.draft.attempt?.optString("id") == savedAttempt.optString("id"))
-                            state.draft.attempt = null
+                        val saved = state.savedAttempt
+                        if (firstClose && removedRow.has("protocol") &&
+                            saved?.optString("id")?.replace("-", "") == removedRow.getString("id")) {
+                            scope.launch {
+                                try {
+                                    if (withContext(Dispatchers.IO) { journal.finishRemovedDraft(removedRow) }) {
+                                        if (state.savedAttempt?.optString("id") == saved?.optString("id"))
+                                            state.savedAttempt = null
+                                        if (state.draft.attempt?.optString("id") == saved?.optString("id"))
+                                            state.draft.attempt = null
+                                    }
+                                } catch (failure: CancellationException) { throw failure }
+                                catch (_: Exception) { error = "Не удалось сохранить состояние удалённого приглашения." }
+                            }
+                        }
                     }
-                    clients = clients?.filter { removalKey(it) != key }
-                    if (selected?.let(::removalKey) == key) {
-                        edit(null)
-                        invitationEditor = false
+                    pendingRemovals = pendingRemovals.mapNotNull { item ->
+                        if (item.getString("operation") != operation) item else if (done) null else removal
                     }
-                }
-                if (done) state.notice = "Приглашение удалено."
+                    if (done) state.notice = "Приглашение удалено."
+                    true
+                })
+            } catch (failure: CancellationException) { throw failure }
+            catch (_: Exception) {
+                error = "Не удалось сохранить состояние удаления."
             }
-            delay(pause + kotlin.random.Random.nextLong(0, 500))
-            pause = (pause * 2).coerceAtMost(60000)
         }
     }
     LaunchedEffect(access.route?.initiator, clients, invitationEditor, tab) {
@@ -1091,8 +1098,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             confirmation = listOf("«" + clientName(row) + "»", detail, creatorWarning)
                                 .filter { it.isNotEmpty() }.joinToString("\n") to suspend {
                                 val peer = entries.singleOrNull { it.address == row.peerIp }
-                                val removal = removalJournal.prepare(row, clientName(row), initiator, peer)
-                                withContext(Dispatchers.IO) { removalJournal.save(removal) }
+                                val proposed = removalJournal.prepare(row, clientName(row), initiator, peer)
+                                val removal = withContext(Dispatchers.IO) { removalJournal.enqueue(proposed) }
                                 pendingRemovals = pendingRemovals.filterNot {
                                     removalKey(it.getJSONObject("row")) == removalKey(row)
                                 } + removal

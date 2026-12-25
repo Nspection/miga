@@ -64,11 +64,13 @@ internal static class InvitationRemovalTests
         Task Call(ServerClientsWindow view, string method, params object[] args) =>
             (Task)type.GetMethod(method, flags)!.Invoke(view, args)!;
         IDictionary Pending(ServerClientsWindow view) => (IDictionary)type.GetField("removals", flags)!.GetValue(view)!;
-        async Task Queue(ServerClientsWindow view)
+        async Task Queue(ServerClientsWindow view, string? invitation = null)
         {
             await Call(view, "RefreshClientsOnlyAsync");
             var rows = (ListBox)type.GetField("clients", flags)!.GetValue(view)!;
-            await Call(view, "RemoveInvitationAsync", rows.Items[0]);
+            var chosen = invitation == null ? rows.Items[0] : rows.Items.Cast<object>().Single(row =>
+                Equals(row.GetType().GetProperty("Name")!.GetValue(row), invitation));
+            await Call(view, "RemoveInvitationAsync", chosen);
         }
         try
         {
@@ -104,8 +106,138 @@ internal static class InvitationRemovalTests
             legacy.Close();
 
             await CheckMirrorAsync();
+            await CheckHeldMirrorAsync(bFirst: false);
+            await CheckHeldMirrorAsync(bFirst: true);
         }
         finally { UserStateDirectory.BaseOverride = before; }
+
+        async Task CheckHeldMirrorAsync(bool bFirst)
+        {
+            const string route = "33333333333333333333333333333333";
+            const string host = "192.0.2.3";
+            var binding = new string('d', 64);
+            var server = Guid.NewGuid().ToString("N");
+            var option = new MIGA_Agent.Controls.MirrorOption("held-mirror", "Зеркало", host);
+            var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<ServerAdminRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int localWrites = 0, ordinaryWrites = 0, peerConnections = 0;
+            bool restoredConnection = false;
+            Task<JsonElement> Peer(Guid _, string __, string operation, IReadOnlyDictionary<string, object?>? ___)
+            {
+                object reply = operation switch
+                {
+                    "inspect" => new { found = true, id = route, mode = "mirror", binding, revision = 0, revoked = true, pending = 0 },
+                    "status" => new { route_delete_v1 = true },
+                    "delete_status" => new { state = "removed", revision = 0 },
+                    _ => throw new InvalidOperationException(operation)
+                };
+                return Task.FromResult(JsonSerializer.SerializeToElement(reply));
+            }
+            async Task<JsonElement> Local(Guid id, string scope, string operation, IReadOnlyDictionary<string, object?>? fields)
+            {
+                object reply;
+                switch ((scope, operation))
+                {
+                    case ("client", "list"):
+                        // Model a list refresh whose snapshot predates both mutations.
+                        reply = new[] { new { id = Id, name = "B", limit = 5, sessions = 0, revision = 0, role = "user" } };
+                        break;
+                    case ("client", "capabilities"):
+                        reply = new { management = 1, client_delete_v1 = true };
+                        break;
+                    case ("client", "delete_status"):
+                        reply = new { state = "existing", revision = 0 };
+                        break;
+                    case ("client", "delete"):
+                        Check(id != Guid.Empty && Equals(fields!["id"], Id), "wrong invitation B");
+                        ordinaryWrites++;
+                        await allowB.Task;
+                        reply = new { state = "removed", revision = 0 };
+                        break;
+                    case ("access", "status"):
+                        reply = new { route_delete_v1 = true, own = 1, transit = 0, max_sessions = 20 };
+                        break;
+                    case ("access", "list"):
+                        reply = new { rows = new[] {
+                            new { id = route, name = "A", protocol = "awg31", disabled = 0, issued = true, pending = 0,
+                                revoked = 0, mirror_ip = host, active = 1, role = "user", expires_at = 0, limit = 1,
+                                revision = 0, binding } }, next = (string?)null };
+                        break;
+                    case ("access", "inspect"):
+                        reply = new { found = true, id = route, mode = "target", binding, revision = 0, revoked = localWrites > 0, pending = 1 };
+                        break;
+                    case ("access", "delete_status"):
+                        reply = new { state = restoredConnection ? "removed" : localWrites == 0 ? "existing" : "blocked", revision = 0 };
+                        break;
+                    case ("access", "delete"):
+                        Check(id != Guid.Empty && Equals(fields!["id"], route), "wrong invitation A");
+                        localWrites++;
+                        reply = new { state = "blocked", revision = 0 };
+                        break;
+                    default: throw new InvalidOperationException($"{scope}/{operation}");
+                }
+                return JsonSerializer.SerializeToElement(reply);
+            }
+            ServerClientsWindow Open()
+            {
+                var view = new ServerClientsWindow(Local, _ => Task.CompletedTask, managedByCard: true)
+                {
+                    TargetIdentity = server, Mirrors = [option], ConfirmRemoval = (_, _) => true,
+                    MirrorChannel = _ =>
+                    {
+                        peerConnections++;
+                        waiting.TrySetResult();
+                        return release.Task;
+                    }
+                };
+                type.GetField("supportsAccess", flags)!.SetValue(view, true);
+                return view;
+            }
+            object Item(ServerClientsWindow view, string id) => Pending(view)[id]!;
+            string[] Rows(ServerClientsWindow view) => ((ListBox)type.GetField("clients", flags)!.GetValue(view)!)
+                .Items.Cast<object>().Select(row => (string)row.GetType().GetProperty("Name")!.GetValue(row)!).ToArray();
+
+            var first = Open();
+            Task? b = null;
+            if (bFirst)
+            {
+                await Queue(first, "B");
+                b = Call(first, "RunRemovalAsync", Item(first, Id));
+            }
+            await Queue(first, "A");
+            var a = Call(first, "RunRemovalAsync", Item(first, route));
+            await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var summary = (TextBlock)type.GetField("removalSummary", flags)!.GetValue(first)!;
+            Check(Rows(first).SequenceEqual(["B"]) && summary.Text.Contains("Доступ закрыт на этом сервере"),
+                "local closure was not visible before the mirror replied");
+            await Call(first, "RunRemovalAsync", Item(first, route)).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(peerConnections == 1 && localWrites == 1, "the same invitation was scheduled twice");
+            if (b == null)
+            {
+                await Queue(first, "B");
+                b = Call(first, "RunRemovalAsync", Item(first, Id));
+            }
+            allowB.SetResult();
+            await b.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(Rows(first).Length == 0 && !Pending(first).Contains(Id) && Pending(first).Contains(route) && !a.IsCompleted,
+                "another invitation could not finish while the mirror was held");
+            await Call(first, "RefreshClientsOnlyAsync");
+            Check(Rows(first).Length == 0, "an older list snapshot restored a closed invitation");
+            first.Close();
+
+            var resumed = Open();
+            type.GetMethod("LoadRemovals", flags)!.Invoke(resumed, null);
+            var restored = Call(resumed, "RunRemovalAsync", Item(resumed, route));
+            Check(peerConnections == 1, "reopening the queue duplicated the in-flight request");
+            restoredConnection = true;
+            release.SetResult(Peer);
+            await a.WaitAsync(TimeSpan.FromSeconds(5));
+            await restored.WaitAsync(TimeSpan.FromSeconds(7));
+            Check(Pending(resumed).Count == 0 && localWrites == 1 && ordinaryWrites == 1 && peerConnections == 2,
+                "restart lost the local checkpoint or repeated a completed mutation");
+            resumed.Close();
+        }
 
         async Task CheckMirrorAsync()
         {

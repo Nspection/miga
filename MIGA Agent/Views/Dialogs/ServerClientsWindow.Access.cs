@@ -236,7 +236,7 @@ public sealed partial class ServerClientsWindow
                 Flag(item, "creator_inactive"), item.TryGetProperty("actor_expires_at", out var expiry) &&
                     expiry.ValueKind == JsonValueKind.Number ? expiry.GetInt64() : 0,
                 item.TryGetProperty("limit_mode", out var mode) && mode.GetString() == "shared");
-            if (route.Revoked && !removals.ContainsKey(route.Id))
+            if (route.Revoked && !removals.ContainsKey(route.Id) && !closedRemovals.Contains(route.Id))
             {
                 if (attempt?.Create.ToString("N") == route.Id)
                 {

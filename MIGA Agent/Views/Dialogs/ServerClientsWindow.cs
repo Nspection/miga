@@ -359,7 +359,7 @@ public sealed partial class ServerClientsWindow : Window
             LoadRemovals();
             await RefreshAsync();
             await RestoreAttemptAsync();
-            StartRemovalLoop();
+            StartRemovalWorkers();
         });
         };
         content.Loaded += initialize;
