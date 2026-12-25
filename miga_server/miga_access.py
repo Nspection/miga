@@ -429,24 +429,32 @@ class Access:
 
     async def retire(self, r):
         if not r.get("mirror_ip") or r["protocol"] not in VERSIONS or r.get("retired"):
-            return
+            return True
         version, rid = VERSIONS[r["protocol"]], r["id"]
-        engine = self.engines.pop((version, rid), None)
+        engine = self.engines.get((version, rid))
+        network = engine.network if engine else awg.pinned_network(version, rid)
+        key = hashlib.sha256(("activation:" + network).encode()).hexdigest()[:32] if network else None
+        if key in self.listeners:
+            listener, _ = self.listeners.pop(key)
+            listener.close()
+            await listener.wait_closed()
         if engine:
-            key = hashlib.sha256(("activation:" + engine.network).encode()).hexdigest()[:32]
-            if key in self.listeners:
-                listener, _ = self.listeners.pop(key)
-                listener.close()
-                await listener.wait_closed()
             engine.stop()
+        if key is not None:
             try:
                 transit.remove(key, self.directory / "activation")
             except (OSError, ValueError):
                 self.engine_errors[rid] = "identity_cleanup_failed"
+                # Keep the slot assigned until its identity has been deleted.
+                return False
         awg.retire(version, rid)
+        self.engines.pop((version, rid), None)
         r["retired"] = True
+        if self.engine_errors.get(rid) == "identity_cleanup_failed":
+            self.engine_errors.pop(rid, None)
         with self.db:
             self.save(r)
+        return True
 
     def take_slot(self, management=False):
         """Keep an exclusive lock for the whole lease, shared with native MIGA."""
@@ -1031,7 +1039,8 @@ class Access:
                     if r.get("proof"):
                         with self.db:
                             self.save(r)
-                await self.retire(r)
+                if "delete_revision" not in r:
+                    await self.retire(r)
                 await self.cleanup(r["id"])
             except (Error,) + FAILURES:
                 self.engine_errors[r["id"]] = "identity_cleanup_failed"
@@ -1082,7 +1091,8 @@ class Access:
                         self.save(r)
             expired = r["expires_at"] and r["expires_at"] <= time.time()
             if expired or r["revoked"]:
-                await self.retire(r)
+                if "delete_revision" not in r:
+                    await self.retire(r)
                 if expired and not r["revoked"] and r["mode"] == "mirror" and link and link.entry:
                     # Keep the outgoing authenticated control channel for a delayed extension.
                     await self.links.pop(rid).close()
@@ -1201,9 +1211,10 @@ class Access:
                             WHERE (c.id=? OR c.claimed_from=?) AND d.complete=0""",
                         (original, original)).fetchone():
                 return
+        engine_cleaned = True
         if r["protocol"] in VERSIONS and r["mode"] == "target":
-            await self.retire(r)
-            engine = self.engines.get((VERSIONS[r["protocol"]], rid if r.get("mirror_ip") else None))
+            engine_cleaned = await self.retire(r)
+            engine = self.engines.get((VERSIONS[r["protocol"]], None)) if not r.get("mirror_ip") else None
             if engine and engine.ready():
                 peers = engine.stats()
                 if any(row[0] in peers for row in self.sql("SELECT public FROM access_devices WHERE route=?", (rid,))):
@@ -1211,7 +1222,7 @@ class Access:
         r["delete_closed"] = True
         if not r["pending"]:
             await self.cleanup(rid)
-            if not (self.root / rid).exists():
+            if engine_cleaned and not (self.root / rid).exists():
                 r["delete_cleaned"] = True
         with self.db:
             self.save(r)

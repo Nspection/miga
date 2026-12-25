@@ -144,6 +144,71 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.target.sql("SELECT revoked FROM access_devices WHERE route=?", (other,)).fetchone()[0], 0)
         self.assertFalse(self.target.route(other)["revoked"])
 
+    async def test_delete_pinned_awg_retries_activation_cleanup(self):
+        self.enable_route_removal(self.target)
+        state = Path(self.tmp.name) / "awg"
+        state.mkdir(mode=0o700)
+        db_path = state / "engines.sqlite3"
+        with sqlite3.connect(db_path) as slots:
+            slots.execute("CREATE TABLE engines(version TEXT, route TEXT, slot INTEGER)")
+            slots.execute("INSERT INTO engines VALUES('2.0','',0)")
+        remove = api.transit.remove
+        for protocol in ("awg2", "awg31"):
+            for restart in (False, True):
+                version = api.VERSIONS[protocol]
+                rid, neighbour = secrets.token_hex(16), secrets.token_hex(16)
+                row = self.target.new(rid, "target", "owner", dict(protocol=protocol))
+                row.update(mirror_ip="192.0.2.9", issued=True, revoked=1, delete_revision=0, revision=1)
+                with self.target.db:
+                    self.target.save(row)
+                with sqlite3.connect(db_path) as slots:
+                    slots.execute("INSERT INTO engines VALUES(?,?,3)", (version, rid))
+                    slots.execute("INSERT INTO engines VALUES(?,?,4)", (version, neighbour))
+                activation = self.target.directory / "activation"
+                root = self.target.root
+                label = lambda network: hashlib.sha256(("activation:" + network).encode()).hexdigest()[:32]
+                identity = activation / label("10.212.3.0/24")
+                adjacent = activation / label("10.212.4.0/24")
+                common = activation / label("10.212.0.0/24")
+                for folder in (identity, adjacent, common, root / rid):
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / "key.pem").write_text("synthetic")
+                pinned = Engine()
+                pinned.peers.add("route-peer")
+                if restart:
+                    directory = self.target.directory
+                    await self.target.close()
+                    self.target = api.Access(directory)
+                else:
+                    self.target.engines[(version, rid)] = pinned
+                attempts = 0
+                def remove_once(key, directory):
+                    nonlocal attempts
+                    if directory == activation and key == identity.name:
+                        attempts += 1
+                        if attempts == 1:
+                            raise OSError("synthetic activation cleanup failure")
+                    return remove(key, directory)
+                with (patch.object(api.awg, "STATE", state), patch.object(api.awg, "_engines", {}),
+                      patch.object(api.transit, "remove", side_effect=remove_once)):
+                    await self.target.reconcile()
+                    status = request("delete_status", dict(id=rid))
+                    self.assertEqual((await self.target.execute(status))["state"], "blocked")
+                    self.assertTrue(identity.exists())
+                    self.assertFalse((root / rid).exists())
+                    self.assertEqual(api.awg.pinned_network(version, rid), "10.212.3.0/24")
+                    if not restart:
+                        self.assertFalse(pinned.peers)
+                    await self.target.reconcile()
+                    self.assertEqual((await self.target.execute(status))["state"], "removed")
+                    self.assertFalse(identity.exists())
+                    self.assertTrue(adjacent.exists() and common.exists())
+                    with sqlite3.connect(db_path) as slots:
+                        self.assertEqual(slots.execute("SELECT route FROM engines WHERE slot IN (0,4) ORDER BY slot")
+                                         .fetchall(), [("",), (neighbour,)])
+                        self.assertIsNone(slots.execute("SELECT slot FROM engines WHERE route=?", (rid,)).fetchone())
+                        slots.execute("DELETE FROM engines WHERE route=?", (neighbour,))
+
     async def test_delete_reserved_mirror_with_proof_after_target_cleanup(self):
         self.enable_route_removal(self.target)
         self.enable_route_removal(self.mirror)

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation.Peers;
+using MIGA_Agent.Controls;
 using MIGA_Agent.Models;
 using MIGA_Agent.Services;
 
@@ -18,8 +19,9 @@ public sealed partial class ServerClientsWindow
     private const string LegacyRemoval = "Для полного удаления обновите MIGA на сервере.";
     private const string RemovalConflict = "Приглашение изменилось. Обновите список и подтвердите удаление заново.";
 
-    private sealed record Removal(Guid Id, ClientRow Row, string Initiator, string? PeerId)
+    private sealed record Removal(Guid Id, ClientRow Row, string Initiator)
     {
+        public string? PeerId { get; set; }
         public Guid LegacyId { get; init; } = Guid.NewGuid();
         public Guid PeerOperation { get; init; } = Guid.NewGuid();
         public string? Binding { get; init; }
@@ -28,12 +30,14 @@ public sealed partial class ServerClientsWindow
         public bool LegacyUnsupported { get; set; }
         public bool ClosedHere { get; set; }
         public bool ClosedPeer { get; set; }
+        public bool PrimaryDenied { get; set; }
         public string Status { get; set; } = "Удаляем приглашение…";
         public bool Stopped { get; set; }
     }
 
     internal Func<string, string?, Task<ServerAdminRequest>>? BindRemovalRequest { get; init; }
     internal Action<string, string>? SupersedeRevocation { get; init; }
+    internal Func<MirrorOption[]>? RemovalMirrors { get; init; }
 
     private readonly Dictionary<string, Removal> removals = new(StringComparer.Ordinal);
     private readonly HashSet<string> closedRemovals = new(StringComparer.Ordinal);
@@ -141,9 +145,10 @@ public sealed partial class ServerClientsWindow
         if (!(ConfirmRemoval?.Invoke(message, RemoveInvitationLabel) ??
             MessageDialog.ConfirmAction(DialogOwner, message, RemoveInvitationLabel, "Удалить", "Отмена"))) return;
         var peerHost = row.Route?.Target ?? row.Route?.EntryIp;
-        var match = Mirrors.Where(option => option.Host == peerHost).Take(2).ToArray();
-        var item = new Removal(Guid.NewGuid(), row, initiator, match.Length == 1 ? match[0].Id : null)
+        var match = (RemovalMirrors?.Invoke() ?? Mirrors).Where(option => option.Host == peerHost).Take(2).ToArray();
+        var item = new Removal(Guid.NewGuid(), row, initiator)
         {
+            PeerId = match.Length == 1 ? match[0].Id : null,
             Binding = observedChannel?.RemovalBinding
         };
         SaveRemoval(item);
@@ -235,8 +240,7 @@ public sealed partial class ServerClientsWindow
         }
         catch (Exception error) when (Recoverable(error))
         {
-            item.Status = item.ClosedHere ? WaitingForPeer : item.ClosedPeer
-                ? "Доступ закрыт на втором сервере. Ждём связи с основным сервером." : WaitingForServer;
+            item.Status = item.ClosedHere ? WaitingForPeer : PrimaryRemovalStatus(item);
         }
 
         if (!IsCurrentRemoval(item)) return;
@@ -361,20 +365,28 @@ public sealed partial class ServerClientsWindow
                 throw new SshCommandFailure("""{"error":"revision_conflict"}""", 1);
             own = await Apply(channel, local, item.Id, item.Row.Revision);
             item.ClosedHere |= own.Closed;
+            item.PrimaryDenied = false;
         }
-        catch (SshCommandFailure error) when (error.ServerErrorCode is "revision_conflict" or "request_conflict" or "permission_denied" or "admin_identity_changed")
+        catch (SshCommandFailure error) when (error.ServerErrorCode == "permission_denied")
+        {
+            channel = null;
+            item.PrimaryDenied = true;
+            item.Status = PrimaryRemovalStatus(item);
+        }
+        catch (SshCommandFailure error) when (error.ServerErrorCode is "revision_conflict" or "request_conflict" or "admin_identity_changed")
         {
             throw;
         }
         catch (Exception error) when (Recoverable(error))
         {
             channel = null;
-            item.Status = item.ClosedHere ? WaitingForPeer : WaitingForServer;
+            item.Status = item.ClosedHere ? WaitingForPeer : PrimaryRemovalStatus(item);
         }
         var peerHost = route.Target ?? route.EntryIp;
         if (peerHost == null)
         {
-            item.Status = own.Closed ? "Доступ закрыт. Завершаем очистку на сервере." : "Сверяем результат удаления…";
+            item.Status = own.Closed ? "Доступ закрыт. Завершаем очистку на сервере." :
+                item.PrimaryDenied ? PrimaryRemovalStatus(item) : "Сверяем результат удаления…";
             return own.Complete;
         }
         if (!IsCurrentRemoval(item)) return false;
@@ -384,9 +396,12 @@ public sealed partial class ServerClientsWindow
             SaveRemoval(item);
             RenderRemoval(item);
         }
-        if (item.PeerId == null || MirrorChannel == null ||
-            Mirrors.SingleOrDefault(option => option.Id == item.PeerId && option.Host == peerHost) is not { } mirror)
+        if (MirrorChannel == null || item.PeerId == null && route.Binding is not { Length: 64 })
             return false;
+        var candidates = (RemovalMirrors?.Invoke() ?? Mirrors).Where(option => option.Host == peerHost &&
+            (item.PeerId == null || option.Id == item.PeerId)).Take(2).ToArray();
+        if (candidates.Length != 1) return false;
+        var mirror = candidates[0];
         var peerChannel = await MirrorChannel(mirror);
         if (!IsCurrentRemoval(item)) return false;
         var peer = await peerChannel(Guid.Empty, "access", "inspect", key);
@@ -402,9 +417,10 @@ public sealed partial class ServerClientsWindow
             return own.Complete && LegacyMirrorClosed(confirmed, route.Id, peerHost);
         }
         if (!MatchesPeer(peer, route.Id, verifiedBinding, route.Target == null)) return false;
-        if (item.PeerRevision == null)
+        if (item.PeerId == null || item.PeerRevision == null)
         {
-            item.PeerRevision = peer.GetProperty("revision").GetUInt64();
+            item.PeerId = mirror.Id;
+            item.PeerRevision ??= peer.GetProperty("revision").GetUInt64();
             SaveRemoval(item);
         }
         var other = await Apply(peerChannel, peer, item.PeerOperation, item.PeerRevision);
@@ -413,7 +429,7 @@ public sealed partial class ServerClientsWindow
         if (!own.Closed || !other.Closed || channel == null)
         {
             if (item.ClosedPeer && !item.ClosedHere)
-                item.Status = "Доступ закрыт на втором сервере. Ждём связи с основным сервером.";
+                item.Status = PrimaryRemovalStatus(item);
             return false;
         }
         var localState = await channel(Guid.Empty, "access", "inspect", key);
@@ -422,6 +438,10 @@ public sealed partial class ServerClientsWindow
         await ConfirmProofAsync(peerChannel, route.Id, peer, localState);
         return false;
     }
+
+    private static string PrimaryRemovalStatus(Removal item) =>
+        (item.ClosedPeer ? "Доступ закрыт на втором сервере. " : "") +
+        (item.PrimaryDenied ? "Нет подтверждённых прав на основном сервере." : WaitingForServer + ".");
 
     private static bool LegacyMirrorClosed(JsonElement state, string id, string host) =>
         Flag(state, "found") && Flag(state, "revoked") && state.GetProperty("id").GetString() == id &&

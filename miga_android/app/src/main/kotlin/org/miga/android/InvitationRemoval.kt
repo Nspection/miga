@@ -11,7 +11,6 @@ import java.util.concurrent.ConcurrentHashMap
 internal const val DELETE_INVITATION = "Удалить приглашение"
 private const val WAITING_SERVER = "Ждём связи с основным сервером"
 private const val WAITING_PEER = "Доступ закрыт на этом сервере. Ждём подтверждения очистки второго сервера."
-private const val PEER_CLOSED = "Доступ закрыт на втором сервере. Ждём связи с основным сервером."
 private const val LEGACY = "Для полного удаления обновите MIGA на сервере."
 
 internal class InvitationRemovals(context: Context, private val server: String) {
@@ -115,6 +114,40 @@ internal suspend fun beforeMirrorCleanup(record: JSONObject, localClosed: Boolea
         record.put("closed", true).put("status", WAITING_PEER)
         publish()
     }
+}
+
+internal fun primaryRemovalStatus(record: JSONObject): String =
+    (if (record.flag("peer_closed")) "Доступ закрыт на втором сервере. " else "") +
+        (if (record.flag("primary_denied")) "Нет подтверждённых прав на основном сервере." else "$WAITING_SERVER.")
+
+internal fun rememberPrimaryRemovalFailure(record: JSONObject, failure: Exception) {
+    val code = (failure as? AdministrationError)?.code
+    if (failure is CancellationException || code in setOf("revision_conflict", "request_conflict",
+            "identity_changed", "admin_route_changed")) throw failure
+    if (code == "permission_denied") record.put("primary_denied", true)
+    record.put("status", if (record.flag("closed")) WAITING_PEER else primaryRemovalStatus(record))
+}
+
+internal fun removalPeerCandidate(record: JSONObject, peers: List<AdministrationCard>): AdministrationCard? {
+    val row = record.getJSONObject("row")
+    val peerId = record.opt("peer") as? String
+    val peerKey = record.opt("peer_key") as? String
+    if (peerId == null && !(row.optString("binding").matches(Regex("[a-f0-9]{64}")))) return null
+    return peers.singleOrNull {
+        it.identity != null && it.address == row.peerIp &&
+            (peerId == null || it.id == peerId && it.identity.publicKey == peerKey)
+    }
+}
+
+internal suspend fun confirmRemovalPeer(record: JSONObject, peer: AdministrationCard, reply: JSONObject,
+                                       host: String, save: suspend () -> Unit): Boolean {
+    if (!reply.flag("found") || !record.getJSONObject("row").matchesPeer(reply, host)) return false
+    if (record.isNull("peer") || !record.has("peer_revision")) {
+        record.put("peer", peer.id).put("peer_key", checkNotNull(peer.identity).publicKey)
+        if (!record.has("peer_revision")) record.put("peer_revision", reply.getLong("revision"))
+        save()
+    }
+    return true
 }
 
 private data class RemovalState(val closed: Boolean, val complete: Boolean)
@@ -225,24 +258,25 @@ internal suspend fun advanceInvitationRemoval(
             if (!here.flag("found") || here.optString("mode") != (if (original.isTransit) "mirror" else "target") ||
                 (!original.isNull("binding") && original.getString("binding") != here.optString("binding")))
                 throw AdministrationError("revision_conflict")
-            apply(::send, here, original.getLong("revision"), operation("operation"))
-        } catch (failure: CancellationException) { throw failure }
-        catch (failure: Exception) {
-            if ((failure as? AdministrationError)?.code in setOf("revision_conflict", "request_conflict",
-                    "permission_denied", "identity_changed", "admin_route_changed")) throw failure
+            apply(::send, here, original.getLong("revision"), operation("operation")).also {
+                record.put("primary_denied", false)
+            }
+        } catch (failure: Exception) {
+            rememberPrimaryRemovalFailure(record, failure)
             local = null
-            status(if (record.flag("closed")) WAITING_PEER else WAITING_SERVER)
             RemovalState(record.flag("closed"), false)
         }
         if (original.peerIp == null) {
             record.put("closed", record.flag("closed") || own.closed)
-            status(if (own.closed) "Доступ закрыт. Завершаем очистку на сервере." else "Сверяем результат удаления…")
+            status(when {
+                own.closed -> "Доступ закрыт. Завершаем очистку на сервере."
+                record.flag("primary_denied") -> primaryRemovalStatus(record)
+                else -> "Сверяем результат удаления…"
+            })
             return own.complete
         }
         beforeMirrorCleanup(record, own.closed, save)
-        val peer = peers.singleOrNull {
-            it.id == record.opt("peer") && it.identity?.publicKey == record.opt("peer_key") && it.address == original.peerIp
-        } ?: return false
+        val peer = removalPeerCandidate(record, peers) ?: return false
         return withEntry(context, model, peer) { remote ->
             val bound = remote.currentRemovalRoute()
             suspend fun request(op: String, params: JSONObject, id: UUID?): JSONObject =
@@ -261,14 +295,13 @@ internal suspend fun advanceInvitationRemoval(
                 val confirmed = request("inspect", query, null)
                 return@withEntry JSONObject().put("complete", own.complete && closedMirror(confirmed))
             }
-            if (!there.flag("found") || !original.matchesPeer(there, card.address))
+            if (!confirmRemovalPeer(record, peer, there, card.address, save))
                 return@withEntry JSONObject().put("complete", false)
-            if (!record.has("peer_revision")) checkpoint("peer_revision", there.getLong("revision"))
             val other = apply(::request, there, record.getLong("peer_revision"), operation("peer_operation"))
             record.put("peer_closed", other.closed)
             if (own.complete && other.complete) return@withEntry JSONObject().put("complete", true)
             if (other.closed && !own.closed)
-                status(PEER_CLOSED)
+                status(primaryRemovalStatus(record))
             if (local != null && own.closed && other.closed) {
                 val newHere = send("inspect", query, null)
                 val newThere = request("inspect", query, null)
@@ -295,8 +328,7 @@ internal suspend fun advanceInvitationRemoval(
             else "Нет подтверждённых прав на удаление приглашения.")
             else -> status(when {
                 record.flag("closed") -> WAITING_PEER
-                record.flag("peer_closed") -> PEER_CLOSED
-                else -> WAITING_SERVER
+                else -> primaryRemovalStatus(record)
             })
         }
         false

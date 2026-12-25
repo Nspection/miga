@@ -108,8 +108,128 @@ internal static class InvitationRemovalTests
             await CheckMirrorAsync();
             await CheckHeldMirrorAsync(bFirst: false);
             await CheckHeldMirrorAsync(bFirst: true);
+            foreach (bool transit in new[] { false, true })
+            {
+                await CheckReturningPeerAsync(transit, primaryDenied: false);
+                await CheckReturningPeerAsync(transit, primaryDenied: true);
+            }
         }
         finally { UserStateDirectory.BaseOverride = before; }
+
+        async Task CheckReturningPeerAsync(bool transit, bool primaryDenied)
+        {
+            const string route = "44444444444444444444444444444444";
+            const string host = "192.0.2.4";
+            string binding = new('a', 64), publishedBinding = new('b', 64);
+            var server = Guid.NewGuid().ToString("N");
+            var original = new MIGA_Agent.Controls.MirrorOption("original", "Зеркало", host);
+            var replacement = new MIGA_Agent.Controls.MirrorOption("replacement", "Подмена", host);
+            MIGA_Agent.Controls.MirrorOption[] available = [];
+            var denied = primaryDenied;
+            var written = new Dictionary<bool, Guid>();
+            var cleaned = new HashSet<bool>();
+            int replacementConnections = 0;
+            Task<JsonElement> Reply(bool peer, Guid id, string scope, string operation,
+                IReadOnlyDictionary<string, object?>? fields, bool substitute = false)
+            {
+                if (!peer && denied && operation is "inspect" or "delete_status" or "delete")
+                    throw new SshCommandFailure("""{"error":"permission_denied"}""", 1);
+                object reply = (scope, operation) switch
+                {
+                    ("client", "list") => Array.Empty<object>(),
+                    ("access", "status") => new { route_delete_v1 = true, max_sessions = 20 },
+                    ("access", "list") => new { rows = new[] {
+                        new { id = route, name = "A", protocol = "awg31", disabled = 0, issued = true, pending = 0,
+                            revoked = 0, mirror_ip = transit ? null : host, target_ip = transit ? host : null,
+                            active = 1, role = "user", expires_at = 0, limit = 1, revision = 0, binding } },
+                        next = (string?)null },
+                    ("access", "inspect") => new { found = true, id = route, mode = peer == transit ? "target" : "mirror",
+                        binding = substitute ? publishedBinding : binding, issued = true, revision = 0,
+                        pending = written.ContainsKey(peer) && !cleaned.Contains(peer), revoked = written.ContainsKey(peer),
+                        proof = peer ? "other" : "primary" },
+                    ("access", "delete_status") => new { state = cleaned.Contains(peer) ? "removed" :
+                        written.ContainsKey(peer) ? "blocked" : "existing", revision = 0 },
+                    ("access", "delete") => Delete(),
+                    ("access", "confirm") => Confirm(),
+                    _ => throw new InvalidOperationException($"{scope}/{operation}")
+                };
+                return Task.FromResult(JsonSerializer.SerializeToElement(reply));
+
+                object Delete()
+                {
+                    Check(!substitute && id != Guid.Empty && Equals(fields!["id"], route),
+                        "a replacement or different route was mutated");
+                    Check(written.TryAdd(peer, id), "a route mutation was repeated");
+                    return new { state = "blocked" };
+                }
+                object Confirm()
+                {
+                    Check(Equals(fields!["proof"], peer ? "primary" : "other"), "wrong cleanup proof");
+                    cleaned.Add(peer);
+                    return new { ok = true };
+                }
+            }
+            ServerClientsWindow Open()
+            {
+                var window = new ServerClientsWindow((id, scope, operation, fields) =>
+                    Reply(false, id, scope, operation, fields), _ => Task.CompletedTask, managedByCard: true)
+                {
+                    TargetIdentity = server,
+                    RemovalMirrors = () => available,
+                    ConfirmRemoval = (_, _) => true,
+                    MirrorChannel = option =>
+                    {
+                        bool substitute = option == replacement;
+                        if (substitute) replacementConnections++;
+                        ServerAdminRequest request = (id, scope, operation, fields) =>
+                            Reply(true, id, scope, operation, fields, substitute);
+                        return Task.FromResult(request);
+                    }
+                };
+                type.GetField("supportsAccess", flags)!.SetValue(window, true);
+                return window;
+            }
+            object Item(ServerClientsWindow v) => Pending(v)[route]!;
+            async Task Advance(ServerClientsWindow v) => await Call(v, "AdvanceRemovalAsync", Item(v));
+            var first = Open();
+            await Queue(first);
+            await Advance(first);
+            checkInitialSide();
+            object initial = Item(first);
+            Guid peerOperation = (Guid)initial.GetType().GetProperty("PeerOperation")!.GetValue(initial)!;
+            first.Close();
+
+            var restarted = Open();
+            type.GetMethod("LoadRemovals", flags)!.Invoke(restarted, null);
+            available = [replacement];
+            await Advance(restarted);
+            Check(!written.ContainsKey(true) && replacementConnections == 1, "a wrong binding allowed a write");
+            available = [original];
+            await Advance(restarted);
+            Check(written.TryGetValue(true, out var sent) && sent == peerOperation, "returning mirror did not resume its saved operation");
+            if (primaryDenied)
+            {
+                Check(!written.ContainsKey(false), "a denied primary accepted a mutation");
+                var summary = (TextBlock)type.GetField("removalSummary", flags)!.GetValue(restarted)!;
+                Check(summary.Text.Contains("Доступ закрыт на втором сервере. Нет подтверждённых прав на основном сервере."),
+                    "partial closure with missing primary rights was not visible");
+            }
+            available = [replacement];
+            publishedBinding = binding;
+            await Advance(restarted);
+            Check(replacementConnections == 1, "the established mirror fingerprint was replaced");
+            available = [original];
+            denied = false;
+            await Advance(restarted);
+            if (Pending(restarted).Count > 0) await Advance(restarted);
+            Check(written.Count == 2 && cleaned.Count == 2 && Pending(restarted).Count == 0,
+                "both sides did not finish when rights returned");
+            restarted.Close();
+
+            void checkInitialSide() =>
+                Check(written.ContainsKey(false) == !primaryDenied && !written.ContainsKey(true),
+                    "a missing mirror or denied primary changed the wrong side");
+        }
 
         async Task CheckHeldMirrorAsync(bool bFirst)
         {

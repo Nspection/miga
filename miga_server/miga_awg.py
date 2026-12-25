@@ -211,6 +211,21 @@ def save_direct_ports(expected, selected):
             db.execute("UPDATE engines SET port=? WHERE route='' AND version=?", (port, version))
 
 
+def pinned_network(version, route_id):
+    """Read the existing slot without allocating or opening an engine."""
+    path = STATE / "engines.sqlite3"
+    with _lock:
+        if not path.exists():
+            return None
+        with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT slot FROM engines WHERE version=? AND route=?", (version, route_id)).fetchone()
+        if row is not None:
+            if not 2 <= row[0] <= 255:
+                raise RuntimeError("invalid_awg_slot")
+            return "10.212.%d.0/24" % row[0]
+    return None
+
+
 def retire(version, route_id):
     """Called by the policy owner only after permanently revoking a pinned route."""
     if version not in VERSIONS or not isinstance(route_id, str) or not route_id.strip():

@@ -1189,6 +1189,12 @@ public partial class AdminPanel
                     });
             if (section == "clients")
             {
+                Controls.MirrorOption[] DiscoverMirrors(bool availableOnly) => cards.Where(c =>
+                        c != card && c.HasIdentity && c.Fingerprint != card.Fingerprint &&
+                        !c.BlockedByKeyChange && (!availableOnly || c.IsAvailable) && !c.HasPinnedAccess &&
+                        !ManagedServerEntry.SameHost(c.ServerIp, card.ServerIp) &&
+                        System.Net.IPAddress.TryParse(c.ServerIp, out _))
+                    .Select(c => new Controls.MirrorOption(c.Fingerprint!, c.DisplayName, c.ServerIp)).ToArray();
                 await ShowAsync(new ServerClientsWindow(request, ImportAsync, server: card.DisplayName,
                     syncLocalInvitations: channel.Ssh?.SyncLocalInvitations, ssh: channel.Ssh?.CardSshManager,
                     managedByCard: true, invitationDisplayed: card.Operations.AcknowledgeInvitation)
@@ -1200,11 +1206,8 @@ public partial class AdminPanel
                     SupersedeRevocation = card.Operations.SupersedeRevocation,
                     SyncPinnedInvitations = AdminModel is { } admin && card.Fingerprint is { } fingerprint
                         ? send => admin.SyncPinnedInvitationsAsync(fingerprint, send) : null,
-                    Mirrors = cards.Where(c => c != card && c.HasIdentity && c.Fingerprint != card.Fingerprint &&
-                        !c.BlockedByKeyChange && c.IsAvailable && !c.HasPinnedAccess &&
-                        !ManagedServerEntry.SameHost(c.ServerIp, card.ServerIp) &&
-                        System.Net.IPAddress.TryParse(c.ServerIp, out _))
-                        .Select(c => new Controls.MirrorOption(c.Fingerprint!, c.DisplayName, c.ServerIp)).ToArray(),
+                    Mirrors = DiscoverMirrors(availableOnly: true),
+                    RemovalMirrors = () => DiscoverMirrors(availableOnly: false),
                     MirrorChannel = async option =>
                     {
                         var mirror = cards.SingleOrDefault(c => c.Fingerprint == option.Id && c.ServerIp == option.Host);

@@ -9,10 +9,49 @@ import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InvitationRemovalTest {
+    @Test
+    fun returningPeerRequiresTheStoredRouteBindingAndKeepsItsIdentityAfterRestart() = runBlocking {
+        for (transit in listOf(false, true)) {
+            val primary = "192.0.2.1"
+            val peer = "192.0.2.2"
+            val binding = "a".repeat(64)
+            val route = JSONObject().put("id", "route").put("binding", binding)
+                .put(if (transit) "target_ip" else "mirror_ip", peer)
+            val record = JSONObject().put("row", route).put("peer_operation", "stable-peer-operation")
+            val card = AdministrationCard("trusted", VpnIdentity(peer, "peer-key"), emptyList(), emptyList())
+            val replacement = card.copy(id = "replacement", identity = VpnIdentity(peer, "replaced-key"))
+            val verified = JSONObject().put("found", true).put("id", "route").put("binding", binding)
+                .put("mode", if (transit) "target" else "mirror").put("revision", 7)
+                .put("target_ip", if (transit) peer else primary).put("mirror_ip", if (transit) primary else peer)
+            var committed: String? = null
+            assertNull(removalPeerCandidate(record, emptyList()))
+            assertEquals(card, removalPeerCandidate(record, listOf(card)))
+            assertFalse(confirmRemovalPeer(record, replacement, JSONObject(verified.toString())
+                .put("binding", "b".repeat(64)), primary) { committed = record.toString() })
+            assertNull(committed)
+            rememberPrimaryRemovalFailure(record, AdministrationError("permission_denied"))
+            assertTrue(confirmRemovalPeer(record, card, verified, primary) { committed = record.toString() })
+            val resumed = JSONObject(checkNotNull(committed))
+            assertEquals("stable-peer-operation", resumed.getString("peer_operation"))
+            assertEquals(7, resumed.getInt("peer_revision"))
+            assertNull(removalPeerCandidate(resumed, listOf(replacement)))
+            assertEquals(card, removalPeerCandidate(resumed, listOf(card, replacement)))
+            assertTrue(resumed.flag("primary_denied"))
+            resumed.put("peer_closed", true)
+            assertEquals("Доступ закрыт на втором сервере. Нет подтверждённых прав на основном сервере.",
+                primaryRemovalStatus(resumed))
+            assertThrows(AdministrationError::class.java) {
+                rememberPrimaryRemovalFailure(resumed, AdministrationError("revision_conflict"))
+            }
+        }
+    }
+
     @Test
     fun waitingRemovalsRemainVisibleAndClosedRemovalsHideOnlyTheirOwnRows() {
         val direct = JSONObject().put("id", "same").put("name", "Tablet")
