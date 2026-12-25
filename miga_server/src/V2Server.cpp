@@ -194,7 +194,7 @@ bool ValidSessionAdminRequest(const Json &command)
     if (scope != "client")
         return false;
     if (operation == "delete" || operation == "delete_status")
-        return command.size() == (operation == "delete" ? 4u : 3u) &&
+        return command.size() == (operation == "delete" ? 3u : 2u) + command.contains("scope") &&
                command.contains("id") && command["id"].is_string() &&
                (operation != "delete" || (command.contains("revision") &&
                 ValidUnsigned(command["revision"], std::numeric_limits<int64_t>::max())));

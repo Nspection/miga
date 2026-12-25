@@ -193,6 +193,16 @@ struct V2ServerTests
             assert(FragmentCount() == fragmentsBefore);
         assert(call(key(), Json{{"operation", "revoke"}, {"id", issued.at("id")}})["ok"] == true);
         assert(call(issueId, issue)["error"] == "client_revoked");
+        const auto removable = call(key(), Json{{"operation", "add"}, {"name", "Removal test"}, {"limit", 1}});
+        const Json checkRemoval{{"operation", "delete_status"}, {"id", removable.at("id")}};
+        assert(call(key(), checkRemoval)["state"] == "existing");
+        const auto deleteId = key();
+        const Json remove{{"operation", "delete"}, {"id", removable.at("id")}, {"revision", 0}};
+        assert(call(key(), Json{{"operation", "delete"}, {"id", ownId}, {"revision", 0}})["error"] == "permission_denied");
+        assert(call(deleteId, remove)["state"] == "removed");
+        expire();
+        assert(call(deleteId, remove)["state"] == "removed");
+        assert(call(key(), checkRemoval)["state"] == "removed");
         pollfd packet{tun, POLLIN, 0};
         assert(poll(&packet, 1, 0) == 0);
 
