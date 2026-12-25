@@ -457,6 +457,8 @@ namespace MIGA_Agent.ViewModels
 
         internal Task ToggleSshAsync(CancellationToken cancellationToken = default) => ToggleSshCoreAsync(cancellationToken);
 
+        private int sshConnectEpoch;
+
         private async Task ToggleSshCoreAsync(CancellationToken cancellationToken)
         {
             if (!IsNotBusy) return;
@@ -505,6 +507,7 @@ namespace MIGA_Agent.ViewModels
                                 (previous == null ? "" : $"Прежний ключ\n{previous}\n") +
                                 $"Ключ сервера\n{current}\n\nОтпечаток совпадает?", "Проверка ключа SSH"));
                     }
+                    int attempt = Interlocked.Increment(ref sshConnectEpoch);
                     var connectTask = _sshManager.ConnectAsync(host, DefaultSshPort, user, password, stored?.Fingerprint);
                     try
                     {
@@ -513,7 +516,14 @@ namespace MIGA_Agent.ViewModels
                     catch (OperationCanceledException)
                     {
                         _ = connectTask.ContinueWith(
-                            t => { _ = t.Exception; try { _sshManager.Disconnect(); } catch { } },
+                            t =>
+                            {
+                                _ = t.Exception;
+                                if (Volatile.Read(ref sshConnectEpoch) == attempt && t.IsCompletedSuccessfully)
+                                {
+                                    try { _sshManager.Disconnect(); } catch { }
+                                }
+                            },
                             TaskScheduler.Default);
                         throw;
                     }
@@ -568,11 +578,12 @@ namespace MIGA_Agent.ViewModels
                     {
                         await UpdateServerDemoStatusAsync(cancellationToken: cancellationToken);
                         if (!cancellationToken.IsCancellationRequested)
-                            await ResumeInstallAdminAsync().WaitAsync(cancellationToken);
+                            await ResumeInstallAdminAsync();
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
+                    DisconnectSsh();
                     throw;
                 }
                 finally

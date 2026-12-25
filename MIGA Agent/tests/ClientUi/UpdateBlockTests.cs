@@ -149,13 +149,18 @@ internal static class UpdateBlockTests
             releaseConnect.TrySetResult();
             fake.OnConnect = null;
 
-            // 2b) Leaving AdminPanel visibility must also cancel background RunAccessAsync.
+            // 2b) Leaving AdminPanel visibility must cancel background RunAccessAsync, clear VpsLoading,
+            //     mark sleeping for reconnect on return, and stale cancelled ConnectAsync must NOT break the fresh session.
             var connectEntered2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseConnect2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int connectAttempt2 = 0;
             fake.OnConnect = async () =>
             {
-                connectEntered2.TrySetResult();
-                await releaseConnect2.Task;
+                if (Interlocked.Increment(ref connectAttempt2) == 1)
+                {
+                    connectEntered2.TrySetResult();
+                    await releaseConnect2.Task;
+                }
             };
             rowBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await connectEntered2.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -163,10 +168,26 @@ internal static class UpdateBlockTests
             panel.Visibility = Visibility.Collapsed;
             await WaitUntilAsync(window.Dispatcher, () => !panel.BlocksUpdate && server.IsNotBusy, 5,
                 "background RunAccessAsync was not cancelled when AdminPanel became hidden");
+            Require(!panel.BlocksUpdate && details.Tag == null &&
+                    ReferenceEquals(details.ContentTemplate, panel.Resources["VpsContent"]),
+                "hiding AdminPanel during auto-access must clear VpsLoading spinner and not block updates");
+
+            // Return to visible tab BEFORE NavigateBack: TouchManagement triggers fresh reconnect;
+            // releasing the stale first ConnectAsync task afterward must not disconnect the active session.
             panel.Visibility = Visibility.Visible;
-            panel.NavigateBack();
+            await WaitUntilAsync(window.Dispatcher,
+                () => connectAttempt2 >= 2 && server.IsSshConnected && details.Tag == null && !panel.BlocksUpdate, 5,
+                "returning to AdminPanel did not complete fresh reconnect and clear VpsLoading");
             releaseConnect2.TrySetResult();
+            await Drain(window.Dispatcher);
+            await Task.Delay(50);
+            await Drain(window.Dispatcher);
+            Require(server.IsSshConnected && fake.Connected && details.Tag == null &&
+                    ReferenceEquals(details.ContentTemplate, panel.Resources["VpsContent"]) && !panel.BlocksUpdate,
+                "stale cancelled ConnectAsync disconnected the fresh SSH session or stuck VpsLoading");
             fake.OnConnect = null;
+            if (server.IsSshConnected) server.DisconnectSsh();
+            panel.NavigateBack();
             await Drain(window.Dispatcher);
 
             // 3) IsDirty baseline comparison + revert on Back + save clears dirty.

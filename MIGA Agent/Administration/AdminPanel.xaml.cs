@@ -306,9 +306,10 @@ public partial class AdminPanel : UserControl, IDisposable
             if (IsVisible) TouchManagement();
             else
             {
+                bool wasAutoConnecting = accessCts != null && VpsDetails.Tag != null;
                 CancelAutoAccess();
                 if (!directSessionsDisposed && VpsDetails.Content is ServerAdministrationCard card &&
-                    (card.DirectSession != null || card.SshRecords.Any(s => s.AdminMirrorId != null && s.IsSshConnected)))
+                    (wasAutoConnecting || card.DirectSession != null || card.SshRecords.Any(s => s.AdminMirrorId != null && s.IsSshConnected)))
                 {
                     sleeping = card;
                     ReleaseWhenUnused(card);
@@ -320,6 +321,7 @@ public partial class AdminPanel : UserControl, IDisposable
         {
             cardSelection++;
             DetailsVisibleChanged?.Invoke(VpsDetails.IsVisible || sectionEditor != null);
+            if (VpsDetails.IsVisible && IsVisible) TouchManagement();
         };
         if (!showProjectLink)
             ProjectLinkFooter.Visibility = Visibility.Collapsed;
@@ -537,15 +539,23 @@ public partial class AdminPanel : UserControl, IDisposable
     }
 
     private long accessAttempt;
+    private long loadingAttempt;
     private CancellationTokenSource? accessCts;
     internal TimeSpan AccessTimeout { get; set; } = TimeSpan.FromSeconds(45);
 
     private void CancelAutoAccess()
     {
+        bool hadAuto = accessCts != null;
+        long cancelledAttempt = accessAttempt;
         accessAttempt++;
         accessCts?.Cancel();
         accessCts?.Dispose();
         accessCts = null;
+        if (hadAuto && VpsDetails.Tag != null && loadingAttempt == cancelledAttempt)
+        {
+            VpsDetails.ContentTemplate = (DataTemplate)Resources["VpsContent"];
+            VpsDetails.Tag = null;
+        }
     }
 
     private void ResetAccessView()
@@ -578,6 +588,7 @@ public partial class AdminPanel : UserControl, IDisposable
         string result = "ok";
         bool Current() => attempt == accessAttempt && !directSessionsDisposed && !cancelToken.IsCancellationRequested;
         card.TimedOut = false;
+        loadingAttempt = attempt;
         VpsDetails.Tag = progress;
         VpsDetails.ContentTemplate = (DataTemplate)Resources["VpsLoading"];
         card.AccessNotice = "";
@@ -637,7 +648,7 @@ public partial class AdminPanel : UserControl, IDisposable
             }
             if (Current() && result == "ok" && VpsDetails.Content is ServerAdministrationCard { ShowDashboard: false }) result = "unconfirmed";
             Trace.WriteLine($"Management attempt={attempt} ms={elapsed.ElapsedMilliseconds} result={(Current() ? result : "stale")}");
-            if (Current())
+            if (Current() || (cancelToken.IsCancellationRequested && loadingAttempt == attempt && ReferenceEquals(VpsDetails.Content, card)))
             {
                 VpsDetails.ContentTemplate = (DataTemplate)Resources["VpsContent"];
                 VpsDetails.Tag = null;
