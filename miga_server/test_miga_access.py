@@ -209,6 +209,85 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNone(slots.execute("SELECT slot FROM engines WHERE route=?", (rid,)).fetchone())
                         slots.execute("DELETE FROM engines WHERE route=?", (neighbour,))
 
+    async def test_legacy_pinned_awg_cleanup_retries_for_all_removal_commands(self):
+        state = Path(self.tmp.name) / "legacy-awg"
+        state.mkdir(mode=0o700)
+        db_path = state / "engines.sqlite3"
+        with sqlite3.connect(db_path) as slots:
+            slots.execute("CREATE TABLE engines(version TEXT, route TEXT, slot INTEGER UNIQUE)")
+            slots.execute("INSERT INTO engines VALUES('2.0','',0),('3.1','neighbour',4)")
+        activation = self.target.directory / "activation"
+        remove = api.transit.remove
+
+        def identity(slot):
+            key = hashlib.sha256(f"activation:10.212.{slot}.0/24".encode()).hexdigest()[:32]
+            return activation / key
+
+        for folder in (identity(0), identity(4)):
+            folder.mkdir(parents=True)
+            (folder / "key.pem").write_text("synthetic neighbour")
+        for protocol in ("awg2", "awg31"):
+            for op in ("confirm", "revoke", "cancel"):
+                for restart in (False, True):
+                    with self.subTest(protocol=protocol, operation=op, restart=restart):
+                        version, rid = api.VERSIONS[protocol], secrets.token_hex(16)
+                        receipt = secrets.token_hex(32)
+                        row = self.target.new(rid, "target", "owner", dict(protocol=protocol))
+                        row.update(mirror_ip="192.0.2.9", target_ip="127.0.0.2", issued=op != "cancel",
+                                   revoked=int(op == "confirm"), pending=int(op == "confirm"),
+                                   cleanup_hash=hashlib.sha256(bytes.fromhex(receipt)).hexdigest())
+                        with self.target.db:
+                            self.target.save(row)
+                        with sqlite3.connect(db_path) as slots:
+                            slots.execute("INSERT INTO engines VALUES(?,?,3)", (version, rid))
+                        identity(3).mkdir()
+                        (identity(3) / "key.pem").write_text("synthetic")
+                        route_dir = self.target.root / rid
+                        route_dir.mkdir(parents=True)
+                        (route_dir / "key.pem").write_text("synthetic")
+                        command = request(op, dict(id=rid, receipt=receipt) if op == "confirm" else dict(id=rid, revision=0))
+                        inspect = request("inspect", dict(id=rid))
+                        broken = True
+                        attempts = 0
+
+                        def remove_identity(key, directory):
+                            nonlocal attempts
+                            if directory == activation and key == identity(3).name:
+                                attempts += 1
+                                if broken:
+                                    raise OSError("synthetic activation removal failure")
+                            return remove(key, directory)
+
+                        with (patch.object(api.awg, "STATE", state), patch.object(api.awg, "_engines", {}),
+                              patch.object(api.transit, "remove", side_effect=remove_identity)):
+                            if op == "confirm":
+                                with self.assertRaisesRegex(api.Error, "receipt_mismatch"):
+                                    await self.target.execute(request("confirm", dict(id=rid, receipt="f" * 64)))
+                                self.assertEqual(attempts, 0)
+                            with self.assertRaisesRegex(api.Error, "mirror_cleanup_pending"):
+                                await self.target.execute(command)
+                            self.assertEqual(attempts, 1)
+                            self.assertTrue((await self.target.execute(inspect))["pending"])
+                            self.assertEqual(self.target.route(rid)["pending"], 0)
+                            self.assertTrue(identity(3).exists())
+                            if restart:
+                                directory = self.target.directory
+                                await self.target.close()
+                                self.target = api.Access(directory)
+                            if restart:
+                                await self.target.reconcile()
+                                self.assertEqual(attempts, 2)
+                                self.assertTrue((await self.target.execute(inspect))["pending"])
+                            broken = False
+                            await self.target.reconcile()
+                            self.assertEqual(attempts, 3 if restart else 2)
+                            self.assertFalse((await self.target.execute(inspect))["pending"])
+                            self.assertFalse(identity(3).exists() or route_dir.exists())
+                            self.assertIsNone(api.awg.pinned_network(version, rid))
+                            self.assertEqual(api.awg.pinned_network("3.1", "neighbour"), "10.212.4.0/24")
+                            self.assertTrue(identity(0).exists() and identity(4).exists())
+                            self.assertTrue((await self.target.execute(command))["ok"])
+
     async def test_delete_reserved_mirror_with_proof_after_target_cleanup(self):
         self.enable_route_removal(self.target)
         self.enable_route_removal(self.mirror)

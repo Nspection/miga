@@ -237,6 +237,8 @@ class Access:
             raise Error("receipt_mismatch") from exc
 
     def save(self, r):
+        if r["revoked"] and "delete_revision" not in r:
+            r.setdefault("cleanup_pending", True)
         self.record_proof(r)
         columns = ("id", "mode", "actor", "created", "revoked", "disabled", "expires_at", "revision", "pending")
         values = tuple(r[k] for k in columns)
@@ -428,7 +430,7 @@ class Access:
         return self.listeners[key][1]
 
     async def retire(self, r):
-        if not r.get("mirror_ip") or r["protocol"] not in VERSIONS or r.get("retired"):
+        if r["mode"] != "target" or not r.get("mirror_ip") or r["protocol"] not in VERSIONS or r.get("retired"):
             return True
         version, rid = VERSIONS[r["protocol"]], r["id"]
         engine = self.engines.get((version, rid))
@@ -789,11 +791,11 @@ class Access:
         r.update(revoked=1, pending=int(bool(r.get("peer") and r["mode"] == "target")))
         with self.db:
             self.save(r)
-        await self.retire(r)
         if r["pending"]:
+            await self.retire(r)
             await self.propagate(r)
         if not r["pending"]:
-            await self.cleanup(r["id"])
+            await self.finish_legacy_cleanup(r)
 
     def result_cipher(self):
         identity = (self.directory / "identity").read_bytes()
@@ -964,6 +966,20 @@ class Access:
             transit.remove(rid, self.root)
         except (ValueError, OSError):
             self.engine_errors[rid] = "identity_cleanup_failed"
+            return False
+        return True
+
+    async def finish_legacy_cleanup(self, r):
+        if not await self.retire(r) or r["pending"]:
+            return False
+        if not await self.cleanup(r["id"]):
+            return False
+        r["cleanup_pending"] = False
+        if self.engine_errors.get(r["id"]) == "identity_cleanup_failed":
+            self.engine_errors.pop(r["id"], None)
+        with self.db:
+            self.save(r)
+        return True
 
     def retire_expired_devices(self):
         # Keep usage history but never re-admit keys after their route has expired.
@@ -1022,8 +1038,6 @@ class Access:
                         self.save(current)
                 if current["revoked"]:
                     await self.links.pop(rid).close()
-                    if ok:
-                        await self.cleanup(rid)
         except (Error,) + FAILURES:
             pass
         finally:
@@ -1033,23 +1047,22 @@ class Access:
         while self.interrupted:
             item = self.interrupted.pop()
             r = self.route(item["id"], item["mode"])
-            try:
-                if not r.get("proof"):
-                    self.record_proof(r)
-                    if r.get("proof"):
-                        with self.db:
-                            self.save(r)
-                if "delete_revision" not in r:
-                    await self.retire(r)
-                await self.cleanup(r["id"])
-            except (Error,) + FAILURES:
-                self.engine_errors[r["id"]] = "identity_cleanup_failed"
+            # Migrate old rows and recover any proof before removing their files.
+            save_recovery = "delete_revision" not in r and "cleanup_pending" not in r
+            if not r.get("proof"):
+                self.record_proof(r)
+                if r.get("proof"):
+                    save_recovery = True
+            if save_recovery:
+                with self.db:
+                    self.save(r)
         self.retire_expired_devices()
         try:
             status = self.status()
         except (Error, OSError, ValueError):
             status = {"paused": True}
         expected, routes = {}, []
+        retirement_failed = set()
         for item in self.sql("SELECT id,mode FROM access_routes WHERE revoked=0 OR pending=1").fetchall():
             r = self.route(item["id"], item["mode"])
             rid = r["id"]
@@ -1092,7 +1105,12 @@ class Access:
             expired = r["expires_at"] and r["expires_at"] <= time.time()
             if expired or r["revoked"]:
                 if "delete_revision" not in r:
-                    await self.retire(r)
+                    try:
+                        if not await self.retire(r):
+                            retirement_failed.add(rid)
+                    except (Error,) + FAILURES:
+                        retirement_failed.add(rid)
+                        self.engine_errors[rid] = "identity_cleanup_failed"
                 if expired and not r["revoked"] and r["mode"] == "mirror" and link and link.entry:
                     # Keep the outgoing authenticated control channel for a delayed extension.
                     await self.links.pop(rid).close()
@@ -1117,8 +1135,6 @@ class Access:
                     except FAILURES:
                         self.engine_errors[rid] = "certificate_invalid"
             if r["revoked"]:
-                if not r["pending"]:
-                    await self.cleanup(rid)
                 continue
             if expired and r["mode"] == "target":
                 continue
@@ -1161,12 +1177,9 @@ class Access:
                 routes.append((r, engine))
         for rid in list(self.links):
             state = self.sql("SELECT * FROM access_routes WHERE id=?", (rid,)).fetchone()
-            if (not state["pending"] and (state["revoked"] or
-                    (state["mode"] == "target" and state["expires_at"] and state["expires_at"] <= time.time()))):
-                if state["revoked"]:
-                    await self.cleanup(rid)
-                else:
-                    await self.links.pop(rid).close()
+            if (not state["pending"] and not state["revoked"] and state["mode"] == "target" and
+                    state["expires_at"] and state["expires_at"] <= time.time()):
+                await self.links.pop(rid).close()
         snapshots = {}
         for engine in self.engines.values():
             if not engine.ready():
@@ -1190,6 +1203,14 @@ class Access:
         for r, engine in routes:
             if engine in snapshots:
                 self.sample(r, snapshots[engine])
+        for row in self.sql("SELECT id,mode FROM access_routes WHERE revoked=1 AND pending=0 "
+                            "AND json_extract(data,'$.delete_revision') IS NULL "
+                            "AND json_extract(data,'$.cleanup_pending')=1").fetchall():
+            if row["id"] not in retirement_failed:
+                try:
+                    await self.finish_legacy_cleanup(self.route(row["id"], row["mode"]))
+                except (Error,) + FAILURES:
+                    self.engine_errors[row["id"]] = "identity_cleanup_failed"
         for row in self.sql("SELECT id,mode FROM access_routes WHERE revoked=1 "
                             "AND json_extract(data,'$.delete_revision') IS NOT NULL "
                             "AND (json_extract(data,'$.delete_closed') IS NULL OR "
@@ -1221,9 +1242,9 @@ class Access:
                     return
         r["delete_closed"] = True
         if not r["pending"]:
-            await self.cleanup(rid)
-            if engine_cleaned and not (self.root / rid).exists():
+            if await self.cleanup(rid) and engine_cleaned:
                 r["delete_cleaned"] = True
+                r.pop("cleanup_pending", None)
         with self.db:
             self.save(r)
 
@@ -1439,12 +1460,9 @@ class Access:
             link = self.links.pop(r["id"], None)
             if link:
                 await link.close()
-        if r["revoked"] and not r["pending"]:
-            await self.cleanup(r["id"])
-            await self.retire(r)
         await self.reconcile(r["id"])
         r = self.route(p["id"], r["mode"])
-        require(not r["pending"], "mirror_cleanup_pending")
+        require(not self.public_pending(r), "mirror_cleanup_pending")
         return dict(ok=True, revision=r["revision"])
 
     def binding(self, r):
@@ -1471,6 +1489,11 @@ class Access:
             port = engine.port if engine else None
         return dict(protocol=r["protocol"], entry_ip=r.get("entry_ip") or r.get("mirror_ip") or r["target_ip"],
                     entry_port=port)
+
+    @staticmethod
+    def public_pending(r):
+        return int(bool(r["pending"] or r.get("cleanup_pending") or
+                        ("delete_revision" in r and not r.get("delete_cleaned"))))
 
     def router_status(self, p, actor):
         params = dict(p)
@@ -1536,7 +1559,8 @@ class Access:
                 client_id = encode(row[0] if row else original)
             return dict(found=True, **self.endpoint(r), proof=r.get("proof"), binding=self.binding(r),
                         client_id=client_id, certificate_sha256=r.get("certificate_sha256"), mirror_ip=r.get("mirror_ip", r.get("entry_ip")),
-                        **{key: r[key] for key in ("id", "revision", "issued", "revoked", "pending",
+                        pending=self.public_pending(r),
+                        **{key: r[key] for key in ("id", "revision", "issued", "revoked",
                                                     "mode", "target_ip")})
         after = identifier(p["after"]) if "after" in p else ""
         if op == "status":
@@ -1601,7 +1625,8 @@ class Access:
         return total
 
     def route_rows(self, after, doc):
-        rows = self.sql("SELECT id,mode FROM access_routes WHERE id>? AND (revoked=0 OR pending=1) ORDER BY id",
+        rows = self.sql("SELECT id,mode FROM access_routes WHERE id>? AND "
+                        "(revoked=0 OR pending=1 OR json_extract(data,'$.cleanup_pending')=1) ORDER BY id",
                         (after,))
         for row in rows:
             r = self.route(row["id"], row["mode"])
@@ -1609,6 +1634,7 @@ class Access:
             r.setdefault("role", "user")
             entry = {k: r[k] for k in ("id", "name", "role", "protocol", "limit", "disabled", "expires_at",
                                        "revision", "issued", "pending", "revoked")}
+            entry["pending"] = self.public_pending(r)
             if r["mode"] == "mirror":
                 entry["target_ip"] = r["target_ip"]
                 link = self.links.get(r["id"])
@@ -1719,12 +1745,16 @@ class Access:
                 require(r["revoked"] and r.get("cleanup_hash") and re.fullmatch("[0-9a-f]{64}", p["receipt"]))
                 digest = hashlib.sha256(bytes.fromhex(p["receipt"])).hexdigest()
                 require(secrets.compare_digest(digest, r["cleanup_hash"]), "receipt_mismatch")
-            self.record_proof(r)
-            await self.cleanup(r["id"])
-            await self.retire(r)
+            # Save the verified peer's acknowledgement before touching local resources.
             r["pending"] = 0
             with self.db:
                 self.save(r)
+            if "delete_revision" in r:
+                await self.finish_delete(r)
+                complete = bool(r.get("delete_cleaned"))
+            else:
+                complete = await self.finish_legacy_cleanup(r)
+            require(complete, "mirror_cleanup_pending")
             result = dict(ok=True, revision=r["revision"])
         elif op in ("update", "revoke", "cancel"):
             result = await self.change(op, p, actor, request)
