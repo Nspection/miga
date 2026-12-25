@@ -95,7 +95,7 @@ public partial class ManagedServerViewModel
     }
 
     [RelayCommand]
-    private void CancelSshPasswordEdit()
+    internal void CancelSshPasswordEdit()
     {
         ServerSshPassword = string.Empty;
         SaveSshPassword = false;

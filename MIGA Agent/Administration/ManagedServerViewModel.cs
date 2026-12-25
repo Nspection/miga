@@ -65,9 +65,15 @@ namespace MIGA_Agent.ViewModels
                 return host(site);
             });
 
-        internal bool BlocksUpdate => IsDirty || PendingSshPassword != null || IsEditingSshPassword ||
-            pendingServerSettings != null || (editingDnsBaseline != null && DnsServer != editingDnsBaseline) ||
+        internal bool HasUnsavedLegacySettings => pendingServerSettings != null ||
+            (editingDnsBaseline != null && DnsServer != editingDnsBaseline) ||
             (editingLogBaseline != null && ServerLogLevel != editingLogBaseline);
+
+        internal bool HasUnsavedDraftChanges => IsDraft && (IsDirty || !string.IsNullOrEmpty(ServerSshPassword) ||
+            SaveSshPassword || IsSshConnected || !IsNotBusy || AdminMirrorId != savedAdminMirrorId || MirrorChoiceRequired);
+
+        internal bool BlocksUpdate => IsDirty || PendingSshPassword != null || IsEditingSshPassword ||
+            HasUnsavedLegacySettings || hasActiveBoundOperation > 0;
 
         [RelayCommand]
         private Task ManageClients() => RunCardActionAsync("clients", async () =>
@@ -299,10 +305,27 @@ namespace MIGA_Agent.ViewModels
         public bool CanInstallFromSsh => IsSshConnected && serverState == ServerState.NotInstalled;
 
         partial void OnIsBusyChanged(bool value) => OnPropertyChanged(nameof(IsNotBusy));
+        private string savedConnectionName = string.Empty;
+        private string savedServerIp = string.Empty;
+        private string savedServerSshUser = "root";
+        private string? savedAdminMirrorId;
+        private bool forceDirty;
+        private bool updatingDirtyFromConfig;
+
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(ShowSaveServer), nameof(CardSshButtonText))]
         private bool _isDirty;
 
+        partial void OnIsDirtyChanged(bool value)
+        {
+            if (!value) forceDirty = false;
+            else if (!updatingDirtyFromConfig && !HasConfigEdits) forceDirty = true;
+        }
+
+        private bool HasConfigEdits =>
+            ConnectionName != savedConnectionName ||
+            ServerIp != savedServerIp ||
+            ServerSshUser != savedServerSshUser;
 
         partial void OnServerIpChanged(string value)
         {
@@ -332,14 +355,58 @@ namespace MIGA_Agent.ViewModels
         private void OnSelfPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName != null && ConfigProperties.Contains(e.PropertyName))
-                MarkDirty();
+                RecomputeDirty();
         }
 
-        private void MarkDirty()
+        private void RecomputeDirty()
         {
-            IsDirty = true;
+            updatingDirtyFromConfig = true;
+            try
+            {
+                IsDirty = forceDirty || HasConfigEdits;
+            }
+            finally
+            {
+                updatingDirtyFromConfig = false;
+            }
         }
-        public void MarkClean() => IsDirty = false;
+
+        public void MarkClean()
+        {
+            savedConnectionName = ConnectionName;
+            savedServerIp = ServerIp;
+            savedServerSshUser = ServerSshUser;
+            savedAdminMirrorId = AdminMirrorId;
+            forceDirty = false;
+            IsDirty = false;
+        }
+
+        internal void DiscardUnsavedCardEdits()
+        {
+            CancelSshPasswordEdit();
+            if (!IsNotBusy) return;
+            if (!IsSshConnected)
+            {
+                ServerIp = savedServerIp;
+                ServerSshUser = savedServerSshUser;
+            }
+            ConnectionName = savedConnectionName;
+            if (IsDraft) AdminMirrorId = savedAdminMirrorId;
+            if (pendingServerSettings == null)
+            {
+                if (editingDnsBaseline != null)
+                {
+                    DnsServer = editingDnsBaseline;
+                    editingDnsBaseline = null;
+                }
+                if (editingLogBaseline != null)
+                {
+                    ServerLogLevel = editingLogBaseline;
+                    editingLogBaseline = null;
+                }
+            }
+            RecomputeDirty();
+        }
         public string DisplayName =>
             string.IsNullOrWhiteSpace(ConnectionName) ? (string.IsNullOrWhiteSpace(ServerIp) ? "Новый сервер" : ServerIp) : ConnectionName;
 
@@ -363,7 +430,7 @@ namespace MIGA_Agent.ViewModels
             !IsEditingSshPassword && PendingSshPassword == null && !NeedsSshVerification &&
             ReadSavedSshPassword() != null;
 
-        internal async Task CheckTransportAsync(Func<bool> current)
+        internal async Task CheckTransportAsync(Func<bool> current, CancellationToken cancellationToken = default)
         {
             if (!IsNotBusy || !IsSshConnected || !current()) return;
             var mirror = AdminMirrorId;
@@ -375,19 +442,22 @@ namespace MIGA_Agent.ViewModels
             {
                 if (_sshManager.IsConnected)
                 {
-                    await _sshManager.ExecuteCheckedAsync("true", TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(6));
+                    await _sshManager.ExecuteCheckedAsync("true", TimeSpan.FromSeconds(5)).WaitAsync(TimeSpan.FromSeconds(6), cancellationToken);
                     alive = true;
                 }
             }
             catch (SshCommandFailure) { alive = true; } // SSH replied even if the shell denied the command.
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception e) when (e is IOException or Renci.SshNet.Common.SshException or
                 TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException or InvalidOperationException) { }
             if (!Same()) return;
-            if (alive) await CheckCardStatusCommand.ExecuteAsync(null);
+            if (alive) await UpdateServerDemoStatusAsync(cancellationToken: cancellationToken);
             else DisconnectSsh();
         }
 
-        private async Task ToggleSshAsync()
+        internal Task ToggleSshAsync(CancellationToken cancellationToken = default) => ToggleSshCoreAsync(cancellationToken);
+
+        private async Task ToggleSshCoreAsync(CancellationToken cancellationToken)
         {
             if (!IsNotBusy) return;
             if (!IsSshConnected)
@@ -435,7 +505,18 @@ namespace MIGA_Agent.ViewModels
                                 (previous == null ? "" : $"Прежний ключ\n{previous}\n") +
                                 $"Ключ сервера\n{current}\n\nОтпечаток совпадает?", "Проверка ключа SSH"));
                     }
-                    await _sshManager.ConnectAsync(host, DefaultSshPort, user, password, stored?.Fingerprint);
+                    var connectTask = _sshManager.ConnectAsync(host, DefaultSshPort, user, password, stored?.Fingerprint);
+                    try
+                    {
+                        await connectTask.WaitAsync(cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        _ = connectTask.ContinueWith(
+                            t => { _ = t.Exception; try { _sshManager.Disconnect(); } catch { } },
+                            TaskScheduler.Default);
+                        throw;
+                    }
                     if (host != ServerIp || user != ServerSshUser)
                         throw new InvalidOperationException("Реквизиты SSH изменились во время входа.");
                     if (shouldSave) StageAuthenticatedSshPassword(host, user, password);
@@ -446,6 +527,13 @@ namespace MIGA_Agent.ViewModels
                     IsSshConnected = true;
                     SshButtonText = "Отключить SSH";
                     SshRowStatus = "SSH подключён";
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    DisconnectSsh();
+                    IsBusy = false;
+                    _dialogService.ClosePersistent(notification, "Подключение по SSH", SshRowStatus, true);
+                    throw;
                 }
                 catch (Exception error)
                 {
@@ -478,9 +566,14 @@ namespace MIGA_Agent.ViewModels
                 {
                     if (IsSshConnected)
                     {
-                        await UpdateServerDemoStatusAsync();
-                        await ResumeInstallAdminAsync();
+                        await UpdateServerDemoStatusAsync(cancellationToken: cancellationToken);
+                        if (!cancellationToken.IsCancellationRequested)
+                            await ResumeInstallAdminAsync().WaitAsync(cancellationToken);
                     }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 finally
                 {
@@ -502,7 +595,7 @@ namespace MIGA_Agent.ViewModels
             }
         }
 
-        private async Task UpdateServerDemoStatusAsync(VerifiedVpsManagement? confirmedLegacy = null)
+        private async Task UpdateServerDemoStatusAsync(VerifiedVpsManagement? confirmedLegacy = null, CancellationToken cancellationToken = default)
         {
             if (!_sshManager.IsConnected)
             {
@@ -520,7 +613,7 @@ namespace MIGA_Agent.ViewModels
             OnPropertyChanged(nameof(CardStatus));
             try
             {
-                ServerState state = await check;
+                ServerState state = await check.WaitAsync(cancellationToken);
                 if (serverStatusCheck == check && IsSshConnected)
                 {
                     if (_sshManager.IsConnected) SetServerState(state);

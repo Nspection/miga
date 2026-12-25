@@ -151,6 +151,13 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--miga26-update-block"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga26-update-block-");
+                    await UpdateBlockTests.RunAsync(directory.FullName);
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--update-notice", var noticeOutputDirectory])
                 {
                     // MIGA-22 review fix: real MainWindow in-flow layout + show-controller ticks.
@@ -338,6 +345,7 @@ internal static class Program
                 await LegacyVpsBindingTests.RunAsync(directory.FullName);
                 await QuickVpsTests.RunAsync(directory.FullName);
                 await AdministrationCardTests.RunAsync(directory.FullName);
+                await UpdateBlockTests.RunAsync(Path.Combine(directory.FullName, "miga26-update-block"));
                 await HomeRoutingTests.RunAsync(directory.FullName);
                 await CheckMessageDialogThemeAsync();
                 await CheckWindowsThemeAsync(directory.FullName);

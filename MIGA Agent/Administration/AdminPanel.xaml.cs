@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Navigation;
 using MIGA_Agent.Services;
+using MIGA_Agent.Updater;
 using MIGA_Agent.ViewModels;
 
 namespace MIGA_Agent;
@@ -47,8 +48,224 @@ public partial class AdminPanel : UserControl, IDisposable
 
     internal bool IsBusy => loading || pendingWrites != 0 ||
         VpsDetails.Content is ServerAdministrationCard { Ssh: { IsDraft: true, IsNotBusy: false } } || servers.Any(server => !server.IsNotBusy) || cards.Any(card => card.Busy);
-    internal bool BlocksUpdate => IsBusy || servers.Any(server => server.BlocksUpdate) ||
-        cards.Any(card => card.HasPending) || VpsDetails.Content is ServerAdministrationCard { Ssh.IsDraft: true };
+    internal bool BlocksUpdate => DiagnoseUpdateBlocker() != null;
+
+    internal UpdateBlockInfo? DiagnoseUpdateBlocker(string? targetVersion = null)
+    {
+        var action = UpdateBlockInfo.UpdateActionText(targetVersion);
+        if (loading || pendingWrites != 0)
+        {
+            return new UpdateBlockInfo(
+                UpdateBlockCode.VpsBusy,
+                "Обновление временно заблокировано",
+                "В разделе «Серверы → Администрирование» сейчас выполняется загрузка или сохранение списка серверов.",
+                $"Дождитесь завершения операции и нажмите «{action}» снова.",
+                NavLabel: "Открыть Серверы → Администрирование",
+                NavigateToVps: true);
+        }
+
+        if (VpsDetails.Content is ServerAdministrationCard { Ssh: { IsDraft: true, IsNotBusy: false } } busyDraftCard &&
+            busyDraftCard.Ssh is { } busyDraft)
+        {
+            var draftName = string.IsNullOrWhiteSpace(busyDraft.DisplayName) ? "Новый сервер" : busyDraft.DisplayName;
+            var label = UpdateBlockInfo.ServerLabel(draftName, busyDraft.ServerIp);
+            return new UpdateBlockInfo(
+                UpdateBlockCode.VpsBusy,
+                "Обновление временно заблокировано",
+                $"На сервере {label} сейчас выполняется операция управления VPS.",
+                $"Дождитесь завершения операции в разделе «Серверы → Администрирование» и нажмите «{action}» снова.",
+                TargetCardKey: "draft",
+                TargetDisplayName: draftName,
+                TargetHost: busyDraft.ServerIp,
+                NavLabel: "Перейти к черновику сервера",
+                NavigateToVps: true);
+        }
+
+        var busyCard = cards.FirstOrDefault(card => card.Busy || card.SshRecords.Any(s => !s.IsNotBusy));
+        var busyServer = busyCard?.SshActionServer ?? busyCard?.Ssh ?? servers.FirstOrDefault(server => !server.IsNotBusy);
+        if (busyCard != null || busyServer != null)
+        {
+            var card = busyCard ?? CardForServer(busyServer!);
+            var name = card?.DisplayName ?? busyServer?.DisplayName;
+            var host = card?.ServerIp ?? busyServer?.ServerIp;
+            var label = UpdateBlockInfo.ServerLabel(name, host);
+            return new UpdateBlockInfo(
+                UpdateBlockCode.VpsBusy,
+                "Обновление временно заблокировано",
+                $"На сервере {label} сейчас выполняется операция управления VPS.",
+                $"Дождитесь завершения операции в разделе «Серверы → Администрирование» и нажмите «{action}» снова.",
+                TargetCardKey: CardKey(card, busyServer),
+                TargetDisplayName: name,
+                TargetHost: host,
+                NavLabel: !string.IsNullOrWhiteSpace(name) ? $"Открыть сервер {name}" : "Открыть Серверы → Администрирование",
+                NavigateToVps: true);
+        }
+
+        if (sectionEditor != null)
+        {
+            var openCard = VpsDetails.Content as ServerAdministrationCard;
+            var name = openCard?.DisplayName;
+            var host = openCard?.ServerIp;
+            var label = UpdateBlockInfo.ServerLabel(name, host);
+            return new UpdateBlockInfo(
+                UpdateBlockCode.VpsDirty,
+                "Обновление временно заблокировано",
+                $"В карточке сервера {label} открыт подраздел управления.",
+                $"Закройте или сохраните открытый подраздел в разделе «Серверы → Администрирование», затем нажмите «{action}» снова.",
+                TargetCardKey: CardKey(openCard, openCard?.Ssh),
+                TargetDisplayName: name,
+                TargetHost: host,
+                NavLabel: !string.IsNullOrWhiteSpace(name) ? $"Открыть сервер {name}" : "Открыть Серверы → Администрирование",
+                NavigateToVps: true);
+        }
+
+        var sshPwServer = (VpsDetails.Content as ServerAdministrationCard)?.Ssh is { IsDraft: true } openDraft &&
+                          (openDraft.IsEditingSshPassword || openDraft.PendingSshPassword != null)
+            ? openDraft
+            : servers.FirstOrDefault(server => server.IsEditingSshPassword || server.PendingSshPassword != null);
+        if (sshPwServer != null)
+        {
+            var card = sshPwServer.IsDraft ? VpsDetails.Content as ServerAdministrationCard : CardForServer(sshPwServer);
+            var name = sshPwServer.IsDraft && string.IsNullOrWhiteSpace(sshPwServer.DisplayName)
+                ? "Новый сервер"
+                : card?.DisplayName ?? sshPwServer.DisplayName;
+            var host = card?.ServerIp ?? sshPwServer.ServerIp;
+            var label = UpdateBlockInfo.ServerLabel(name, host);
+            return new UpdateBlockInfo(
+                UpdateBlockCode.VpsSshPassword,
+                "Обновление временно заблокировано",
+                $"Для сервера {label} не завершена замена пароля SSH.",
+                $"Сохраните или отмените замену пароля SSH в карточке сервера, затем нажмите «{action}» снова. Правки не потеряются.",
+                TargetCardKey: CardKey(card, sshPwServer),
+                TargetDisplayName: name,
+                TargetHost: host,
+                NavLabel: sshPwServer.IsDraft ? "Перейти к черновику сервера" : $"Открыть сервер {name}",
+                NavigateToVps: true);
+        }
+
+        if (VpsDetails.Content is ServerAdministrationCard { Ssh: { IsDraft: true, HasUnsavedDraftChanges: true } draft })
+        {
+            var name = string.IsNullOrWhiteSpace(draft.DisplayName) ? "Новый сервер" : draft.DisplayName;
+            var label = UpdateBlockInfo.ServerLabel(name, draft.ServerIp);
+            return new UpdateBlockInfo(
+                UpdateBlockCode.VpsDirty,
+                "Обновление временно заблокировано",
+                $"В разделе «Серверы → Администрирование» открыт несохранённый черновик сервера {label}.",
+                $"Сохраните сервер или нажмите «‹ Назад», чтобы отменить черновик, затем нажмите «{action}» снова.",
+                TargetCardKey: "draft",
+                TargetDisplayName: name,
+                TargetHost: draft.ServerIp,
+                NavLabel: "Перейти к черновику сервера",
+                NavigateToVps: true);
+        }
+
+        var dirtyServer = servers.FirstOrDefault(server => server.IsDirty || server.HasUnsavedLegacySettings);
+        if (dirtyServer != null)
+        {
+            var card = CardForServer(dirtyServer);
+            var name = card?.DisplayName ?? dirtyServer.DisplayName;
+            var host = card?.ServerIp ?? dirtyServer.ServerIp;
+            var label = UpdateBlockInfo.ServerLabel(name, host);
+            return new UpdateBlockInfo(
+                UpdateBlockCode.VpsDirty,
+                "Обновление временно заблокировано",
+                $"В карточке сервера {label} есть несохранённые изменения.",
+                $"Сохраните или отмените изменения в карточке сервера, затем нажмите «{action}» снова. Правки сохранятся.",
+                TargetCardKey: CardKey(card, dirtyServer),
+                TargetDisplayName: name,
+                TargetHost: host,
+                NavLabel: !string.IsNullOrWhiteSpace(name) ? $"Открыть сервер {name}" : "Открыть Серверы → Администрирование",
+                NavigateToVps: true);
+        }
+
+        var pendingCard = cards.FirstOrDefault(card => card.HasPending);
+        if (pendingCard != null)
+        {
+            var label = UpdateBlockInfo.ServerLabel(pendingCard.DisplayName, pendingCard.ServerIp);
+            return new UpdateBlockInfo(
+                UpdateBlockCode.VpsPending,
+                "Обновление временно заблокировано",
+                $"На сервере {label} есть операция с неподтверждённым исходом.",
+                "Откройте карточку сервера в разделе «Серверы → Администрирование» и проверьте исход операции, затем повторите обновление.",
+                TargetCardKey: CardKey(pendingCard, pendingCard.Ssh),
+                TargetDisplayName: pendingCard.DisplayName,
+                TargetHost: pendingCard.ServerIp,
+                NavLabel: !string.IsNullOrWhiteSpace(pendingCard.DisplayName) ? $"Открыть сервер {pendingCard.DisplayName}" : "Открыть Серверы → Администрирование",
+                NavigateToVps: true);
+        }
+
+        var fallbackServer = servers.FirstOrDefault(server => server.BlocksUpdate);
+        if (fallbackServer != null)
+        {
+            var card = CardForServer(fallbackServer);
+            var name = card?.DisplayName ?? fallbackServer.DisplayName;
+            var host = card?.ServerIp ?? fallbackServer.ServerIp;
+            var label = UpdateBlockInfo.ServerLabel(name, host);
+            return new UpdateBlockInfo(
+                UpdateBlockCode.VpsBusy,
+                "Обновление временно заблокировано",
+                $"На сервере {label} сейчас выполняется операция управления VPS.",
+                $"Дождитесь завершения операции в разделе «Серверы → Администрирование» и нажмите «{action}» снова.",
+                TargetCardKey: CardKey(card, fallbackServer),
+                TargetDisplayName: name,
+                TargetHost: host,
+                NavLabel: !string.IsNullOrWhiteSpace(name) ? $"Открыть сервер {name}" : "Открыть Серверы → Администрирование",
+                NavigateToVps: true);
+        }
+
+        return null;
+    }
+
+    private ServerAdministrationCard? CardForServer(ManagedServerViewModel server) =>
+        cards.FirstOrDefault(card => ReferenceEquals(card.Ssh, server) || card.SshRecords.Contains(server));
+
+    private static string CardKey(ServerAdministrationCard? card, ManagedServerViewModel? server)
+    {
+        if (server?.IsDraft == true) return "draft";
+        if (card?.Fingerprint is { Length: > 0 } fingerprint) return "fp:" + fingerprint;
+        if (card?.Ssh is { } cardSsh) return "ssh:" + cardSsh.ServerId.ToString("N");
+        if (server != null) return "ssh:" + server.ServerId.ToString("N");
+        return "";
+    }
+
+    internal void FocusBlocker(UpdateBlockInfo blocker)
+    {
+        if (blocker.TargetCardKey == "draft")
+        {
+            if (VpsDetails.Content is ServerAdministrationCard { Ssh.IsDraft: true })
+            {
+                VpsDetails.Visibility = BackToVpsHost.Visibility = Visibility.Visible;
+                AddVps.Visibility = VpsTable.Visibility = Visibility.Collapsed;
+            }
+            return;
+        }
+        if (string.IsNullOrEmpty(blocker.TargetCardKey)) return;
+
+        ServerAdministrationCard? match = null;
+        if (blocker.TargetCardKey.StartsWith("fp:", StringComparison.Ordinal))
+        {
+            var fp = blocker.TargetCardKey["fp:".Length..];
+            match = cards.FirstOrDefault(card => string.Equals(card.Fingerprint, fp, StringComparison.OrdinalIgnoreCase));
+        }
+        else if (blocker.TargetCardKey.StartsWith("ssh:", StringComparison.Ordinal))
+        {
+            var idText = blocker.TargetCardKey["ssh:".Length..];
+            if (Guid.TryParseExact(idText, "N", out var serverId))
+                match = cards.FirstOrDefault(card => card.Ssh?.ServerId == serverId ||
+                                                     card.SshRecords.Any(s => s.ServerId == serverId));
+        }
+        if (match == null) return;
+
+        if (!ReferenceEquals(VpsDetails.Content, match) || VpsDetails.Visibility != Visibility.Visible)
+        {
+            ShowDetails(match, autoConnect: false);
+        }
+        if (blocker.Code == UpdateBlockCode.VpsSshPassword && match.ShowHeader && !match.EditingOwner)
+        {
+            match.EditingOwner = true;
+            match.Notify();
+        }
+    }
     internal bool ConfirmClosing() => !servers.Any(server => server.IsDirty) ||
         dialogs.ShowYesNo("Закрыть приложение без сохранения правок в карточках SSH-серверов?", "Настройки SSH-серверов");
     internal bool RecordsLoaded => ready;
@@ -87,11 +304,15 @@ public partial class AdminPanel : UserControl, IDisposable
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible) TouchManagement();
-            else if (!directSessionsDisposed && VpsDetails.Content is ServerAdministrationCard card &&
-                (card.DirectSession != null || card.SshRecords.Any(s => s.AdminMirrorId != null && s.IsSshConnected)))
+            else
             {
-                sleeping = card;
-                ReleaseWhenUnused(card);
+                CancelAutoAccess();
+                if (!directSessionsDisposed && VpsDetails.Content is ServerAdministrationCard card &&
+                    (card.DirectSession != null || card.SshRecords.Any(s => s.AdminMirrorId != null && s.IsSshConnected)))
+                {
+                    sleeping = card;
+                    ReleaseWhenUnused(card);
+                }
             }
         };
         Unloaded += (_, _) => managementIdle.Stop();
@@ -207,8 +428,10 @@ public partial class AdminPanel : UserControl, IDisposable
             _ = server.RefreshQuickProfilesAsync();
         foreach (var card in cards.Where(card => ReferenceEquals(card.Ssh, server) || card.SshRecords.Contains(server)))
             card.Notify();
-        if (e.PropertyName == nameof(ManagedServerViewModel.IsNotBusy) && server.IsNotBusy && !server.IsDirty &&
-            savedEntries.TryGetValue(server, out var previous) && previous != (Entry(server) with { AdminGrant = previous.AdminGrant }))
+        if ((e.PropertyName is nameof(ManagedServerViewModel.IsNotBusy) or nameof(ManagedServerViewModel.PendingSshPassword)) &&
+            server.IsNotBusy && !server.IsDirty &&
+            savedEntries.TryGetValue(server, out var previous) &&
+            (previous != (Entry(server) with { AdminGrant = previous.AdminGrant }) || server.PendingSshPassword != null))
         {
             if (!await SaveRecordAsync(server)) server.IsDirty = true;
         }
@@ -314,12 +537,21 @@ public partial class AdminPanel : UserControl, IDisposable
     }
 
     private long accessAttempt;
+    private CancellationTokenSource? accessCts;
     internal TimeSpan AccessTimeout { get; set; } = TimeSpan.FromSeconds(45);
+
+    private void CancelAutoAccess()
+    {
+        accessAttempt++;
+        accessCts?.Cancel();
+        accessCts?.Dispose();
+        accessCts = null;
+    }
 
     private void ResetAccessView()
     {
         sleeping = null;
-        accessAttempt++;
+        CancelAutoAccess();
         cardSelection++;
         accessCheck = null;
         VpsDetails.ContentTemplate = (DataTemplate)Resources["VpsContent"];
@@ -333,9 +565,18 @@ public partial class AdminPanel : UserControl, IDisposable
         if (VpsDetails.Tag != null) return;
         var elapsed = Stopwatch.StartNew();
         long attempt = ++accessAttempt;
+        CancellationTokenSource? ownedCts = null;
+        var cancelToken = CancellationToken.None;
+        if (action == null)
+        {
+            accessCts?.Cancel();
+            accessCts?.Dispose();
+            ownedCts = accessCts = new CancellationTokenSource();
+            cancelToken = ownedCts.Token;
+        }
         TimeSpan Remaining() => TimeSpan.FromTicks(Math.Max(0, AccessTimeout.Ticks - elapsed.Elapsed.Ticks));
         string result = "ok";
-        bool Current() => attempt == accessAttempt && !directSessionsDisposed;
+        bool Current() => attempt == accessAttempt && !directSessionsDisposed && !cancelToken.IsCancellationRequested;
         card.TimedOut = false;
         VpsDetails.Tag = progress;
         VpsDetails.ContentTemplate = (DataTemplate)Resources["VpsLoading"];
@@ -345,16 +586,16 @@ public partial class AdminPanel : UserControl, IDisposable
             // Allow WPF to render the first frame before reading saved credentials.
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             if (!Current()) return;
-            await released.WaitAsync(Remaining());
+            await released.WaitAsync(Remaining(), cancelToken);
             if (!Current()) return;
             if (retryTransport && card.SshActionServer is { } ssh)
             {
-                await ssh.CheckTransportAsync(Current).WaitAsync(Remaining());
+                await ssh.CheckTransportAsync(Current, cancelToken).WaitAsync(Remaining(), cancelToken);
                 if (!Current() || card.BlockedByKeyChange) return;
                 if (!ssh.IsSshConnected && ssh.AdminMirrorId != null)
                 {
                     // Allow the mirror to observe the old transport closing before reserving a new slot.
-                    await Task.Delay(750).WaitAsync(Remaining());
+                    await Task.Delay(750, cancelToken).WaitAsync(Remaining(), cancelToken);
                     if (!Current()) return;
                 }
                 if (!ssh.IsSshConnected && !ssh.CanAutoConnect)
@@ -366,10 +607,14 @@ public partial class AdminPanel : UserControl, IDisposable
             if (action != null) await action();
             if (!Current() || VpsDetails.Content is not ServerAdministrationCard active) return;
             VpsDetails.Tag = awaitReadiness ? "Проверяем готовность службы…" : "Подключение…";
-            await CheckAccessAsync(active, trySsh, awaitReadiness).WaitAsync(Remaining());
+            await CheckAccessAsync(active, trySsh, awaitReadiness, cancelToken).WaitAsync(Remaining(), cancelToken);
             if (Current() && VpsDetails.Content is ServerAdministrationCard replacement && !ReferenceEquals(active, replacement) &&
                 replacement.SshActionServer?.IsSshConnected == true)
-                await CheckAccessAsync(replacement, false, false).WaitAsync(Remaining());
+                await CheckAccessAsync(replacement, false, false, cancelToken).WaitAsync(Remaining(), cancelToken);
+        }
+        catch (OperationCanceledException) when (cancelToken.IsCancellationRequested)
+        {
+            result = "cancelled";
         }
         catch (Exception error)
         {
@@ -385,6 +630,11 @@ public partial class AdminPanel : UserControl, IDisposable
         }
         finally
         {
+            if (ownedCts != null && ReferenceEquals(accessCts, ownedCts))
+            {
+                accessCts = null;
+                ownedCts.Dispose();
+            }
             if (Current() && result == "ok" && VpsDetails.Content is ServerAdministrationCard { ShowDashboard: false }) result = "unconfirmed";
             Trace.WriteLine($"Management attempt={attempt} ms={elapsed.ElapsedMilliseconds} result={(Current() ? result : "stale")}");
             if (Current())
@@ -395,11 +645,12 @@ public partial class AdminPanel : UserControl, IDisposable
         }
     }
 
-    private async Task CheckAccessAsync(ServerAdministrationCard card, bool trySsh, bool awaitReadiness)
+    private async Task CheckAccessAsync(ServerAdministrationCard card, bool trySsh, bool awaitReadiness, CancellationToken cancellationToken = default)
     {
         long selection = cardSelection;
         bool Current() => selection == cardSelection && ReferenceEquals(VpsDetails.Content, card) &&
-            !directSessionsDisposed && VpsDetails.IsVisible && card.IsAvailable && !card.BlockedByKeyChange;
+            !directSessionsDisposed && VpsDetails.IsVisible && card.IsAvailable && !card.BlockedByKeyChange &&
+            !cancellationToken.IsCancellationRequested;
         if (!Current()) return;
         card.AccessNotice = "";
         try
@@ -410,10 +661,10 @@ public partial class AdminPanel : UserControl, IDisposable
                 if (card.DirectSession is { } old)
                 {
                     card.SetDirectSession(null);
-                    await old.Closed;
+                    await old.Closed.WaitAsync(cancellationToken);
                     if (!Current()) return;
                 }
-                await server.ToggleSshCommand.ExecuteAsync(null);
+                await server.ToggleSshAsync(cancellationToken);
                 if (!Current()) return;
                 if (server.AdminMirrorId != null && !server.IsSshConnected)
                 {
@@ -425,24 +676,28 @@ public partial class AdminPanel : UserControl, IDisposable
             }
             if (!card.HasIdentity)
             {
-                if (server != null) await server.RefreshQuickProfilesAsync();
+                if (server != null) await server.RefreshQuickProfilesAsync().WaitAsync(cancellationToken);
                 return;
             }
-            await RefreshCardStatusAsync(card);
+            await RefreshCardStatusAsync(card).WaitAsync(cancellationToken);
             for (int retry = 0; awaitReadiness && retry < 6 && Current() && !card.ShowDashboard &&
                 server?.IsSshConnected == true && !card.ShowOperations && !server.RequiresStart && !server.RightsDenied; retry++)
             {
-                await Task.Delay(1000);
-                if (Current()) await RefreshCardStatusAsync(card);
+                await Task.Delay(1000, cancellationToken);
+                if (Current()) await RefreshCardStatusAsync(card).WaitAsync(cancellationToken);
             }
-            if (Current() && card.ShowDashboard) await ReadServiceStatusAsync(card);
+            if (Current() && card.ShowDashboard) await ReadServiceStatusAsync(card).WaitAsync(cancellationToken);
             if (!card.HasPinnedAccess && server?.AdminMirrorId != null || !Current() || card.ShowOperations || !card.CanStartDirectSession || AdminModel is not { } model) return;
             var candidates = card.Profiles.Where(ServerAdministrationCard.NeedsSeparateSession).ToArray();
             if (card.ChosenGrant is { } chosen && candidates.Contains(chosen))
-                await ConnectInvitationAsync(card, model, chosen, selection);
+                await ConnectInvitationAsync(card, model, chosen, selection).WaitAsync(cancellationToken);
             else if (candidates.Length == 1)
-                await ConnectInvitationAsync(card, model, candidates[0], selection);
+                await ConnectInvitationAsync(card, model, candidates[0], selection).WaitAsync(cancellationToken);
             else card.AccessNotice = "Выберите приглашение через «Подключиться по MIGA».";
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception error)
         {
@@ -461,6 +716,7 @@ public partial class AdminPanel : UserControl, IDisposable
         if (card.EditingOwner && VpsDetails.Tag == null)
         {
             card.EditingOwner = false;
+            foreach (var s in card.SshRecords) s.DiscardUnsavedCardEdits();
             card.Notify();
             return true;
         }
@@ -473,9 +729,17 @@ public partial class AdminPanel : UserControl, IDisposable
     private void ShowVpsList()
     {
         var server = VpsTable.SelectedItem;
-        if (VpsDetails.Content is ServerAdministrationCard { Ssh: { IsDraft: true } draft })
-            sshCards.Remove(draft);
+        var openCard = VpsDetails.Content as ServerAdministrationCard;
         ResetAccessView();
+        if (openCard != null)
+        {
+            foreach (var s in openCard.SshRecords) s.DiscardUnsavedCardEdits();
+            if (openCard.Ssh is { IsDraft: true } draft)
+            {
+                draft.DiscardUnsavedCardEdits();
+                sshCards.Remove(draft);
+            }
+        }
         SetDetailsCard(null);
         VpsDetails.Visibility = BackToVpsHost.Visibility = Visibility.Collapsed;
         AddVps.Visibility = VpsTable.Visibility = Visibility.Visible;
@@ -585,6 +849,7 @@ public partial class AdminPanel : UserControl, IDisposable
         {
             draft.ConnectionName = card.DisplayName;
             draft.ServerIp = card.HasPinnedAccess ? "" : card.ServerIp;
+            draft.MarkClean();
         }
     }
 
@@ -598,6 +863,7 @@ public partial class AdminPanel : UserControl, IDisposable
         var server = CreateServer();
         server.IsDraft = true;
         server.AdminMirrorId = mirrorId;
+        server.MarkClean();
         ShowDetails(GetSshCard(server));
     }
 
@@ -749,6 +1015,7 @@ public partial class AdminPanel : UserControl, IDisposable
                 if (previous?.SshCredentialId is { } oldId && oldId != entry.SshCredentialId)
                     RemoveUnusedPassword(oldId);
             }
+            server.CancelSshPasswordEdit();
             server.AcceptSavedSshPassword();
             server.MarkClean();
             return true;
@@ -840,6 +1107,7 @@ public partial class AdminPanel : UserControl, IDisposable
     {
         managementIdle.Stop();
         directSessionsDisposed = true;
+        CancelAutoAccess();
         CloseDirectSessions();
         foreach (var server in servers) server.DisconnectSsh();
         editorLock?.Dispose();

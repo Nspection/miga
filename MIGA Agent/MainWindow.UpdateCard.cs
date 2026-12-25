@@ -375,7 +375,26 @@ namespace MIGA_Agent.Views
                 offer = CurrentValidUpdateOffer(DateTimeOffset.UtcNow);
                 if (offer == null || _updateCardController.OfferKey == null ||
                     !string.Equals(offer.Context.Key, _updateCardController.OfferKey, StringComparison.Ordinal))
+                {
+                    UpdateLog.Warn("update notice install skipped: offer is missing or stale");
                     return;
+                }
+                if (DataContext is MainViewModel viewModel)
+                {
+                    var preBlocker = UpdateWindow.DiagnosePreInstallBlocker(
+                        viewModel, _adminPanel, _updateCoordinator.Options,
+                        _updateCoordinator.Preflight, offer.Candidate, offer.Candidate.Windows.ProductVersion);
+                    if (preBlocker != null)
+                    {
+                        var noticeCached = UpdatePackageCache.HasExpectedFileSize(offer.Candidate, _updateCoordinator.Options) &&
+                            await UpdatePackageCache.IsUsableAsync(offer.Candidate, _updateCoordinator.Options);
+                        if (_updateCardClosed) return;
+                        UpdateLog.Warn($"update notice install blocked: {preBlocker.LogSummary} cached={noticeCached}");
+                        var blockedWindow = OpenOrActivateUpdateWindow();
+                        blockedWindow?.ShowOfferWithBlocker(offer.Candidate, preBlocker, noticeCached);
+                        return;
+                    }
+                }
                 // A cached package changes the consent text and its action ("Пакет уже скачан."
                 // / "Установить"). Existence and size are cheap metadata; hashing runs off the
                 // UI thread and only when a file with the signed size actually exists. Without
@@ -422,8 +441,16 @@ namespace MIGA_Agent.Views
             // the card is dismissed and the standard process is opened.
             var accepted = CurrentValidUpdateOffer(DateTimeOffset.UtcNow);
             if (accepted == null || offer == null ||
-                !string.Equals(accepted.Context.Key, offer.Context.Key, StringComparison.Ordinal)) return;
-            if (_updateCoordinator.IsInstallOperationInProgress) return;
+                !string.Equals(accepted.Context.Key, offer.Context.Key, StringComparison.Ordinal))
+            {
+                UpdateLog.Warn("update notice install stopped after confirmation: offer changed or expired");
+                return;
+            }
+            if (_updateCoordinator.IsInstallOperationInProgress)
+            {
+                UpdateLog.Warn("update notice install skipped after confirmation: another install operation is in progress");
+                return;
+            }
             // Only now, after consent, the card leaves the screen and the standard update
             // window opens. Its BeginInstallFromNotification skips the duplicate prompt but
             // keeps the single-operation gate, free-space check, offer revalidation and the

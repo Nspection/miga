@@ -24,11 +24,16 @@ namespace MIGA_Agent.Views
         private bool restartRequired;
         private bool operationHeld;
         private bool installFlowActive;
+        private bool revalidatingForInstall;
         // L-1: actual closure of THIS window. Set only by OnClosed, so a close that the
         // installing guard cancelled does not end the lifetime. IsLoaded stays true after
         // Close() and must not be used for this.
         private bool windowClosed;
         private Task? installFlowTask;
+        private UpdateBlockInfo? activeBlock;
+
+        /// <summary>Test seam: lets isolated UI tests attach an AdminPanel without a MainWindow.</summary>
+        internal AdminPanel? AdminPanelOverride { get; set; }
 
         /// <summary>Test observability: the window was really closed (not a cancelled close).</summary>
         internal bool IsWindowClosed => windowClosed;
@@ -36,11 +41,16 @@ namespace MIGA_Agent.Views
         internal bool IsInstallFlowActive => installFlowActive;
         /// <summary>Test observability: the task started by the install button / in-app card.</summary>
         internal Task? InstallFlowTask => installFlowTask;
+        /// <summary>Test observability: the active inline block callout reason, if any.</summary>
+        internal UpdateBlockInfo? ActiveBlock => activeBlock;
+
+        private AdminPanel? ResolveAdminPanel() => AdminPanelOverride ?? (Owner as MainWindow)?.AdminPanelInstance;
 
         private void ClearOffer()
         {
             candidate = null;
             package = null;
+            HideBlockCallout();
             AvailableCard.Visibility = Visibility.Collapsed;
             InstallButton.Visibility = Visibility.Collapsed;
         }
@@ -60,6 +70,7 @@ namespace MIGA_Agent.Views
             // never start a second check (single-flight gate, review P2).
             coordinator.CheckFinished += OnBackgroundCheckFinished;
             if (coordinator.CheckGate.IsBusy) ShowChecking();
+            Activated += (_, _) => RefreshLiveBlocker();
             this.Closed += (_, _) =>
             {
                 coordinator.CheckFinished -= OnBackgroundCheckFinished;
@@ -69,22 +80,26 @@ namespace MIGA_Agent.Views
 
         private void OnBackgroundCheckFinished(UpdateCheckResult result)
         {
+            if (revalidatingForInstall || installFlowActive || installing || downloadCancellation != null) return;
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (installing || restartRequired || downloadCancellation != null) return;
+                if (revalidatingForInstall || installFlowActive || installing || restartRequired || downloadCancellation != null) return;
                 RefreshHeader();
                 switch (result.Status)
                 {
                     case UpdateCheckStatus.UpdateAvailable when result.Candidate is { } value:
-                        ShowAvailable(value);
+                        if (!BlockCallout.IsVisible && !ErrorCard.IsVisible)
+                            ShowAvailable(value);
                         break;
                     case UpdateCheckStatus.UpToDate:
                         candidate = null;
+                        HideBlockCallout();
                         AvailableCard.Visibility = Visibility.Collapsed;
                         StatusText.Text = "";
                         break;
                     case UpdateCheckStatus.Failed:
                         candidate = null;
+                        HideBlockCallout();
                         AvailableCard.Visibility = Visibility.Collapsed;
                         StatusText.Text = "";
                         break;
@@ -100,11 +115,35 @@ namespace MIGA_Agent.Views
         /// </summary>
         internal void BeginInstallFromNotification(UpdateOffer offer, bool cachedPackage = false)
         {
-            if (installFlowActive || installing || windowClosed || closing || restartRequired ||
-                coordinator.IsInstallOperationInProgress || downloadCancellation != null) return;
+            if (windowClosed || closing) return;
+            if (installFlowActive || installing || downloadCancellation != null)
+            {
+                UpdateLog.Info("begin install from notification skipped: install flow already active in window");
+                return;
+            }
+            if (restartRequired)
+            {
+                UpdateLog.Warn("begin install from notification blocked: reboot required");
+                ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
+                return;
+            }
+            if (coordinator.IsInstallOperationInProgress)
+            {
+                UpdateLog.Warn("begin install from notification blocked: another install operation is in progress");
+                if (candidate is { } shown)
+                    ShowBlockCallout(UpdateBlockInfo.OperationInProgress(shown.Windows.ProductVersion), shown, cachedPackage);
+                else
+                    StatusText.Text = UpdateTexts.OperationInProgress;
+                return;
+            }
             var current = coordinator.CurrentOffer;
             if (current == null || current.Context.Key != offer.Context.Key ||
-                !current.IsFreshAt(DateTimeOffset.UtcNow)) return;
+                !current.IsFreshAt(DateTimeOffset.UtcNow))
+            {
+                UpdateLog.Warn("begin install from notification stopped: offer changed or expired");
+                StatusText.Text = UpdateTexts.OfferChanged;
+                return;
+            }
             ShowAvailable(current.Candidate);
             // The in-app card asked for the standard confirmation itself and only calls this
             // after the user accepted it. Do not ask a second time; all other checks below
@@ -112,6 +151,12 @@ namespace MIGA_Agent.Views
             // installer hand-off) still apply unchanged.
             // cachedPackage says the consent covered installing the cached package only.
             installFlowTask = BeginInstallFlowAsync(current.Candidate, alreadyConfirmed: true, cachedConsent: cachedPackage);
+        }
+
+        internal void ShowOfferWithBlocker(UpdateCandidate selected, UpdateBlockInfo blocker, bool packageCached)
+        {
+            ShowAvailable(selected);
+            ShowBlockCallout(blocker, selected, packageCached);
         }
 
         private void ShowChecking()
@@ -142,6 +187,12 @@ namespace MIGA_Agent.Views
                     var position = target.TransformToAncestor(ContentScroll).Transform(new Point(0, 0));
                     var wanted = ContentScroll.VerticalOffset + position.Y + target.ActualHeight + 12 -
                                  ContentScroll.ViewportHeight;
+                    if (BlockCallout.IsVisible)
+                    {
+                        var blockPosition = BlockCallout.TransformToAncestor(ContentScroll).Transform(new Point(0, 0));
+                        var minVisibleTop = ContentScroll.VerticalOffset + blockPosition.Y - 8;
+                        if (wanted > minVisibleTop) wanted = minVisibleTop;
+                    }
                     var offset = Math.Clamp(wanted, 0, ContentScroll.ScrollableHeight);
                     if (Math.Abs(offset - ContentScroll.VerticalOffset) > 0.5)
                         ContentScroll.ScrollToVerticalOffset(offset);
@@ -333,6 +384,7 @@ namespace MIGA_Agent.Views
             candidate = value;
             DetailsButton.IsEnabled = true;
             HideErrorActions();
+            HideBlockCallout();
             AvailableCard.Visibility = Visibility.Visible;
             AvailableText.Text = UpdateTexts.Available(value.Windows.ProductVersion);
             MetaText.Text = UpdateTexts.Meta(value.Artifact.Size, value.Payload.GeneratedAt);
@@ -345,6 +397,92 @@ namespace MIGA_Agent.Views
             InstallButton.Content = UpdateTexts.UpdateButton(value.Windows.ProductVersion);
             InstallButton.Visibility = Visibility.Visible;
             StatusText.Text = "";
+        }
+
+        private void ShowBlockCallout(UpdateBlockInfo blocker, UpdateCandidate selected, bool packageCached)
+        {
+            activeBlock = blocker;
+            BlockTitleText.Text = blocker.Title;
+            BlockReasonText.Text = blocker.Reason;
+            BlockStepText.Text = blocker.Step;
+            if (packageCached)
+            {
+                BlockCacheNoteText.Text =
+                    $"Скачанный пакет {selected.Windows.ProductVersion} сохранён в кэше — повторная загрузка не потребуется.";
+                BlockCacheNoteText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                BlockCacheNoteText.Text = "";
+                BlockCacheNoteText.Visibility = Visibility.Collapsed;
+            }
+            if (!string.IsNullOrWhiteSpace(blocker.NavLabel))
+            {
+                BlockNavigateButton.Content = blocker.NavLabel;
+                BlockNavigateButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                BlockNavigateButton.Content = "";
+                BlockNavigateButton.Visibility = Visibility.Collapsed;
+            }
+            BlockOpenLogButton.Visibility = blocker.OpenLogAction ? Visibility.Visible : Visibility.Collapsed;
+            BlockActionsPanel.Visibility = BlockNavigateButton.Visibility == Visibility.Visible ||
+                                           BlockOpenLogButton.Visibility == Visibility.Visible
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            BlockCallout.Visibility = Visibility.Visible;
+            AvailableCard.Visibility = Visibility.Visible;
+            InstallButton.Content = UpdateTexts.UpdateButton(selected.Windows.ProductVersion);
+            InstallButton.Visibility = Visibility.Visible;
+            StatusText.Text = "";
+            ScrollOfferIntoView();
+        }
+
+        private void HideBlockCallout()
+        {
+            activeBlock = null;
+            BlockCallout.Visibility = Visibility.Collapsed;
+            BlockTitleText.Text = "";
+            BlockReasonText.Text = "";
+            BlockStepText.Text = "";
+            BlockCacheNoteText.Text = "";
+            BlockCacheNoteText.Visibility = Visibility.Collapsed;
+            BlockNavigateButton.Content = "";
+            BlockNavigateButton.Visibility = Visibility.Collapsed;
+            BlockOpenLogButton.Visibility = Visibility.Collapsed;
+            BlockActionsPanel.Visibility = Visibility.Collapsed;
+        }
+
+        private void RefreshLiveBlocker()
+        {
+            if (!BlockCallout.IsVisible || activeBlock == null || installing || installFlowActive || candidate == null)
+                return;
+            if (activeBlock.Code is UpdateBlockCode.UacCancelled or UpdateBlockCode.ElevatedFailed)
+                return;
+            var current = DiagnosePreInstallBlocker(
+                model, ResolveAdminPanel(), coordinator.Options,
+                coordinator.Preflight, candidate, candidate.Windows.ProductVersion);
+            if (current == null)
+                HideBlockCallout();
+            else if (current != activeBlock)
+                ShowBlockCallout(current, candidate, BlockCacheNoteText.Visibility == Visibility.Visible);
+        }
+
+        private async void BlockNavigateButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (activeBlock is not { } blocker || installing) return;
+            if (Owner is MainWindow main)
+            {
+                Close();
+                await main.NavigateToUpdateBlockerAsync(blocker);
+                return;
+            }
+            if (blocker.NavigateToVps && ResolveAdminPanel() is { } panel)
+            {
+                panel.FocusBlocker(blocker);
+                Close();
+            }
         }
 
         private void DetailsButton_Click(object sender, RoutedEventArgs e)
@@ -383,16 +521,52 @@ namespace MIGA_Agent.Views
         /// </summary>
         private async Task BeginInstallFlowAsync(UpdateCandidate selected, bool alreadyConfirmed = false, bool cachedConsent = false)
         {
-            if (installFlowActive || installing || restartRequired || closing || windowClosed ||
-                coordinator.IsInstallOperationInProgress ||
-                downloadCancellation != null || !IsSameCurrentOffer(UpdateOfferContext.Windows(selected,
-                    coordinator.Installed, coordinator.CurrentSource, coordinator.Options.Channel)))
+            if (windowClosed || closing) return;
+            if (installFlowActive || installing || downloadCancellation != null)
+            {
+                UpdateLog.Info("begin install skipped: install flow already active in window");
                 return;
+            }
+            if (restartRequired)
+            {
+                UpdateLog.Warn("begin install blocked: reboot required");
+                ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
+                return;
+            }
+            if (coordinator.IsInstallOperationInProgress)
+            {
+                UpdateLog.Warn("begin install blocked: another install operation is in progress");
+                ShowBlockCallout(UpdateBlockInfo.OperationInProgress(selected.Windows.ProductVersion), selected,
+                    package != null || cachedConsent);
+                return;
+            }
+            if (!IsSameCurrentOffer(UpdateOfferContext.Windows(selected,
+                    coordinator.Installed, coordinator.CurrentSource, coordinator.Options.Channel)))
+            {
+                UpdateLog.Warn("begin install stopped: offer context changed before start");
+                StatusText.Text = UpdateTexts.OfferChanged;
+                return;
+            }
             installFlowActive = true;
             try
             {
                 var expected = UpdateOfferContext.Windows(selected, coordinator.Installed,
                     coordinator.CurrentSource, coordinator.Options.Channel);
+                var preBlocker = DiagnosePreInstallBlocker(
+                    model, ResolveAdminPanel(), coordinator.Options,
+                    coordinator.Preflight, selected, selected.Windows.ProductVersion);
+                if (preBlocker != null)
+                {
+                    var cachedOnBlock = package != null || cachedConsent ||
+                        (UpdatePackageCache.HasExpectedFileSize(selected, coordinator.Options) &&
+                         await UpdatePackageCache.IsUsableAsync(selected, coordinator.Options));
+                    if (windowClosed) return;
+                    UpdateLog.Warn($"update blocked before start: {preBlocker.LogSummary} cached={cachedOnBlock}");
+                    ShowBlockCallout(preBlocker, selected, cachedOnBlock);
+                    return;
+                }
+                HideBlockCallout();
+
                 if (!alreadyConfirmed)
                 {
                     // The retained error card stays visible until the user really starts a new
@@ -409,6 +583,7 @@ namespace MIGA_Agent.Views
                     if (windowClosed) return;
                     if (!IsSameCurrentOffer(expected))
                     {
+                        UpdateLog.Warn("begin install stopped after cache probe: offer context changed");
                         StatusText.Text = UpdateTexts.OfferChanged;
                         return;
                     }
@@ -424,20 +599,26 @@ namespace MIGA_Agent.Views
                 if (windowClosed) return;
                 if (!IsSameCurrentOffer(expected))
                 {
+                    UpdateLog.Warn("begin install stopped after confirmation: offer context changed");
                     StatusText.Text = UpdateTexts.OfferChanged;
                     return;
                 }
 
-                var space = coordinator.Preflight.CheckFreeSpace(selected);
-                if (!space.Ok)
+                var blockerAfterConfirm = DiagnosePreInstallBlocker(
+                    model, ResolveAdminPanel(), coordinator.Options,
+                    coordinator.Preflight, selected, selected.Windows.ProductVersion);
+                if (blockerAfterConfirm != null)
                 {
-                    StatusText.Text = UpdateTexts.NotEnoughSpace(space.Required, space.Available);
+                    UpdateLog.Warn($"update blocked after confirmation: {blockerAfterConfirm.LogSummary} cached={cachedConsent}");
+                    ShowBlockCallout(blockerAfterConfirm, selected, cachedConsent || package != null);
                     return;
                 }
 
                 if (!coordinator.TryBeginInstallOperation())
                 {
-                    StatusText.Text = UpdateTexts.OperationInProgress;
+                    UpdateLog.Warn("begin install blocked: TryBeginInstallOperation returned false");
+                    ShowBlockCallout(UpdateBlockInfo.OperationInProgress(selected.Windows.ProductVersion), selected,
+                        cachedConsent || package != null);
                     return;
                 }
                 operationHeld = true;
@@ -580,37 +761,45 @@ namespace MIGA_Agent.Views
         /// </summary>
         private async Task<bool> RevalidateBeforeInstallerAsync(UpdateOfferContext expected, CancellationToken token)
         {
-            for (var attempt = 0; attempt < 3; attempt++)
+            revalidatingForInstall = true;
+            try
             {
-                while (coordinator.CheckGate.IsBusy)
+                for (var attempt = 0; attempt < 3; attempt++)
                 {
-                    await Task.Delay(100, token);
+                    while (coordinator.CheckGate.IsBusy)
+                    {
+                        await Task.Delay(100, token);
+                        if (windowClosed) return false;
+                    }
                     if (windowClosed) return false;
+                    var result = await coordinator.CheckAsync(token);
+                    if (windowClosed) return false;
+                    if (result.Status == UpdateCheckStatus.Busy) continue;
+                    if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } fresh)
+                    {
+                        UpdateLog.Warn($"pre-install revalidation stopped status={result.Status} " +
+                                       $"code={result.Failure?.WireCode ?? "OK"}");
+                        StatusText.Text = result.Failure?.UserText ?? UpdateTexts.Stale;
+                        return false;
+                    }
+                    var actual = UpdateOfferContext.Windows(fresh, coordinator.Installed,
+                        coordinator.CurrentSource, coordinator.Options.Channel);
+                    if (actual.Key != expected.Key)
+                    {
+                        UpdateLog.Warn("pre-install revalidation: offer context changed; installation refused");
+                        StatusText.Text = UpdateTexts.OfferChanged;
+                        return false;
+                    }
+                    return true;
                 }
                 if (windowClosed) return false;
-                var result = await coordinator.CheckAsync(token);
-                if (windowClosed) return false;
-                if (result.Status == UpdateCheckStatus.Busy) continue;
-                if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } fresh)
-                {
-                    UpdateLog.Warn($"pre-install revalidation stopped status={result.Status} " +
-                                   $"code={result.Failure?.WireCode ?? "OK"}");
-                    StatusText.Text = result.Failure?.UserText ?? UpdateTexts.Stale;
-                    return false;
-                }
-                var actual = UpdateOfferContext.Windows(fresh, coordinator.Installed,
-                    coordinator.CurrentSource, coordinator.Options.Channel);
-                if (actual.Key != expected.Key)
-                {
-                    UpdateLog.Warn("pre-install revalidation: offer context changed; installation refused");
-                    StatusText.Text = UpdateTexts.OfferChanged;
-                    return false;
-                }
-                return true;
+                StatusText.Text = "Не удалось подтвердить актуальность обновления. Повторите попытку.";
+                return false;
             }
-            if (windowClosed) return false;
-            StatusText.Text = "Не удалось подтвердить актуальность обновления. Повторите попытку.";
-            return false;
+            finally
+            {
+                revalidatingForInstall = false;
+            }
         }
 
         private void ResetDownloadUi(UpdateCandidate selected)
@@ -622,6 +811,47 @@ namespace MIGA_Agent.Views
             InstallButton.IsEnabled = true;
             DetailsButton.IsEnabled = true;
             SetCheckEnabled(true);
+        }
+
+        internal static UpdateBlockInfo? DiagnosePreInstallBlocker(
+            MainViewModel model,
+            AdminPanel? adminPanel,
+            UpdateOptions options,
+            UpdatePreflight? preflight = null,
+            UpdateCandidate? candidate = null,
+            string? targetVersion = null,
+            int excludeProcessId = 0)
+        {
+            if (UpdateRecovery.ServiceStartBlockReason(options) is { } serviceReason)
+                return UpdateBlockInfo.ServiceBlock(serviceReason);
+
+            if (adminPanel?.DiagnoseUpdateBlocker(targetVersion) is { } adminBlocker)
+                return adminBlocker;
+
+            if (model.IsBusyForUpdate)
+                return UpdateBlockInfo.VpnBusy(targetVersion);
+
+            if (model.NeedsCloseConfirmation || model.HasUnsavedChanges)
+                return UpdateBlockInfo.VpnDirty(targetVersion);
+
+            if (preflight != null)
+            {
+                var others = preflight.FindOtherSessionInstances();
+                foreach (var other in others)
+                {
+                    if (excludeProcessId != 0 && other.ProcessId == excludeProcessId) continue;
+                    return UpdateBlockInfo.SecondSession(other.User, targetVersion);
+                }
+
+                if (candidate != null)
+                {
+                    var space = preflight.CheckFreeSpace(candidate);
+                    if (!space.Ok)
+                        return UpdateBlockInfo.LowSpace(space.Required, space.Available, targetVersion);
+                }
+            }
+
+            return null;
         }
 
         internal static string? CloseBlockReason(MainViewModel model, bool adminBlocked)
@@ -639,8 +869,10 @@ namespace MIGA_Agent.Views
         {
             token.ThrowIfCancellationRequested();
             if (windowClosed) return;
+            var targetVersion = selected.Windows.ProductVersion;
             if (UpdateRecovery.ServiceStartBlockReason(coordinator.Options) is { } reason)
             {
+                UpdateLog.Warn($"install blocked before launch: service_start_block reason=\"{reason}\"");
                 ClearOffer();
                 Progress.Visibility = Visibility.Collapsed;
                 SetCheckEnabled(true);
@@ -650,10 +882,27 @@ namespace MIGA_Agent.Views
             var others = coordinator.Preflight.FindOtherSessionInstances();
             if (others.Count > 0)
             {
-                var user = others[0].User is { Length: > 0 } name ? $" ({name})" : "";
-                UpdateDialog.Info(this, "MIGA открыта в другом сеансе", UpdateTexts.SecondSession, UpdateTexts.UnderstoodButton);
-                StatusText.Text = UpdateTexts.SecondSession + user;
+                var blocker = UpdateBlockInfo.SecondSession(others[0].User, targetVersion);
+                UpdateLog.Warn($"install blocked after verify: {blocker.LogSummary} cached=true");
                 ResetDownloadUi(selected);
+                ShowBlockCallout(blocker, selected, packageCached: true);
+                return;
+            }
+
+            if (ResolveAdminPanel()?.DiagnoseUpdateBlocker(targetVersion) is { } adminPreBlocker)
+            {
+                UpdateLog.Warn($"install blocked after verify: {adminPreBlocker.LogSummary} cached=true");
+                ResetDownloadUi(selected);
+                ShowBlockCallout(adminPreBlocker, selected, packageCached: true);
+                return;
+            }
+
+            if (model.IsBusyForUpdate)
+            {
+                var busyBlocker = UpdateBlockInfo.VpnBusy(targetVersion);
+                UpdateLog.Warn($"install blocked after verify: {busyBlocker.LogSummary} cached=true");
+                ResetDownloadUi(selected);
+                ShowBlockCallout(busyBlocker, selected, packageCached: true);
                 return;
             }
 
@@ -662,7 +911,10 @@ namespace MIGA_Agent.Views
                 if (!UpdateDialog.Confirm(this, "Неприменённые изменения", UpdateTexts.UnsavedChanges,
                         UpdateTexts.ApplyChangesButton, UpdateTexts.CancelButton))
                 {
+                    var vpnBlocker = UpdateBlockInfo.VpnDirty(targetVersion);
+                    UpdateLog.Warn($"install blocked after verify: user declined applying VPN changes ({vpnBlocker.LogSummary}) cached=true");
                     ResetDownloadUi(selected);
+                    ShowBlockCallout(vpnBlocker, selected, packageCached: true);
                     return;
                 }
                 var applied = await model.SaveAndApplyConfigurationAsync();
@@ -670,23 +922,20 @@ namespace MIGA_Agent.Views
                 if (windowClosed) return;
                 if (!applied)
                 {
-                    StatusText.Text = "Изменения не применены. Обновление отменено.";
+                    var vpnBlocker = UpdateBlockInfo.VpnDirty(targetVersion);
+                    UpdateLog.Warn($"install blocked after verify: applying VPN changes failed ({vpnBlocker.LogSummary}) cached=true");
                     ResetDownloadUi(selected);
+                    ShowBlockCallout(vpnBlocker, selected, packageCached: true);
                     return;
                 }
             }
 
-            if (CloseBlockReason(model, Owner is MainWindow { AdminBlocksUpdate: true }) is { } blocked)
+            if (DiagnosePreInstallBlocker(model, ResolveAdminPanel(), coordinator.Options,
+                    coordinator.Preflight, selected, targetVersion) is { } preInstallBlocker)
             {
-                StatusText.Text = blocked;
+                UpdateLog.Warn($"install blocked after verify: {preInstallBlocker.LogSummary} cached=true");
                 ResetDownloadUi(selected);
-                return;
-            }
-            var space = coordinator.Preflight.CheckFreeSpace(selected);
-            if (!space.Ok)
-            {
-                StatusText.Text = UpdateTexts.NotEnoughSpace(space.Required, space.Available);
-                ResetDownloadUi(selected);
+                ShowBlockCallout(preInstallBlocker, selected, packageCached: true);
                 return;
             }
 
@@ -696,6 +945,7 @@ namespace MIGA_Agent.Views
             DetailsButton.IsEnabled = false;
             InstallButton.Visibility = Visibility.Collapsed;
             CancelDownloadButton.Visibility = Visibility.Collapsed;
+            HideBlockCallout();
             Progress.IsIndeterminate = true;
             Progress.Visibility = Visibility.Visible;
             StatusText.Text = UpdateTexts.Installing;
@@ -704,22 +954,50 @@ namespace MIGA_Agent.Views
 
             if (coordinator.Options.UserCache)
             {
+                UpdateBlockInfo? lateBlocker = null;
                 try
                 {
-                    bool ready = await ElevatedUpdate.StartAsync(selected, downloaded, helper =>
-                        CloseBlockReason(model, Owner is MainWindow { AdminBlocksUpdate: true }) == null &&
-                        !System.Linq.Enumerable.Any(coordinator.Preflight.FindOtherSessionInstances(), p => p.ProcessId != helper));
+                    var startResult = await ElevatedUpdate.StartAsync(selected, downloaded, helper =>
+                    {
+                        lateBlocker = DiagnosePreInstallBlocker(
+                            model, ResolveAdminPanel(), coordinator.Options,
+                            coordinator.Preflight, candidate: null, targetVersion, excludeProcessId: helper);
+                        if (lateBlocker != null)
+                        {
+                            UpdateLog.Warn($"elevated pre-close guard blocked: {lateBlocker.LogSummary} helper_pid={helper} cached=true");
+                            return false;
+                        }
+                        return true;
+                    });
                     if (windowClosed) return;
-                    if (ready) { CloseForUpdate(); return; }
+                    if (startResult.Started) { CloseForUpdate(); return; }
+                    if (lateBlocker != null)
+                    {
+                        RestoreBlockedInstallUi(selected, lateBlocker, packageCached: true);
+                        return;
+                    }
+                    var detail = startResult.Detail ?? ElevatedUpdate.DescribeFailure(startResult.Reason);
+                    var elevatedBlocker = UpdateBlockInfo.ElevatedFailed(
+                        coordinator.Installed.ReleaseVersion, targetVersion, detail);
+                    UpdateLog.Warn($"elevated helper refused install: {elevatedBlocker.LogSummary} helper_reason={startResult.Reason} cached=true");
+                    RestoreBlockedInstallUi(selected, elevatedBlocker, packageCached: true);
+                    return;
                 }
                 catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223)
                 {
-                    FinishInstallFailure(selected, "Установка отменена. Подключение сохранено.");
+                    var uacBlocker = UpdateBlockInfo.UacCancelled(coordinator.Installed.ReleaseVersion, targetVersion);
+                    UpdateLog.Warn($"install cancelled by UAC (win32=1223): {uacBlocker.LogSummary} cached=true");
+                    if (!windowClosed) RestoreBlockedInstallUi(selected, uacBlocker, packageCached: true);
                     return;
                 }
-                catch (Exception error) { UpdateLog.Warn("Installation helper: " + error.GetType().Name); }
-                FinishInstallFailure(selected, "Установка не подтверждена. Проверьте состояние обновления и журнал.");
-                return;
+                catch (Exception error)
+                {
+                    UpdateLog.Warn($"Installation helper failed: {error.GetType().Name}: {error.Message}");
+                    var elevatedBlocker = UpdateBlockInfo.ElevatedFailed(
+                        coordinator.Installed.ReleaseVersion, targetVersion);
+                    if (!windowClosed) RestoreBlockedInstallUi(selected, elevatedBlocker, packageCached: true);
+                    return;
+                }
             }
 
             InstallLaunchResult result;
@@ -747,17 +1025,16 @@ namespace MIGA_Agent.Views
             {
                 // Recheck immediately before the GUI exits: another session or unsaved
                 // configuration appearing after the first preflight must abort cleanly.
-                var lateOthers = coordinator.Preflight.FindOtherSessionInstances();
-                var lateBlock = CloseBlockReason(model, Owner is MainWindow { AdminBlocksUpdate: true });
-                if (lateOthers.Count > 0 || lateBlock != null)
+                var lateBlock = DiagnosePreInstallBlocker(
+                    model, ResolveAdminPanel(), coordinator.Options,
+                    coordinator.Preflight, candidate: null, targetVersion);
+                if (lateBlock != null)
                 {
-                    UpdateLog.Warn($"late pre-close guard: sessions={lateOthers.Count} unsaved={model.HasUnsavedChanges}");
+                    UpdateLog.Warn($"late pre-close guard blocked: {lateBlock.LogSummary} cached=true");
                     coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
                     if (result.PreviousTunnel is { } previous)
                         coordinator.Installer.RestoreTunnel(previous);
-                    FinishInstallFailure(selected,
-                        lateOthers.Count > 0 ? UpdateTexts.SecondSession : lateBlock,
-                        retryAvailable: false);
+                    RestoreBlockedInstallUi(selected, lateBlock, packageCached: true);
                     return;
                 }
                 UpdateLog.Info("handshake complete; closing the GUI for the installer");
@@ -775,6 +1052,17 @@ namespace MIGA_Agent.Views
             FinishInstallFailure(selected,
                 result.Failure?.UserText ?? UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion),
                 retryAvailable: !rebootRequired);
+        }
+
+        private void RestoreBlockedInstallUi(UpdateCandidate selected, UpdateBlockInfo blocker, bool packageCached)
+        {
+            installing = false;
+            Progress.IsIndeterminate = false;
+            Progress.Visibility = Visibility.Collapsed;
+            InstallNote.Visibility = Visibility.Collapsed;
+            CloseButton.Visibility = Visibility.Visible;
+            ResetDownloadUi(selected);
+            ShowBlockCallout(blocker, selected, packageCached);
         }
 
         /// <summary>

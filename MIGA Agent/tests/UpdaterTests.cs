@@ -104,6 +104,16 @@ internal static class UpdaterTests
             !machine.HardenDownloadStaging || UpdateMarkerStore.PathFor(interactive) != UpdateMarkerStore.PathFor(machine))
             throw new InvalidOperationException("GUI cache must be separate and observe machine recovery");
         cases++;
+        foreach (ElevatedFailureReason reason in Enum.GetValues<ElevatedFailureReason>())
+        {
+            var text = ElevatedUpdate.DescribeFailure(reason);
+            if (string.IsNullOrWhiteSpace(text))
+                throw new InvalidOperationException("Missing Russian description for " + reason);
+        }
+        var uacBlock = UpdateBlockInfo.UacCancelled("1.4.15", "1.4.16");
+        if (uacBlock.WireCode != "uac-cancel" || !uacBlock.LogSummary.Contains("code=uac-cancel", StringComparison.Ordinal))
+            throw new InvalidOperationException("UpdateBlockInfo summary formatting mismatch");
+        cases++;
         // Direct recovery-script harnesses must emulate the product's system-only
         // PSModulePath even when the test runner is PowerShell 7.
         var inheritedModulePath = Environment.GetEnvironmentVariable("PSModulePath") ?? "";

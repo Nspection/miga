@@ -300,6 +300,8 @@ public partial class AdminPanel
             if (previous == null) server.ServerIp = entry.Host;
             if (previous == null || previous.User != entry.User || previous.SshCredentialId != entry.SshCredentialId)
                 server.AcceptLocalCredentials(entry);
+            else
+                server.CancelSshPasswordEdit();
             if (!dirty || previous == null) server.MarkClean();
             if (previous == null)
             {

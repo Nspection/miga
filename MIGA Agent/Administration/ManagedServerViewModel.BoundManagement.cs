@@ -6,6 +6,7 @@ public partial class ManagedServerViewModel
 {
     private BoundVpsSsh? boundVpsSsh;
     private Guid? lastSavedByBoundAction;
+    private int hasActiveBoundOperation;
 
     internal sealed class VpsPasswordInput(string password, bool save)
     {
@@ -31,28 +32,38 @@ public partial class ManagedServerViewModel
         async Task<BoundVpsSsh.Result> RunAsync()
         {
             var inspectedState = ServerState.Unknown;
-            var result = await runner.RunAsync(accepted, action, IsCurrent,
-                binding => IsSshConnected && connectedHost == binding.SshHost && connectedUser == binding.SshUser,
-                binding =>
-                {
-                    connectedHost = binding.SshHost;
-                    connectedUser = binding.SshUser;
-                    IsSshConnected = true;
-                    SshButtonText = "Отключить SSH";
-                    SshRowStatus = "SSH подключён";
-                }, CredentialsAsync,
-                async inspection =>
-                {
-                    installation = inspection;
-                    managementRestored = true;
-                    VerifiedManagement = accepted;
-                    ObserveServerSettings(inspection.Dns, inspection.Log);
-                    SetServerState(inspectedState);
-                    await execute(inspection);
-                },
-                async inspection => { inspectedState = await ReadInstalledBuildStateAsync(inspection); });
+            hasActiveBoundOperation++;
+            BoundVpsSsh.Result result;
+            try
+            {
+                result = await runner.RunAsync(accepted, action, IsCurrent,
+                    binding => IsSshConnected && connectedHost == binding.SshHost && connectedUser == binding.SshUser,
+                    binding =>
+                    {
+                        connectedHost = binding.SshHost;
+                        connectedUser = binding.SshUser;
+                        IsSshConnected = true;
+                        SshButtonText = "Отключить SSH";
+                        SshRowStatus = "SSH подключён";
+                    }, CredentialsAsync,
+                    async inspection =>
+                    {
+                        installation = inspection;
+                        managementRestored = true;
+                        VerifiedManagement = accepted;
+                        ObserveServerSettings(inspection.Dns, inspection.Log);
+                        SetServerState(inspectedState);
+                        await execute(inspection);
+                    },
+                    async inspection => { inspectedState = await ReadInstalledBuildStateAsync(inspection); });
+            }
+            finally
+            {
+                hasActiveBoundOperation--;
+            }
 
             if (!_sshManager.IsConnected && IsSshConnected) DisconnectSsh();
+            if (PendingSshPassword != null) OnPropertyChanged(nameof(PendingSshPassword));
             return result;
         }
 

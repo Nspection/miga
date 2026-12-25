@@ -76,9 +76,13 @@ namespace MIGA_Agent.Updater
             }
         }
 
+        internal Func<IReadOnlyList<OtherMigaInstance>>? FindOtherSessionInstancesOverride { get; set; }
+        internal Func<UpdateCandidate, FreeSpaceCheck>? CheckFreeSpaceOverride { get; set; }
+
         /// <summary>MIGA.exe from this install directory running in any other session (or twice here).</summary>
         public IReadOnlyList<OtherMigaInstance> FindOtherSessionInstances()
         {
+            if (FindOtherSessionInstancesOverride != null) return FindOtherSessionInstancesOverride();
             var result = new List<OtherMigaInstance>();
             var current = CurrentSessionId;
             var currentPid = Environment.ProcessId;
@@ -120,6 +124,7 @@ namespace MIGA_Agent.Updater
 
         public FreeSpaceCheck CheckFreeSpace(UpdateCandidate candidate)
         {
+            if (CheckFreeSpaceOverride != null) return CheckFreeSpaceOverride(candidate);
             var required = candidate.Artifact.Size + candidate.Artifact.Size / 4;
             var paths = new List<string> { options.UpdatesRoot };
             var installerDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Installer");

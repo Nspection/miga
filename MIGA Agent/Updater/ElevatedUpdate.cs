@@ -11,10 +11,35 @@ using Microsoft.Win32.SafeHandles;
 
 namespace MIGA_Agent.Updater;
 
+internal enum ElevatedFailureReason : byte
+{
+    None = 0,
+    InvalidArgsOrNotAdmin = 1,
+    PipePeerMismatch = 2,
+    InvalidOrigin = 3,
+    StateUnavailable = 4,
+    ServiceStartBlocked = 5,
+    InvalidArtifact = 6,
+    LowDiskSpace = 7,
+    PackageHashMismatch = 8,
+    OperatorChanged = 9,
+    InstallerFailed = 10,
+    GuiWaitTimedOut = 11,
+    WatchRecoveryFailed = 12,
+    UnexpectedError = 13
+}
+
+internal readonly record struct ElevatedStartResult(
+    bool Started,
+    ElevatedFailureReason Reason = ElevatedFailureReason.None,
+    int HelperPid = 0,
+    string? Detail = null);
+
 // The GUI sends bytes, never a file name, MSI arguments, or a command to run.
 // Only the elevated process writes machine state and opens the staged package.
 internal static class ElevatedUpdate
 {
+    internal static Func<UpdateCandidate, DownloadedPackage, Func<int, bool>, Task<ElevatedStartResult>>? StartAsyncOverride { get; set; }
     internal const string Switch = "--install-verified-update";
     private const string Prefix = "MIGA.Install.";
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -93,10 +118,34 @@ while ([DateTime]::UtcNow -lt $limit) {
 }
 """;
 
-    internal static async Task<bool> StartAsync(UpdateCandidate candidate, DownloadedPackage package,
+    internal static string DescribeFailure(ElevatedFailureReason reason, string? detail = null) => reason switch
+    {
+        ElevatedFailureReason.InvalidArgsOrNotAdmin => "Помощник установки не получил права администратора.",
+        ElevatedFailureReason.PipePeerMismatch => "Не удалось установить защищённый канал с помощником установки.",
+        ElevatedFailureReason.InvalidOrigin => "Источник обновления не прошёл проверку в помощнике установки.",
+        ElevatedFailureReason.StateUnavailable => "Состояние обновлений недоступно для записи в системный каталог.",
+        ElevatedFailureReason.ServiceStartBlocked => "Установка заблокирована ожидающей перезагрузкой или незавершённым восстановлением.",
+        ElevatedFailureReason.InvalidArtifact => "Параметры пакета обновления не прошли проверку.",
+        ElevatedFailureReason.LowDiskSpace => "Недостаточно свободного места на системном диске для установки обновления.",
+        ElevatedFailureReason.PackageHashMismatch => "Контрольная сумма переданного пакета обновления не совпала.",
+        ElevatedFailureReason.OperatorChanged => "Не удалось подтвердить исходный процесс MIGA или сеанс пользователя.",
+        ElevatedFailureReason.InstallerFailed => "Установщик MSI не подтвердил готовность к закрытию приложения.",
+        ElevatedFailureReason.GuiWaitTimedOut => "Окно MIGA не закрылось в отведённое время для запуска установщика.",
+        ElevatedFailureReason.WatchRecoveryFailed => "Не удалось запустить наблюдение за восстановлением после установки.",
+        _ => string.IsNullOrWhiteSpace(detail)
+            ? "Помощник установки не подтвердил запуск установщика."
+            : detail
+    };
+
+    internal static async Task<ElevatedStartResult> StartAsync(UpdateCandidate candidate, DownloadedPackage package,
         Func<int, bool> canClose)
     {
-        if (candidate.Envelope == null || candidate.SourceOrigin == null) return false;
+        if (StartAsyncOverride != null) return await StartAsyncOverride(candidate, package, canClose);
+        if (candidate.Envelope == null || candidate.SourceOrigin == null)
+        {
+            UpdateLog.Warn("elevated helper skipped: candidate envelope or origin is missing");
+            return new ElevatedStartResult(false, ElevatedFailureReason.InvalidArtifact);
+        }
         string name = Guid.NewGuid().ToString("N");
         using var pipe = new NamedPipeServerStream(Prefix + name, PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
@@ -107,10 +156,18 @@ while ([DateTime]::UtcNow -lt $limit) {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         child.EnableRaisingEvents = true;
         child.Exited += (_, _) => { try { timeout.Cancel(); } catch (ObjectDisposedException) { } };
-        if (child.HasExited) return false;
+        if (child.HasExited)
+        {
+            UpdateLog.Warn($"elevated helper exited immediately before pipe connection exit_code={child.ExitCode}");
+            return new ElevatedStartResult(false, ElevatedFailureReason.InvalidArgsOrNotAdmin, child.Id);
+        }
         var token = timeout.Token;
         await pipe.WaitForConnectionAsync(token);
-        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid) || pid != child.Id) return false;
+        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid) || pid != child.Id)
+        {
+            UpdateLog.Warn($"elevated helper pipe peer mismatch expected_pid={child.Id}");
+            return new ElevatedStartResult(false, ElevatedFailureReason.PipePeerMismatch, child.Id);
+        }
         foreach (var bytes in new[] { Encoding.UTF8.GetBytes(candidate.SourceOrigin), candidate.Envelope })
         {
             await pipe.WriteAsync(BitConverter.GetBytes(bytes.Length), token);
@@ -119,14 +176,48 @@ while ([DateTime]::UtcNow -lt $limit) {
         await using (var file = new FileStream(package.Path, FileMode.Open, FileAccess.Read, FileShare.Read,
                          81920, true))
         {
-            if (file.Length != candidate.Artifact.Size) return false;
+            if (file.Length != candidate.Artifact.Size)
+            {
+                UpdateLog.Warn("elevated helper aborted: local cached package size changed");
+                return new ElevatedStartResult(false, ElevatedFailureReason.PackageHashMismatch, child.Id);
+            }
             await file.CopyToAsync(pipe, token);
         }
-        var reply = new byte[1];
-        await pipe.ReadExactlyAsync(reply, token);
-        bool close = reply[0] == 1 && canClose(child.Id) && WatchRecovery(child.Id);
-        await pipe.WriteAsync(new byte[] { close ? (byte)1 : (byte)0 }, token);
-        return close;
+        var reply = new byte[2];
+        var read = 0;
+        while (read < reply.Length)
+        {
+            int chunk = await pipe.ReadAsync(reply.AsMemory(read), token);
+            if (chunk == 0) break;
+            read += chunk;
+        }
+        if (read == 0)
+        {
+            UpdateLog.Warn("elevated helper closed pipe without a status frame");
+            return new ElevatedStartResult(false, ElevatedFailureReason.UnexpectedError, child.Id);
+        }
+        if (reply[0] != 1)
+        {
+            var reason = read >= 2 && Enum.IsDefined(typeof(ElevatedFailureReason), reply[1])
+                ? (ElevatedFailureReason)reply[1]
+                : ElevatedFailureReason.UnexpectedError;
+            UpdateLog.Warn($"elevated helper refused start reason={reason}");
+            return new ElevatedStartResult(false, reason, child.Id, DescribeFailure(reason));
+        }
+        if (!canClose(child.Id))
+        {
+            await pipe.WriteAsync(new byte[] { 0 }, token);
+            return new ElevatedStartResult(false, ElevatedFailureReason.None, child.Id);
+        }
+        if (!WatchRecovery(child.Id))
+        {
+            UpdateLog.Warn($"elevated helper aborted: WatchRecovery failed helper_pid={child.Id}");
+            await pipe.WriteAsync(new byte[] { 0 }, token);
+            return new ElevatedStartResult(false, ElevatedFailureReason.WatchRecoveryFailed, child.Id,
+                DescribeFailure(ElevatedFailureReason.WatchRecoveryFailed));
+        }
+        await pipe.WriteAsync(new byte[] { 1 }, token);
+        return new ElevatedStartResult(true, ElevatedFailureReason.None, child.Id);
     }
 
     private static async Task<byte[]> ReadBlock(Stream pipe, int limit, CancellationToken token)
@@ -142,100 +233,182 @@ while ([DateTime]::UtcNow -lt $limit) {
 
     internal static async Task<int> RunAsync(string name)
     {
+        var options = new UpdateOptions();
+        UpdateLog.Configure(options.LogPath);
         using var identity = WindowsIdentity.GetCurrent();
         if (!Guid.TryParseExact(name, "N", out _) ||
-            !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return 1;
+            !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        {
+            UpdateLog.Warn("elevated helper rejected: invalid pipe token or missing administrator role");
+            return 1;
+        }
         using var pipe = new NamedPipeClientStream(".", Prefix + name, PipeDirection.InOut,
             PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         var token = timeout.Token;
-        await pipe.ConnectAsync(10000, token);
-        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var guiPid)) return 1;
-        using var gui = Process.GetProcessById(checked((int)guiPid));
-        var sid = OperatorSid(gui);
-        var source = Encoding.UTF8.GetString(await ReadBlock(pipe, 2048, token));
-        if (!UpdateOrigin.TryNormalize(source, out var origin, out _)) return 1;
-        var envelope = await ReadBlock(pipe, 4 * 1024 * 1024, token);
-        var options = new UpdateOptions();
-        using var coordinator = new UpdateCoordinator(options);
-        if (coordinator.StateFailure != null) return 1;
-        using var machineLease = await PackageMaintenance.AcquireAsync(options, token);
-        if (UpdateRecovery.ServiceStartBlockReason(options) != null) return 1;
-        var installed = coordinator.Installed;
-        var candidate = coordinator.Verifier.Verify(envelope, installed, origin);
-        var artifact = candidate.Artifact;
-        if (artifact.Kind is not ("msi" or "msp") || artifact.Size <= 0) return 1;
-        PackageMaintenance.CleanMachineStaging(options);
-        if (!coordinator.Preflight.CheckFreeSpace(candidate).Ok) return 1;
-        string path = Path.Combine(options.UpdatesRoot, "miga-install-" + artifact.Sha256 + "." + artifact.Kind);
-        bool launched = false;
-        string? owned = null;
         try
         {
-            await using (var file = new FileStream(path + ".partial", FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+            await pipe.ConnectAsync(10000, token);
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var guiPid))
             {
-                owned = path + ".partial";
-                var buffer = new byte[81920];
-                for (long left = artifact.Size; left > 0;)
-                {
-                    int count = (int)Math.Min(buffer.Length, left);
-                    await pipe.ReadExactlyAsync(buffer.AsMemory(0, count), token);
-                    await file.WriteAsync(buffer.AsMemory(0, count), token);
-                    left -= count;
-                }
-                file.Flush(true);
+                UpdateLog.Warn("elevated helper rejected: cannot resolve GUI server PID");
+                await SendStatusAsync(pipe, false, ElevatedFailureReason.PipePeerMismatch);
+                return 1;
             }
-            if (!UpdatePackageCache.IsUsable(owned, candidate)) return 1;
-            File.Move(owned, path);
-            owned = path;
-            var package = new DownloadedPackage(path, artifact.Kind, candidate.Windows.ProductVersion,
-                artifact.Size, artifact.Sha256);
-            coordinator.VerifyDownloadedPackage(candidate, package);
-            coordinator.BackupConfiguration(installed.ReleaseVersion, candidate.Windows.ProductVersion);
-            token.ThrowIfCancellationRequested();
-            if (gui.HasExited || OperatorSid(gui) != sid) return 1;
-            coordinator.Installer.OperatorSid = sid;
-            var result = coordinator.Installer.Install(package, candidate, installed);
-            // Early exits (including 3010/1641) have no recovery host. The
-            // verified user cache, not this private pipe copy, supplies retries.
-            if (result.Outcome != InstallLaunchOutcome.Handshake) return 1;
-            launched = true;
-            bool accepted = false;
+            using var gui = Process.GetProcessById(checked((int)guiPid));
+            var sid = OperatorSid(gui);
+            var source = Encoding.UTF8.GetString(await ReadBlock(pipe, 2048, token));
+            if (!UpdateOrigin.TryNormalize(source, out var origin, out _))
+            {
+                UpdateLog.Warn("elevated helper rejected: invalid update source origin");
+                await SendStatusAsync(pipe, false, ElevatedFailureReason.InvalidOrigin);
+                return 1;
+            }
+            var envelope = await ReadBlock(pipe, 4 * 1024 * 1024, token);
+            using var coordinator = new UpdateCoordinator(options);
+            if (coordinator.StateFailure != null)
+            {
+                UpdateLog.Warn($"elevated helper rejected: state failure {coordinator.StateFailure.WireCode}");
+                await SendStatusAsync(pipe, false, ElevatedFailureReason.StateUnavailable);
+                return 1;
+            }
+            using var machineLease = await PackageMaintenance.AcquireAsync(options, token);
+            if (UpdateRecovery.ServiceStartBlockReason(options) is { } blockReason)
+            {
+                UpdateLog.Warn($"elevated helper rejected: service start block reason=\"{blockReason}\"");
+                await SendStatusAsync(pipe, false, ElevatedFailureReason.ServiceStartBlocked);
+                return 1;
+            }
+            var installed = coordinator.Installed;
+            var candidate = coordinator.Verifier.Verify(envelope, installed, origin);
+            var artifact = candidate.Artifact;
+            if (artifact.Kind is not ("msi" or "msp") || artifact.Size <= 0)
+            {
+                UpdateLog.Warn("elevated helper rejected: invalid artifact metadata");
+                await SendStatusAsync(pipe, false, ElevatedFailureReason.InvalidArtifact);
+                return 1;
+            }
+            PackageMaintenance.CleanMachineStaging(options);
+            var space = coordinator.Preflight.CheckFreeSpace(candidate);
+            if (!space.Ok)
+            {
+                UpdateLog.Warn($"elevated helper rejected: low disk space required={space.Required} available={space.Available}");
+                await SendStatusAsync(pipe, false, ElevatedFailureReason.LowDiskSpace);
+                return 1;
+            }
+            string path = Path.Combine(options.UpdatesRoot, "miga-install-" + artifact.Sha256 + "." + artifact.Kind);
+            bool launched = false;
+            string? owned = null;
             try
             {
-                timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                await pipe.WriteAsync(new byte[] { 1 }, token);
-                var ack = new byte[1];
-                await pipe.ReadExactlyAsync(ack, token);
-                // MSI waits for this helper. Release it only after the GUI has closed its files.
-                accepted = ack[0] == 1 && gui.WaitForExit(8000);
-                return accepted ? 0 : 1;
+                await using (var file = new FileStream(path + ".partial", FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+                {
+                    owned = path + ".partial";
+                    var buffer = new byte[81920];
+                    for (long left = artifact.Size; left > 0;)
+                    {
+                        int count = (int)Math.Min(buffer.Length, left);
+                        await pipe.ReadExactlyAsync(buffer.AsMemory(0, count), token);
+                        await file.WriteAsync(buffer.AsMemory(0, count), token);
+                        left -= count;
+                    }
+                    file.Flush(true);
+                }
+                if (!UpdatePackageCache.IsUsable(owned, candidate))
+                {
+                    UpdateLog.Warn("elevated helper rejected: staged package hash mismatch");
+                    await SendStatusAsync(pipe, false, ElevatedFailureReason.PackageHashMismatch);
+                    return 1;
+                }
+                File.Move(owned, path);
+                owned = path;
+                var package = new DownloadedPackage(path, artifact.Kind, candidate.Windows.ProductVersion,
+                    artifact.Size, artifact.Sha256);
+                coordinator.VerifyDownloadedPackage(candidate, package);
+                coordinator.BackupConfiguration(installed.ReleaseVersion, candidate.Windows.ProductVersion);
+                token.ThrowIfCancellationRequested();
+                if (gui.HasExited || OperatorSid(gui) != sid)
+                {
+                    UpdateLog.Warn("elevated helper rejected: GUI exited or operator changed before install");
+                    await SendStatusAsync(pipe, false, ElevatedFailureReason.OperatorChanged);
+                    return 1;
+                }
+                coordinator.Installer.OperatorSid = sid;
+                var result = coordinator.Installer.Install(package, candidate, installed);
+                // Early exits (including 3010/1641) have no recovery host. The
+                // verified user cache, not this private pipe copy, supplies retries.
+                if (result.Outcome != InstallLaunchOutcome.Handshake)
+                {
+                    UpdateLog.Warn($"elevated helper install did not reach handshake outcome={result.Outcome} exit={result.ExitCode} code={result.Failure?.WireCode}");
+                    await SendStatusAsync(pipe, false, ElevatedFailureReason.InstallerFailed);
+                    return 1;
+                }
+                launched = true;
+                bool accepted = false;
+                try
+                {
+                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                    await pipe.WriteAsync(new byte[] { 1, 0 }, token);
+                    var ack = new byte[1];
+                    await pipe.ReadExactlyAsync(ack, token);
+                    // MSI waits for this helper. Release it only after the GUI has closed its files.
+                    accepted = ack[0] == 1 && gui.WaitForExit(8000);
+                    if (!accepted)
+                        UpdateLog.Warn($"elevated helper aborting install: gui_ack={ack[0]}");
+                    return accepted ? 0 : 1;
+                }
+                finally
+                {
+                    if (!accepted)
+                    {
+                        coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
+                        if (result.PreviousTunnel is { } old) coordinator.Installer.RestoreTunnel(old);
+                    }
+                }
             }
             finally
             {
-                if (!accepted)
+                if (!launched && owned != null)
                 {
-                    coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
-                    if (result.PreviousTunnel is { } old) coordinator.Installer.RestoreTunnel(old);
+                    try
+                    {
+                        if (owned != path || UpdatePackageCache.IsUsable(path, candidate))
+                            File.Delete(owned);
+                        else
+                            UpdateLog.Warn("machine package changed; cleanup skipped");
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        UpdateLog.Warn("machine package cleanup deferred: " + error.Message);
+                    }
                 }
             }
         }
-        finally
+        catch (OperationCanceledException)
         {
-            if (!launched && owned != null)
-            {
-                try
-                {
-                    if (owned != path || UpdatePackageCache.IsUsable(path, candidate))
-                        File.Delete(owned);
-                    else
-                        UpdateLog.Warn("machine package changed; cleanup skipped");
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    UpdateLog.Warn("machine package cleanup deferred: " + error.Message);
-                }
-            }
+            UpdateLog.Warn("elevated helper timed out or was cancelled");
+            await SendStatusAsync(pipe, false, ElevatedFailureReason.UnexpectedError);
+            return 1;
+        }
+        catch (Exception error)
+        {
+            UpdateLog.Error("elevated helper failed", error);
+            await SendStatusAsync(pipe, false, ElevatedFailureReason.UnexpectedError);
+            return 1;
+        }
+    }
+
+    private static async Task SendStatusAsync(NamedPipeClientStream pipe, bool ok, ElevatedFailureReason reason)
+    {
+        if (!pipe.IsConnected) return;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await pipe.WriteAsync(new byte[] { ok ? (byte)1 : (byte)0, (byte)reason }, cts.Token);
+        }
+        catch
+        {
+            // Pipe may already be closed by the GUI.
         }
     }
 }

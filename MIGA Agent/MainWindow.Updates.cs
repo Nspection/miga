@@ -53,6 +53,25 @@ namespace MIGA_Agent.Views
 
         internal bool AdminBlocksUpdate => _adminPanel?.BlocksUpdate == true;
 
+        internal AdminPanel? AdminPanelInstance => _adminPanel;
+
+        internal UpdateBlockInfo? DiagnoseAdminBlocker(string? targetVersion = null) =>
+            _adminPanel?.DiagnoseUpdateBlocker(targetVersion);
+
+        internal async Task NavigateToUpdateBlockerAsync(UpdateBlockInfo blocker)
+        {
+            if (blocker.NavigateToVps)
+            {
+                SetSection("Servers");
+                ManagedServersTab.IsChecked = true;
+                var panel = await ShowManagedServersAsync();
+                if (ManagedServersPane.IsVisible)
+                    panel.FocusBlocker(blocker);
+            }
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+        }
+
         private void RefreshUpdateEntry()
         {
             if (_updateCoordinator == null)

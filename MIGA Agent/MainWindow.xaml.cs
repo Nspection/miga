@@ -103,6 +103,7 @@ namespace MIGA_Agent.Views
             Loaded += (_, _) => _homeRefreshTimer.Start();
             Closing += (_, args) =>
             {
+                if (_forceClose) return;
                 if (_adminPanel?.CloseSection() == false) args.Cancel = true;
             };
             Closed += (_, _) =>
