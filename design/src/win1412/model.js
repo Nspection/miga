@@ -146,6 +146,7 @@
     { id: 'settings-small-dark', label: 'Настройки · малое окно 984×562 · прокрутка', section: 'preferences' },
     { id: 'settings-light-screen', label: 'Настройки · светлая тема', section: 'preferences', theme: 'light' },
     { id: 'settings-update-available-dark', label: 'Настройки · доступно обновление и UpdateNotice', section: 'preferences' },
+    { id: 'miga26-update-block-dark', label: 'MIGA-26 · Обновление 1.4.15 → 1.4.16 и блокировка VPS · тёмная', section: 'preferences' },
     { id: 'settings-update-error-dark', label: 'Настройки · ошибка проверки обновлений', section: 'preferences' },
     { id: 'settings-service-disabled-dark', label: 'Настройки · служба MigaClient отключена', section: 'preferences' },
     { id: 'exchange-import-dark', label: 'Импорт / Экспорт · Импорт пустой', section: 'exchange' },

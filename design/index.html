@@ -61,6 +61,29 @@
       <button type="button" id="open45">Открыть</button>
       <button type="button" id="restart45" disabled>Перезапуск приложения</button>
     </section>
+    <section class="host-toolbar" id="lab26" aria-label="Макет MIGA-26">
+      <strong>MIGA-26 · Обновление и VPS</strong>
+      <label>Условие
+        <select id="condition26" data-testid="lab26-condition">
+          <option value="">Без блокировок (чисто)</option>
+          <option value="vps-busy">VPS: активная операция (NewYork)</option>
+          <option value="vps-dirty">VPS: несохранённые правки (NewYork)</option>
+          <option value="vps-ssh-password">VPS: замена пароля SSH (NewYork)</option>
+          <option value="vps-pending">VPS: неподтверждённый исход (NewYork)</option>
+          <option value="vpn-dirty">VPN: несохранённые изменения</option>
+          <option value="second-session">Другая сессия Windows</option>
+          <option value="low-space">Нехватка места на диске</option>
+          <option value="uac-cancel">Отмена UAC при установке</option>
+          <option value="after-download">Блокировка перед msiexec (после скачивания)</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="cached26" data-testid="lab26-cached"> MSI уже в кэше (1.4.16)</label>
+      <button type="button" id="open26" data-testid="lab26-open">Открыть стенд MIGA-26</button>
+      <button type="button" id="openUpdate26" data-testid="lab26-open-update">Окно обновления</button>
+      <button type="button" id="openVps26" data-testid="lab26-open-vps">Карточка NewYork</button>
+      <button type="button" id="resolve26" data-testid="lab26-resolve">Устранить причину</button>
+      <output id="status26" data-testid="lab26-status">Откройте стенд MIGA-26 или выберите условие.</output>
+    </section>
     <div class="host-toolbar"><strong>MIGA-33 · Зеркало</strong>
 <label>Условия <select id="fault33"><option value="ok">Доступно</option><option value="none">Нет подходящих серверов</option><option value="offline">Первое подключение не удалось</option><option value="removed">Finland удалён</option><option value="old">Finland несовместим</option></select></label>
 <span>Тестовые серверы · Finland и Germany</span></div>
@@ -141,5 +164,6 @@
 <script src="review/flow41.js"></script>
 <script src="review/lab37.js"></script>
 <script src="review/lab45.js"></script>
+<script src="review/lab26.js"></script>
 </body>
 </html>

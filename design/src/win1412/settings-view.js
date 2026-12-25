@@ -121,32 +121,88 @@
         <button type="button" data-action="1412-pref-update-source-cancel" data-testid="pref-update-source-cancel">Закрыть</button>
         </div></div></div>`;
     }
-    let body, actions;
+    if (M.win1412settings && M.win1412settings.syncLiveBlock) M.win1412settings.syncLiveBlock(state);
+    const info = `<div class="w1412-pref-update-version">
+        <div class="w1412-pref-update-ver-main">Установлена версия ${esc(u.installed)}</div>
+        <div class="w1412-pref-muted">Сборка приложения ${esc(u.buildVersion || '1.4.12.0')}</div>
+      </div>
+      <div class="w1412-pref-update-source" data-testid="pref-update-source">
+        <strong>Источник обновлений</strong>
+        <div>${esc(u.sourceName)}</div>
+        <div class="w1412-pref-muted">${esc(u.sourceUrl)}</div>
+        <div class="w1412-pref-muted">Канал ${esc(u.sourceChannel)} (из сборки приложения)</div>
+        <div class="w1412-pref-muted">${esc(u.sourceOriginKind)}</div>
+        <div class="w1412-pref-muted">Проверено сегодня в 11:53 · ${esc(u.detail)}</div>
+        <div class="w1412-pref-muted">MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.</div>
+        <div class="w1412-pref-update-sourceactions">
+          <div class="w1412-pref-update-sourceleft">
+            <button type="button" data-action="1412-pref-update-source-change" data-testid="pref-update-source-change" ${d.mode === 'progress' ? 'disabled' : ''}>Изменить…</button>
+            ${u.isOfficial ? '' : `<button type="button" data-action="1412-pref-update-source-reset" data-testid="pref-update-source-reset" ${d.mode === 'progress' ? 'disabled' : ''}>Вернуть по умолчанию</button>`}
+          </div>
+          ${['offer', 'uptodate'].includes(d.mode) ? `<button type="button" data-action="1412-pref-updates-check" data-testid="pref-update-check">Проверить сейчас</button>` : ''}
+        </div>
+      </div>`;
+    let body = '', actions = '', showFooterClose = true;
     if (d.mode === 'progress') {
       const job = u.job || { phase: 'download', progress: 0, index: 0 };
-      const labels = { download: 'Скачиваем обновление…', verify: 'Проверяем подпись…', backup: 'Создаём резервную копию…', install: 'Устанавливаем обновление…', restart: 'Перезапускаем MIGA…' };
-      body = `<p data-testid="pref-update-progress" data-phase="${esc(job.phase)}">${esc(labels[job.phase] || 'Обновляем MIGA…')}</p><progress data-testid="pref-update-progressbar" max="100" value="${Number(job.progress) || 0}" style="width:100%;height:18px"></progress><p>Не закрывайте MIGA до завершения. Настройки и профили сохранятся.</p>`;
-      actions = job.phase === 'download' ? '<button type="button" data-action="1412-pref-update-cancel-progress" data-testid="pref-update-cancel-progress">Отменить загрузку</button>' : '';
+      const labels = {
+        download: 'Скачиваем обновление…',
+        verify: job.usedCache ? 'Проверяем кэшированный пакет…' : 'Проверяем подпись…',
+        backup: 'Создаём резервную копию…',
+        install: 'Устанавливаем обновление…',
+        restart: 'Перезапускаем MIGA…'
+      };
+      body = `<div class="w1412-pref-update-progressbox"><p data-testid="pref-update-progress" data-phase="${esc(job.phase)}">${esc(labels[job.phase] || 'Обновляем MIGA…')}</p><progress data-testid="pref-update-progressbar" max="100" value="${Number(job.progress) || 0}" style="width:100%;height:18px"></progress><p class="w1412-pref-muted">Не закрывайте MIGA до завершения. Настройки и профили сохранятся.</p>${job.phase === 'download' ? '<div class="w1412-pref-dialog-actions"><button type="button" data-action="1412-pref-update-cancel-progress" data-testid="pref-update-cancel-progress">Отменить загрузку</button></div>' : ''}</div>`;
+      showFooterClose = false;
     } else if (d.mode === 'install-error') {
-      body = `<p data-testid="pref-update-install-error">${esc(u.lastUpdateError || 'Не удалось установить обновление. Текущая версия сохранена.')}</p><p>Версия ${esc(u.installed)} не изменена.</p>`;
-      actions = '<button type="button" class="is-primary" data-action="1412-pref-update-install-retry" data-testid="pref-update-install-retry">Повторить обновление</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+      body = `<div class="w1412-pref-update-errorcard" data-testid="pref-update-error-card"><p data-testid="pref-update-install-error">${esc(u.lastUpdateError || 'Не удалось установить обновление. Текущая версия сохранена.')}</p><p class="w1412-pref-muted">Версия ${esc(u.installed)} не изменена.</p><div class="w1412-pref-dialog-actions is-inline"><button type="button" class="is-primary" data-action="1412-pref-update-install-retry" data-testid="pref-update-install-retry">Повторить обновление</button></div></div>`;
     } else if (d.mode === 'error') {
-      body = `<p>${esc(u.error || 'Не удалось проверить обновления. Проверьте соединение и повторите.')}</p>`;
-      actions = '<button type="button" class="is-primary" data-action="1412-pref-updates-check" data-testid="pref-update-retry">Повторить обновление</button><button type="button" data-action="1412-pref-log-open" data-testid="pref-update-log">Открыть журнал</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+      body = `<div class="w1412-pref-update-errorcard" data-testid="pref-update-error-card"><p>${esc(u.error || 'Не удалось проверить обновления. Проверьте соединение и повторите.')}</p><div class="w1412-pref-dialog-actions is-inline"><button type="button" class="is-primary" data-action="1412-pref-updates-check" data-testid="pref-update-retry">Повторить обновление</button><button type="button" data-action="1412-pref-log-open" data-testid="pref-update-log">Открыть журнал</button></div></div>`;
     } else if (d.mode === 'confirm') {
-      body = `<p>Скачается обновление ${esc(u.version)}. MIGA закроется на 1–2 минуты.</p><p>Настройки, приглашения и маршруты сохранятся.</p>`;
-      actions = '<button type="button" class="is-primary" data-action="1412-pref-update-confirm" data-testid="pref-update-confirm">Скачать и установить</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-cancel">Отмена</button>';
+      const tunnelActive = state.tunnel && state.tunnel.localState === 'Running';
+      body = `<div class="w1412-pref-available-card" data-testid="pref-update-confirm-card">
+        <div class="w1412-pref-available-title">Обновить MIGA до ${esc(u.version)}?</div>
+        <p>${u.cachedMsi ? 'Пакет уже скачан.' : `Скачается обновление ${esc(u.version)} (${esc(u.artifactSizeText || '42,0 МБ')}).`}</p>
+        <p>MIGA закроется на 1–2 минуты.${tunnelActive ? ' Туннель прервётся.' : ''} Настройки, приглашения и маршруты сохранятся.</p>
+        <div class="w1412-pref-dialog-actions is-inline">
+          <button type="button" class="is-primary" data-action="1412-pref-update-confirm" data-testid="pref-update-confirm">${u.cachedMsi ? 'Установить' : 'Скачать и установить'}</button>
+          <button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-cancel">Отмена</button>
+        </div>
+      </div>`;
+      showFooterClose = false;
     } else if (d.mode === 'done') {
-      body = `<p>MIGA обновлена до ${esc(u.installed)}.</p>`; actions = '<button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+      body = `<div class="w1412-pref-available-card" data-testid="pref-update-done-card"><p><strong>MIGA обновлена до ${esc(u.installed)}.</strong></p></div>`;
     } else if (d.mode === 'offer') {
-      body = `${u.cancelled ? '<p data-testid="pref-update-cancelled">Обновление отменено. Версия не изменилась.</p>' : ''}<p>Установлена версия ${esc(u.installed)}.</p><p>Доступна версия ${esc(u.version)}.</p>`;
-      actions = `<button type="button" class="is-primary" data-action="1412-pref-update-install" data-testid="pref-update-install">Обновить до ${esc(u.version)}</button><button type="button" data-action="1412-pref-updates-check" data-testid="pref-update-check">Проверить сейчас</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Позже</button>`;
+      const blk = u.blockInfo;
+      const blockHtml = blk ? `<div class="w1412-pref-update-block" role="alert" data-testid="pref-update-block" data-block-code="${esc(blk.code)}">
+        <div class="w1412-pref-update-block-head"><span class="w1412-pref-update-block-icon" aria-hidden="true">⚠</span><strong>${esc(blk.title)}</strong></div>
+        <div class="w1412-pref-update-block-reason" data-testid="pref-update-block-reason">${esc(blk.reason)}</div>
+        <div class="w1412-pref-update-block-step" data-testid="pref-update-block-step">${esc(blk.step)}</div>
+        ${u.cachedMsi ? `<div class="w1412-pref-update-block-cache" data-testid="pref-update-block-cache">Скачанный пакет ${esc(u.version)} сохранён в кэше — повторная загрузка не потребуется.</div>` : ''}
+        ${blk.navLabel ? `<div class="w1412-pref-update-block-actions"><button type="button" data-action="1412-pref-update-block-nav" data-testid="pref-update-block-nav">${esc(blk.navLabel)}</button></div>` : ''}
+      </div>` : '';
+      body = `<section class="w1412-pref-available-card" data-testid="pref-update-available-card">
+        <div class="w1412-pref-available-title">Доступна версия ${esc(u.version)}.</div>
+        <div class="w1412-pref-muted">${esc(u.artifactSizeText || '42,0 МБ')} · ${esc(u.artifactDateText || '25 декабря 2026')}</div>
+        ${u.cachedMsi ? `<div class="w1412-pref-cache-pill" data-testid="pref-update-cached-badge">Пакет ${esc(u.version)} уже скачан и проверен — установка из кэша</div>` : ''}
+        ${u.cancelled ? '<p class="w1412-pref-update-cancelled" data-testid="pref-update-cancelled">Обновление отменено. Версия не изменилась.</p>' : ''}
+        ${u.notes && u.detailsExpanded ? `<p class="w1412-pref-update-notes" data-testid="pref-update-notes">${esc(u.notes)}</p>` : ''}
+        ${blockHtml}
+        <div class="w1412-pref-available-actions">
+          <button type="button" data-action="1412-pref-update-details" data-testid="pref-update-details">Подробнее</button>
+          <button type="button" class="is-primary" data-action="1412-pref-update-install" data-testid="pref-update-install">Обновить до ${esc(u.version)}</button>
+        </div>
+      </section>`;
     } else {
-      body = `<p>У вас последняя версия ${esc(u.installed)}.</p>`; actions = '<button type="button" data-action="1412-pref-updates-check" data-testid="pref-update-check">Проверить сейчас</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+      body = `<p class="w1412-pref-update-status" data-testid="pref-update-status">У вас последняя версия ${esc(u.installed)}.</p>`;
     }
-    const info = `<p><strong>Установлена версия ${esc(u.installed)}</strong></p><p>Сборка приложения 1.4.12.0</p><div class="w1412-pref-update-source" data-testid="pref-update-source"><strong>Источник обновлений</strong><div>${esc(u.sourceName)}</div><div>${esc(u.sourceUrl)}</div><div>Канал ${esc(u.sourceChannel)} (из сборки приложения)</div><div>${esc(u.sourceOriginKind)}</div><div>Проверено сегодня в 11:53 · ${esc(u.detail)}</div><div>MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.</div><div class="w1412-pref-update-sourceactions"><button type="button" data-action="1412-pref-update-source-change" data-testid="pref-update-source-change">Изменить…</button>${u.isOfficial ? '' : '<button type="button" data-action="1412-pref-update-source-reset" data-testid="pref-update-source-reset">Вернуть по умолчанию</button>'}</div></div>`;
+    if (showFooterClose) {
+      actions = '<button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+    }
     return `<div class="w1412-pref-backdrop"><div class="w1412-pref-dialog w1412-pref-updates-dialog" role="dialog" aria-modal="true" data-testid="pref-update-dialog">
-      <h2>Версия и обновления</h2><div class="w1412-pref-dialog-body">${info}${body}</div><div class="w1412-pref-dialog-actions">${actions}</div>
+      <h2>Версия и обновления</h2>
+      <div class="w1412-pref-dialog-body" data-testid="pref-update-scroll">${info}${body}</div>
+      ${actions ? `<div class="w1412-pref-dialog-footer">${actions}</div>` : ''}
     </div></div>`;
   }
   function overlays(state) { const p = state.preferences; if (!p) return ''; return updateDialogView(state) + modalView(state); }

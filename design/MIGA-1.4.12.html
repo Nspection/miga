@@ -127,6 +127,11 @@ body.is-reference-stage .w1412-window { border-radius: 8px; }
 body.is-reference-stage .android-embedded-panel { display: none !important; }
 .host-stage[data-platform="android"] .host-harness { display: none; }
 #lab30 {display:flex; align-items:center; flex-wrap:wrap; gap:10px 15px; margin-bottom:16px; padding:14px 18px; background:white; border:1px solid #d6dbe7; border-radius:12px; color:#20374e; font-size:13px}
+#lab26 {display:flex; align-items:center; flex-wrap:wrap; gap:10px 14px; margin-bottom:14px; padding:10px 14px; background:#fff; border:1px solid #cfc5de; border-radius:10px; color:#241c38; font-size:12.5px}
+#lab26 select, #lab26 button {min-height:28px; padding:3px 9px; border:1px solid #b8a9cd; border-radius:5px; background:#fff; color:#241c38; font:inherit; font-size:12px; cursor:pointer}
+#lab26 button:hover {background:#f2edfb}
+#lab26 label {display:inline-flex; align-items:center; gap:6px; font-weight:600; color:#53496a}
+#lab26 output {color:#5d5375; font-size:11.5px}
 #lab30 label {display:flex; align-items:center; gap:6px}
 #lab30 select,#lab30 button {border:1px solid #ced7e3; padding:7px 10px; border-radius:6px; color:inherit; background:#f4f7fb; cursor:pointer}
 #lab30 button:disabled {opacity:.45; cursor:default}
@@ -1176,18 +1181,51 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
 .w1412-pref-update-notice button.w1412-pref-update-close { padding: 4px 6px; font-size: 17px; }
 .w1412-pref-backdrop { position: absolute; inset: 0; z-index: 150; display: grid; place-items: center; background: rgba(0,0,0,.42); }
 .w1412-pref-dialog { box-sizing: border-box; width: min(520px, calc(100% - 40px)); max-height: calc(100% - 36px); overflow: auto; padding: 18px; border: 1px solid var(--w-outline); border-radius: 10px; background: var(--w-site-card); color: var(--w-text); box-shadow: 0 18px 46px rgba(0,0,0,.45); }
-.w1412-pref-update-source { display: flex; flex-direction: column; gap: 2px; margin: 8px 0 10px; padding: 10px; border: 1px solid var(--w-outline); border-radius: 7px; font-size: 12px; line-height: 1.4; }
-.w1412-pref-update-source strong { font-size: 13px; }
-.w1412-pref-update-sourceactions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.w1412-pref-update-sourceactions button, .w1412-pref-update-sourceedit button { min-height: 27px; padding: 3px 8px; border: 1px solid var(--w-outline); border-radius: 4px; background: var(--w-site-button); color: var(--w-text); font: inherit; font-size: 12px; cursor: pointer; }
+.w1412-pref-updates-dialog { width: min(560px, calc(100% - 32px)); max-height: min(720px, calc(100% - 32px)); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.w1412-pref-updates-dialog h2 { margin: 0; padding: 14px 18px 8px; font-size: 19px; flex: none; }
+.w1412-pref-updates-dialog .w1412-pref-dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 4px 18px 14px; scrollbar-color: var(--w-scroll-thumb) var(--w-scroll-track); scrollbar-width: thin; }
+.w1412-pref-dialog-footer { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 10px 18px 12px; border-top: 1px solid var(--w-outline); background: var(--w-site-card); }
+.w1412-pref-dialog-footer button { min-width: 90px; min-height: 32px; padding: 5px 14px; border: 1px solid var(--w-outline); border-radius: 5px; background: var(--w-site-button); color: var(--w-text); font: inherit; font-size: 13px; cursor: pointer; }
+.w1412-pref-update-version { margin-bottom: 10px; }
+.w1412-pref-update-ver-main { font-size: 15px; font-weight: 600; }
+.w1412-pref-update-source { display: flex; flex-direction: column; gap: 2px; margin: 0 0 12px; padding: 11px 12px; border: 1px solid var(--w-outline); border-radius: 8px; background: var(--w-card-bg); font-size: 12px; line-height: 1.4; }
+.w1412-pref-update-source strong { font-size: 13px; margin-bottom: 2px; }
+.w1412-pref-update-sourceactions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 8px; }
+.w1412-pref-update-sourceleft { display: flex; flex-wrap: wrap; gap: 6px; }
+.w1412-pref-update-sourceactions button, .w1412-pref-update-sourceedit button { min-height: 29px; padding: 4px 10px; border: 1px solid var(--w-outline); border-radius: 4px; background: var(--w-site-button); color: var(--w-text); font: inherit; font-size: 12px; cursor: pointer; }
 .w1412-pref-update-sourceedit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .w1412-pref-update-sourceedit input { flex: 1 1 230px; min-height: 29px; padding: 3px 6px; border: 1px solid var(--w-input-border); border-radius: 4px; background: var(--w-input-bg); color: var(--w-text); font: inherit; font-size: 12px; }
+.w1412-pref-available-card, .w1412-pref-update-errorcard, .w1412-pref-update-progressbox { padding: 12px 13px; border: 1px solid var(--w-outline); border-radius: 8px; background: var(--w-card-bg); }
+.w1412-pref-available-title { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
+.w1412-pref-cache-pill { margin-top: 6px; padding: 5px 8px; border: 1px solid #2b6f9b; border-radius: 5px; background: rgba(24, 135, 196, .14); color: var(--w-text); font-size: 12px; }
+.w1412-pref-update-notes { margin: 7px 0 0; font-size: 12px; line-height: 1.45; color: var(--w-text-secondary); }
+.w1412-pref-update-cancelled { margin: 6px 0 0; font-size: 12px; color: var(--w-text); font-weight: 600; }
+.w1412-pref-update-block { margin-top: 10px; padding: 10px 11px; border: 1px solid #d4942a; border-left: 4px solid #e09f33; border-radius: 6px; background: rgba(224, 159, 51, .14); color: var(--w-text); }
+[data-theme="light"] .w1412-pref-update-block { border-color: #c27d12; background: #fff6e5; color: #3a2705; }
+.w1412-pref-update-block-head { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-bottom: 4px; }
+.w1412-pref-update-block-icon { color: #e09f33; font-size: 14px; line-height: 1; }
+[data-theme="light"] .w1412-pref-update-block-icon { color: #b56c00; }
+.w1412-pref-update-block-reason { font-size: 12.5px; line-height: 1.4; font-weight: 600; }
+.w1412-pref-update-block-step { margin-top: 4px; font-size: 12px; line-height: 1.4; opacity: .95; }
+.w1412-pref-update-block-cache { margin-top: 5px; font-size: 11.5px; line-height: 1.35; opacity: .88; }
+.w1412-pref-update-block-actions { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+.w1412-pref-update-block-actions button { min-height: 28px; padding: 3px 10px; border: 1px solid #c27d12; border-radius: 5px; background: var(--w-site-button); color: var(--w-text); font: inherit; font-size: 12px; cursor: pointer; }
+.w1412-pref-available-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.w1412-pref-available-actions button { min-height: 30px; padding: 4px 12px; border: 1px solid var(--w-outline); border-radius: 5px; background: var(--w-site-button); color: var(--w-text); font: inherit; font-size: 13px; cursor: pointer; }
+.w1412-pref-available-actions button.is-primary { border-color: #0b6fc2; background: #0b6fc2; color: #fff; font-weight: 600; }
+.w1412-pref-update-status { margin: 4px 0 0; font-size: 13px; }
 .w1412-pref-dialog h2 { margin: 0 0 10px; font-size: 19px; }
 .w1412-pref-dialog-body { font-size: 13px; line-height: 1.45; }
 .w1412-pref-dialog-body p { margin: 0 0 8px; }
 .w1412-pref-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.w1412-pref-dialog-actions.is-inline { justify-content: flex-start; margin-top: 10px; }
 .w1412-pref-dialog-actions button { min-height: 32px; padding: 5px 14px; border: 1px solid var(--w-outline); border-radius: 5px; background: var(--w-site-button); color: var(--w-text); font: inherit; font-size: 13px; cursor: pointer; }
 .w1412-pref-dialog-actions button.is-primary { border-color: #0b6fc2; background: #0b6fc2; color: #fff; }
+.w1412-sv-miga26-ops { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--w-outline); }
+.w1412-sv-miga26-busy { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid #d4942a; border-radius: 6px; background: rgba(224, 159, 51, .14); font-size: 12.5px; }
+.w1412-sv-miga26-edit { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px dashed var(--w-outline); }
+.w1412-sv-miga26-pw { margin-top: 2px; }
+.w1412-sv-miga26-pwrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .w1412-pref-log-text { padding: 10px; border: 1px solid var(--w-outline); border-radius: 5px; background: #181818; color: #d9e0e8; font-family: Consolas, monospace; font-size: 12px; line-height: 1.7; }
 @media (max-width: 900px) {
   .w1412-pref-page { padding: 24px 24px 14px; }
@@ -1880,6 +1918,29 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
       </label>
       <button type="button" id="open45">Открыть</button>
       <button type="button" id="restart45" disabled>Перезапуск приложения</button>
+    </section>
+    <section class="host-toolbar" id="lab26" aria-label="Макет MIGA-26">
+      <strong>MIGA-26 · Обновление и VPS</strong>
+      <label>Условие
+        <select id="condition26" data-testid="lab26-condition">
+          <option value="">Без блокировок (чисто)</option>
+          <option value="vps-busy">VPS: активная операция (NewYork)</option>
+          <option value="vps-dirty">VPS: несохранённые правки (NewYork)</option>
+          <option value="vps-ssh-password">VPS: замена пароля SSH (NewYork)</option>
+          <option value="vps-pending">VPS: неподтверждённый исход (NewYork)</option>
+          <option value="vpn-dirty">VPN: несохранённые изменения</option>
+          <option value="second-session">Другая сессия Windows</option>
+          <option value="low-space">Нехватка места на диске</option>
+          <option value="uac-cancel">Отмена UAC при установке</option>
+          <option value="after-download">Блокировка перед msiexec (после скачивания)</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="cached26" data-testid="lab26-cached"> MSI уже в кэше (1.4.16)</label>
+      <button type="button" id="open26" data-testid="lab26-open">Открыть стенд MIGA-26</button>
+      <button type="button" id="openUpdate26" data-testid="lab26-open-update">Окно обновления</button>
+      <button type="button" id="openVps26" data-testid="lab26-open-vps">Карточка NewYork</button>
+      <button type="button" id="resolve26" data-testid="lab26-resolve">Устранить причину</button>
+      <output id="status26" data-testid="lab26-status">Откройте стенд MIGA-26 или выберите условие.</output>
     </section>
     <div class="host-toolbar"><strong>MIGA-33 · Зеркало</strong>
 <label>Условия <select id="fault33"><option value="ok">Доступно</option><option value="none">Нет подходящих серверов</option><option value="offline">Первое подключение не удалось</option><option value="removed">Finland удалён</option><option value="old">Finland несовместим</option></select></label>
@@ -10778,6 +10839,30 @@ window.recovery39 = (() =&gt; {
     installer.availableUpdate = '1.4.4';
     return [main, installer];
   }
+  function miga26AdminRecords(state) {
+    const stockholm = findProfile(state, 'profile-stockholm');
+    const ny = adminRecord('vps-newyork', 'NewYork', '203.0.113.42', {
+      sshUser: 'root', sshConnected: true, profileInternalId: stockholm ? stockholm.id : null, kind: 'ssh',
+      sessions: defaultSessions(), updateAvailable: true, availableUpdate: '1.4.4'
+    });
+    ny.service.version = '1.4.2';
+    ny.listLabelOverride = '203.0.113.42 · SSH владельца';
+    ny.miga26Card = true;
+    ny.savedName = 'NewYork'; ny.savedHost = '203.0.113.42'; ny.savedSshUser = 'root';
+    ny.draftName = 'NewYork'; ny.draftHost = '203.0.113.42'; ny.draftSshUser = 'root';
+    ny.cardDirty = false; ny.sshPasswordEditing = false; ny.sshPasswordDraft = ''; ny.sshPasswordError = '';
+    ny.activeOperationLabel = '';
+    const london = adminRecord('vps-london', 'London', '198.51.100.88', {
+      sshUser: 'operator', sshConnected: false, profileInternalId: null, kind: 'ssh', sessions: []
+    });
+    london.listLabelOverride = '198.51.100.88 · Нет подключения';
+    london.miga26Card = true;
+    london.savedName = 'London'; london.savedHost = '198.51.100.88'; london.savedSshUser = 'operator';
+    london.draftName = 'London'; london.draftHost = '198.51.100.88'; london.draftSshUser = 'operator';
+    london.cardDirty = false; london.sshPasswordEditing = false; london.sshPasswordDraft = ''; london.sshPasswordError = '';
+    london.activeOperationLabel = '';
+    return [ny, london];
+  }
   function create(state) {
     ensureProfileExtras(state);
     const id = state.scenarioId || '';
@@ -10785,6 +10870,7 @@ window.recovery39 = (() =&gt; {
     if (id === 'servers-empty-admin-dark') records = [];
     else if (id === 'servers-admin-ref-dark') records = referenceAdminRecords(state);
     else if (id === 'servers-admin-full-dark') records = fullAdminRecords(state);
+    else if (id === 'miga26-update-block-dark') records = miga26AdminRecords(state);
     else if (id === 'servers-admin-clients-dark') records = [defaultAdminRecords(state)[0]];
     else if (id === 'servers-admin-same-name-dark') {
       const first = findProfile(state, 'profile-same-1');
@@ -11856,6 +11942,18 @@ window.recovery39 = (() =&gt; {
     const kind = el.dataset.change;
     const a = state.serversAdmin;
     const m = a.modal;
+    if (kind === '1412-sv-miga26-field') {
+      const r = findRecord(state, el.dataset.id) || currentCard(state);
+      if (!r || !r.miga26Card) return false;
+      const field = el.dataset.field;
+      const val = String(el.value == null ? '' : el.value);
+      if (field === 'draftName') r.draftName = val;
+      else if (field === 'draftHost') r.draftHost = val;
+      else if (field === 'draftSshUser') r.draftSshUser = val;
+      else if (field === 'sshPasswordDraft') { r.sshPasswordDraft = val; r.sshPasswordError = ''; }
+      r.cardDirty = (r.draftName !== r.savedName) || (r.draftHost !== r.savedHost) || (r.draftSshUser !== r.savedSshUser);
+      return true;
+    }
     if (kind === '1412-sv-unified-choice' && m?.type === 'invitation-confirm') {
       updateUnifiedChoice(state, m, el.value);
       return true;
@@ -12817,6 +12915,77 @@ window.recovery39 = (() =&gt; {
         state.serversTab = 'vpn'; state.serversAdmin.rowMenu = null; return true;
       case '1412-sv-draft-cancel':
         a.draft = null; state.adminView = 'list'; return true;
+      case '1412-sv-miga26-card-save': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        const nextName = String(r.draftName || '').trim() || r.savedName;
+        const nextHost = String(r.draftHost || '').trim() || r.savedHost;
+        const nextUser = String(r.draftSshUser || '').trim() || r.savedSshUser;
+        r.savedName = r.draftName = r.displayName = nextName;
+        r.savedHost = r.draftHost = r.host = nextHost;
+        r.savedSshUser = r.draftSshUser = r.sshUser = nextUser;
+        r.cardDirty = false;
+        r.listLabelOverride = `${nextHost} · ${r.sshConnected ? 'SSH владельца' : 'Нет подключения'}`;
+        if (Array.isArray(r.sshOwners) && r.sshOwners[0]) { r.sshOwners[0].host = nextHost; r.sshOwners[0].user = nextUser; }
+        syncServerContext(state);
+        setNotice(state, 'Управление VPS', `Изменения сервера «${nextName}» сохранены.`, 'success');
+        return true;
+      }
+      case '1412-sv-miga26-card-cancel': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.draftName = r.savedName; r.draftHost = r.savedHost; r.draftSshUser = r.savedSshUser;
+        r.cardDirty = false;
+        r.sshPasswordEditing = false; r.sshPasswordDraft = ''; r.sshPasswordError = '';
+        setNotice(state, 'Управление VPS', `Несохранённые правки «${r.displayName}» отменены.`, 'info');
+        return true;
+      }
+      case '1412-sv-miga26-ssh-pw-edit': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.sshPasswordEditing = true; r.sshPasswordDraft = ''; r.sshPasswordError = '';
+        return true;
+      }
+      case '1412-sv-miga26-ssh-pw-save': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        if (!String(r.sshPasswordDraft || '').trim()) {
+          r.sshPasswordError = 'Введите новый пароль SSH или нажмите «Отменить замену».';
+          return true;
+        }
+        r.sshPasswordEditing = false; r.sshPasswordDraft = ''; r.sshPasswordError = '';
+        setNotice(state, 'SSH владельца', `Новый пароль SSH для «${r.displayName}» сохранён.`, 'success');
+        return true;
+      }
+      case '1412-sv-miga26-ssh-pw-cancel': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.sshPasswordEditing = false; r.sshPasswordDraft = ''; r.sshPasswordError = '';
+        return true;
+      }
+      case '1412-sv-miga26-op-start': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.busy = true; r.activeOperationLabel = 'обновление службы MIGA';
+        setNotice(state, 'Управление VPS', `На сервере «${r.displayName}» выполняется операция: обновление службы MIGA.`, 'info');
+        return true;
+      }
+      case '1412-sv-miga26-op-finish': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.busy = false; r.activeOperationLabel = '';
+        setNotice(state, 'Управление VPS', `Операция на сервере «${r.displayName}» завершена.`, 'success');
+        return true;
+      }
+      case '1412-sv-miga26-pending-add': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card || !M.win1412adminoperations) return true;
+        if (!M.win1412adminoperations.hasPending(r)) {
+          M.win1412adminoperations.addPending(r, { scope: 'server', operation: 'restart', checkResult: 'confirmed', initiator: 'ssh' });
+        }
+        setNotice(state, 'Управление VPS', `На сервере «${r.displayName}» добавлена операция с неподтверждённым исходом.`, 'warning');
+        return true;
+      }
       default:
         return false;
     }
@@ -13474,6 +13643,7 @@ window.recovery39 = (() =&gt; {
     { id: 'settings-small-dark', label: 'Настройки · малое окно 984×562 · прокрутка', section: 'preferences' },
     { id: 'settings-light-screen', label: 'Настройки · светлая тема', section: 'preferences', theme: 'light' },
     { id: 'settings-update-available-dark', label: 'Настройки · доступно обновление и UpdateNotice', section: 'preferences' },
+    { id: 'miga26-update-block-dark', label: 'MIGA-26 · Обновление 1.4.15 → 1.4.16 и блокировка VPS · тёмная', section: 'preferences' },
     { id: 'settings-update-error-dark', label: 'Настройки · ошибка проверки обновлений', section: 'preferences' },
     { id: 'settings-service-disabled-dark', label: 'Настройки · служба MigaClient отключена', section: 'preferences' },
     { id: 'exchange-import-dark', label: 'Импорт / Экспорт · Импорт пустой', section: 'exchange' },
@@ -14379,6 +14549,15 @@ window.recovery39 = (() =&gt; {
           ${M.win1412adminoperations ? M.win1412adminoperations.view(state, record) : ''}
           ${M.win1412adminmaintenance ? M.win1412adminmaintenance.view(state, record) : ''}
           ${M.win1412adminremoval ? M.win1412adminremoval.view(state, record) : ''}
+          ${record.miga26Card ? `<div class="w1412-sv-miga26-ops" data-testid="vps-miga26-ops">
+            ${record.busy ? `<div class="w1412-sv-miga26-busy" role="status" data-testid="vps-busy-banner">
+              <span>Выполняется операция: ${esc(record.activeOperationLabel || 'обновление службы MIGA')}…</span>
+              <button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-miga26-op-finish" data-id="${esc(r.id)}" data-testid="vps-finish-operation">Завершить операцию</button>
+            </div>` : `<div class="w1412-sv-actions-row">
+              <button type="button" class="w1412-btn" data-action="1412-sv-miga26-op-start" data-id="${esc(r.id)}" data-testid="vps-start-operation">Запустить операцию на VPS</button>
+              <button type="button" class="w1412-btn" data-action="1412-sv-miga26-pending-add" data-id="${esc(r.id)}" data-testid="vps-add-pending">Смоделировать неподтверждённый исход</button>
+            </div>`}
+          </div>` : ''}
         </div>
       <div class="w1412-sv-card-grid">
         ${backup&&record.hasSsh&&!sshReady?`<div class="w1412-vps-card w1412-sv-owner-card">
@@ -14388,6 +14567,28 @@ window.recovery39 = (() =&gt; {
         ${!backup&&quickList ? '<div class="w1412-vps-card">' + quickList + '</div>' : ''}
         <div class="w1412-vps-card w1412-sv-owner-card">
           <h3>SSH владельца</h3>
+          ${record.miga26Card ? `<div class="w1412-sv-miga26-edit" data-testid="vps-miga26-edit">
+            <div class="w1412-sv-form-grid">
+              <label class="w1412-sv-field"><span>Название сервера</span><input type="text" data-change="1412-sv-miga26-field" data-field="draftName" data-id="${esc(r.id)}" data-testid="vps-edit-name" value="${esc(record.draftName ?? r.displayName)}" autocomplete="off"></label>
+              <label class="w1412-sv-field"><span>Адрес сервера</span><input type="text" data-change="1412-sv-miga26-field" data-field="draftHost" data-id="${esc(r.id)}" data-testid="vps-edit-host" value="${esc(record.draftHost ?? r.host)}" autocomplete="off"></label>
+              <label class="w1412-sv-field"><span>Пользователь SSH</span><input type="text" data-change="1412-sv-miga26-field" data-field="draftSshUser" data-id="${esc(r.id)}" data-testid="vps-edit-user" value="${esc(record.draftSshUser ?? r.sshUser)}" autocomplete="off"></label>
+            </div>
+            ${record.cardDirty ? `<div class="w1412-sv-actions-row">
+              <button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-miga26-card-save" data-id="${esc(r.id)}" data-testid="vps-card-save">Сохранить сервер</button>
+              <button type="button" class="w1412-btn" data-action="1412-sv-miga26-card-cancel" data-id="${esc(r.id)}" data-testid="vps-card-cancel">Отменить изменения</button>
+            </div>` : ''}
+            <div class="w1412-sv-miga26-pw" data-testid="vps-ssh-password-box">
+              ${record.sshPasswordEditing ? `<label class="w1412-sv-field"><span>Новый пароль SSH</span><input type="password" data-change="1412-sv-miga26-field" data-field="sshPasswordDraft" data-id="${esc(r.id)}" data-testid="vps-ssh-password-input" value="${esc(record.sshPasswordDraft || '')}" autocomplete="off"></label>
+                ${record.sshPasswordError ? `<div class="w1412-sv-error" role="alert" data-testid="vps-ssh-password-error">${esc(record.sshPasswordError)}</div>` : ''}
+                <div class="w1412-sv-actions-row">
+                  <button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-miga26-ssh-pw-save" data-id="${esc(r.id)}" data-testid="vps-ssh-password-save">Сохранить пароль</button>
+                  <button type="button" class="w1412-btn" data-action="1412-sv-miga26-ssh-pw-cancel" data-id="${esc(r.id)}" data-testid="vps-ssh-password-cancel">Отменить замену</button>
+                </div>` : `<div class="w1412-sv-miga26-pwrow">
+                <span class="w1412-sv-hint">Пароль SSH: ••••••••</span>
+                <button type="button" class="w1412-btn" data-action="1412-sv-miga26-ssh-pw-edit" data-id="${esc(r.id)}" data-testid="vps-ssh-password-edit">Изменить пароль</button>
+              </div>`}
+            </div>
+          </div>` : ''}
           ${M.win1412adminowners ? (record.sshOwners?.length > 1 || record.ownerEditor ? M.win1412adminowners.view(state, record, sshPicker) : "") : ownerSelect}
           ${record.ownerEditor&&combined?'':`
           <div class="w1412-sv-owner-summary" data-testid="admin-owner-summary">${backup&&record.hasSsh&&!record.invitationOnly37?`root@${esc(r.host)}:22 · ${sshReady?'подключён '+(sshReady==='напрямую'?'напрямую':'через '+esc(sshReady)):'нет сеанса'}`:esc(r.ownerSummary)}</div>
@@ -17173,7 +17374,9 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     const p = {
       serviceEnabled: true,
       serviceNotice: null,
-      updates: { available: false, installed: '1.4.12', version: '1.4.13', detail: 'Обновлений нет · проверено сегодня в 11:53', dialog: null, noticeVisible: false, error: '',
+      updates: { available: false, installed: '1.4.12', buildVersion: '1.4.12.0', version: '1.4.13', detail: 'Обновлений нет · проверено сегодня в 11:53', dialog: null, noticeVisible: false, error: '',
+        cachedMsi: false, artifactSizeText: '42,0 МБ', artifactDateText: '25 декабря 2026', notes: '', detailsExpanded: false,
+        blockInfo: null, scrollOfferIntoView: false, standBlock: '', standUacCancel: false, standBlockAfterDownload: false,
         sourceUrl: 'https://updates.example.test/miga', sourceDraft: 'https://updates.example.test/miga', sourceName: 'Сайт обновлений', isOfficial: true, sourceChannel: 'stable', sourceOriginKind: 'Источник по умолчанию.', sourceEditing: false, sourceError: '' },
       rulesUrl: DEFAULT_RULES, rulesDraft: DEFAULT_RULES, defaultRulesUrl: DEFAULT_RULES_SOURCE, sourceStatus: '', sourceError: '',
       mss: '1400', protocol: 'auto', dns: true, logLevel: 'none',
@@ -17183,6 +17386,17 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     };
     if (id === 'settings-update-available-dark' || id === 'settings-update-notice-dark') {
       p.updates.available = true; p.updates.detail = 'Доступно обновление 1.4.13'; p.updates.noticeVisible = true;
+    }
+    if (id === 'miga26-update-block-dark') {
+      p.updates.installed = '1.4.15';
+      p.updates.buildVersion = '1.4.15.0';
+      p.updates.version = '1.4.16';
+      p.updates.available = true;
+      p.updates.detail = 'Доступно обновление 1.4.16';
+      p.updates.noticeVisible = true;
+      p.updates.notes = 'Исправлена проверка готовности перед установкой и отображение причины блокировки рядом с кнопкой обновления.';
+      state.tunnel.usingRoutingLibrary = true;
+      state.tunnel.hasRoutingLibrary = true;
     }
     if (id === 'settings-service-disabled-dark') p.serviceEnabled = false;
     if (id === 'settings-update-error-dark') { p.updates.error = 'Не удалось проверить обновления. Проверьте соединение и повторите.'; p.updates.detail = 'Не удалось проверить обновления'; }
@@ -17218,27 +17432,224 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     p.dirty = false; p.externalDirty = false;
   }
   function flash(state, text, kind) { state.preferences.notice = { text, kind: kind || 'info' }; }
+  function vpsServerLabel(record) {
+    if (!record) return '«NewYork» (203.0.113.42)';
+    const name = record.displayName || 'VPS';
+    return record.host ? `«${name}» (${record.host})` : `«${name}»`;
+  }
+  function detectUpdateBlocker(state) {
+    const p = state && state.preferences;
+    const u = p && p.updates;
+    const ver = (u && u.version) || '1.4.16';
+    const admin = state && state.serversAdmin;
+    const records = (admin && Array.isArray(admin.records)) ? admin.records : [];
+    const S = M.win1412servers;
+    const N = M.win1412model;
+    const defaultTarget = records.find((r) => r.id === 'vps-newyork') || records[0] || null;
+
+    const busyRecord = records.find((r) => r.busy || (r.maintenance && r.maintenance.status === 'running'));
+    if (busyRecord || (u && u.standBlock === 'vps-busy')) {
+      const rec = busyRecord || defaultTarget;
+      const op = (rec && rec.activeOperationLabel) || (rec && rec.maintenance && rec.maintenance.kind === 'install' ? 'установка службы MIGA' : 'обновление службы MIGA');
+      return {
+        code: 'vps-busy',
+        title: 'Обновление временно заблокировано',
+        reason: `На сервере ${vpsServerLabel(rec)} сейчас выполняется операция: ${op}.`,
+        step: `Дождитесь завершения операции в разделе «Серверы → Администрирование» и нажмите «Обновить до ${ver}» снова.`,
+        cardId: rec ? rec.id : null,
+        navLabel: rec ? `Открыть сервер ${rec.displayName}` : 'Открыть Серверы → Администрирование'
+      };
+    }
+
+    const sshPwRecord = records.find((r) => r.sshPasswordEditing || r.pendingSshPassword || (r.ownerEditor && r.ownerEditor.purpose === 'ssh-password'));
+    if (sshPwRecord || (u && u.standBlock === 'vps-ssh-password')) {
+      const rec = sshPwRecord || defaultTarget;
+      return {
+        code: 'vps-ssh-password',
+        title: 'Обновление временно заблокировано',
+        reason: `Для сервера ${vpsServerLabel(rec)} не завершена замена пароля SSH.`,
+        step: `Сохраните или отмените замену пароля SSH в карточке сервера, затем нажмите «Обновить до ${ver}» снова. Правки не потеряются.`,
+        cardId: rec ? rec.id : null,
+        navLabel: rec ? `Открыть сервер ${rec.displayName}` : 'Открыть Серверы → Администрирование'
+      };
+    }
+
+    const dirtyRecord = records.find((r) => r.cardDirty || r.ownerEditor || (S && typeof S.settingsDirty === 'function' && S.settingsDirty(r)));
+    if ((admin && admin.draft) || dirtyRecord || (u && u.standBlock === 'vps-dirty')) {
+      if (admin && admin.draft) {
+        const name = admin.draft.displayName || admin.draft.host || 'Новый сервер';
+        return {
+          code: 'vps-dirty',
+          title: 'Обновление временно заблокировано',
+          reason: `В разделе «Серверы → Администрирование» открыт несохранённый черновик сервера «${name}».`,
+          step: `Сохраните сервер или нажмите «‹ Назад», чтобы отменить черновик, затем нажмите «Обновить до ${ver}» снова.`,
+          cardId: 'draft',
+          navLabel: 'Перейти к черновику сервера'
+        };
+      }
+      const rec = dirtyRecord || defaultTarget;
+      return {
+        code: 'vps-dirty',
+        title: 'Обновление временно заблокировано',
+        reason: `В карточке сервера ${vpsServerLabel(rec)} есть несохранённые изменения.`,
+        step: `Сохраните или отмените изменения в карточке сервера, затем нажмите «Обновить до ${ver}» снова. Правки сохранятся.`,
+        cardId: rec ? rec.id : null,
+        navLabel: rec ? `Открыть сервер ${rec.displayName}` : 'Открыть Серверы → Администрирование'
+      };
+    }
+
+    const pendingRecord = records.find((r) => (Array.isArray(r.pendingOps) && r.pendingOps.length > 0) || (r.maintenance && r.maintenance.pending));
+    if (pendingRecord || (u && u.standBlock === 'vps-pending')) {
+      const rec = pendingRecord || defaultTarget;
+      return {
+        code: 'vps-pending',
+        title: 'Обновление временно заблокировано',
+        reason: `На сервере ${vpsServerLabel(rec)} есть операция с неподтверждённым исходом.`,
+        step: `Откройте карточку сервера в разделе «Серверы → Администрирование» и проверьте исход операции, затем повторите обновление.`,
+        cardId: rec ? rec.id : null,
+        navLabel: rec ? `Открыть сервер ${rec.displayName}` : 'Открыть Серверы → Администрирование'
+      };
+    }
+
+    if (state && state.tunnel && (state.tunnel.applyingConfiguration || state.tunnel.serviceTransitionInProgress)) {
+      return {
+        code: 'vpn-busy',
+        title: 'Обновление временно заблокировано',
+        reason: 'Сейчас выполняется изменение конфигурации VPN.',
+        step: `Дождитесь завершения применения конфигурации и нажмите «Обновить до ${ver}» снова.`,
+        cardId: null,
+        navLabel: ''
+      };
+    }
+
+    const hasVpnEdits = !!(N && typeof N.hasUnsavedChanges === 'function' && N.hasUnsavedChanges(state));
+    if (hasVpnEdits || (u && u.standBlock === 'vpn-dirty')) {
+      return {
+        code: 'vpn-dirty',
+        title: 'Обновление временно заблокировано',
+        reason: 'Есть несохранённые изменения конфигурации VPN (туннель, маршруты или параметры подключения).',
+        step: `Нажмите «Применить изменения» или «Отменить изменения» в левой панели, затем нажмите «Обновить до ${ver}» снова.`,
+        cardId: null,
+        navLabel: 'Закрыть окно и перейти к панели'
+      };
+    }
+
+    if (u && u.standBlock === 'second-session') {
+      return {
+        code: 'second-session',
+        title: 'Обновление временно заблокировано',
+        reason: 'MIGA уже открыта в другом сеансе Windows (WORKSTATION\\Admin).',
+        step: `Закройте MIGA в другом сеансе Windows и нажмите «Обновить до ${ver}» снова.`,
+        cardId: null,
+        navLabel: ''
+      };
+    }
+
+    if (u && u.standBlock === 'low-space') {
+      return {
+        code: 'low-space',
+        title: 'Недостаточно места на диске',
+        reason: 'Для установки обновления недостаточно свободного места на системном диске: нужно 180 МБ, свободно 95 МБ.',
+        step: `Освободите место на системном диске и нажмите «Обновить до ${ver}» снова.`,
+        cardId: null,
+        navLabel: ''
+      };
+    }
+
+    return null;
+  }
+
+  function syncLiveBlock(state) {
+    const u = state && state.preferences && state.preferences.updates;
+    if (!u || !u.blockInfo) return;
+    if (u.blockInfo.code === 'uac-cancel') return;
+    u.blockInfo = detectUpdateBlocker(state);
+  }
+
+  function resolveAllBlockers(state) {
+    const u = state && state.preferences && state.preferences.updates;
+    const admin = state && state.serversAdmin;
+    if (admin) {
+      admin.draft = null;
+      if (state.adminView === 'card' && !admin.selectedId && admin.records && admin.records[0]) admin.selectedId = admin.records[0].id;
+      for (const r of admin.records || []) {
+        r.busy = false;
+        r.activeOperationLabel = '';
+        r.sshPasswordEditing = false;
+        r.sshPasswordDraft = '';
+        r.sshPasswordError = '';
+        r.cardDirty = false;
+        if (r.savedName !== undefined) r.draftName = r.savedName;
+        if (r.savedHost !== undefined) r.draftHost = r.savedHost;
+        if (r.savedSshUser !== undefined) r.draftSshUser = r.savedSshUser;
+        r.ownerEditor = null;
+        r.editingOwner = false;
+        if (Array.isArray(r.pendingOps)) r.pendingOps = [];
+        if (r.maintenance) {
+          if (r.maintenance.timerId != null) { clearTimeout(r.maintenance.timerId); r.maintenance.timerId = null; }
+          r.maintenance.status = 'idle';
+          r.maintenance.pending = null;
+        }
+        if (r.settings && r.settings.draft) {
+          r.settings.draft = { dnsServer: r.settings.dnsServer, logLevel: r.settings.logLevel, maxSessions: String(r.settings.maxSessions), revision: r.settings.revision };
+        }
+      }
+    }
+    if (M.win1412model && typeof M.win1412model.hasUnsavedChanges === 'function' && M.win1412model.hasUnsavedChanges(state)) {
+      M.win1412model.discardNetworkDraft(state);
+    }
+    if (u) {
+      u.standBlock = '';
+      u.standUacCancel = false;
+      u.standBlockAfterDownload = false;
+      u.blockInfo = null;
+    }
+    return true;
+  }
+
   function openUpdateDialog(state) {
     const u = state.preferences.updates;
     if (u.job) { u.dialog = { mode: 'progress' }; return; }
     u.sourceEditing = false; u.sourceError = ''; u.sourceDraft = u.sourceUrl;
+    syncLiveBlock(state);
+    u.scrollOfferIntoView = !!(u.available && (u.blockInfo || u.noticeVisible));
     u.dialog = { mode: u.error ? 'error' : u.available ? 'offer' : 'uptodate', checking: false };
   }
   function checkUpdates(state) {
     const p = state.preferences; const u = p.updates;
     if (u.job) return;
     if (u.error) { u.error = ''; u.detail = 'Обновлений нет · проверено сегодня в 12:00'; }
+    syncLiveBlock(state);
+    u.scrollOfferIntoView = !!u.available;
     u.dialog = { mode: u.available ? 'offer' : 'uptodate', checking: false };
     if (!u.available) { u.detail = 'Обновлений нет · проверено сегодня в 12:00'; }
   }
   function installUpdate(state) {
     const u = state.preferences.updates;
+    const blocker = detectUpdateBlocker(state);
+    if (blocker) {
+      u.blockInfo = blocker;
+      u.scrollOfferIntoView = true;
+      u.dialog = { mode: 'offer' };
+      return false;
+    }
+    u.blockInfo = null;
     u.dialog = { mode: 'confirm', confirming: true };
+    return true;
   }
   function confirmUpdate(state) {
     const u = state.preferences.updates;
     if (u.job || !u.available) return;
-    u.job = { id: ++updateJobSeq, index: 0, phase: UPDATE_STEPS[0].key, progress: 5, attempt: (u.attempt || 0) + 1, failAt: u.nextUpdateFailure || '' };
+    const blocker = detectUpdateBlocker(state);
+    if (blocker) {
+      u.blockInfo = blocker;
+      u.scrollOfferIntoView = true;
+      u.dialog = { mode: 'offer' };
+      return;
+    }
+    u.blockInfo = null;
+    const startIndex = u.cachedMsi ? 1 : 0;
+    u.job = { id: ++updateJobSeq, index: startIndex, phase: UPDATE_STEPS[startIndex].key, progress: u.cachedMsi ? 52 : 5, attempt: (u.attempt || 0) + 1, failAt: u.nextUpdateFailure || '', usedCache: !!u.cachedMsi };
     u.attempt = u.job.attempt; u.nextUpdateFailure = ''; u.dialog = { mode: 'progress' }; u.cancelled = false; u.lastUpdateError = '';
     scheduleUpdateTick(state, u.job.id);
   }
@@ -17266,8 +17677,41 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
       u.job = null; u.dialog = { mode: 'install-error', phase: step.key, attempt: job.attempt };
       return true;
     }
+    if (job.phase === 'verify') {
+      u.cachedMsi = true;
+      if (u.standBlockAfterDownload) {
+        u.standBlockAfterDownload = false;
+        if (!u.standBlock) u.standBlock = 'vps-dirty';
+      }
+      const lateBlocker = detectUpdateBlocker(state);
+      if (lateBlocker) {
+        clearUpdateTimer(job);
+        u.job = null;
+        u.blockInfo = lateBlocker;
+        u.scrollOfferIntoView = true;
+        u.dialog = { mode: 'offer' };
+        return true;
+      }
+    }
+    if (job.phase === 'install' && u.standUacCancel) {
+      clearUpdateTimer(job);
+      u.cachedMsi = true;
+      u.job = null;
+      u.blockInfo = {
+        code: 'uac-cancel',
+        title: 'Установка отменена',
+        reason: `Запрос прав администратора (UAC) отменён. Установка не начата, текущая версия ${u.installed} и подключение сохранены.`,
+        step: `Нажмите «Обновить до ${u.version}» снова и подтвердите запрос прав администратора.`,
+        cardId: null,
+        navLabel: ''
+      };
+      u.scrollOfferIntoView = true;
+      u.dialog = { mode: 'offer' };
+      return true;
+    }
     if (job.index + 1 >= UPDATE_STEPS.length) {
-      u.installed = u.version; u.available = false; u.detail = 'Обновлений нет · проверено сегодня в 12:00'; u.noticeVisible = false;
+      u.installed = u.version; u.buildVersion = u.version + '.0'; u.available = false; u.cachedMsi = false; u.blockInfo = null;
+      u.detail = 'Обновлений нет · проверено сегодня в 12:00'; u.noticeVisible = false;
       u.job = null; u.dialog = { mode: 'done' }; u.lastUpdateError = '';
       flash(state, 'MIGA обновлена до ' + u.installed + '.', 'success');
       return true;
@@ -17426,6 +17870,22 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
       return true;
     }
     if (action === '1412-pref-update-install') { installUpdate(state); return true; }
+    if (action === '1412-pref-update-details') { p.updates.detailsExpanded = !p.updates.detailsExpanded; return true; }
+    if (action === '1412-pref-update-block-nav') {
+      const blk = p.updates.blockInfo;
+      p.updates.dialog = null;
+      if (blk && blk.cardId && state.serversAdmin) {
+        state.section = 'servers';
+        state.serversTab = 'admin';
+        state.adminView = 'card';
+        if (blk.cardId !== 'draft') {
+          state.serversAdmin.draft = null;
+          state.serversAdmin.selectedId = blk.cardId;
+          if (M.win1412servers && M.win1412servers.syncServerContext) M.win1412servers.syncServerContext(state);
+        }
+      }
+      return true;
+    }
     if (action === '1412-pref-update-confirm') { confirmUpdate(state); return true; }
     if (action === '1412-pref-update-cancel-progress') { cancelUpdate(state); return true; }
     if (action === '1412-pref-update-install-retry') { retryUpdateInstall(state); return true; }
@@ -17476,7 +17936,7 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     if (p.help) { p.help = null; return true; }
     return false;
   }
-  M.win1412settings = { create, current, validSource, validateMss, recomputeDirty, apply, handleChange, handleAction, handleKey, clone, setNotifier, advanceUpdate, cancelUpdate, sourceOrigin, advanceSource, SOURCE_STEPS, UPDATE_STEPS };
+  M.win1412settings = { create, current, validSource, validateMss, recomputeDirty, apply, handleChange, handleAction, handleKey, clone, setNotifier, advanceUpdate, cancelUpdate, sourceOrigin, advanceSource, detectUpdateBlocker, syncLiveBlock, resolveAllBlockers, SOURCE_STEPS, UPDATE_STEPS };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 </script>
@@ -17604,32 +18064,88 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
         <button type="button" data-action="1412-pref-update-source-cancel" data-testid="pref-update-source-cancel">Закрыть</button>
         </div></div></div>`;
     }
-    let body, actions;
+    if (M.win1412settings && M.win1412settings.syncLiveBlock) M.win1412settings.syncLiveBlock(state);
+    const info = `<div class="w1412-pref-update-version">
+        <div class="w1412-pref-update-ver-main">Установлена версия ${esc(u.installed)}</div>
+        <div class="w1412-pref-muted">Сборка приложения ${esc(u.buildVersion || '1.4.12.0')}</div>
+      </div>
+      <div class="w1412-pref-update-source" data-testid="pref-update-source">
+        <strong>Источник обновлений</strong>
+        <div>${esc(u.sourceName)}</div>
+        <div class="w1412-pref-muted">${esc(u.sourceUrl)}</div>
+        <div class="w1412-pref-muted">Канал ${esc(u.sourceChannel)} (из сборки приложения)</div>
+        <div class="w1412-pref-muted">${esc(u.sourceOriginKind)}</div>
+        <div class="w1412-pref-muted">Проверено сегодня в 11:53 · ${esc(u.detail)}</div>
+        <div class="w1412-pref-muted">MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.</div>
+        <div class="w1412-pref-update-sourceactions">
+          <div class="w1412-pref-update-sourceleft">
+            <button type="button" data-action="1412-pref-update-source-change" data-testid="pref-update-source-change" ${d.mode === 'progress' ? 'disabled' : ''}>Изменить…</button>
+            ${u.isOfficial ? '' : `<button type="button" data-action="1412-pref-update-source-reset" data-testid="pref-update-source-reset" ${d.mode === 'progress' ? 'disabled' : ''}>Вернуть по умолчанию</button>`}
+          </div>
+          ${['offer', 'uptodate'].includes(d.mode) ? `<button type="button" data-action="1412-pref-updates-check" data-testid="pref-update-check">Проверить сейчас</button>` : ''}
+        </div>
+      </div>`;
+    let body = '', actions = '', showFooterClose = true;
     if (d.mode === 'progress') {
       const job = u.job || { phase: 'download', progress: 0, index: 0 };
-      const labels = { download: 'Скачиваем обновление…', verify: 'Проверяем подпись…', backup: 'Создаём резервную копию…', install: 'Устанавливаем обновление…', restart: 'Перезапускаем MIGA…' };
-      body = `<p data-testid="pref-update-progress" data-phase="${esc(job.phase)}">${esc(labels[job.phase] || 'Обновляем MIGA…')}</p><progress data-testid="pref-update-progressbar" max="100" value="${Number(job.progress) || 0}" style="width:100%;height:18px"></progress><p>Не закрывайте MIGA до завершения. Настройки и профили сохранятся.</p>`;
-      actions = job.phase === 'download' ? '<button type="button" data-action="1412-pref-update-cancel-progress" data-testid="pref-update-cancel-progress">Отменить загрузку</button>' : '';
+      const labels = {
+        download: 'Скачиваем обновление…',
+        verify: job.usedCache ? 'Проверяем кэшированный пакет…' : 'Проверяем подпись…',
+        backup: 'Создаём резервную копию…',
+        install: 'Устанавливаем обновление…',
+        restart: 'Перезапускаем MIGA…'
+      };
+      body = `<div class="w1412-pref-update-progressbox"><p data-testid="pref-update-progress" data-phase="${esc(job.phase)}">${esc(labels[job.phase] || 'Обновляем MIGA…')}</p><progress data-testid="pref-update-progressbar" max="100" value="${Number(job.progress) || 0}" style="width:100%;height:18px"></progress><p class="w1412-pref-muted">Не закрывайте MIGA до завершения. Настройки и профили сохранятся.</p>${job.phase === 'download' ? '<div class="w1412-pref-dialog-actions"><button type="button" data-action="1412-pref-update-cancel-progress" data-testid="pref-update-cancel-progress">Отменить загрузку</button></div>' : ''}</div>`;
+      showFooterClose = false;
     } else if (d.mode === 'install-error') {
-      body = `<p data-testid="pref-update-install-error">${esc(u.lastUpdateError || 'Не удалось установить обновление. Текущая версия сохранена.')}</p><p>Версия ${esc(u.installed)} не изменена.</p>`;
-      actions = '<button type="button" class="is-primary" data-action="1412-pref-update-install-retry" data-testid="pref-update-install-retry">Повторить обновление</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+      body = `<div class="w1412-pref-update-errorcard" data-testid="pref-update-error-card"><p data-testid="pref-update-install-error">${esc(u.lastUpdateError || 'Не удалось установить обновление. Текущая версия сохранена.')}</p><p class="w1412-pref-muted">Версия ${esc(u.installed)} не изменена.</p><div class="w1412-pref-dialog-actions is-inline"><button type="button" class="is-primary" data-action="1412-pref-update-install-retry" data-testid="pref-update-install-retry">Повторить обновление</button></div></div>`;
     } else if (d.mode === 'error') {
-      body = `<p>${esc(u.error || 'Не удалось проверить обновления. Проверьте соединение и повторите.')}</p>`;
-      actions = '<button type="button" class="is-primary" data-action="1412-pref-updates-check" data-testid="pref-update-retry">Повторить обновление</button><button type="button" data-action="1412-pref-log-open" data-testid="pref-update-log">Открыть журнал</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+      body = `<div class="w1412-pref-update-errorcard" data-testid="pref-update-error-card"><p>${esc(u.error || 'Не удалось проверить обновления. Проверьте соединение и повторите.')}</p><div class="w1412-pref-dialog-actions is-inline"><button type="button" class="is-primary" data-action="1412-pref-updates-check" data-testid="pref-update-retry">Повторить обновление</button><button type="button" data-action="1412-pref-log-open" data-testid="pref-update-log">Открыть журнал</button></div></div>`;
     } else if (d.mode === 'confirm') {
-      body = `<p>Скачается обновление ${esc(u.version)}. MIGA закроется на 1–2 минуты.</p><p>Настройки, приглашения и маршруты сохранятся.</p>`;
-      actions = '<button type="button" class="is-primary" data-action="1412-pref-update-confirm" data-testid="pref-update-confirm">Скачать и установить</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-cancel">Отмена</button>';
+      const tunnelActive = state.tunnel && state.tunnel.localState === 'Running';
+      body = `<div class="w1412-pref-available-card" data-testid="pref-update-confirm-card">
+        <div class="w1412-pref-available-title">Обновить MIGA до ${esc(u.version)}?</div>
+        <p>${u.cachedMsi ? 'Пакет уже скачан.' : `Скачается обновление ${esc(u.version)} (${esc(u.artifactSizeText || '42,0 МБ')}).`}</p>
+        <p>MIGA закроется на 1–2 минуты.${tunnelActive ? ' Туннель прервётся.' : ''} Настройки, приглашения и маршруты сохранятся.</p>
+        <div class="w1412-pref-dialog-actions is-inline">
+          <button type="button" class="is-primary" data-action="1412-pref-update-confirm" data-testid="pref-update-confirm">${u.cachedMsi ? 'Установить' : 'Скачать и установить'}</button>
+          <button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-cancel">Отмена</button>
+        </div>
+      </div>`;
+      showFooterClose = false;
     } else if (d.mode === 'done') {
-      body = `<p>MIGA обновлена до ${esc(u.installed)}.</p>`; actions = '<button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+      body = `<div class="w1412-pref-available-card" data-testid="pref-update-done-card"><p><strong>MIGA обновлена до ${esc(u.installed)}.</strong></p></div>`;
     } else if (d.mode === 'offer') {
-      body = `${u.cancelled ? '<p data-testid="pref-update-cancelled">Обновление отменено. Версия не изменилась.</p>' : ''}<p>Установлена версия ${esc(u.installed)}.</p><p>Доступна версия ${esc(u.version)}.</p>`;
-      actions = `<button type="button" class="is-primary" data-action="1412-pref-update-install" data-testid="pref-update-install">Обновить до ${esc(u.version)}</button><button type="button" data-action="1412-pref-updates-check" data-testid="pref-update-check">Проверить сейчас</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Позже</button>`;
+      const blk = u.blockInfo;
+      const blockHtml = blk ? `<div class="w1412-pref-update-block" role="alert" data-testid="pref-update-block" data-block-code="${esc(blk.code)}">
+        <div class="w1412-pref-update-block-head"><span class="w1412-pref-update-block-icon" aria-hidden="true">⚠</span><strong>${esc(blk.title)}</strong></div>
+        <div class="w1412-pref-update-block-reason" data-testid="pref-update-block-reason">${esc(blk.reason)}</div>
+        <div class="w1412-pref-update-block-step" data-testid="pref-update-block-step">${esc(blk.step)}</div>
+        ${u.cachedMsi ? `<div class="w1412-pref-update-block-cache" data-testid="pref-update-block-cache">Скачанный пакет ${esc(u.version)} сохранён в кэше — повторная загрузка не потребуется.</div>` : ''}
+        ${blk.navLabel ? `<div class="w1412-pref-update-block-actions"><button type="button" data-action="1412-pref-update-block-nav" data-testid="pref-update-block-nav">${esc(blk.navLabel)}</button></div>` : ''}
+      </div>` : '';
+      body = `<section class="w1412-pref-available-card" data-testid="pref-update-available-card">
+        <div class="w1412-pref-available-title">Доступна версия ${esc(u.version)}.</div>
+        <div class="w1412-pref-muted">${esc(u.artifactSizeText || '42,0 МБ')} · ${esc(u.artifactDateText || '25 декабря 2026')}</div>
+        ${u.cachedMsi ? `<div class="w1412-pref-cache-pill" data-testid="pref-update-cached-badge">Пакет ${esc(u.version)} уже скачан и проверен — установка из кэша</div>` : ''}
+        ${u.cancelled ? '<p class="w1412-pref-update-cancelled" data-testid="pref-update-cancelled">Обновление отменено. Версия не изменилась.</p>' : ''}
+        ${u.notes && u.detailsExpanded ? `<p class="w1412-pref-update-notes" data-testid="pref-update-notes">${esc(u.notes)}</p>` : ''}
+        ${blockHtml}
+        <div class="w1412-pref-available-actions">
+          <button type="button" data-action="1412-pref-update-details" data-testid="pref-update-details">Подробнее</button>
+          <button type="button" class="is-primary" data-action="1412-pref-update-install" data-testid="pref-update-install">Обновить до ${esc(u.version)}</button>
+        </div>
+      </section>`;
     } else {
-      body = `<p>У вас последняя версия ${esc(u.installed)}.</p>`; actions = '<button type="button" data-action="1412-pref-updates-check" data-testid="pref-update-check">Проверить сейчас</button><button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+      body = `<p class="w1412-pref-update-status" data-testid="pref-update-status">У вас последняя версия ${esc(u.installed)}.</p>`;
     }
-    const info = `<p><strong>Установлена версия ${esc(u.installed)}</strong></p><p>Сборка приложения 1.4.12.0</p><div class="w1412-pref-update-source" data-testid="pref-update-source"><strong>Источник обновлений</strong><div>${esc(u.sourceName)}</div><div>${esc(u.sourceUrl)}</div><div>Канал ${esc(u.sourceChannel)} (из сборки приложения)</div><div>${esc(u.sourceOriginKind)}</div><div>Проверено сегодня в 11:53 · ${esc(u.detail)}</div><div>MIGA проверяет обновления при запуске и раз в сутки, пока открыта. Скачивание начинается только после вашего согласия.</div><div class="w1412-pref-update-sourceactions"><button type="button" data-action="1412-pref-update-source-change" data-testid="pref-update-source-change">Изменить…</button>${u.isOfficial ? '' : '<button type="button" data-action="1412-pref-update-source-reset" data-testid="pref-update-source-reset">Вернуть по умолчанию</button>'}</div></div>`;
+    if (showFooterClose) {
+      actions = '<button type="button" data-action="1412-pref-updates-close" data-testid="pref-update-close">Закрыть</button>';
+    }
     return `<div class="w1412-pref-backdrop"><div class="w1412-pref-dialog w1412-pref-updates-dialog" role="dialog" aria-modal="true" data-testid="pref-update-dialog">
-      <h2>Версия и обновления</h2><div class="w1412-pref-dialog-body">${info}${body}</div><div class="w1412-pref-dialog-actions">${actions}</div>
+      <h2>Версия и обновления</h2>
+      <div class="w1412-pref-dialog-body" data-testid="pref-update-scroll">${info}${body}</div>
+      ${actions ? `<div class="w1412-pref-dialog-footer">${actions}</div>` : ''}
     </div></div>`;
   }
   function overlays(state) { const p = state.preferences; if (!p) return ''; return updateDialogView(state) + modalView(state); }
@@ -19352,6 +19868,20 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
         }
         s.preferences.focusField = null;
       }
+      const u = s.preferences && s.preferences.updates;
+      const updateScroll = els.appMount.querySelector('[data-testid="pref-update-scroll"]');
+      if (updateScroll && u && u.dialog && u.dialog.mode === 'offer' && (u.scrollOfferIntoView || u.blockInfo)) {
+        const card = updateScroll.querySelector('[data-testid="pref-update-available-card"]');
+        const target = updateScroll.querySelector('[data-testid="pref-update-install"]') || card;
+        if (card) {
+          const wanted = card.offsetTop - 8;
+          updateScroll.scrollTop = Math.max(0, Math.min(updateScroll.scrollHeight - updateScroll.clientHeight, wanted));
+          if (target && target.getBoundingClientRect().bottom > updateScroll.getBoundingClientRect().bottom) {
+            updateScroll.scrollTop = Math.max(0, updateScroll.scrollHeight - updateScroll.clientHeight);
+          }
+        }
+        u.scrollOfferIntoView = false;
+      }
     }
     const live = document.getElementById('eventLog'); // reference only; harness log is inside the replaced block.
     if (live && stateHolder.platform !== 'windows') live.textContent = logLines[0] || LOG_DEFAULT;
@@ -19763,6 +20293,19 @@ ${m.options && m.options.length ? `<div class="w1412-sv-confirm-options">${m.opt
     document.addEventListener('input', function (event) {
       const el = event.target;
       if (el.dataset.change === '1412-sv-site-field' && el.tagName === 'INPUT' && !event.isComposing) { M.win1412downloadsite.handleChange(state(), el); return; }
+      if (el.dataset.change === '1412-sv-miga26-field' && !event.isComposing) {
+        const pos = el.selectionStart;
+        const fieldName = el.dataset.field;
+        const hadDirty = !!(S.currentCard(state()) && S.currentCard(state()).cardDirty);
+        S.handleChange(state(), el);
+        const nowDirty = !!(S.currentCard(state()) && S.currentCard(state()).cardDirty);
+        if (hadDirty !== nowDirty) {
+          render();
+          const field = els.appMount.querySelector(`[data-change="1412-sv-miga26-field"][data-field="${fieldName}"]`);
+          if (field) { field.focus(); try { field.setSelectionRange(pos, pos); } catch (_) {} }
+        }
+        return;
+      }
       if (el.dataset.change !== '1412-pref-update-source-input' || event.isComposing) return;
       const pos = el.selectionStart;
       P.handleChange(state(), el);
@@ -21708,6 +22251,133 @@ window.recovery39 = (() => {
   }
   window.addEventListener('load',openFromHash,{once:true});
   window.addEventListener('hashchange',openFromHash);
+})();
+
+</script>
+<script>
+(() => {
+  const byId = (id) => document.getElementById(id);
+  const cond = byId('condition26');
+  const cached = byId('cached26');
+  const status = byId('status26');
+  if (!cond || !cached) return;
+
+  function ensureMiga26() {
+    const api = window.MigaDesign && window.MigaDesign.win1412;
+    if (!api) return null;
+    if (api.getPlatform() !== 'windows') api.setPlatform('windows');
+    if (!api.getState() || api.getState().scenarioId !== 'miga26-update-block-dark') {
+      api.loadScenario('miga26-update-block-dark');
+    }
+    return api;
+  }
+
+  function applyCondition(api) {
+    const s = api.getState();
+    const P = window.MigaDesign.win1412settings;
+    const S = window.MigaDesign.win1412servers;
+    const O = window.MigaDesign.win1412adminoperations;
+    const R = window.MigaDesign.win1412routing;
+    const u = s.preferences.updates;
+    const prevCache = !!cached.checked;
+    P.resolveAllBlockers(s);
+    u.cachedMsi = prevCache;
+    const ny = (s.serversAdmin && s.serversAdmin.records || []).find((r) => r.id === 'vps-newyork') || (s.serversAdmin && s.serversAdmin.records && s.serversAdmin.records[0]);
+    const val = cond.value;
+    if (val === 'vps-busy' && ny) {
+      ny.busy = true;
+      ny.activeOperationLabel = 'обновление службы MIGA';
+      status.textContent = 'Активна блокировка: операция на NewYork.';
+    } else if (val === 'vps-dirty' && ny) {
+      ny.draftName = 'NewYork-eu';
+      ny.cardDirty = true;
+      status.textContent = 'Активна блокировка: несохранённые правки в карточке NewYork.';
+    } else if (val === 'vps-ssh-password' && ny) {
+      ny.sshPasswordEditing = true;
+      status.textContent = 'Активна блокировка: незавершённая замена пароля SSH на NewYork.';
+    } else if (val === 'vps-pending' && ny && O) {
+      O.addPending(ny, { scope: 'server', operation: 'restart', checkResult: 'confirmed', initiator: 'ssh' });
+      status.textContent = 'Активна блокировка: неподтверждённый исход операции на NewYork.';
+    } else if (val === 'vpn-dirty' && s.routes && s.routes.lists && s.routes.lists[0]) {
+      R.handleChange(s, { dataset: { change: '1412-rt-enabled', id: s.routes.lists[0].id }, checked: !s.routes.lists[0].enabled });
+      status.textContent = 'Активна блокировка: несохранённые изменения конфигурации VPN.';
+    } else if (val === 'second-session') {
+      u.standBlock = 'second-session';
+      status.textContent = 'Активна блокировка: MIGA открыта в другом сеансе Windows.';
+    } else if (val === 'low-space') {
+      u.standBlock = 'low-space';
+      status.textContent = 'Активна блокировка: нехватка места на диске.';
+    } else if (val === 'uac-cancel') {
+      u.standUacCancel = true;
+      status.textContent = 'Смоделирована отмена UAC при следующем запуске установки.';
+    } else if (val === 'after-download') {
+      u.standBlockAfterDownload = true;
+      status.textContent = 'Смоделирована блокировка перед msiexec сразу после скачивания/проверки.';
+    } else {
+      status.textContent = u.cachedMsi ? 'Блокировок нет · MSI 1.4.16 уже в кэше.' : 'Блокировок нет · можно обновлять до 1.4.16.';
+    }
+    if (S && S.syncServerContext) S.syncServerContext(s);
+    P.syncLiveBlock(s);
+    api.render();
+  }
+
+  byId('open26').onclick = () => {
+    const api = window.MigaDesign && window.MigaDesign.win1412;
+    if (!api) return;
+    api.setPlatform('windows');
+    api.loadScenario('miga26-update-block-dark');
+    applyCondition(api);
+  };
+
+  byId('openUpdate26').onclick = () => {
+    const api = ensureMiga26();
+    if (!api) return;
+    const s = api.getState();
+    window.MigaDesign.win1412settings.handleAction(s, '1412-pref-updates-open');
+    api.render();
+  };
+
+  byId('openVps26').onclick = () => {
+    const api = ensureMiga26();
+    if (!api) return;
+    const s = api.getState();
+    s.preferences.updates.dialog = null;
+    s.section = 'servers';
+    s.serversTab = 'admin';
+    s.adminView = 'card';
+    s.serversAdmin.draft = null;
+    s.serversAdmin.selectedId = 'vps-newyork';
+    window.MigaDesign.win1412servers.syncServerContext(s);
+    api.render();
+  };
+
+  byId('resolve26').onclick = () => {
+    const api = ensureMiga26();
+    if (!api) return;
+    const s = api.getState();
+    const prevCache = s.preferences.updates.cachedMsi;
+    window.MigaDesign.win1412settings.resolveAllBlockers(s);
+    s.preferences.updates.cachedMsi = prevCache;
+    cond.value = '';
+    status.textContent = prevCache
+      ? 'Причина устранена без перезапуска · кэш MSI 1.4.16 сохранён.'
+      : 'Причина устранена без перезапуска · можно нажать «Обновить до 1.4.16».';
+    api.render();
+  };
+
+  cond.onchange = () => {
+    const api = ensureMiga26();
+    if (api) applyCondition(api);
+  };
+
+  cached.onchange = () => {
+    const api = ensureMiga26();
+    if (!api) return;
+    const s = api.getState();
+    s.preferences.updates.cachedMsi = !!cached.checked;
+    status.textContent = cached.checked ? 'MSI 1.4.16 отмечен как уже скачанный в кэше.' : 'MSI 1.4.16 не в кэше (потребуется загрузка).';
+    api.render();
+  };
 })();
 
 </script>

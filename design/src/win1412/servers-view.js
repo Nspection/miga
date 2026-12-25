@@ -210,6 +210,15 @@
           ${M.win1412adminoperations ? M.win1412adminoperations.view(state, record) : ''}
           ${M.win1412adminmaintenance ? M.win1412adminmaintenance.view(state, record) : ''}
           ${M.win1412adminremoval ? M.win1412adminremoval.view(state, record) : ''}
+          ${record.miga26Card ? `<div class="w1412-sv-miga26-ops" data-testid="vps-miga26-ops">
+            ${record.busy ? `<div class="w1412-sv-miga26-busy" role="status" data-testid="vps-busy-banner">
+              <span>Выполняется операция: ${esc(record.activeOperationLabel || 'обновление службы MIGA')}…</span>
+              <button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-miga26-op-finish" data-id="${esc(r.id)}" data-testid="vps-finish-operation">Завершить операцию</button>
+            </div>` : `<div class="w1412-sv-actions-row">
+              <button type="button" class="w1412-btn" data-action="1412-sv-miga26-op-start" data-id="${esc(r.id)}" data-testid="vps-start-operation">Запустить операцию на VPS</button>
+              <button type="button" class="w1412-btn" data-action="1412-sv-miga26-pending-add" data-id="${esc(r.id)}" data-testid="vps-add-pending">Смоделировать неподтверждённый исход</button>
+            </div>`}
+          </div>` : ''}
         </div>
       <div class="w1412-sv-card-grid">
         ${backup&&record.hasSsh&&!sshReady?`<div class="w1412-vps-card w1412-sv-owner-card">
@@ -219,6 +228,28 @@
         ${!backup&&quickList ? '<div class="w1412-vps-card">' + quickList + '</div>' : ''}
         <div class="w1412-vps-card w1412-sv-owner-card">
           <h3>SSH владельца</h3>
+          ${record.miga26Card ? `<div class="w1412-sv-miga26-edit" data-testid="vps-miga26-edit">
+            <div class="w1412-sv-form-grid">
+              <label class="w1412-sv-field"><span>Название сервера</span><input type="text" data-change="1412-sv-miga26-field" data-field="draftName" data-id="${esc(r.id)}" data-testid="vps-edit-name" value="${esc(record.draftName ?? r.displayName)}" autocomplete="off"></label>
+              <label class="w1412-sv-field"><span>Адрес сервера</span><input type="text" data-change="1412-sv-miga26-field" data-field="draftHost" data-id="${esc(r.id)}" data-testid="vps-edit-host" value="${esc(record.draftHost ?? r.host)}" autocomplete="off"></label>
+              <label class="w1412-sv-field"><span>Пользователь SSH</span><input type="text" data-change="1412-sv-miga26-field" data-field="draftSshUser" data-id="${esc(r.id)}" data-testid="vps-edit-user" value="${esc(record.draftSshUser ?? r.sshUser)}" autocomplete="off"></label>
+            </div>
+            ${record.cardDirty ? `<div class="w1412-sv-actions-row">
+              <button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-miga26-card-save" data-id="${esc(r.id)}" data-testid="vps-card-save">Сохранить сервер</button>
+              <button type="button" class="w1412-btn" data-action="1412-sv-miga26-card-cancel" data-id="${esc(r.id)}" data-testid="vps-card-cancel">Отменить изменения</button>
+            </div>` : ''}
+            <div class="w1412-sv-miga26-pw" data-testid="vps-ssh-password-box">
+              ${record.sshPasswordEditing ? `<label class="w1412-sv-field"><span>Новый пароль SSH</span><input type="password" data-change="1412-sv-miga26-field" data-field="sshPasswordDraft" data-id="${esc(r.id)}" data-testid="vps-ssh-password-input" value="${esc(record.sshPasswordDraft || '')}" autocomplete="off"></label>
+                ${record.sshPasswordError ? `<div class="w1412-sv-error" role="alert" data-testid="vps-ssh-password-error">${esc(record.sshPasswordError)}</div>` : ''}
+                <div class="w1412-sv-actions-row">
+                  <button type="button" class="w1412-btn is-primary-quick" data-action="1412-sv-miga26-ssh-pw-save" data-id="${esc(r.id)}" data-testid="vps-ssh-password-save">Сохранить пароль</button>
+                  <button type="button" class="w1412-btn" data-action="1412-sv-miga26-ssh-pw-cancel" data-id="${esc(r.id)}" data-testid="vps-ssh-password-cancel">Отменить замену</button>
+                </div>` : `<div class="w1412-sv-miga26-pwrow">
+                <span class="w1412-sv-hint">Пароль SSH: ••••••••</span>
+                <button type="button" class="w1412-btn" data-action="1412-sv-miga26-ssh-pw-edit" data-id="${esc(r.id)}" data-testid="vps-ssh-password-edit">Изменить пароль</button>
+              </div>`}
+            </div>
+          </div>` : ''}
           ${M.win1412adminowners ? (record.sshOwners?.length > 1 || record.ownerEditor ? M.win1412adminowners.view(state, record, sshPicker) : "") : ownerSelect}
           ${record.ownerEditor&&combined?'':`
           <div class="w1412-sv-owner-summary" data-testid="admin-owner-summary">${backup&&record.hasSsh&&!record.invitationOnly37?`root@${esc(r.host)}:22 · ${sshReady?'подключён '+(sshReady==='напрямую'?'напрямую':'через '+esc(sshReady)):'нет сеанса'}`:esc(r.ownerSummary)}</div>

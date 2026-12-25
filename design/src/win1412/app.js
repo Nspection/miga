@@ -177,6 +177,20 @@
         }
         s.preferences.focusField = null;
       }
+      const u = s.preferences && s.preferences.updates;
+      const updateScroll = els.appMount.querySelector('[data-testid="pref-update-scroll"]');
+      if (updateScroll && u && u.dialog && u.dialog.mode === 'offer' && (u.scrollOfferIntoView || u.blockInfo)) {
+        const card = updateScroll.querySelector('[data-testid="pref-update-available-card"]');
+        const target = updateScroll.querySelector('[data-testid="pref-update-install"]') || card;
+        if (card) {
+          const wanted = card.offsetTop - 8;
+          updateScroll.scrollTop = Math.max(0, Math.min(updateScroll.scrollHeight - updateScroll.clientHeight, wanted));
+          if (target && target.getBoundingClientRect().bottom > updateScroll.getBoundingClientRect().bottom) {
+            updateScroll.scrollTop = Math.max(0, updateScroll.scrollHeight - updateScroll.clientHeight);
+          }
+        }
+        u.scrollOfferIntoView = false;
+      }
     }
     const live = document.getElementById('eventLog'); // reference only; harness log is inside the replaced block.
     if (live && stateHolder.platform !== 'windows') live.textContent = logLines[0] || LOG_DEFAULT;
@@ -588,6 +602,19 @@
     document.addEventListener('input', function (event) {
       const el = event.target;
       if (el.dataset.change === '1412-sv-site-field' && el.tagName === 'INPUT' && !event.isComposing) { M.win1412downloadsite.handleChange(state(), el); return; }
+      if (el.dataset.change === '1412-sv-miga26-field' && !event.isComposing) {
+        const pos = el.selectionStart;
+        const fieldName = el.dataset.field;
+        const hadDirty = !!(S.currentCard(state()) && S.currentCard(state()).cardDirty);
+        S.handleChange(state(), el);
+        const nowDirty = !!(S.currentCard(state()) && S.currentCard(state()).cardDirty);
+        if (hadDirty !== nowDirty) {
+          render();
+          const field = els.appMount.querySelector(`[data-change="1412-sv-miga26-field"][data-field="${fieldName}"]`);
+          if (field) { field.focus(); try { field.setSelectionRange(pos, pos); } catch (_) {} }
+        }
+        return;
+      }
       if (el.dataset.change !== '1412-pref-update-source-input' || event.isComposing) return;
       const pos = el.selectionStart;
       P.handleChange(state(), el);

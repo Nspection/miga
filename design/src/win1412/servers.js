@@ -259,6 +259,30 @@
     installer.availableUpdate = '1.4.4';
     return [main, installer];
   }
+  function miga26AdminRecords(state) {
+    const stockholm = findProfile(state, 'profile-stockholm');
+    const ny = adminRecord('vps-newyork', 'NewYork', '203.0.113.42', {
+      sshUser: 'root', sshConnected: true, profileInternalId: stockholm ? stockholm.id : null, kind: 'ssh',
+      sessions: defaultSessions(), updateAvailable: true, availableUpdate: '1.4.4'
+    });
+    ny.service.version = '1.4.2';
+    ny.listLabelOverride = '203.0.113.42 · SSH владельца';
+    ny.miga26Card = true;
+    ny.savedName = 'NewYork'; ny.savedHost = '203.0.113.42'; ny.savedSshUser = 'root';
+    ny.draftName = 'NewYork'; ny.draftHost = '203.0.113.42'; ny.draftSshUser = 'root';
+    ny.cardDirty = false; ny.sshPasswordEditing = false; ny.sshPasswordDraft = ''; ny.sshPasswordError = '';
+    ny.activeOperationLabel = '';
+    const london = adminRecord('vps-london', 'London', '198.51.100.88', {
+      sshUser: 'operator', sshConnected: false, profileInternalId: null, kind: 'ssh', sessions: []
+    });
+    london.listLabelOverride = '198.51.100.88 · Нет подключения';
+    london.miga26Card = true;
+    london.savedName = 'London'; london.savedHost = '198.51.100.88'; london.savedSshUser = 'operator';
+    london.draftName = 'London'; london.draftHost = '198.51.100.88'; london.draftSshUser = 'operator';
+    london.cardDirty = false; london.sshPasswordEditing = false; london.sshPasswordDraft = ''; london.sshPasswordError = '';
+    london.activeOperationLabel = '';
+    return [ny, london];
+  }
   function create(state) {
     ensureProfileExtras(state);
     const id = state.scenarioId || '';
@@ -266,6 +290,7 @@
     if (id === 'servers-empty-admin-dark') records = [];
     else if (id === 'servers-admin-ref-dark') records = referenceAdminRecords(state);
     else if (id === 'servers-admin-full-dark') records = fullAdminRecords(state);
+    else if (id === 'miga26-update-block-dark') records = miga26AdminRecords(state);
     else if (id === 'servers-admin-clients-dark') records = [defaultAdminRecords(state)[0]];
     else if (id === 'servers-admin-same-name-dark') {
       const first = findProfile(state, 'profile-same-1');
@@ -1337,6 +1362,18 @@
     const kind = el.dataset.change;
     const a = state.serversAdmin;
     const m = a.modal;
+    if (kind === '1412-sv-miga26-field') {
+      const r = findRecord(state, el.dataset.id) || currentCard(state);
+      if (!r || !r.miga26Card) return false;
+      const field = el.dataset.field;
+      const val = String(el.value == null ? '' : el.value);
+      if (field === 'draftName') r.draftName = val;
+      else if (field === 'draftHost') r.draftHost = val;
+      else if (field === 'draftSshUser') r.draftSshUser = val;
+      else if (field === 'sshPasswordDraft') { r.sshPasswordDraft = val; r.sshPasswordError = ''; }
+      r.cardDirty = (r.draftName !== r.savedName) || (r.draftHost !== r.savedHost) || (r.draftSshUser !== r.savedSshUser);
+      return true;
+    }
     if (kind === '1412-sv-unified-choice' && m?.type === 'invitation-confirm') {
       updateUnifiedChoice(state, m, el.value);
       return true;
@@ -2298,6 +2335,77 @@
         state.serversTab = 'vpn'; state.serversAdmin.rowMenu = null; return true;
       case '1412-sv-draft-cancel':
         a.draft = null; state.adminView = 'list'; return true;
+      case '1412-sv-miga26-card-save': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        const nextName = String(r.draftName || '').trim() || r.savedName;
+        const nextHost = String(r.draftHost || '').trim() || r.savedHost;
+        const nextUser = String(r.draftSshUser || '').trim() || r.savedSshUser;
+        r.savedName = r.draftName = r.displayName = nextName;
+        r.savedHost = r.draftHost = r.host = nextHost;
+        r.savedSshUser = r.draftSshUser = r.sshUser = nextUser;
+        r.cardDirty = false;
+        r.listLabelOverride = `${nextHost} · ${r.sshConnected ? 'SSH владельца' : 'Нет подключения'}`;
+        if (Array.isArray(r.sshOwners) && r.sshOwners[0]) { r.sshOwners[0].host = nextHost; r.sshOwners[0].user = nextUser; }
+        syncServerContext(state);
+        setNotice(state, 'Управление VPS', `Изменения сервера «${nextName}» сохранены.`, 'success');
+        return true;
+      }
+      case '1412-sv-miga26-card-cancel': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.draftName = r.savedName; r.draftHost = r.savedHost; r.draftSshUser = r.savedSshUser;
+        r.cardDirty = false;
+        r.sshPasswordEditing = false; r.sshPasswordDraft = ''; r.sshPasswordError = '';
+        setNotice(state, 'Управление VPS', `Несохранённые правки «${r.displayName}» отменены.`, 'info');
+        return true;
+      }
+      case '1412-sv-miga26-ssh-pw-edit': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.sshPasswordEditing = true; r.sshPasswordDraft = ''; r.sshPasswordError = '';
+        return true;
+      }
+      case '1412-sv-miga26-ssh-pw-save': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        if (!String(r.sshPasswordDraft || '').trim()) {
+          r.sshPasswordError = 'Введите новый пароль SSH или нажмите «Отменить замену».';
+          return true;
+        }
+        r.sshPasswordEditing = false; r.sshPasswordDraft = ''; r.sshPasswordError = '';
+        setNotice(state, 'SSH владельца', `Новый пароль SSH для «${r.displayName}» сохранён.`, 'success');
+        return true;
+      }
+      case '1412-sv-miga26-ssh-pw-cancel': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.sshPasswordEditing = false; r.sshPasswordDraft = ''; r.sshPasswordError = '';
+        return true;
+      }
+      case '1412-sv-miga26-op-start': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.busy = true; r.activeOperationLabel = 'обновление службы MIGA';
+        setNotice(state, 'Управление VPS', `На сервере «${r.displayName}» выполняется операция: обновление службы MIGA.`, 'info');
+        return true;
+      }
+      case '1412-sv-miga26-op-finish': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card) return true;
+        r.busy = false; r.activeOperationLabel = '';
+        setNotice(state, 'Управление VPS', `Операция на сервере «${r.displayName}» завершена.`, 'success');
+        return true;
+      }
+      case '1412-sv-miga26-pending-add': {
+        const r = findRecord(state, id) || currentCard(state);
+        if (!r || !r.miga26Card || !M.win1412adminoperations) return true;
+        if (!M.win1412adminoperations.hasPending(r)) {
+          M.win1412adminoperations.addPending(r, { scope: 'server', operation: 'restart', checkResult: 'confirmed', initiator: 'ssh' });
+        }
+        setNotice(state, 'Управление VPS', `На сервере «${r.displayName}» добавлена операция с неподтверждённым исходом.`, 'warning');
+        return true;
+      }
       default:
         return false;
     }
