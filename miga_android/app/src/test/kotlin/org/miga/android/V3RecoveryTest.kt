@@ -8,6 +8,29 @@ import org.miga.android.V3Recovery.Action
 import org.miga.android.MirrorCascade.Action as RouteAction
 
 class V3RecoveryTest {
+    @Test fun slowReplacementGetsOneDiscoveryWindowWithoutAnUnlimitedExtension() {
+        val route = MirrorCascade()
+        route.verifyNewTransit(0L)
+        assertEquals(RouteAction.CONTINUE, route.step(29_000L, false, false, false, ready = true))
+        assertEquals(RouteAction.CONTINUE, route.step(36_000L, false, false, false, ready = true))
+        assertEquals(RouteAction.REBUILD_ROUTE, route.step(45_000L, false, false, false, ready = true))
+    }
+
+    @Test fun serverRollbackDuringTargetOrTransitRetryDoesNotLoopOnIdle() {
+        for (newTransit in listOf(false, true)) {
+            val route = MirrorCascade()
+            if (newTransit) route.verifyNewTransit(0L) else {
+                route.step(0L, false, false, true)
+                route.step(1_000L, true, false, false)
+            }
+            assertEquals(RouteAction.CONTINUE, route.step(12_000L, false, false, false))
+            assertTrue(route.verifying)
+            assertEquals(RouteAction.COMPATIBILITY, route.step(17_000L, false, false, false, true))
+            assertFalse(route.recovering)
+            assertEquals(RouteAction.CONTINUE, route.step(70_000L, false, false, false, true))
+        }
+    }
+
     @Test fun verifiedReplacementKeepsTransitAndResetsTheRetryBudget() {
         val route = MirrorCascade()
         assertEquals(RouteAction.CLOSE_TARGET, route.step(0L, false, false, true))

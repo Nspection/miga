@@ -121,6 +121,11 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV3Native_rep
     state.alive = false;
     return result;
 }
+extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV3Native_discoveryExpired(
+    JNIEnv*, jobject, jlong handle) {
+    return Get(handle).client.DataPathDiscoveryExpired(Clock::now());
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV3Native_hasDataReply(
     JNIEnv*, jobject, jlong handle) {
     return Get(handle).client.LastDataPathReply() != Clock::time_point{};

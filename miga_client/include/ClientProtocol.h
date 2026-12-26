@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <array>
 #include <chrono>
+#include <deque>
 #include <memory>
 #include <functional>
 #include <string>
@@ -50,6 +51,11 @@ struct DecodedPacket {
     const char* error = nullptr;
 };
 
+struct MirrorAddressReplay {
+    std::deque<uint32_t> addresses;
+    std::vector<std::array<uint8_t, 16>> ipv6;
+};
+
 class ClientSession {
 public:
     std::function<void(Buffer)> onPacket;
@@ -58,7 +64,8 @@ public:
     virtual void Stop() = 0;
     virtual void RequestResume() = 0;
     virtual bool NeedsMirrorTransitRecovery() const { return false; }
-    virtual void VerifyReopenedMirrorTransit() {}
+    virtual MirrorAddressReplay CaptureMirrorAddresses() const { return {}; }
+    virtual void VerifyReopenedMirrorTransit(const MirrorAddressReplay&) {}
     virtual void SetMaximumPayload(size_t payload) = 0;
     virtual uint32_t Overhead() const = 0;
     virtual bool HasAddress(uint32_t local) const = 0;

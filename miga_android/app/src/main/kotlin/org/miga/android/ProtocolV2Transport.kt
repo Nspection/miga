@@ -639,7 +639,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         val verified = cascade.verifying && path.hasDataReply()
         val failed = !path.failed && confirmed && !cascade.closing && !verified &&
             !recovery3.verifying && !path.checkMirrorPath(cascade.verifying)
-        when (cascade.step(now, path.failed, verified, failed)) {
+        val unsupported = cascade.verifying && path.discoveryExpired()
+        when (cascade.step(now, path.failed, verified, failed, unsupported, confirmed)) {
+            MirrorCascade.Action.COMPATIBILITY ->
+                Log.i(TAG, "Mirror IP probe not negotiated, continuing with standard channel checks")
             MirrorCascade.Action.CLOSE_TARGET -> {
                 Log.w(TAG, "Mirror data timeout, reopening target on current transit")
                 if (!path.beginTargetClose()) return false

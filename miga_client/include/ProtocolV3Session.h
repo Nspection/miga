@@ -35,6 +35,9 @@ public:
     bool CheckDataPath(Time now, Bytes& wire, bool verifyNow = false);
     Time LastDataPathReply() const { return route_.lastReply; }
     bool DataPathEchoSupported() const { return route_.supported; }
+    bool DataPathDiscoveryExpired(Time now) const {
+        return Ready(now) && !route_.supported && route_.queries >= 3 && now >= route_.next;
+    }
     bool Request(Type type, const Id& id, const Bytes& argument, Time now);
     bool Closing() const { return operation_ == Type::Close; }
     uint16_t EntryPort(uint64_t day) const;

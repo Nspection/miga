@@ -3,10 +3,11 @@ package org.miga.android
 /** Owned by one ordinary mirrored VPN route. Only IP traffic on the replacement
  * can confirm recovery. A handshake or a reply from the retiring target cannot. */
 internal class MirrorCascade {
-    enum class Action { CONTINUE, CLOSE_TARGET, OPEN_TARGET, REBUILD_ROUTE }
+    enum class Action { CONTINUE, CLOSE_TARGET, OPEN_TARGET, REBUILD_ROUTE, COMPATIBILITY }
     private enum class Phase { NORMAL, CLOSING, VERIFYING, STALLED }
     private var phase = Phase.NORMAL
     private var deadline = 0L
+    private var discoveryStarted = false
     val recovering get() = phase != Phase.NORMAL
     val closing get() = phase == Phase.CLOSING
     val verifying get() = phase == Phase.VERIFYING
@@ -14,13 +15,25 @@ internal class MirrorCascade {
 
     fun verifyNewTransit(now: Long) {
         phase = Phase.VERIFYING
+        discoveryStarted = false
         deadline = now + 35_000
     }
 
-    fun step(now: Long, ended: Boolean, dataReply: Boolean, probeFailed: Boolean): Action {
+    fun step(now: Long, ended: Boolean, dataReply: Boolean, probeFailed: Boolean,
+             discoveryExpired: Boolean = false, ready: Boolean = false): Action {
+        if (verifying && !ended && !dataReply && discoveryExpired) {
+            phase = Phase.NORMAL
+            return Action.COMPATIBILITY
+        }
         if (verifying && dataReply && !ended) {
             phase = Phase.NORMAL
             return Action.CONTINUE
+        }
+        // A slow login can consume most of the retry window. Allow one complete
+        // discovery round before deciding whether this server supports IP probes.
+        if (verifying && ready && !discoveryStarted) {
+            discoveryStarted = true
+            deadline = maxOf(deadline, now + 16_000)
         }
         if (stalled || recovering && now >= deadline || verifying && (ended || probeFailed)) {
             phase = Phase.STALLED
@@ -28,6 +41,7 @@ internal class MirrorCascade {
         }
         if (closing && ended) {
             phase = Phase.VERIFYING
+            discoveryStarted = false
             return Action.OPEN_TARGET
         }
         if (!recovering && probeFailed) {

@@ -13,28 +13,44 @@ struct Session final : ClientSession {
     std::atomic<int> attempts{0};
     std::atomic<int> stops{0};
     std::atomic<int> transitVerifications{0};
+    std::atomic<int> adminRequests{0};
     std::atomic<bool> ready{true};
+    std::atomic<bool> adminReady{true};
     std::atomic<bool> needsTransit{false};
     bool transient = false;
+    bool requireAddressReplay = false;
+    MirrorAddressReplay replay;
     std::function<void()> onStart;
     std::function<const char*(uint8_t*, size_t, DatagramOutput&)> send;
     bool Start(uint32_t) override {
         const auto n = ++attempts;
         if (onStart) onStart();
+        adminReady = true;
         if (transient && n == 2) throw std::runtime_error("temporary startup error");
         return !transient || n >= 3;
     }
     void Stop() override { ++stops; }
     void RequestResume() override {}
     bool NeedsMirrorTransitRecovery() const override { return needsTransit; }
-    void VerifyReopenedMirrorTransit() override { ++transitVerifications; }
+    MirrorAddressReplay CaptureMirrorAddresses() const override { return replay; }
+    void VerifyReopenedMirrorTransit(const MirrorAddressReplay& addresses) override {
+        replay = addresses;
+        ++transitVerifications;
+    }
+    void DisableSessionAdmin() override { adminReady = false; }
+    bool MatchesAdminIdentity(const Fingerprint&, const OperationId&) const override { return adminReady; }
+    std::string RequestSessionAdmin(const OperationId&, const Buffer&) override { ++adminRequests; return "test"; }
     void SetMaximumPayload(size_t) override {}
     uint32_t Overhead() const override { return 28; }
-    bool HasAddress(uint32_t) const override { return ready; }
-    bool HasAddress6(const std::array<uint8_t, 16>&) const override { return ready; }
+    bool HasAddress(uint32_t ip) const override {
+        return ready && (!requireAddressReplay || std::find(replay.addresses.begin(), replay.addresses.end(), ip) != replay.addresses.end());
+    }
+    bool HasAddress6(const std::array<uint8_t, 16>& ip) const override {
+        return ready && (!requireAddressReplay || std::find(replay.ipv6.begin(), replay.ipv6.end(), ip) != replay.ipv6.end());
+    }
     bool AcceptsPort(uint16_t) const override { return true; }
     std::string Status() const override { return ready ? "ready" : "connecting"; }
-    SessionStatus Details() const override { return {Status(), {}, 0, "test", ready}; }
+    SessionStatus Details() const override { return {Status(), {}, 0, "test", ready && adminReady}; }
     const char* Send(uint8_t* bytes, size_t size, uint32_t, DatagramOutput& output, Buffer&, bool&) override {
         return send(bytes, size, output);
     }
@@ -104,6 +120,10 @@ static bool RebuildOnlyTheSelectedMirror() {
     auto oldOuter = std::make_shared<Session>(), oldInner = std::make_shared<Session>();
     auto newOuter = std::make_shared<Session>(), newInner = std::make_shared<Session>();
     auto neighborOuter = std::make_shared<Session>(), neighborInner = std::make_shared<Session>();
+    constexpr uint32_t additional = local + 1;
+    const std::array<uint8_t, 16> local6{0x20, 0x01, 0x0d, 0xb8};
+    oldInner->replay = {{local, additional, 0xf0000000}, {local6}};
+    newInner->requireAddressReplay = true;
     std::shared_ptr<Path> oldPath, newPath;
     MirrorTransport target(oldOuter, INVALID_SOCKET, htonl(0x08080808), htonl(0x01010101), 30100);
     MirrorTransport neighbor(neighborOuter, INVALID_SOCKET, htonl(0x08080808), htonl(0x09090909), 30100);
@@ -128,6 +148,7 @@ static bool RebuildOnlyTheSelectedMirror() {
     oldInner->needsTransit = true;
     if (!waitFor([&] { return newInner->attempts == 1 && target.HasAddress(local); })) return false;
     return oldOuter->stops == 1 && oldInner->stops == 1 && newOuter->attempts == 1 && newInner->transitVerifications == 1 &&
+        target.HasAddress(additional) && target.HasAddress6(local6) &&
         oldPath && newPath && oldPath != newPath && !oldPath->Ready() && newPath->Ready() &&
         neighbor.HasAddress(local) && neighborInner->attempts == 1 &&
         neighborInner->stops == 0 && neighborOuter->stops == 0 && neighborInner->transitVerifications == 0;
@@ -144,7 +165,35 @@ static bool VerifyRecoveryByIpReply() {
         !recovery.Expired(now + 35s, now - 1s)) return false;
     recovery.Begin(now);
     if (recovery.Expired(now + 12s, now + 11s) || recovery.Pending()) return false;
-    return !recovery.Expired(now + 35s, {});
+    if (recovery.Expired(now + 35s, {})) return false;
+    using Discovery = miga::v3::MirrorRecovery::Discovery;
+    recovery.Begin(now);
+    if (recovery.Expired(now + 36s, {}, Discovery::Pending) || !recovery.Pending()) return false;
+    if (recovery.Expired(now + 46s, {}, Discovery::Compatibility) || recovery.Pending()) return false;
+    return !recovery.Expired(now + 90s, {});
+}
+
+static bool DisableAdminDuringStart() {
+    constexpr uint32_t local = 0x0a000001;
+    auto outer = std::make_shared<Session>(), inner = std::make_shared<Session>();
+    std::promise<void> started, finish;
+    auto starting = started.get_future();
+    auto continueStart = finish.get_future();
+    inner->onStart = [&] { started.set_value(); continueStart.wait(); };
+    MirrorTransport target(outer, INVALID_SOCKET, htonl(0x08080808), htonl(0x01010101), 30100);
+    target.create = [inner](auto) { return inner; };
+    if (!target.Start(local)) return false;
+    if (starting.wait_for(3s) != std::future_status::ready) {
+        finish.set_value();
+        return false;
+    }
+    target.DisableSessionAdmin();
+    finish.set_value();
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (!target.HasAddress(local) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(10ms);
+    return target.HasAddress(local) && !target.Details().adminReady && !inner->adminReady &&
+        !target.MatchesAdminIdentity({}, {}) && target.RequestSessionAdmin({}, {}) != "test" && !inner->adminRequests;
 }
 
 static bool StopDuringTransitStart() {
@@ -173,7 +222,8 @@ static bool StopDuringTransitStart() {
 }
 
 int main() {
-    if (!VerifyRecoveryByIpReply() || !RebuildOnlyTheSelectedMirror() || !StopDuringTransitStart()) {
+    if (!VerifyRecoveryByIpReply() || !RebuildOnlyTheSelectedMirror() || !StopDuringTransitStart() ||
+        !DisableAdminDuringStart()) {
         std::cerr << "Cascade recovery did not verify or replace only the selected mirror." << std::endl;
         return 18;
     }

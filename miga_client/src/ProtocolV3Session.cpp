@@ -436,7 +436,7 @@ Client::Event Client::Receive(const uint8_t* input, size_t size, Time now, Bytes
                 route_.lastReply = now;
                 route_.firstSend = route_.deadline = {};
                 route_.attempts = 0;
-                route_.next = now + seconds(45);
+                if (route_.supported) route_.next = now + seconds(45);
             }
             if (!echo) return Event::Data;
         }

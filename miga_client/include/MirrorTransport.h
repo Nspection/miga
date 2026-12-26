@@ -89,7 +89,7 @@ class MirrorTransport final : public ClientSession {
         return std::make_shared<mirror::Path>(local_, ntohl(target_), Control, Data,
             [this, outer = std::move(outer)](const Buffer& packet) { return Write(packet, outer.get()); });
     }
-    void RetireChain() {
+    void RetireChain(bool preserveAddresses = false) {
         std::shared_ptr<ClientSession> outer, inner;
         std::shared_ptr<mirror::Path> path;
         {
@@ -100,6 +100,7 @@ class MirrorTransport final : public ClientSession {
             path.swap(path_);
         }
         // Complete the target's Close while its own transit can still send it.
+        if (preserveAddresses && inner) reopenAddresses_ = inner->CaptureMirrorAddresses();
         if (inner) inner->Stop();
         if (path) path->Close();
         if (outer) outer->Stop();
@@ -120,10 +121,9 @@ class MirrorTransport final : public ClientSession {
             std::unique_lock guard(sessions_);
             if (!stop_) {
                 if (outerMaximum_) outer->SetMaximumPayload(*outerMaximum_);
-                if (adminDisabled_) inner->DisableSessionAdmin();
                 if (controlPorts_) inner->SetControlPortRange(controlPorts_->first, controlPorts_->second);
                 inner->SetMaximumPayload(InnerMaximum(*outer));
-                inner->VerifyReopenedMirrorTransit();
+                inner->VerifyReopenedMirrorTransit(reopenAddresses_);
                 outer_ = std::move(outer);
                 path_ = std::move(path);
                 inner_ = std::move(inner);
@@ -164,7 +164,7 @@ public:
                 try {
                     if (started_) {
                         if (!createOuter) return;
-                        if (inner_->NeedsMirrorTransitRecovery()) RetireChain();
+                        if (inner_->NeedsMirrorTransitRecovery()) RetireChain(true);
                         else {
                             std::this_thread::sleep_for(100ms);
                             continue;
@@ -176,6 +176,9 @@ public:
                         std::this_thread::sleep_for(50ms);
                         continue;
                     } else if (!stop_ && inner_->Start(local_)) {
+                        std::shared_lock guard(sessions_);
+                        // Starting a 2.x session resets its administration flag.
+                        if (adminDisabled_) inner_->DisableSessionAdmin();
                         failed_ = false;
                         started_ = true;
                         retry = 250ms;
@@ -266,7 +269,11 @@ public:
     }
     SessionStatus Details() const override {
         std::shared_lock guard(sessions_);
-        if (InnerPathAvailable()) return inner_->Details();
+        if (InnerPathAvailable()) {
+            auto status = inner_->Details();
+            if (adminDisabled_) status.adminReady = false;
+            return status;
+        }
         auto status=outer_ ? outer_->Details() : SessionStatus{"recovering", "mirror_transit_reconnecting"};
         if(pinned_) status.state="ready";
         if (status.state=="ready") {
@@ -291,22 +298,24 @@ public:
         if(inner_) inner_->SetControlPortRange(first,last);
     }
     void DisableSessionAdmin() override {
-        std::shared_lock guard(sessions_);
         adminDisabled_.store(true);
+        std::shared_lock guard(sessions_);
         if(inner_) inner_->DisableSessionAdmin();
     }
     bool MatchesAdminIdentity(const Fingerprint& k,const OperationId& id) const override {
         std::shared_lock guard(sessions_);
-        return started_ && inner_->MatchesAdminIdentity(k,id);
+        return started_ && !adminDisabled_ && inner_->MatchesAdminIdentity(k,id);
     }
     std::string RequestSessionAdmin(const OperationId& id,const Buffer& command) override {
         std::shared_lock guard(sessions_);
-        return started_ ? inner_->RequestSessionAdmin(id,command) : ClientSession::RequestSessionAdmin(id,command);
+        return started_ && !adminDisabled_ ? inner_->RequestSessionAdmin(id,command) :
+            ClientSession::RequestSessionAdmin(id,command);
     }
 private:
     size_t maximum_=1300;
     std::optional<size_t> outerMaximum_;
     std::optional<std::pair<uint16_t, uint16_t>> controlPorts_;
     std::atomic<bool> adminDisabled_{false};
+    MirrorAddressReplay reopenAddresses_;
 };
 }

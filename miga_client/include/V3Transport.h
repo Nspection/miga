@@ -13,7 +13,8 @@ public:
     void Stop() override;
     void RequestResume() override;
     bool NeedsMirrorTransitRecovery() const override { return needsTransit_.load(); }
-    void VerifyReopenedMirrorTransit() override { verifyReopenedTransit_ = true; }
+    runtime::MirrorAddressReplay CaptureMirrorAddresses() const override;
+    void VerifyReopenedMirrorTransit(const runtime::MirrorAddressReplay& addresses) override;
     void SetMaximumPayload(size_t payload) override;
     uint32_t Overhead() const override;
     bool HasAddress(uint32_t local) const override;
@@ -56,6 +57,7 @@ private:
     std::unique_ptr<Client> client_, candidate_;
     std::vector<v2::Address6> local6_;
     std::deque<uint32_t> missing_;
+    std::deque<uint32_t> recoveryAddresses_;
     Bytes response_, output_;
     std::optional<Client::Event> awaiting_;
     uint32_t local_ = 0;

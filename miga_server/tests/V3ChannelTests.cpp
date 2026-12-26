@@ -138,6 +138,9 @@ struct V2ServerTests
             for (int i = 0; i < 6; ++i) {
                 assert(second.CheckDataPath(start + i * 5s, wire));
                 assert(wire.empty() == (i >= 3));
+                assert(second.DataPathDiscoveryExpired(start + i * 5s) == (i >= 3));
+                assert(second.LastDataPathReply() == Clock::time_point{});
+                assert(!first->DataPathDiscoveryExpired(start + i * 5s));
             }
             assert(first->CheckDataPath(start + 44s, wire) && wire.empty());
             assert(first->CheckDataPath(start + 45s, wire) && !wire.empty());

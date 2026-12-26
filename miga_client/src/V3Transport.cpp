@@ -69,12 +69,40 @@ void Transport::Transmit(const Bytes& bytes) {
 
 void Transport::CheckMirrorDataPath(Clock::time_point now, Bytes& outgoing, Bytes& probe) {
     if (!monitorMirrorData_ || !legacy_ || !legacy_->relay) return;
-    if (mirrorRecovery_.Expired(now, client_->LastDataPathReply())) needsTransit_ = true;
+    auto discovery = MirrorRecovery::Discovery::NotReady;
+    if (client_->Ready(now)) {
+        discovery = MirrorRecovery::Discovery::Pending;
+        if (client_->DataPathEchoSupported()) discovery = MirrorRecovery::Discovery::Supported;
+        else if (client_->DataPathDiscoveryExpired(now)) discovery = MirrorRecovery::Discovery::Compatibility;
+    }
+    if (mirrorRecovery_.Expired(now, client_->LastDataPathReply(), discovery)) needsTransit_ = true;
     if (needsTransit_ || candidate_ || awaiting_ ||
         client_->CheckDataPath(now, probe, mirrorRecovery_.Pending())) return;
     probe.clear();
     if (mirrorRecovery_.Pending()) needsTransit_ = true;
     else RestartMirrorTarget(now, outgoing);
+}
+
+runtime::MirrorAddressReplay Transport::CaptureMirrorAddresses() const {
+    std::lock_guard guard(lock_);
+    runtime::MirrorAddressReplay result{recoveryAddresses_, local6_};
+    for (const auto address : missing_) {
+        if (std::find(result.addresses.begin(), result.addresses.end(), address) == result.addresses.end())
+            result.addresses.push_back(address);
+    }
+    if (const auto* current = client_ ? client_->Current(Clock::now()) : nullptr)
+        RestoreMirrorAddresses(current->addresses, local_, result.addresses);
+    else if (result.addresses.size() > 16)
+        result.addresses.resize(16);
+    return result;
+}
+
+void Transport::VerifyReopenedMirrorTransit(const runtime::MirrorAddressReplay& addresses) {
+    std::lock_guard guard(lock_);
+    verifyReopenedTransit_ = true;
+    local6_ = addresses.ipv6;
+    missing_ = addresses.addresses;
+    recoveryAddresses_ = missing_;
 }
 
 void Transport::RestartMirrorTarget(Clock::time_point now, Bytes& outgoing) {
@@ -83,6 +111,7 @@ void Transport::RestartMirrorTarget(Clock::time_point now, Bytes& outgoing) {
         v2::Random(close.data(), close.size());
         return close;
     })) return;
+    recoveryAddresses_ = missing_;
     mirrorRecovery_.Begin(now);
     verifyOldPath_ = recover_ = changedPath_ = false;
     probeUntil_ = {};
@@ -216,8 +245,11 @@ bool Transport::HasAddress(uint32_t local) const {
 }
 bool Transport::HasAddress6(const v2::Address6& local) const {
     if (Legacy()) return legacy_->HasAddress6(local);
+    std::lock_guard guard(lock_);
+    const auto state = client_ ? client_->Current(Clock::now()) : nullptr;
+    if (!state || Suspended()) return false;
     const auto it = std::find(local6_.begin(), local6_.end(), local);
-    return it != local6_.end() && HasAddress(Local6 + uint32_t(it - local6_.begin()));
+    return it != local6_.end() && state->addresses.count(Local6 + uint32_t(it - local6_.begin()));
 }
 
 const char* Transport::Send(uint8_t* work, size_t size, uint32_t local, runtime::DatagramOutput& out,
