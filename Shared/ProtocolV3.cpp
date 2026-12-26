@@ -11,6 +11,30 @@ using v2::Put16;
 using v2::Put32;
 using v2::Put64;
 
+
+// Private loopback UDP datagram. Both endpoints are the assigned tunnel
+// address, both ports reserved (zero). Never forward this record to a TUN.
+Bytes RouteEcho(uint32_t address, const Id& nonce) {
+    Bytes ip{0x45,0,0,48, 0,0,0,0, 1,17,0,0};
+    v2::Put32(ip, address);
+    v2::Put32(ip, address);
+    uint32_t sum = 0;
+    for (size_t i = 0; i < 20; i += 2) sum += v2::Get16(ip.data() + i);
+    while (sum >> 16) sum = (sum & 65535) + (sum >> 16);
+    ip[10] = uint8_t(~sum >> 8);
+    ip[11] = uint8_t(~sum);
+    ip.insert(ip.end(), {0,0,0,0, 0,28,0,0, 'M','R','E',1});
+    ip.insert(ip.end(), nonce.begin(), nonce.end());
+    return ip;
+}
+
+bool IsRouteEcho(const Bytes& ip) {
+    if (ip.size() != 48 || ip[0] != 0x45 || ip[9] != 17 || v2::Get32(ip.data()+20)) return false;
+    Id nonce{};
+    std::copy_n(ip.begin()+32, nonce.size(), nonce.begin());
+    return ip == RouteEcho(v2::Get32(ip.data()+12), nonce);
+}
+
 TrafficKeys::~TrafficKeys() {
     sodium_memzero(packet.data(), packet.size());
     sodium_memzero(hp.data(), hp.size());
@@ -821,6 +845,9 @@ bool ValidPlaintext(const uint8_t* p, size_t n, Direction direction, const Path&
     if (n > MaxControl - RecordOverhead) return false;
     const auto type = Type(*p);
     if (type == Type::Keepalive) return n == 1;
+    // Optional post-commit discovery. The original Hello capability mask is closed.
+    if (type == Type::EchoSupport || type == Type::EchoSupported)
+        return n == 17 && (type == Type::EchoSupport) == (direction == Direction::ToServer);
     if (type == Type::Error) return n == 20 && p[17] >= 0x10 && p[17] <= 0x1e &&
         !(p[17] & 1) && Get16(p + 18) >= 1 && Get16(p + 18) <= 6;
     if (p[0] < 0x10 || p[0] > 0x1f || (p[0] % 2 == 0) != (direction == Direction::ToServer)) return false;

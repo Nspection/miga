@@ -22,8 +22,11 @@ enum class Stage : uint8_t { Hello = 1, HelloReply, Resume, OpenReply };
 enum class Type : uint8_t {
     Bind = 0x10, Prepared, Probe, ProbeReply, Commit, Committed, Status, StatusReply,
     AddAddress, AddressReply, Close, Closed, DiagnosticOpen, DiagnosticReply, AdminRequest, AdminReply,
-    Keepalive, Error
+    Keepalive, Error, EchoSupport, EchoSupported
 };
+
+Bytes RouteEcho(uint32_t address, const Id& nonce);
+bool IsRouteEcho(const Bytes& ip);
 
 struct Address { uint32_t ip = 0; uint16_t port = 0; };
 struct Stun {

@@ -7,6 +7,20 @@ import org.junit.Test
 import org.miga.core.ConnectionState
 
 class ConnectionProgressTest {
+    @Test fun echoTimeoutRetiresOnlyTheMirrorAndDoesNotTransmitAnEmptyPacket() {
+        val sent = mutableListOf<ByteArray>()
+        val probe = byteArrayOf(1, 2)
+        assertTrue(handleMirrorCheck(null) { sent.add(it) })
+        assertTrue(handleMirrorCheck(probe) { sent.add(it) })
+        assertEquals(Phase.REPLIED, measure(running, setOf("a", "b")).phase)
+        assertFalse(handleMirrorCheck(byteArrayOf()) { sent.add(it) })
+        assertEquals(listOf(probe), sent)
+        val partial = measure(running.copy(state = ConnectionState.RETRYING), setOf("a"))
+        assertEquals(Phase.PARTIAL, partial.phase)
+        assertEquals(1, partial.ready)
+        assertEquals(Phase.REPLIED, measure(running, setOf("a", "b")).phase)
+    }
+
     private val running = ServerStatus(ConnectionState.RUNNING)
     private val progress = ConnectionProgress()
     private fun measure(second: ServerStatus, ready: Set<String>, direct: ConnectionState = ConnectionState.RUNNING) =

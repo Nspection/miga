@@ -44,6 +44,7 @@ void Client::Fail(const char* reason) {
 }
 
 void Client::Cancel() {
+    route_ = {};
     state_ = State::Closed;
     pending_.clear();
     operation_.reset();
@@ -418,9 +419,26 @@ Client::Event Client::Receive(const uint8_t* input, size_t size, Time now, Bytes
     if (!current_.path.generation ||
         !OpenPacket(keys_.toClient, current_.path, Direction::ToClient, input, size, received_, plain))
         return Event::Ignored;
+    if (plain[0] == uint8_t(Type::EchoSupported)) {
+        if (Ready(now) && route_.queries && !route_.supported &&
+            std::equal(route_.discovery.begin(), route_.discovery.end(), plain.begin()+1)) {
+            route_.supported = true;
+            route_.next = now + seconds(45);
+        }
+        plain.clear();
+        return Event::Ignored;
+    }
     const auto family = plain[0] >> 4;
     if (family == 4 || family == 6) {
-        if (Ready(now) && (family == 4 || (current_.capabilities & Ipv6))) return Event::Data;
+        if (Ready(now) && (family == 4 || (current_.capabilities & Ipv6))) {
+            const bool echo = IsRouteEcho(plain);
+            if (!echo || (route_.attempts && std::equal(route_.nonce.begin(), route_.nonce.end(), plain.begin()+32))) {
+                route_.firstSend = route_.deadline = {};
+                route_.attempts = 0;
+                route_.next = now + seconds(45);
+            }
+            if (!echo) return Event::Data;
+        }
         plain.clear();
         return Event::Ignored;
     }
@@ -434,7 +452,37 @@ bool Client::Encode(const uint8_t* ip, size_t length, Time now, Bytes& wire) {
     if (!Ready(now) || !ip || !length || sent_ >= RotateAt) return false;
     const auto family = ip[0] >> 4;
     if (family != 4 && (family != 6 || !(current_.capabilities & Ipv6))) return false;
-    return SealPacket(keys_.toServer, current_.path, Direction::ToServer, ++sent_, ip, length, wire);
+    if (!SealPacket(keys_.toServer, current_.path, Direction::ToServer, ++sent_, ip, length, wire)) return false;
+    if (route_.firstSend == Time{}) route_.firstSend = now;
+    return true;
+}
+
+bool Client::CheckDataPath(Time now, Bytes& wire) {
+    wire.clear();
+    if (!Ready(now)) return true;
+    if (!route_.supported) {
+        // An older peer ignores discovery. Never infer a fault from missing support.
+        if (route_.queries >= 3 || now < route_.next) return true;
+        if (!route_.queries++) Fill(route_.discovery);
+        Bytes request{uint8_t(Type::EchoSupport)};
+        Add(request, route_.discovery);
+        wire = Protect(request);
+        route_.next = now + seconds(5);
+        return true;
+    }
+    if (route_.attempts) {
+        if (now < route_.deadline) return true;
+        if (route_.attempts >= 3) return false;
+    } else if (now < route_.next &&
+               (route_.firstSend == Time{} || now < route_.firstSend + seconds(5))) return true;
+    const auto address = current_.addresses.find(local_);
+    if (address == current_.addresses.end()) return true;
+    if (!route_.attempts) Fill(route_.nonce);
+    const auto packet = RouteEcho(address->second, route_.nonce);
+    if (!Encode(packet.data(), packet.size(), now, wire)) return false;
+    ++route_.attempts;
+    route_.deadline = now + seconds(5);
+    return true;
 }
 
 bool Client::Request(Type type, const Id& id, const Bytes& argument, Time now) {

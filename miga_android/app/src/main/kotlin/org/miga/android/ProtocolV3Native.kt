@@ -5,6 +5,15 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 
+// JNI returns null when idle, an encoded packet for this link, or an empty
+// array when only this link must be retired. Never send the retirement signal.
+internal inline fun handleMirrorCheck(packet: ByteArray?, send: (ByteArray) -> Unit): Boolean {
+    if (packet == null) return true
+    if (packet.isEmpty()) return false
+    send(packet)
+    return true
+}
+
 internal object ProtocolV3Native {
     init { System.loadLibrary("miga-v2") }
     external fun open(invitation: String, previous: Long, seed: ByteArray?, role: String, target: String?): Long
@@ -14,6 +23,7 @@ internal object ProtocolV3Native {
     external fun status(handle: Long): String
     external fun generation(handle: Long): Long
     external fun poll(handle: Long): ByteArray?
+    external fun checkDataPath(handle: Long): ByteArray?
     external fun earlyChannelBind(handle: Long): ByteArray?
     external fun receive(handle: Long, bytes: ByteArray): ByteArray?
     external fun encode(handle: Long, bytes: ByteArray): ByteArray?
@@ -55,6 +65,7 @@ internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket
     fun receive(bytes: ByteArray) = ProtocolV3Native.receive(handle, bytes)
     fun replied() = ProtocolV3Native.replied(handle)
     fun queueProbe() = ProtocolV3Native.request(handle, 0, 0, 0, null)
+    fun checkMirrorPath() = handleMirrorCheck(ProtocolV3Native.checkDataPath(handle), ::send)
     fun request(id: java.util.UUID, command: ByteArray): Boolean {
         if (!ProtocolV3Native.request(handle, 1, id.mostSignificantBits, id.leastSignificantBits, command)) return false
         tick()

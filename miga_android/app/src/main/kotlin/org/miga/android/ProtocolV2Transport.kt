@@ -43,6 +43,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     )
     private val serverIp = profile.serverIp
     private val health = DataPathHealth()
+    private var mirrorStalled = false
     private var handle = 0L
     private var boundNetwork = initialNetwork
     @Volatile private var closed = false
@@ -216,13 +217,13 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     }
 
     private fun innerSessionReady(): Boolean =
-        !recovery3.restart && confirmedPort() != 0 && (active3 != null || ProtocolV2Native.ready(handle))
+        !mirrorStalled && !recovery3.restart && confirmedPort() != 0 && (active3 != null || ProtocolV2Native.ready(handle))
 
     override fun sessionReady(): Boolean = synchronized(lock) { readiness.sessionReady() }
 
     override fun canRebind(): Boolean = synchronized(lock) {
         // Keep a previously opened inner session eligible for physical recovery while its mirror reconnects.
-        innerSessionReady() || refusal() != null
+        !mirrorStalled && (innerSessionReady() || refusal() != null)
     }
 
     override suspend fun requestSessionAdmin(operation: java.util.UUID, command: ByteArray,
@@ -581,6 +582,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         }
     }
     override fun checkDataPath(now: Long): Boolean = synchronized(lock) {
+        if (mirrorStalled) return@synchronized true
         if (mirror?.failed == true) return@synchronized true
         active3?.let {
             val generation = it.generation
@@ -630,6 +632,13 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                 active3?.let {
                     val now = SystemClock.elapsedRealtime()
                     pendingTcp?.expire(now)
+                    // Use the route's reader, never the main thread or the outer transport.
+                    if (confirmed && link != null && purposeRole != "admin" && candidate3 == null &&
+                        !recovery3.verifying && !it.checkMirrorPath()) {
+                        Log.w(TAG, "MIGA 3.0 mirror data timeout, restarting this route")
+                        mirrorStalled = true
+                        return null
+                    }
                     if (confirmed) when (recovery3.check(now)) {
                         V3Recovery.Action.RESTART -> {
                             Log.w(TAG, "MIGA 3.0 recovery expired, opening a new session")

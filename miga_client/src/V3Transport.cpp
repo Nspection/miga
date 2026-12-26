@@ -1,4 +1,5 @@
 #include "V3Transport.h"
+#include "MirrorRouteRecovery.h"
 #include "ProtocolProfiles.h"
 #include "ProtocolV2Packets.h"
 #include <sodium.h>
@@ -8,9 +9,9 @@ namespace miga::v3 {
 using std::chrono::seconds;
 using std::chrono::milliseconds;
 Transport::Transport(const v2::Invitation& inv, uint32_t server, SOCKET socket, std::string profile,
-                     std::shared_ptr<v2::V2Transport> legacy, bool strict, Id purpose)
+                     std::shared_ptr<v2::V2Transport> legacy, bool strict, Id purpose, bool monitorMirrorData)
     : invitation_(inv), purpose_(purpose), server_(server), socket_(socket),
-      profile_(std::move(profile)), legacy_(std::move(legacy)) {
+      profile_(std::move(profile)), legacy_(std::move(legacy)), monitorMirrorData_(monitorMirrorData) {
     std::function<void()> incompatible;
     if (strict) incompatible = [this] { incompatible_ = true; };
     if (legacy_) legacy_->native.SetTransportOffer(Revision, [this](uint32_t address) { Start3(address); }, incompatible);
@@ -66,13 +67,26 @@ void Transport::Transmit(const Bytes& bytes) {
     lastSendError_ = sent == SOCKET_ERROR ? WSAGetLastError() : sent == length ? 0 : WSAEMSGSIZE;
 }
 
+void Transport::CheckMirrorDataPath(Clock::time_point now, Bytes& outgoing, Bytes& probe) {
+    if (!monitorMirrorData_ || !legacy_ || !legacy_->relay || candidate_ || awaiting_) return;
+    if (!CloseStalledMirrorRoute(*client_, local_, missing_, now, outgoing, probe, [] {
+        Id close{};
+        v2::Random(close.data(), close.size());
+        return close;
+    })) return;
+    reconnectDataPath_ = true;
+    verifyOldPath_ = recover_ = changedPath_ = false;
+    probeUntil_ = {};
+    retry_ = now;
+}
+
 void Transport::Run() {
     std::unique_lock guard(lock_);
     while (!stop_) {
         const auto now = Clock::now();
         if (!local_ && !missing_.empty()) local_ = missing_.front();
         if (local_ && (client_->Phase() == Client::State::Idle || client_->Phase() == Client::State::Failed ||
-                       (verifyOldPath_ && client_->Phase() == Client::State::Closed)) &&
+                       ((verifyOldPath_ || reconnectDataPath_) && client_->Phase() == Client::State::Closed)) &&
             now >= retry_ && !candidate_) {
             client_ = std::make_unique<Client>(invitation_, device_, purpose_);
             verifyOldPath_ = recover_ = changedPath_ = false;
@@ -83,6 +97,8 @@ void Transport::Run() {
             probeUntil_ = {};
         }
         auto outgoing = client_->Poll(now);
+        Bytes dataProbe;
+        CheckMirrorDataPath(now, outgoing, dataProbe);
         if (client_->Ready(now) && !candidate_) {
             if (probeUntil_ != Clock::time_point{} && now >= probeUntil_) {
                 probeUntil_ = {};
@@ -131,6 +147,7 @@ void Transport::Run() {
         }
         guard.unlock();
         Transmit(outgoing);
+        Transmit(dataProbe);
         Transmit(recovery);
         guard.lock();
         wake_.wait_for(guard, milliseconds(100));
@@ -248,6 +265,7 @@ runtime::DecodedPacket Transport::Decode(const uint8_t* input, size_t size, uint
         }
     }
     if (event != Client::Event::Data) {
+        if (event == Client::Event::Ready) reconnectDataPath_ = false;
         if (event == Client::Event::Alive) {
             verifyOldPath_ = false;
             probeUntil_ = {};
@@ -291,13 +309,15 @@ runtime::SessionStatus Transport::Details() const {
         "probe", "commit", "status", "ready", "failed", "uncertain", "closed"};
     const auto phase = (candidate_ ? candidate_ : client_)->Phase();
     auto reason = candidate_ ? candidate_->Error() : client_->Error();
+    if (reason.empty() && reconnectDataPath_) reason = "mirror_data_path_reconnecting";
     const auto error = lastSendError_.load();
     if (error == -1) reason = "local_relay_send_failed";
     else if (error) {
         const bool busy = error == WSAEWOULDBLOCK || error == WSAENOBUFS;
         reason = (busy ? "local_send_busy_" : "local_send_failed_") + std::to_string(error);
     }
-    return {candidate_ ? "recovering" : state ? "ready" : client_->Error().empty() ? "connecting" : "unavailable",
+    return {candidate_ || (reconnectDataPath_ && client_->Error().empty()) ? "recovering" :
+        state ? "ready" : client_->Error().empty() ? "connecting" : "unavailable",
         reason, 0, "3.0",
         state && (state->capabilities & Administration) && admin_.load() && !candidate_,
         state ? state->path.generation : 0, state && (state->capabilities & Ipv6), phases[size_t(phase)]};

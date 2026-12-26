@@ -7,6 +7,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionControllerTest {
+    @Test fun stalledMirrorReopensWithoutReplacingItsHealthySiblingOnTheSameNetwork() {
+        val scheduler = Scheduler()
+        val opened = mutableListOf<String>()
+        val closed = mutableListOf<String>()
+        fun route(id: String) = ConnectionController<String>(scheduler, { 0 }, { 1L },
+            { _, _ -> opened.add(id); Closeable { closed.add(id) } }, { _, _ -> },
+            recover = { _, _ -> false })
+        val direct = route("direct")
+        val mirror = route("mirror")
+        direct.available("wifi", 0)
+        mirror.available("wifi", 0)
+        val stable = direct.token
+        val stalled = mirror.token
+        mirror.failed(stalled)
+        scheduler.fire()
+        mirror.failed(stalled)
+        assertEquals(listOf("direct", "mirror", "mirror"), opened)
+        assertEquals(listOf("mirror"), closed)
+        assertEquals(stable, direct.token)
+        assertEquals("wifi", direct.activeNetwork)
+        assertEquals("wifi", mirror.activeNetwork)
+        direct.close()
+        mirror.close()
+    }
+
     @Test fun recreatedControllerIgnoresFailureFromPreviousRegistration() {
         var closed = 0
         val controller = ConnectionController<String>(Scheduler(), { 0 }, { 0 },

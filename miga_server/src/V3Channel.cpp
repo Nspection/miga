@@ -288,6 +288,11 @@ void V2Server::Impl::FromClient3(Socket &socket, Bytes &plain)
         if (!ipv6 || !(socket.channel3->capabilities & v3::Ipv6) || (plain[24] & 0xe0) != 0x20 ||
             !std::equal(source.begin(), source.end(), plain.begin() + 8)) return;
     }
+    if (v3::IsRouteEcho(plain)) {
+        Bytes wire;
+        Output3(socket, plain.data(), plain.size(), wire);
+        return;
+    }
     const auto received = Clock::now();
     socket.channel3->tcp.Received(plain, received);
     socket.received.store(received.time_since_epoch().count(), std::memory_order_relaxed);
@@ -326,6 +331,10 @@ void V2Server::Impl::Control3(const AllocationKey3 &ep, Allocation3 &slot, Sessi
     };
     switch (type)
     {
+    case v3::Type::EchoSupport:
+        if (!active) return;
+        reply(v3::Type::EchoSupported, 16);
+        break;
     case v3::Type::Bind:
         if (active || channel.prepared || sodium_memcmp(socket.challenge.data(), plain.data() + 25, 32)) return;
         reply(v3::Type::Prepared, 24);

@@ -121,6 +121,15 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV3Native_rep
     state.alive = false;
     return result;
 }
+// null = no action, non-empty = send on this route, empty = reconnect this route.
+extern "C" JNIEXPORT jbyteArray JNICALL Java_org_miga_android_ProtocolV3Native_checkDataPath(
+    JNIEnv* env, jobject, jlong handle) {
+    try {
+        Bytes wire;
+        if (!Get(handle).client.CheckDataPath(Clock::now(), wire)) return env->NewByteArray(0);
+        return Write(env, wire);
+    } catch (...) { return nullptr; }
+}
 extern "C" JNIEXPORT jbyteArray JNICALL Java_org_miga_android_ProtocolV3Native_encode(
     JNIEnv* env, jobject, jlong handle, jbyteArray input) {
     try {

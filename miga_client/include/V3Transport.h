@@ -6,7 +6,7 @@ namespace miga::v3 {
 class Transport final : public runtime::ClientSession {
 public:
     Transport(const v2::Invitation&, uint32_t, SOCKET, std::string, std::shared_ptr<v2::V2Transport>,
-              bool strict = false, Id purpose = {});
+              bool strict = false, Id purpose = {}, bool monitorMirrorData = false);
     ~Transport() override;
     bool Start(uint32_t local) override;
     void Stop() override;
@@ -42,6 +42,7 @@ private:
     std::string profile_;
     std::atomic<bool> incompatible_{false};
     std::shared_ptr<v2::V2Transport> legacy_;
+    const bool monitorMirrorData_;
     std::atomic<bool> active_{false}, stop_{false}, admin_{true};
     std::atomic<uint16_t> port_{0}, localPort_{0};
     std::atomic<size_t> maximum_{1472};
@@ -56,10 +57,12 @@ private:
     std::optional<Client::Event> awaiting_;
     uint32_t local_ = 0;
     bool recover_ = false, saved_ = false, changedPath_ = false, verifyOldPath_ = false;
+    bool reconnectDataPath_ = false;
     Clock::time_point nextProbe_{}, probeUntil_{}, retry_{}, saveAfter_{};
     bool Legacy() const { return legacy_ && !active_.load(); }
     bool Start3(uint32_t local);
     void Run();
+    void CheckMirrorDataPath(Clock::time_point now, Bytes& outgoing, Bytes& probe);
     void Transmit(const Bytes& bytes);
     bool Suspended() const;
     std::optional<Bytes> Exchange(Type type, Client::Event event, const Id& id, const Bytes& argument);

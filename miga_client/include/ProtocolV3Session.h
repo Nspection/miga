@@ -31,6 +31,8 @@ public:
     Bytes EarlyChannelBind();
     Event Receive(const uint8_t* input, size_t size, Time now, Bytes& plaintext);
     bool Encode(const uint8_t* ip, size_t length, Time now, Bytes& wire);
+    // Mirrored sessions only. A false result retires this route, never its siblings.
+    bool CheckDataPath(Time now, Bytes& wire);
     bool Request(Type type, const Id& id, const Bytes& argument, Time now);
     bool Closing() const { return operation_ == Type::Close; }
     uint16_t EntryPort(uint64_t day) const;
@@ -58,6 +60,12 @@ private:
     bool earlySuccess_ = false;
     Address peer_;
     uint32_t sent_ = 0;
+    struct RouteHealth {
+        Id discovery{}, nonce{};
+        Time next{}, firstSend{}, deadline{};
+        unsigned attempts = 0, queries = 0;
+        bool supported = false;
+    } route_;
     ReplayWindow received_;
     Id probe_{}, status_{}, operationId_{};
     std::optional<Type> operation_;

@@ -35,7 +35,8 @@ bool Parse(const std::string& text, runtime::ProfileInfo& result, std::string* c
 }
 
 std::shared_ptr<runtime::ClientSession> CreateSession(const ServerConfig& rules, uint32_t destination, uintptr_t reservation,
-                                                      std::shared_ptr<mirror::Path> path = {}, const Id& purpose = {}) {
+                                                      std::shared_ptr<mirror::Path> path = {}, const Id& purpose = {},
+                                                      bool monitorMirrorData = false) {
     miga::v2::Invitation invitation;
     if (!ProtocolProfiles::Load(rules.credentialId, invitation)) return {};
     const bool limitToV20 = rules.transportMode == "2.0";
@@ -63,7 +64,7 @@ std::shared_ptr<runtime::ClientSession> CreateSession(const ServerConfig& rules,
     }
     if (rules.transportMode == "auto" || rules.transportMode == "3.0")
         return std::make_shared<v3::Transport>(invitation, destination, reservation, rules.credentialId, session,
-                                               rules.transportMode == "3.0", purpose);
+                                               rules.transportMode == "3.0", purpose, monitorMirrorData);
     return session;
 }
 std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32_t destination, uintptr_t reservation) {
@@ -99,7 +100,7 @@ std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32
     if (!outer) return {};
     auto link=std::make_shared<runtime::MirrorTransport>(outer,reservation,destination,target.s_addr,rules.portStart);
     link->create=[rules,target,reservation](std::shared_ptr<mirror::Path> path) {
-        return CreateSession(rules,target.s_addr,reservation,std::move(path));
+        return CreateSession(rules,target.s_addr,reservation,std::move(path),{},true);
     };
     return link;
 }

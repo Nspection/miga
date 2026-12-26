@@ -1,7 +1,9 @@
 #include "MirrorTransport.h"
+#include "MirrorRouteRecovery.h"
 #include "ProtocolV2Session.h"
 #include <stdexcept>
 #include <iostream>
+#include <map>
 
 using namespace miga::runtime;
 using namespace std::chrono_literals;
@@ -31,7 +33,68 @@ struct Session final : ClientSession {
     DecodedPacket Decode(const uint8_t*, size_t, uint16_t, bool, Buffer&, std::string&) override { return {}; }
 };
 
+struct V3Route {
+    using Time = std::chrono::steady_clock::time_point;
+    struct Snapshot { std::map<uint32_t, uint32_t> addresses{{1, 11}, {2, 12}}; } state;
+    bool closing = false;
+    bool closeAccepted = true;
+    bool canceled = false;
+    unsigned missedDataProbes = 0;
+    unsigned closeRequests = 0;
+
+    const Snapshot* Current(Time) const { return closing || canceled ? nullptr : &state; }
+    bool CheckDataPath(Time, Buffer& probe) const {
+        if (missedDataProbes == 3) return false;
+        probe = {0x45};
+        return true;
+    }
+    bool Request(miga::v3::Type type, const miga::v2::Id&, const Buffer&, Time) {
+        if (type != miga::v3::Type::Close) return false;
+        ++closeRequests;
+        return closing = closeAccepted;
+    }
+    void Cancel() { canceled = true; }
+    Buffer Poll(Time) const { return closing ? Buffer{0x22} : Buffer{}; }
+};
+
+static bool ReconnectOnlyStalledRoute() {
+    V3Route target, neighbor;
+    std::deque<uint32_t> targetMissing{3, 2}, neighborMissing{4};
+    const auto now = std::chrono::steady_clock::now();
+    auto check = [&](V3Route& route, std::deque<uint32_t>& missing, Buffer& outgoing, Buffer& probe) {
+        return miga::v3::CloseStalledMirrorRoute(route, 1, missing, now, outgoing, probe,
+                                               [] { return miga::v2::Id{1}; });
+    };
+    // The shared client reports failure only after three unsuccessful IP
+    // checks. While it is still Ready, existing control traffic can continue.
+    for (unsigned missed = 0; missed < 3; ++missed) {
+        target.missedDataProbes = missed;
+        Buffer control{0x11}, probe;
+        if (check(target, targetMissing, control, probe) || target.closeRequests ||
+            control != Buffer{0x11} || probe != Buffer{0x45}) return false;
+    }
+    target.missedDataProbes = 3;
+    Buffer outgoing{0x11}, probe;
+    if (!check(target, targetMissing, outgoing, probe) || !target.closing ||
+        outgoing != Buffer{0x22} || !probe.empty() || targetMissing != std::deque<uint32_t>{2, 3}) return false;
+    if (check(target, targetMissing, outgoing, probe) || target.closeRequests != 1) return false;
+    Buffer neighborControl{0x33}, neighborProbe;
+    if (check(neighbor, neighborMissing, neighborControl, neighborProbe) || neighbor.closeRequests ||
+        neighbor.closing || neighbor.canceled || neighborMissing != std::deque<uint32_t>{4} ||
+        neighborControl != Buffer{0x33} || neighborProbe != Buffer{0x45}) return false;
+
+    V3Route unavailable;
+    unavailable.missedDataProbes = 3;
+    unavailable.closeAccepted = false;
+    return check(unavailable, targetMissing, outgoing, probe) && unavailable.canceled && outgoing.empty();
+}
+
 int main() {
+    if (!ReconnectOnlyStalledRoute()) {
+        std::cerr << "Data-path recovery did not isolate the stalled mirror target." << std::endl;
+        return 17;
+    }
+    std::cout << "Data-path recovery isolated the stalled mirror target." << std::endl;
     miga::v2::ReturnPathProbe probe;
     using Action = miga::v2::ReturnPathProbe::Action;
     miga::v2::Id token{};

@@ -120,8 +120,56 @@ struct V2ServerTests
         assert(legacy.Error() == "invitation_limit");
         close(rejectedFd);
 
-        const auto address = first->Current(Clock::now())->addresses.at(local);
         const auto sibling = second.Current(Clock::now())->path.session;
+        // Exercise the real encrypted data path with a live control channel.
+        // Drop the data replies only, then lose Close ACK and reconnect one seat.
+        {
+            using namespace std::chrono_literals;
+            const auto start = Clock::now();
+            Bytes wire, plain;
+            const auto receive = [&](const Bytes &reply, auto now) {
+                assert(!reply.empty());
+                return first->Receive(reply.data(), reply.size(), now, plain);
+            };
+            assert(first->CheckDataPath(start, wire));
+            assert(receive(send(firstFd, wire), start) == v3::Client::Event::Ignored && plain.empty());
+            // A peer without discovery support must never trigger a reconnect.
+            for (int i = 0; i < 6; ++i) {
+                assert(second.CheckDataPath(start + i * 5s, wire));
+                assert(wire.empty() == (i >= 3));
+            }
+            assert(first->CheckDataPath(start + 44s, wire) && wire.empty());
+            assert(first->CheckDataPath(start + 45s, wire) && !wire.empty());
+            const auto late = send(firstFd, wire);
+            assert(first->CheckDataPath(start + 50s, wire) && !wire.empty());
+            assert(receive(send(firstFd, wire), start + 50s) == v3::Client::Event::Ignored && plain.empty());
+            auto app = v3::RouteEcho(first->Current(start)->addresses.at(local), Id{9});
+            app[21] = 1; // ordinary outgoing UDP, not a reserved probe
+            assert(first->Encode(app.data(), app.size(), start + 51s, wire));
+            assert(first->CheckDataPath(start + 55s, wire) && wire.empty());
+            for (int i = 0; i < 3; ++i) {
+                const auto now = start + 56s + i * 5s;
+                assert(first->CheckDataPath(now, wire) && !wire.empty());
+                assert(!send(firstFd, wire).empty()); // discard actual data response
+                if (!i) assert(receive(late, now) == v3::Client::Event::Ignored);
+                assert(first->Request(v3::Type::Probe, Id{7}, {}, now));
+                assert(receive(send(firstFd, first->Poll(now)), now) == v3::Client::Event::Alive);
+                assert(first->CheckDataPath(now + 4s, wire) && wire.empty());
+            }
+            assert(!first->CheckDataPath(start + 71s, wire) && wire.empty());
+            assert(first->Request(v3::Type::Close, Id{8}, {}, start + 71s));
+            assert(!send(firstFd, first->Poll(start + 71s)).empty());
+            first->Poll(start + 76s);
+            assert(first->Phase() == State::Closed && s.sessions.count(sibling));
+            close(firstFd);
+            firstFd = open();
+            first = std::make_unique<v3::Client>(invitation, seed, primary);
+            begin(*first, firstFd);
+            assert(s.occupiedSlots == 1 && s.sessions.count(sibling));
+            std::cout << "route echo: live control, 3 dropped data replies, lost Close ACK, sibling preserved\n";
+        }
+        // A full Close releases the address. Live replacements below must preserve the new one.
+        const auto address = first->Current(Clock::now())->addresses.at(local);
         for (int cycle = 0; cycle < 20; ++cycle)
         {
             const int newFd = open();
