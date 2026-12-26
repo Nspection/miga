@@ -27,6 +27,158 @@ struct V2ServerTests
         return result;
     }
 
+    static void DeviceSeats(const std::string &directory, bool transitFirst)
+    {
+        V2Server server;
+        auto &s = *server.impl_;
+        s.directory = directory;
+        s.listenAddress = htonl(INADDR_LOOPBACK);
+        s.maxSessions = 1;
+        s.subnet = 0x0a400000;
+        s.Start3();
+        Random(s.shared.data(), s.shared.size());
+        s.schedule = ScheduleKey(s.shared);
+        assert(NoiseHandshake::GenerateKeypair(s.privateKey, s.publicKey));
+        ClientRecord record;
+        record.id[0] = 31;
+        record.name = "device seats";
+        record.maxConnections = 1;
+        Random(record.secret.data(), record.secret.size());
+        assert(s.store.Open(directory + (transitFirst ? "/transit-first.db" : "/direct-first.db")) && s.store.Add(record));
+        Invitation invitation;
+        invitation.serverKey = s.publicKey;
+        invitation.serverSecret = s.shared;
+        invitation.clientId = record.id;
+        invitation.clientSecret = record.secret;
+        const auto listener = BindPort(0, 256 * 1024, s.listenAddress);
+        assert(listener >= 0);
+        s.portStart = s.portEnd = ntohs(Bound(listener).sin_port);
+        s.controls.emplace(s.portStart, listener);
+        using State = v3::Client::State;
+        constexpr uint32_t local = 0x0a000001;
+        const Key seed{1}, otherSeed{2};
+        const Id transit{1};
+        const Id primary = transitFirst ? transit : Id{};
+        const Id secondary = transitFirst ? Id{} : transit;
+        const auto endpoint = [&](int fd) {
+            return V2Server::Impl::Endpoint3{INADDR_LOOPBACK, ntohs(Bound(fd).sin_port), s.portStart};
+        };
+        const auto open = [&] {
+            const int fd = BindPort(0, 256 * 1024, s.listenAddress);
+            assert(fd >= 0);
+            return fd;
+        };
+        const auto send = [&](int fd, const Bytes &wire, bool reply = true) {
+            const auto peer = Bound(fd);
+            assert(!wire.empty() && Send(fd, Bound(listener), wire) && Read(listener) == wire);
+            s.Dispatch3(listener, peer, wire.data(), wire.size());
+            return reply ? Read(fd) : Bytes{};
+        };
+        const auto drive = [&](v3::Client &client, int fd, State until) {
+            for (int step = 0; step < 20 && client.Phase() != until; ++step)
+            {
+                // Keep this lifecycle test independent of the existing token-bucket tests.
+                s.clientBuckets.clear();
+                s.ipBuckets.clear();
+                s.globalBucket = {};
+                const auto request = client.Poll(Clock::now());
+                const auto wire = send(fd, request);
+                Bytes plain;
+                if (wire.empty())
+                    std::cerr << "device-seat test phase " << int(client.Phase()) << ", expected " << int(until)
+                              << ", request bytes " << request.size() << ", allocations " << s.allocations3.size()
+                              << ", sessions " << s.sessions.size() << ", error " << client.Error() << '\n';
+                assert(!wire.empty());
+                client.Receive(wire.data(), wire.size(), Clock::now(), plain);
+            }
+            assert(client.Phase() == until);
+        };
+        const auto begin = [&](v3::Client &client, int fd, State until = State::Ready) {
+            assert(client.Start(local, 0, Clock::now()));
+            drive(client, fd, until);
+        };
+        auto first = std::make_unique<v3::Client>(invitation, seed, primary);
+        auto firstFd = open();
+        const auto secondFd = open();
+        v3::Client second(invitation, seed, secondary);
+        begin(*first, firstFd);
+        begin(second, secondFd);
+        assert(s.sessions.size() == 2 && s.allocations3.size() == 2);
+        assert(s.occupiedSlots == 1 && s.slotsByClient.at(record.id) == 1 && !s.AcquireLease(0));
+
+        const int rejectedFd = open();
+        v3::Client other(invitation, otherSeed, primary);
+        begin(other, rejectedFd, State::Failed);
+        assert(other.Error() == "invitation_limit");
+        v3::Client legacy(invitation);
+        begin(legacy, rejectedFd, State::Failed);
+        assert(legacy.Error() == "invitation_limit");
+        close(rejectedFd);
+
+        const auto address = first->Current(Clock::now())->addresses.at(local);
+        const auto sibling = second.Current(Clock::now())->path.session;
+        for (int cycle = 0; cycle < 20; ++cycle)
+        {
+            const int newFd = open();
+            auto next = std::make_unique<v3::Client>(invitation, seed, primary);
+            begin(*next, newFd, State::Commit);
+            assert(s.allocations3.at(endpoint(firstFd)).active && s.occupiedSlots == 1);
+            assert(first->Request(v3::Type::Close, Id{1}, {}, Clock::now()));
+            const auto lateClose = first->Poll(Clock::now());
+            drive(*next, newFd, State::Ready);
+            send(firstFd, lateClose, false);
+            assert(next->Current(Clock::now())->addresses.at(local) == address);
+            assert(s.allocations3.size() == 2 && s.sessions.size() == 2 && s.sessions.count(sibling));
+            assert(!s.allocations3.count(endpoint(firstFd)) && s.occupiedSlots == 1);
+            close(firstFd);
+            firstFd = newFd;
+            first = std::move(next);
+        }
+        v3::Client delayed(invitation, seed, primary);
+        begin(delayed, firstFd, State::Allocate);
+        for (int cycle = 0; cycle < 20; ++cycle)
+        {
+            auto next = std::make_unique<v3::Client>(invitation, seed, primary);
+            assert(first->Request(v3::Type::Close, Id{3}, {}, Clock::now()));
+            const auto lateClose = first->Poll(Clock::now());
+            begin(*next, firstFd);
+            send(firstFd, lateClose, false);
+            assert(next->Current(Clock::now())->addresses.at(local) == address);
+            assert(s.allocations3.size() == 2 && s.sessions.size() == 2 && s.sessions.count(sibling));
+            assert(s.allocations3.at(endpoint(firstFd)).active && s.occupiedSlots == 1);
+            first = std::move(next);
+        }
+        v3::Stun refused;
+        const auto stale = send(firstFd, delayed.Poll(Clock::now()));
+        assert(v3::ParseStun(stale, refused) && refused.error == 437);
+        v3::Client wrongDevice(invitation, otherSeed, primary);
+        begin(wrongDevice, firstFd, State::Allocate);
+        assert(v3::ParseStun(send(firstFd, wrongDevice.Poll(Clock::now())), refused) && refused.error == 437);
+        v3::Client wrongPurpose(invitation, seed, secondary);
+        begin(wrongPurpose, firstFd, State::Allocate);
+        assert(v3::ParseStun(send(firstFd, wrongPurpose.Poll(Clock::now())), refused) && refused.error == 437);
+        assert(s.sessions.count(first->Current(Clock::now())->path.session) && s.sessions.count(sibling));
+        s.Remove3(endpoint(firstFd));
+        assert(s.sessions.size() == 1 && s.sessions.count(sibling) && s.occupiedSlots == 1 && !s.AcquireLease(0));
+        s.Remove3(endpoint(secondFd));
+        assert(s.sessions.empty() && s.occupiedSlots == 0 && s.deviceSeats.empty() && s.AcquireLease(0));
+        const int freshFd = open();
+        v3::Client fresh(invitation, seed, primary);
+        assert(fresh.Recover(*first, false, Clock::now()));
+        drive(fresh, freshFd, State::Failed);
+        assert(fresh.Error() == "recovery_mismatch" && s.occupiedSlots == 0 && s.AcquireLease(0));
+        begin(fresh, freshFd);
+        assert(fresh.Request(v3::Type::Probe, Id{2}, {}, Clock::now()));
+        const auto probe = send(freshFd, fresh.Poll(Clock::now()));
+        Bytes plain;
+        assert(fresh.Receive(probe.data(), probe.size(), Clock::now(), plain) == v3::Client::Event::Alive);
+        s.Remove3(endpoint(freshFd));
+        assert(s.occupiedSlots == 0 && s.deviceSeats.empty());
+        close(freshFd);
+        close(firstFd);
+        close(secondFd);
+    }
+
     static void ChannelTest(const std::string &directory, bool ipv6, bool full = false)
     {
         V2Server server;
@@ -574,6 +726,8 @@ int main()
     miga::v2::V2ServerTests::ChannelTest(directory, false);
     miga::v2::V2ServerTests::ChannelTest(directory, true);
     miga::v2::V2ServerTests::ChannelTest(directory, true, true);
+    miga::v2::V2ServerTests::DeviceSeats(directory, false);
+    miga::v2::V2ServerTests::DeviceSeats(directory, true);
     std::filesystem::remove_all(directory);
     std::cout << "3.0 UDP admission, Noise, Commit, dual stack, isolated v2 routes and teardown passed\n";
 }

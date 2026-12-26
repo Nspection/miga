@@ -1,6 +1,7 @@
 #pragma once
 #include "MirrorTcp.h"
 #include "V2Transport.h"
+#include "ProtocolProfiles.h"
 #include "V3Transport.h"
 #include "TunnelRouteCache.h"
 #include <iphlpapi.h>
@@ -92,9 +93,12 @@ inline int Run(const char* encoded,const char* host,int port,DWORD parent,const 
         getsockname(listener.value,reinterpret_cast<sockaddr*>(&bindTo),&addrSize) ||
         listen(listener.value,4) || ioctlsocket(listener.value,FIONBIO,&enabled)) return 1;
     auto entry=std::make_shared<V2Transport>(via,ip.s_addr,data.value,V2Transport::MirrorLogin(via,mode));
+    const auto purpose = v3::ChannelPurpose(std::string("ssh-transit/") + host + "/" + std::to_string(port));
+    entry->native.SetDeviceSeat(ProtocolProfiles::DeviceKey(), purpose);
     std::shared_ptr<runtime::ClientSession> session=entry;
     if (mode=="3.0" || mode=="auto")
-        session=std::make_shared<v3::Transport>(via,ip.s_addr,data.value,"",entry,mode=="3.0");
+        session=std::make_shared<v3::Transport>(via,ip.s_addr,data.value,"",entry,mode=="3.0",
+                                              purpose);
     else if (mode=="2.0") entry->native.LimitToV20();
     else if (mode!="2.1") return 1;
     session->SetMaximumPayload(path.mtu>28 ? path.mtu-28 : 0);

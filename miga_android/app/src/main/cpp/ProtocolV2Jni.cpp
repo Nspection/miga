@@ -231,7 +231,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_miga_android_ProtocolV2Native_tcpClos
         if (!node.empty()) node.mapped()->Close();
     } catch (...) {}
 }
-static jlong OpenSession(JNIEnv* env, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict, std::shared_ptr<miga::mirror::Path> path) {
+static jlong OpenSession(JNIEnv* env, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict, jbyteArray seed, jstring role, jstring target, std::shared_ptr<miga::mirror::Path> path) {
     try {
         if (!text || !miga::v2::Initialize()) return 0;
         const char* characters = env->GetStringUTFChars(text, nullptr);
@@ -247,6 +247,26 @@ static jlong OpenSession(JNIEnv* env, jstring text, jint ip, jint data, jint con
         context->session = std::make_shared<ProtocolV2Session>(invitation, htonl(static_cast<uint32_t>(ip)), dataSocket,
             legacy ? ProtocolV2Session::LoginMode::LegacyUtc : ProtocolV2Session::LoginMode::Challenge,
             !path && mobile == JNI_TRUE, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent, path);
+        if (seed) {
+            const auto stringValue = [env](jstring value) {
+                const auto* chars = env->GetStringUTFChars(value, nullptr);
+                if (!chars) return std::string{};
+                std::string result(chars);
+                env->ReleaseStringUTFChars(value, chars);
+                return result;
+            };
+            Invitation destination;
+            if (!role || (target && !ParseInvitation(stringValue(target), destination))) return 0;
+            const auto purpose = miga::v3::ChannelPurpose(stringValue(role), target ? &destination : nullptr);
+            if (env->ExceptionCheck() || env->GetArrayLength(seed) != jsize(Key{}.size())) return 0;
+            struct Seed {
+                Key key{};
+                ~Seed() { sodium_memzero(key.data(), key.size()); }
+            } device;
+            env->GetByteArrayRegion(seed, 0, jsize(device.key.size()), reinterpret_cast<jbyte*>(device.key.data()));
+            if (env->ExceptionCheck()) return 0;
+            context->session->SetDeviceSeat(device.key, purpose);
+        }
         if (limitToV20) context->session->LimitToV20();
         else if (automatic || strict) {
             std::function<void()> incompatible;
@@ -263,14 +283,14 @@ static jlong OpenSession(JNIEnv* env, jstring text, jint ip, jint data, jint con
         return reinterpret_cast<jlong>(context.release());
     } catch (...) { return 0; }
 }
-extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_open(JNIEnv* env, jobject, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict) {
-    return OpenSession(env, text, ip, data, control, legacy, mobile, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent, automatic, limitToV20, strict, nullptr);
+extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_open(JNIEnv* env, jobject, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict, jbyteArray seed, jstring role, jstring target) {
+    return OpenSession(env, text, ip, data, control, legacy, mobile, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent, automatic, limitToV20, strict, seed, role, target, nullptr);
 }
-extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_openMirror(JNIEnv* env, jobject, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict, jlong id) {
+extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV2Native_openMirror(JNIEnv* env, jobject, jstring text, jint ip, jint data, jint control, jboolean legacy, jboolean mobile, jint warmupCount, jint warmupSize, jint warmupFill, jint warmupPause, jint warmupContent, jboolean automatic, jboolean limitToV20, jboolean strict, jlong id, jbyteArray seed, jstring role, jstring target) {
     try {
         auto link = Lookup(id);
         if (!link || link->target != static_cast<uint32_t>(ip) || !link->path->Ready()) return 0;
-        return OpenSession(env, text, ip, data, control, legacy, mobile, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent, automatic, limitToV20, strict, link->path);
+        return OpenSession(env, text, ip, data, control, legacy, mobile, warmupCount, warmupSize, warmupFill, warmupPause, warmupContent, automatic, limitToV20, strict, seed, role, target, link->path);
     } catch (...) { return 0; }
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_org_miga_android_ProtocolV2Native_incompatible(JNIEnv*, jobject, jlong handle) {

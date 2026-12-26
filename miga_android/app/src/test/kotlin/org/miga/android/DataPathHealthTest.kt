@@ -6,6 +6,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DataPathHealthTest {
+    @Test fun idlePathWithNoTrafficStillRecoversAfterLostServerState() {
+        val health = DataPathHealth()
+        health.usePath(1)
+        var probes = 0
+        fun tick(now: Long) = health.checkIncludingIdle(now) { probes++; true }
+        assertFalse(tick(0))
+        assertFalse(tick(44_999))
+        assertFalse(tick(45_000))
+        assertFalse(tick(60_000))
+        assertFalse(tick(65_000))
+        assertTrue(tick(70_000))
+        assertEquals(3, probes)
+        health.usePath(2)
+        assertFalse(tick(71_000))
+        assertFalse(tick(116_000))
+        health.replied()
+        assertFalse(tick(140_000))
+        assertEquals(4, probes)
+    }
+
     @Test fun successfulProbeAfterOneWayTrafficNeverShowsNoResponse() {
         val health = DataPathHealth()
         health.usePath(1)

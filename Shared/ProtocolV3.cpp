@@ -109,6 +109,30 @@ Key RecoveryProof(const Key& resume, const Key& server, const Identity& identity
 }
 
 constexpr std::string_view NonceCookie = "obMatJos2gAAA";
+constexpr std::string_view DeviceSeatOffer = "d1.";
+constexpr size_t DeviceNameLength = 18 + Key{}.size() + 2 * Id{}.size() + crypto_sign_BYTES;
+using DeviceSigningKey = std::array<uint8_t, crypto_sign_SECRETKEYBYTES>;
+
+void DeviceKeyPair(const Key& installation, const v2::Invitation& inv, Key& publicKey, DeviceSigningKey& signingKey) {
+    auto seed = v2::ScopedDeviceSeed(installation, inv.serverKey, inv.clientId);
+    crypto_sign_seed_keypair(publicKey.data(), signingKey.data(), seed.data());
+    Wipe(seed);
+}
+
+Bytes DeviceTranscript(const Key& server, const Identity& id, const Stun& request) {
+    auto data = Text("miga/3/device-seat/1");
+    Add(data, server);
+    Add(data, id.client);
+    Add(data, id.device);
+    Add(data, id.purpose);
+    Add(data, id.attempt);
+    Put16(data, uint16_t(request.realm.size()));
+    Add(data, request.realm);
+    Put16(data, uint16_t(request.nonce.size()));
+    Add(data, request.nonce);
+    Add(data, request.transaction);
+    return data;
+}
 
 bool CredentialNonce(const std::string& nonce) {
     return nonce.size() > NonceCookie.size() && nonce.size() <= 127 &&
@@ -142,34 +166,78 @@ bool ValidRealm(const std::string& name) {
     });
 }
 
-std::string Nonce(const Key& boot, const Transaction& iv, uint64_t issued, Address source, uint16_t listener) {
+bool OffersDeviceSeats(const std::string& nonce) {
+    return CredentialNonce(nonce) &&
+        nonce.compare(NonceCookie.size(), DeviceSeatOffer.size(), DeviceSeatOffer) == 0;
+}
+
+Id ChannelPurpose(std::string_view role, const v2::Invitation* target) {
+    if (role.empty()) return {};
+    auto context = Text("miga/3/device-purpose/1");
+    Put16(context, uint16_t(role.size()));
+    Add(context, role);
+    if (target) {
+        Add(context, target->serverKey);
+        Add(context, target->clientId);
+    }
+    Id result{};
+    crypto_generichash(result.data(), result.size(), context.data(), context.size(), nullptr, 0);
+    return result;
+}
+
+std::string Nonce(const Key& boot, const Transaction& iv, uint64_t issued, Address source, uint16_t listener,
+                  bool deviceSeats, uint64_t sequence) {
     Bytes time, data;
     Put64(time, issued);
-    time.resize(8 + randombytes_uniform(17));
+    if (deviceSeats) Put64(time, sequence);
+    time.resize(time.size() + randombytes_uniform(deviceSeats ? 9 : 17));
+    auto context = Endpoint(source, listener);
+    if (deviceSeats) Add(context, DeviceSeatOffer);
     Add(data, iv);
-    Add(data, Encrypt(boot, iv, time, Endpoint(source, listener)));
-    return std::string(NonceCookie) + Encode(data);
+    Add(data, Encrypt(boot, iv, time, context));
+    return std::string(NonceCookie) + (deviceSeats ? std::string(DeviceSeatOffer) : "") + Encode(data);
 }
 
 bool CheckNonce(const Key& boot, const std::string& nonce, uint64_t now, Address source, uint16_t listener,
-                bool allocation) {
+                bool allocation, uint64_t* sequence) {
     Bytes data;
-    if (!CredentialNonce(nonce) || !v2::Unbase64(nonce.substr(NonceCookie.size()), data) ||
+    const bool deviceSeats = OffersDeviceSeats(nonce);
+    const auto marker = deviceSeats ? DeviceSeatOffer.size() : 0;
+    if (!CredentialNonce(nonce) || !v2::Unbase64(nonce.substr(NonceCookie.size() + marker), data) ||
         data.size() < 36 || data.size() > 52) return false;
     Transaction iv{};
     std::copy_n(data.data(), iv.size(), iv.data());
-    const auto time = Decrypt(boot, iv, data.data() + 12, data.size() - 12, Endpoint(source, listener));
-    if (time.size() < 8) return false;
+    auto context = Endpoint(source, listener);
+    if (deviceSeats) Add(context, DeviceSeatOffer);
+    const auto time = Decrypt(boot, iv, data.data() + 12, data.size() - 12, context);
+    if (time.size() < (deviceSeats ? 16u : 8u)) return false;
     const auto issued = Get64(time.data());
-    return now >= issued && now - issued < (allocation ? 60u : 3600u);
+    if (now < issued || now - issued >= (allocation ? 60u : 3600u)) return false;
+    if (sequence) *sequence = deviceSeats ? Get64(time.data() + 8) : 0;
+    return true;
 }
 
-std::string Username(const v2::Invitation& inv, const Stun& m, const Identity& id, const Key* resume) {
+std::string Username(const v2::Invitation& inv, const Stun& m, const Identity& id, const Key* resume,
+                     const Key* installation) {
     if (!ValidRealm(m.realm) || !CredentialNonce(m.nonce) || id.client != inv.clientId ||
         (id.generation != 0) != (resume != nullptr)) return {};
     auto data = NameFields(id);
     if (resume) Add(data, RecoveryProof(*resume, inv.serverKey, id, m));
-    data.resize(90 + randombytes_uniform(32));
+    if (!resume && installation && OffersDeviceSeats(m.nonce)) {
+        Identity device = id;
+        DeviceSigningKey signingKey{};
+        DeviceKeyPair(*installation, inv, device.device, signingKey);
+        const auto transcript = DeviceTranscript(inv.serverKey, device, m);
+        std::array<uint8_t, crypto_sign_BYTES> signature{};
+        crypto_sign_detached(signature.data(), nullptr, transcript.data(), transcript.size(), signingKey.data());
+        Wipe(signingKey);
+        data[1] = 2;
+        Add(data, device.device);
+        Add(data, device.purpose);
+        Add(data, device.attempt);
+        Add(data, signature);
+    }
+    data.resize(std::max<size_t>(90, data.size()) + randombytes_uniform(32));
     Key secret{}, ephemeral{}, key{};
     randombytes_buf(secret.data(), secret.size());
     const bool ok = crypto_scalarmult_curve25519_base(ephemeral.data(), secret.data()) == 0 &&
@@ -188,21 +256,30 @@ bool ReadIdentity(const Key& privateKey, const Key& server, const Stun& m, Ident
     Bytes cipher;
     if (m.method != Method::Allocate || m.result != Result::Request || !ValidRealm(m.realm) ||
         !CredentialNonce(m.nonce) || !v2::Unbase64(m.username, cipher) ||
-        cipher.size() < 138 || cipher.size() > 169) return false;
+        cipher.size() < 138 || cipher.size() > 48 + DeviceNameLength + 31) return false;
     Key ephemeral{}, key{};
     std::copy_n(cipher.begin(), ephemeral.size(), ephemeral.begin());
     if (!UserKey(privateKey, ephemeral, server, ephemeral, key)) return false;
     auto data = Decrypt(key, m.transaction, cipher.data() + 32, cipher.size() - 32, UserContext(m));
     Wipe(key);
-    if (data.size() < 90 || data[0] != 3 || data[1] > 1) return false;
+    if (data.size() < 90 || data[0] != 3 || data[1] > 2) return false;
+    if (data[1] == 2 ? !OffersDeviceSeats(m.nonce) || data.size() < DeviceNameLength || data.size() > DeviceNameLength + 31 :
+        data.size() > 121) return false;
     Identity next;
     std::copy_n(data.data() + 2, 16, next.client.data());
-    if (data[1]) {
+    if (data[1] == 1) {
         std::copy_n(data.data() + 18, 16, next.session.data());
         next.generation = Get64(data.data() + 34);
         if (!next.generation || next.generation == UINT64_MAX) return false;
         std::copy_n(data.data() + 42, 16, next.attempt.data());
         std::copy_n(data.data() + 58, 32, next.proof.data());
+    } else if (data[1] == 2) {
+        std::copy_n(data.data() + 18, next.device.size(), next.device.data());
+        std::copy_n(data.data() + 50, next.purpose.size(), next.purpose.data());
+        std::copy_n(data.data() + 66, next.attempt.size(), next.attempt.data());
+        const auto transcript = DeviceTranscript(server, next, m);
+        if (crypto_sign_verify_detached(data.data() + 82, transcript.data(), transcript.size(), next.device.data()))
+            return false;
     }
     Wipe(data);
     id = next;
@@ -558,6 +635,15 @@ Key Proof(const v2::Invitation& inv, const Path& path, const Bytes& body, const 
     return v2::Hmac(old ? *old : inv.clientSecret, data.data(), data.size());
 }
 
+Bytes DeviceGreetingTranscript(const v2::Invitation& inv, const Path& path, const Bytes& body) {
+    auto data = Text("miga/3/device-greeting/1");
+    Add(data, inv.serverKey);
+    Add(data, inv.clientId);
+    Add(data, path.allocation);
+    Add(data, body);
+    return data;
+}
+
 bool Frame(const uint8_t* wire, size_t size, uint16_t channel) {
     return wire && size >= 4 && size <= MaxDatagram && Channel(channel) &&
         Get16(wire) == channel && Get16(wire + 2) == size - 4;
@@ -630,15 +716,26 @@ bool ReadNoisePayload(Stage stage, const Bytes& b, NoisePayload& body) {
 }
 
 Bytes SealGreeting(const v2::Invitation& inv, const Path& path, const Greeting& m,
-                   const Id& salt, const Key* old) {
+                   const Id& salt, const Key* old, const Key* installation) {
     if (!ValidStage(m.stage) || !Channel(path.channel) || m.noise.size() < 48 ||
-        m.noise.size() > MaxControl - 55 - (Request(m.stage) ? 32 : 0) ||
+        m.noise.size() > MaxControl - 55 - (Request(m.stage) ? 32 : 0) - (installation ? crypto_sign_BYTES : 0) ||
+        (installation && m.stage != Stage::Hello) ||
         (m.stage == Stage::Resume) != (old != nullptr) ||
         (old && (!path.generation || path.generation == UINT64_MAX))) return {};
     Bytes body{uint8_t(m.stage)};
     Add(body, m.attempt);
     Put16(body, uint16_t(m.noise.size()));
     Add(body, m.noise);
+    if (installation) {
+        Key publicKey{};
+        DeviceSigningKey signingKey{};
+        DeviceKeyPair(*installation, inv, publicKey, signingKey);
+        const auto transcript = DeviceGreetingTranscript(inv, path, body);
+        std::array<uint8_t, crypto_sign_BYTES> signature{};
+        crypto_sign_detached(signature.data(), nullptr, transcript.data(), transcript.size(), signingKey.data());
+        Wipe(signingKey);
+        Add(body, signature);
+    }
     if (Request(m.stage)) Add(body, Proof(inv, path, body, old));
     Bytes frame;
     Put16(frame, path.channel);
@@ -657,7 +754,7 @@ Bytes SealGreeting(const v2::Invitation& inv, const Path& path, const Greeting& 
 }
 
 bool ReadGreeting(const v2::Invitation& inv, const Path& path, Direction dir,
-                  const Bytes& wire, const Key* old, Greeting& result) {
+                  const Bytes& wire, const Key* old, Greeting& result, const Key* device) {
     if (wire.size() < 103 || wire.size() > MaxControl || !Frame(wire.data(), wire.size(), path.channel)) return false;
     Id salt;
     std::copy_n(wire.data() + 4, 16, salt.data());
@@ -671,15 +768,24 @@ bool ReadGreeting(const v2::Invitation& inv, const Path& path, Direction dir,
     Greeting next;
     next.stage = Stage(body[0]);
     if (!ValidStage(next.stage) || Request(next.stage) != (dir == Direction::ToServer) ||
+        (device && next.stage != Stage::Hello) ||
         (next.stage == Stage::Resume) != (old != nullptr) ||
         (old && (!path.generation || path.generation == UINT64_MAX))) return false;
     const size_t len = Get16(body.data() + 17);
-    if (len < 48 || body.size() != 19 + len + (Request(next.stage) ? 32 : 0)) return false;
+    const size_t signedLength = 19 + len + (device ? crypto_sign_BYTES : 0);
+    if (len < 48 || body.size() != signedLength + (Request(next.stage) ? 32 : 0)) return false;
     std::copy_n(body.data() + 1, 16, next.attempt.data());
     if (Request(next.stage)) {
-        std::copy_n(body.data() + 19 + len, 32, next.proof.data());
-        body.resize(19 + len);
+        std::copy_n(body.data() + signedLength, 32, next.proof.data());
+        body.resize(signedLength);
         if (!Equal(Proof(inv, path, body, old), next.proof.data())) return false;
+    }
+    if (device) {
+        const Bytes greeting(body.begin(), body.begin() + 19 + len);
+        const auto transcript = DeviceGreetingTranscript(inv, path, greeting);
+        if (crypto_sign_verify_detached(body.data() + 19 + len, transcript.data(), transcript.size(), device->data()))
+            return false;
+        body.resize(19 + len);
     }
     next.noise.assign(body.begin() + 19, body.end());
     result = std::move(next);

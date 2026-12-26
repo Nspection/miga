@@ -53,6 +53,7 @@
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <variant>
 
 namespace miga::v2
 {
@@ -178,10 +179,18 @@ class V2Server::Impl
         bool Disconnected() const;
     };
     std::unique_ptr<SessionLease> AcquireLease(uint32_t ingress) const;
+    struct ReplacementAddress
+    {
+        uint32_t address;
+        Id previousSession;
+    };
     struct Session
     {
-        std::unique_ptr<SessionLease> lease;
+        std::shared_ptr<SessionLease> lease;
         Id id{}, client{};
+        Key deviceKey{};
+        Id devicePurpose{};
+        bool countedDevice = false;
         bool transport3 = false, countedLegacy = false, managementOnly = false;
         uint32_t ingress = 0;
         std::optional<Id> recovery3;
@@ -190,6 +199,7 @@ class V2Server::Impl
         Key handshake{};
         std::shared_ptr<Socket> active, pending;
         std::map<uint32_t, uint32_t> addresses;
+        std::map<uint32_t, ReplacementAddress> replacementAddresses;
         Clock::time_point activity = Clock::now();
         struct Cached
         {
@@ -217,6 +227,7 @@ class V2Server::Impl
         Clock::time_point until;
         bool cleaned;
         Clock::time_point retryAt{};
+        Id previousSession{};
     };
     struct FirstReply
     {
@@ -225,6 +236,7 @@ class V2Server::Impl
         Clock::time_point until;
         uint16_t bootstrapPort;
         uint16_t busyReason = 0;
+        Id session{};
     };
     Json settings;
     ClientStore store;
@@ -308,25 +320,57 @@ class V2Server::Impl
     };
     struct Allocation3
     {
-        std::unique_ptr<SessionLease> lease;
+        std::shared_ptr<SessionLease> lease;
         Id client{};
+        Key device{};
+        Id purpose{};
         std::string username;
         v3::Path path;
         v3::Address peer;
+        std::map<uint32_t, ReplacementAddress> reusableAddresses;
+        uint64_t admissionSequence = 0;
+        uint32_t diagnosticIdentity = 0;
         uint16_t relay = 0;
         Clock::time_point reservedUntil{}, expires{}, boundUntil{};
         bool active = false, recovering = false, managementOnly = false;
         Clock::time_point Deadline() const { return active ? expires : std::min(reservedUntil, expires); }
     };
+    using DeviceChannel = std::variant<Id, Endpoint3>;
+    struct DevicePurpose
+    {
+        std::optional<DeviceChannel> active, pending;
+    };
+    struct DeviceSeat
+    {
+        std::shared_ptr<SessionLease> lease;
+        std::map<Id, DevicePurpose> purposes;
+    };
+    size_t DevicePurposeLimit(const ClientRecord &client) const
+    {
+        const auto formerLimit = client.maxConnections ? std::min(client.maxConnections, maxSessions) : maxSessions;
+        return std::max(8u, formerLimit);
+    }
+    std::map<std::pair<Id, Key>, DeviceSeat> deviceSeats;
+    void RegisterDeviceChannel(const Id &client, const Key &device, const Id &purpose, const DeviceChannel &channel,
+                               const std::shared_ptr<SessionLease> &lease);
+    void DropDeviceChannel(const Id &client, const Key &device, const Id &purpose, const DeviceChannel &channel);
+    void ActivateDeviceChannel(const Id &client, const Key &device, const Id &purpose, const DeviceChannel &channel);
+    void CloseDeviceChannel(const DeviceChannel &channel);
+    const Session *PreviousDeviceChannel(const Id &client, const Key &device, const Id &purpose) const;
+    uint32_t ReserveReplacementAddress(Session &session, const Session *previous, uint32_t local);
+    void TakeReplacementAddresses(Session &session);
     using Transaction3 = std::pair<Endpoint3, v3::Transaction>;
     struct Cached3
     {
         Bytes input, output;
         Key context{};
         bool requiresAllocation = false;
+        bool allocation = false;
+        Clock::time_point until{};
     };
     bool enable3 = false;
     Key boot3{};
+    uint64_t challengeSequence3 = 0;
     Clock::time_point started3 = Clock::now();
     std::string realm3;
     struct EndpointHash
@@ -383,14 +427,24 @@ class V2Server::Impl
         if (!inserted) throw std::logic_error("duplicate_session");
         if (!entry->second->managementOnly)
         {
-            AddSlot(entry->second->client);
-            entry->second->countedLegacy = true;
+            auto &registered = *entry->second;
+            if (registered.deviceKey == Key{})
+            {
+                AddSlot(registered.client);
+                registered.countedLegacy = true;
+            }
+            else
+            {
+                registered.countedDevice = true;
+                RegisterDeviceChannel(registered.client, registered.deviceKey, registered.devicePurpose,
+                                      registered.id, registered.lease);
+            }
         }
         pendingChanged = true;
     }
     std::set<uint16_t> relays3;
     std::map<Transaction3, Cached3> replies3;
-    std::multimap<Clock::time_point, Transaction3> replyExpiry3;
+    std::set<std::pair<Clock::time_point, Transaction3>> replyExpiry3;
     std::set<std::pair<Clock::time_point, Endpoint3>> expiry3;
     Bucket challenges3;
     bool ChannelInput3(int fd, const sockaddr_in &peer, const uint8_t *data, size_t size);
@@ -699,7 +753,11 @@ class V2Server::Impl
         const auto known = session.addresses.find(local);
         if (known != session.addresses.end())
             return known->second;
-        if (local == 0 || session.addresses.size() >= 16 || allocated.size() >= static_cast<size_t>(maxSessions) * 16)
+        const auto replacement = session.replacementAddresses.find(local);
+        if (replacement != session.replacementAddresses.end())
+            return replacement->second.address;
+        if (local == 0 || session.addresses.size() + session.replacementAddresses.size() >= 16 ||
+            allocated.size() >= static_cast<size_t>(maxSessions) * 16)
             return 0;
         for (uint32_t offset = 2; offset < 65535; ++offset)
         {
@@ -757,6 +815,7 @@ class V2Server::Impl
     }
     void Close(Session &session)
     {
+        const bool uncommitted = !session.active && (session.transport3 || session.countedDevice);
         if (session.diagnosticIdentity) diagnostics.Revoke(session.diagnosticIdentity);
         if (session.active && session.active->bound)
             dataSnapshotDirty = true;
@@ -770,13 +829,26 @@ class V2Server::Impl
             session.countedLegacy = false;
             pendingChanged = true;
         }
+        if (session.countedDevice)
+        {
+            DropDeviceChannel(session.client, session.deviceKey, session.devicePurpose, session.id);
+            session.lease.reset();
+            session.countedDevice = false;
+            pendingChanged = true;
+        }
         for (const auto &address : session.addresses)
         {
             destinations.erase(address.second);
+            if (uncommitted && store.ReleaseAddress(address.second))
+            {
+                allocated.erase(address.second);
+                continue;
+            }
             retiredAddresses.push_back(
-                {address.second, Clock::now() + std::chrono::minutes(2), false});
+                {address.second, Clock::now() + std::chrono::minutes(2), false, {}, session.id});
         }
         session.addresses.clear();
+        session.replacementAddresses.clear();
     }
     std::shared_ptr<Socket> Reserve()
     {

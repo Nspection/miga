@@ -99,13 +99,26 @@ public:
         inner_->SetMaximumPayload(maximum_);
         startup_ = std::thread([this] {
             using namespace std::chrono_literals;
-            try {
-                while (!stop_ && !Available()) std::this_thread::sleep_for(50ms);
-                if (!stop_) {
-                    started_=inner_->Start(local_);
-                    failed_=!started_;
-                }
-            } catch (...) { failed_=true; }
+            // Keep the published session object stable for concurrent status and
+            // route readers. A temporary socket failure must not strand this link.
+            auto retry = 250ms;
+            while (!stop_) {
+                try {
+                    if (!Available()) {
+                        std::this_thread::sleep_for(50ms);
+                        continue;
+                    }
+                    if (!stop_ && inner_->Start(local_)) {
+                        failed_ = false;
+                        started_ = true;
+                        return;
+                    }
+                } catch (...) { /* Start rolls back its resources on failure. */ }
+                failed_ = true;
+                for (auto left = retry; !stop_ && left > 0ms; left -= 50ms)
+                    std::this_thread::sleep_for(50ms);
+                retry = (std::min)(retry * 2, 5000ms);
+            }
         });
         return true;
     }

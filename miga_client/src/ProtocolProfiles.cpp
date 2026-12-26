@@ -240,13 +240,8 @@ bool ProtocolProfiles::RemoveUnreferenced(const std::string& id) {
 
 
 namespace {
-bool ReadProfile(const std::string& id, const char* suffix, std::string& plaintext) {
-    if (!ValidId(id))
-        return false;
-    const auto root = RootFor(id);
-    if (root.empty())
-        return false;
-    const auto path = root / (id + suffix);
+bool ReadProtectedFile(const std::filesystem::path& path, std::string& plaintext) {
+    const auto root = path.parent_path();
     if (!RegularPath(root.parent_path()) || !TrustedOwner(root.parent_path()) || !RegularPath(root) || !TrustedOwner(root) ||
         !RegularPath(path) || !TrustedOwner(path))
         return false;
@@ -266,6 +261,10 @@ bool ReadProfile(const std::string& id, const char* suffix, std::string& plainte
     SecureZeroMemory(output.pbData, output.cbData);
     LocalFree(output.pbData);
     return true;
+}
+bool ReadProfile(const std::string& id, const char* suffix, std::string& plaintext) {
+    const auto root = RootFor(id);
+    return !root.empty() && ReadProtectedFile(root / (id + suffix), plaintext);
 }
 using Confirmation = ProtocolProfiles::LoginConfirmation;
 std::mutex loginStorageMutex;
@@ -288,6 +287,32 @@ Confirmation ReadConfirmation(const std::string& id, const miga::v2::Invitation&
     if (text == prefix + "none") return Confirmation::None;
     return Confirmation::Blocked;
 }
+}
+miga::v2::Key ProtocolProfiles::DeviceKey() {
+    const auto data = ProgramData();
+    if (data.empty() || !RegularPath(data)) return {};
+    constexpr auto name = "device-seat-v1";
+    constexpr auto suffix = ".dpapi";
+    const auto read = [&](const std::filesystem::path& root) {
+        std::string secret;
+        miga::v2::Key key{};
+        if (ReadProtectedFile(root / L"device-seat-v1.dpapi", secret) && secret.size() == key.size())
+            std::copy(secret.begin(), secret.end(), key.begin());
+        if (!secret.empty()) SecureZeroMemory(secret.data(), secret.size());
+        return key;
+    };
+    for (const auto* parent : {L"MIGA", L"MIGA-Service"}) {
+        auto key = read(data / parent / L"profiles");
+        if (key != miga::v2::Key{}) return key;
+    }
+    const auto parent = StorageParent(data);
+    const auto root = parent / L"profiles";
+    if (!EnsureDirectory(parent, nullptr) || !EnsureDirectory(root, nullptr) || !miga::v2::Initialize()) return {};
+    std::string secret(miga::v2::Key{}.size(), '\0');
+    miga::v2::Random(reinterpret_cast<uint8_t*>(secret.data()), secret.size());
+    WriteProfile(root, secret, name, false, suffix);
+    SecureZeroMemory(secret.data(), secret.size());
+    return read(root); // Concurrent creators use the key that was published first.
 }
 ProtocolProfiles::LoginConfirmation ProtocolProfiles::LoadLoginConfirmation(const std::string& id, const miga::v2::Invitation& invitation) {
     std::lock_guard guard(loginStorageMutex);

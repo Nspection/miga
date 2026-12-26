@@ -18,7 +18,7 @@ public:
         uint16_t capabilities = 0;
     };
 
-    explicit Client(const v2::Invitation& invitation);
+    explicit Client(const v2::Invitation& invitation, const Key& device = {}, const Id& purpose = {});
     ~Client();
     bool Start(uint32_t local, uint16_t capabilities, Time now);
     bool Recover(const Client& previous, bool samePath, Time now);
@@ -37,6 +37,8 @@ public:
 
 private:
     v2::Invitation invitation_;
+    Key device_{};
+    Id purpose_{};
     uint32_t local_ = 0;
     uint16_t requested_ = 0;
     State state_ = State::Idle;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <set>
+#include <string_view>
 #include <limits>
 
 namespace miga::v2 {
@@ -262,6 +263,8 @@ bool SupportsOperation(ControlVersion version, uint16_t operation) {
 }
 namespace {
 constexpr std::array<uint8_t, 8> ProtocolOfferMarker{'M', 'I', 'G', 'A', 'V', 'E', 'R', 1};
+constexpr std::array<uint8_t, 8> DeviceHelloMarker{'M', 'I', 'G', 'A', 'D', 'E', 'V', 1};
+constexpr size_t DeviceHelloSize = DeviceHelloMarker.size() + Key{}.size() + Id{}.size() + crypto_sign_BYTES;
 constexpr size_t MaxOfferedRevisions = 16;
 constexpr size_t MaxProtocolOffer = ProtocolOfferMarker.size() + 1 + 2 * MaxOfferedRevisions + Key{}.size();
 
@@ -269,11 +272,66 @@ Key ProtocolOfferProof(const Message& reply, const Key& key, const Bytes& offer)
     Bytes input = offer;
     Append(input, reply.request);
     Put16(input, uint16_t(reply.version));
+    if (reply.operation == Operation::Error) {
+        Put16(input, uint16_t(reply.operation));
+        input.insert(input.end(), reply.body.begin(), reply.body.end());
+    }
     return Hmac(key, input.data(), input.size());
 }
+
+Bytes DeviceHelloTranscript(const Message& hello, const Key& server, const Id& client, const Key& device, const Id& purpose) {
+    Bytes transcript(DeviceHelloMarker.begin(), DeviceHelloMarker.end());
+    Append(transcript, server);
+    Append(transcript, client);
+    Append(transcript, device);
+    Append(transcript, purpose);
+    Put16(transcript, uint16_t(hello.version));
+    Put16(transcript, uint16_t(hello.operation));
+    Append(transcript, hello.request);
+    transcript.insert(transcript.end(), hello.body.begin(), hello.body.end());
+    return transcript;
+}
+}
+Key ScopedDeviceSeed(const Key& installation, const Key& server, const Id& client) {
+    constexpr std::string_view domain = "miga/3/device-key/1";
+    Bytes scope(domain.begin(), domain.end());
+    Append(scope, server);
+    Append(scope, client);
+    return Hmac(installation, scope.data(), scope.size());
+}
+
+Bytes EncodeDeviceHello(const Message& hello, const Invitation& invitation, const Key& installation, const Id& purpose) {
+    if (hello.operation != Operation::Hello && hello.operation != Operation::FreshHello) return {};
+    Key device{};
+    std::array<uint8_t, crypto_sign_SECRETKEYBYTES> secret{};
+    auto seed = ScopedDeviceSeed(installation, invitation.serverKey, invitation.clientId);
+    crypto_sign_seed_keypair(device.data(), secret.data(), seed.data());
+    sodium_memzero(seed.data(), seed.size());
+    const auto transcript = DeviceHelloTranscript(hello, invitation.serverKey, invitation.clientId, device, purpose);
+    std::array<uint8_t, crypto_sign_BYTES> signature{};
+    crypto_sign_detached(signature.data(), nullptr, transcript.data(), transcript.size(), secret.data());
+    sodium_memzero(secret.data(), secret.size());
+    Bytes output(DeviceHelloMarker.begin(), DeviceHelloMarker.end());
+    Append(output, device);
+    Append(output, purpose);
+    Append(output, signature);
+    return output;
+}
+
+bool DecodeDeviceHello(const Message& hello, const Key& server, const Id& client, Key& device, Id& purpose) {
+    if (hello.operation != Operation::Hello && hello.operation != Operation::FreshHello) return false;
+    const auto &input = hello.extension;
+    if (input.size() != DeviceHelloSize || !std::equal(DeviceHelloMarker.begin(), DeviceHelloMarker.end(), input.begin()))
+        return false;
+    const auto key = input.data() + DeviceHelloMarker.size();
+    std::copy_n(key, device.size(), device.data());
+    std::copy_n(key + device.size(), purpose.size(), purpose.data());
+    const auto transcript = DeviceHelloTranscript(hello, server, client, device, purpose);
+    return crypto_sign_verify_detached(key + device.size() + purpose.size(), transcript.data(), transcript.size(), device.data()) == 0;
 }
 Bytes EncodeProtocolOffer(const Message& reply, const Key& key, const std::vector<uint16_t>& revisions) {
-    if (reply.operation != Operation::HelloReply || revisions.empty() || revisions.size() > MaxOfferedRevisions)
+    if ((reply.operation != Operation::HelloReply && reply.operation != Operation::Error) ||
+        revisions.empty() || revisions.size() > MaxOfferedRevisions)
         return {};
     Bytes offer(ProtocolOfferMarker.begin(), ProtocolOfferMarker.end());
     offer.push_back(uint8_t(revisions.size()));
@@ -283,7 +341,8 @@ Bytes EncodeProtocolOffer(const Message& reply, const Key& key, const std::vecto
 }
 bool OffersProtocol(const Message& reply, const Key& key, uint16_t revision) {
     const auto& bytes = reply.extension;
-    if (reply.operation != Operation::HelloReply || bytes.size() < ProtocolOfferMarker.size() + 1 ||
+    if ((reply.operation != Operation::HelloReply && reply.operation != Operation::Error) ||
+        bytes.size() < ProtocolOfferMarker.size() + 1 ||
         !std::equal(ProtocolOfferMarker.begin(), ProtocolOfferMarker.end(), bytes.begin()))
         return false;
     const size_t count = bytes[ProtocolOfferMarker.size()];
@@ -321,12 +380,18 @@ bool DecodeMessage(const Bytes &bytes, Message &message) {
     std::copy_n(bytes.data() + RequestOffset, message.request.size(), message.request.begin());
     message.body.assign(bytes.begin() + HeaderSize, bytes.begin() + HeaderSize + length);
     message.extension.clear();
-    if (message.operation == Operation::HelloReply) {
+    if (message.operation == Operation::HelloReply || message.operation == Operation::Error) {
         const auto offset = HeaderSize + length;
         const auto available = bytes.size() - offset;
         if (available >= ProtocolOfferMarker.size() + 1 &&
             std::equal(ProtocolOfferMarker.begin(), ProtocolOfferMarker.end(), bytes.begin() + offset))
             message.extension.assign(bytes.begin() + offset, bytes.begin() + offset + std::min(available, MaxProtocolOffer));
+    } else if (message.operation == Operation::Hello || message.operation == Operation::FreshHello) {
+        const auto offset = HeaderSize + length;
+        const auto available = bytes.size() - offset;
+        if (available >= DeviceHelloMarker.size() &&
+            std::equal(DeviceHelloMarker.begin(), DeviceHelloMarker.end(), bytes.begin() + offset))
+            message.extension.assign(bytes.begin() + offset, bytes.begin() + offset + std::min(available, DeviceHelloSize));
     }
     return true;
 }

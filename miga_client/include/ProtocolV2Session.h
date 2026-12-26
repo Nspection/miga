@@ -81,6 +81,10 @@ public:
         nextTransport_ = revision;
         activateTransport_ = std::move(activate);
     }
+    void SetDeviceSeat(const Key& device, const Id& purpose = {}) {
+        device_ = device;
+        purpose_ = purpose;
+    }
     bool Start(uint32_t localAddress, SOCKET control = INVALID_SOCKET);
     void Stop();
     std::shared_ptr<const SessionSnapshot> Snapshot() const;
@@ -121,6 +125,8 @@ private:
     void Publish(std::shared_ptr<const SessionSnapshot> state);
     void ConfigureReady(SessionSnapshot& pending, const Message& response);
     bool limitToV20_ = false;
+    Key device_{};
+    Id purpose_{};
     std::function<void()> incompatible_;
     uint16_t nextTransport_ = 0;
     bool privateLoginConfirmed_ = false;

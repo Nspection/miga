@@ -1461,9 +1461,20 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
         if (route !is AdministrationRoute.Ssh) {
             if (previous != null) VpsButton({
                 inspect("Перезапуск MIGA") {
-                    val reply = controller.request("server", "status")
+                    val original = previous ?: throw AdministrationError("admin_route_changed")
+                    val reply = try {
+                        kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                            controller.request("server", "status")
+                        }
+                    } catch (error: CancellationException) {
+                        // A cancelled request must not silence the still-open card.
+                        if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != true) throw error
+                        null
+                    } ?: throw AdministrationError("admin_response_unavailable")
+                    if (!current(route) || journal.getString(card.id, null) != original)
+                        throw AdministrationError("admin_route_changed")
                     if (reply.optBoolean("running") && reply.getString("instance_id").isNotBlank() &&
-                        reply.getString("instance_id") != previous) {
+                        reply.getString("instance_id") != original) {
                         journal.edit().remove(card.id).apply()
                         previous = null
                         status.refresh()

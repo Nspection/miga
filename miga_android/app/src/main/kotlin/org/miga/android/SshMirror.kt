@@ -77,7 +77,7 @@ internal suspend fun Vps.readMirror(context: Context): SshMirror? {
         val ip = targetIp()
         SshMirror(profile.name) {
             val path = PhysicalPathProbe(context, endpoint).measure(network)
-            val outer = protocols.open(context, network, endpoint, path)
+            val outer = protocols.open(context, network, endpoint, path, "ssh-transit/$host/$port")
             MigaSshTunnel(MirrorChannel(endpoint, outer), ip, port)
         }
     }

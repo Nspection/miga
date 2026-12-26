@@ -13,6 +13,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
 import java.io.File
 import java.security.KeyStore
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -138,6 +140,22 @@ class DataStoreSettings internal constructor(private val dataStore: DataStore<Pr
 }
 
 class KeystoreSecretStore(context: Context) : SecretStore by DispatchingSecretStore(KeystoreFiles(context))
+
+internal object DeviceSeatKey {
+    private const val reference = "ec1202c9-5144-4527-ae6d-db99c46db83c"
+
+    @Synchronized fun read(context: Context): ByteArray? = try {
+        val files = ProtectedFiles(context, "device-seat", "miga_device_seat_v1")
+        if (!files.exists(reference)) {
+            val seed = ByteArray(32).also(SecureRandom()::nextBytes)
+            try { files.put(reference, reference, Base64.getEncoder().encodeToString(seed), replace = false) }
+            finally { seed.fill(0) }
+        }
+        Base64.getDecoder().decode(files.read(reference, reference)).also { check(it.size == 32) }
+    } catch (_: Exception) {
+        null
+    }
+}
 
 private class KeystoreFiles(context: Context) : BlockingSecretStore {
     private val files = ProtectedFiles(context, "secrets", "miga_profile_invitations_v2")

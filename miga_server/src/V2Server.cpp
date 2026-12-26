@@ -1782,6 +1782,7 @@ bool V2Server::Impl::PublishAccessStatus(std::optional<uint32_t> changingLimit)
         }
         Json active = Json::object(), devices = Json::object();
         std::set<uint16_t> ports;
+        std::set<std::pair<Id, Key>> activeDeviceSeats;
         for (const auto &control : controls) ports.insert(control.first);
         size_t count = 0;
         for (const auto &entry : sessions)
@@ -1790,14 +1791,19 @@ bool V2Server::Impl::PublishAccessStatus(std::optional<uint32_t> changingLimit)
             if (s.ingress && s.pending) ports.insert(s.pending->port);
             if (s.ingress && s.active) s.active->transitPaused = s.managementOnly || TransitPaused(s.ingress);
             if (s.managementOnly || !s.active || !s.active->bound || s.active->pendingClaim) continue;
-            ++count;
-            const auto device = AdminOperationKey(s.client);
-            devices[device] = devices.value(device, 0u) + 1;
+            const bool firstDeviceChannel = s.deviceKey == Key{} || activeDeviceSeats.emplace(s.client, s.deviceKey).second;
+            if (firstDeviceChannel)
+            {
+                ++count;
+                const auto device = AdminOperationKey(s.client);
+                devices[device] = devices.value(device, 0u) + 1;
+            }
             if (s.ingress)
             {
                 ports.insert(s.active->port);
                 const auto address = TextIp(s.ingress);
-                if (!s.active->transitPaused && !vpnPaused) active[address] = active.value(address, 0u) + 1;
+                if (firstDeviceChannel && !s.active->transitPaused && !vpnPaused)
+                    active[address] = active.value(address, 0u) + 1;
             }
         }
         Json status{{"time", utc}, {"paused", vpnPaused.load()}, {"ip", TextIp(ntohl(listenAddress))},
@@ -1916,21 +1922,42 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
             static_cast<int64_t>(hello.time) < utc - 120 || static_cast<int64_t>(hello.time) > utc + 120)
             return;
     }
+    Key device{};
+    Id purpose{};
+    if (!message.extension.empty() && !DecodeDeviceHello(message, publicKey, hello.client, device, purpose))
+        return;
+    if (client.pendingClaim) device = {};
     const auto fingerprint = HelloFingerprint(envelope, message.body);
     const auto known = firstReplies.find({hello.client, message.request});
     if (known != firstReplies.end())
     {
         if (known->second.bootstrapPort == bootstrapPort && SamePeer(known->second.peer, peer) &&
-            known->second.fingerprint == fingerprint)
+            known->second.fingerprint == fingerprint &&
+            (known->second.session == Id{} || sessions.count(known->second.session)))
             Send(fd, peer, known->second.response);
         return;
     }
-    std::unique_ptr<SessionLease> lease;
+    std::shared_ptr<SessionLease> lease;
     const auto managementFallback = [&]() {
         return message.version == ControlVersion::V21 && AllowManagementOnly(client);
     };
     const auto limitReached = [&](BusyReason &reason) {
         if (enable3) Expire3(now);
+        if (device != Key{})
+        {
+            const auto seat = deviceSeats.find({client.id, device});
+            if (seat != deviceSeats.end())
+            {
+                if (seat->second.lease->Disconnected() ||
+                    (!seat->second.purposes.count(purpose) && seat->second.purposes.size() >= DevicePurposeLimit(client)))
+                {
+                    reason = BusyReason::ServerLimit;
+                    return !managementFallback();
+                }
+                lease = seat->second.lease;
+                return false;
+            }
+        }
         if (Full(client, reason)) return !managementFallback();
         if (!lease) lease = AcquireLease(client.ingress);
         if (!lease) reason = BusyReason::ServerLimit;
@@ -2008,6 +2035,11 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
     session->client = hello.client;
     session->managementOnly = !lease;
     session->lease = std::move(lease);
+    if (!session->managementOnly)
+    {
+        session->deviceKey = device;
+        session->devicePurpose = purpose;
+    }
     session->ingress = client.ingress;
     session->version = message.version;
     session->bindReplyPort = bootstrapPort;
@@ -2016,17 +2048,20 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
     session->pending = Reserve();
     if (!session->pending)
         return;
-    bool valid = true;
-    for (size_t i = 0; i < payload[0]; ++i)
-        if (!Address(*session, Get32(payload.data() + 1 + i * 4)))
-            valid = false;
     OpenReply parameters;
     parameters.session = session->id;
     Random(parameters.secret.data(), parameters.secret.size());
     parameters.challenge = session->pending->challenge;
     parameters.port = session->pending->port;
+    const auto *previous = session->deviceKey == Key{} ? nullptr : PreviousDeviceChannel(session->client, device, purpose);
+    bool valid = true;
+    for (size_t i = 0; i < payload[0]; ++i)
+        if (!ReserveReplacementAddress(*session, previous, Get32(payload.data() + 1 + i * 4)))
+            valid = false;
     for (const auto &address : session->addresses)
         parameters.addresses.push_back(address);
+    for (const auto &[local, replacement] : session->replacementAddresses)
+        parameters.addresses.emplace_back(local, replacement.address);
     Message response;
     response.operation = Operation::HelloReply;
     response.request = message.request;
@@ -2052,7 +2087,8 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
         return;
     }
     firstReplies.emplace(std::make_pair(hello.client, message.request),
-                         FirstReply{fingerprint, output, peer, now + std::chrono::minutes(10), bootstrapPort, 0});
+                         FirstReply{fingerprint, output, peer, now + std::chrono::minutes(10), bootstrapPort, 0,
+                                    session->deviceKey == Key{} ? Id{} : session->id});
     RegisterLegacy(std::move(session));
     busyReplies.erase({hello.client, message.request});
     Send(fd, peer, output);
@@ -2061,7 +2097,8 @@ void V2Server::Impl::HelloRequest(int fd, const sockaddr_in &peer, const Message
 void V2Server::Impl::SendBusy(int fd, const sockaddr_in &peer, const ClientRecord &client, const Message &request,
                               const Bytes &fingerprint, uint16_t bootstrapPort, BusyReason reason, Clock::time_point until)
 {
-    if (request.version != ControlVersion::V21) return;
+    const bool offer3 = enable3 && !client.pendingClaim;
+    if (request.version != ControlVersion::V21 && request.extension.empty() && !offer3) return;
     Busy busy;
     busy.reason = reason;
     if (reason == BusyReason::InvitationLimit)
@@ -2072,7 +2109,8 @@ void V2Server::Impl::SendBusy(int fd, const sockaddr_in &peer, const ClientRecor
     const auto body = EncodeBusy(busy, client.secret, publicKey, client.id, request.request, fingerprint);
     if (body.empty())
         return;
-    const Message response{Operation::Error, request.request, body, request.version};
+    Message response{Operation::Error, request.request, body, request.version};
+    if (offer3) response.extension = EncodeProtocolOffer(response, client.secret, {v3::Revision});
     const auto output = Seal(envelope, EncodeMessage(response), 384, 384);
     if (output.empty())
         return;
@@ -2208,6 +2246,15 @@ bool V2Server::Impl::TrySessionControl(int fd, const sockaddr_in &peer, const By
             session.bindReplyPort ? session.bindReplyPort : DailyPort(schedule, static_cast<uint64_t>(std::time(nullptr)) / 86400, portStart, portEnd));
         if (daily == controls.end())
             return true;
+        if (session.countedDevice && !session.active)
+        {
+            ClientRecord client;
+            if (!store.Get(session.client, client) || client.revoked || client.pendingClaim ||
+                !client.Allows(ntohl(peer.sin_addr.s_addr)) || session.lease->Disconnected() ||
+                ((vpnPaused || TransitPaused(client.ingress)) && client.role != ClientRole::Admin)) return true;
+            ActivateDeviceChannel(session.client, session.deviceKey, session.devicePurpose, session.id);
+            TakeReplacementAddresses(session);
+        }
         socket->peer = peer;
         socket->transitPaused = session.managementOnly || TransitPaused(session.ingress);
         socket->bound = true;
@@ -3104,8 +3151,7 @@ Json V2Server::Impl::ServerCommand(const std::string &operation)
     if (operation == "status")
         return OnControlOwner([&] {
             return Json{{"running", adminBound}, {"instance_id", instanceId},
-                        {"vpn_paused", vpnPaused.load()}, {"version", ServerVersion}, {"sessions", std::count_if(
-                            sessions.begin(), sessions.end(), [](const auto &it) { return !it.second->managementOnly; })},
+                        {"vpn_paused", vpnPaused.load()}, {"version", ServerVersion}, {"sessions", occupiedSlots},
                         {"max_sessions", maxSessions}, {"dns_reconcile_pending", dnsReconcilePending.load()}};
         });
     if (operation == "restart")
@@ -3448,12 +3494,7 @@ Json V2Server::Impl::DispatchAdminCommand(const Json &command, const ClientId *i
         const bool hasMore = records.size() > ClientPageSize;
         if (hasMore)
             records.pop_back();
-        const auto counts = OnControlOwner([this] {
-            std::map<Id, size_t> active;
-            for (const auto &session : sessions)
-                if (!session.second->managementOnly) ++active[session.second->client];
-            return active;
-        });
+        const auto counts = OnControlOwner([this] { return slotsByClient; });
         Json rows = Json::array();
         std::string lastId;
         for (const auto &record : records)

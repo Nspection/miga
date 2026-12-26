@@ -108,7 +108,8 @@ struct V2ServerTests
         inv.clientSecret = client.secret;
         v3::Identity id;
         id.client = client.id;
-        auto request = [&](const auto &ep, Clock::time_point at, uint64_t d) {
+        auto request = [&](const auto &ep, Clock::time_point at, uint64_t d,
+                           const Key* seed = nullptr, const Id &purpose = {}) {
             v3::Stun q, response;
             Random(q.transaction.data(), q.transaction.size());
             const auto challenge = s.Admit3(ep, v3::EncodeStun(q, nullptr), at, d);
@@ -116,7 +117,9 @@ struct V2ServerTests
             q.realm = response.realm;
             q.nonce = response.nonce;
             Random(q.transaction.data(), q.transaction.size());
-            q.username = v3::Username(inv, q, id, nullptr);
+            auto identity = id;
+            identity.purpose = purpose;
+            q.username = v3::Username(inv, q, identity, nullptr, seed);
             const auto key = v3::IntegrityKey(inv.clientSecret, inv.serverKey, q.username, q.realm);
             return std::make_pair(q, key);
         };
@@ -217,15 +220,41 @@ struct V2ServerTests
         s.Expire3(now + seconds(1000));
         assert(!s.InUse3(port) && s.replies3.empty() && s.replyExpiry3.empty() && s.relays3.empty());
 
+        client.id[0] = 4;
+        client.maxConnections = 2;
+        Random(client.secret.data(), client.secret.size());
+        inv.clientId = id.client = client.id;
+        inv.clientSecret = client.secret;
+        assert(s.store.Add(client));
+        const V2Server::Impl::Endpoint3 third{first.ip, 50002, port}, sibling{first.ip, 50003, port};
+        auto deviceTime = now + seconds(1001);
+        const auto attempt = [&](const auto &ep, const Key &seed, const Id &purpose = {}) {
+            auto [q, key] = request(ep, deviceTime, day, &seed, purpose);
+            const auto reply = s.Admit3(ep, v3::EncodeStun(q, &key), deviceTime, day);
+            assert(v3::ReadResponse(reply, q, &key, answer));
+            deviceTime += seconds(1);
+            return answer.error;
+        };
+        assert(!attempt(first, Key{1}) && !attempt(other, Key{2}));
+        assert(attempt(third, Key{3}) == 486 && !s.AcquireLease(0));
+        assert(!attempt(sibling, Key{1}, Id{1}) && s.occupiedSlots == 2);
+        s.Remove3(first);
+        assert(attempt(third, Key{3}) == 486);
+        s.Remove3(other);
+        assert(!attempt(third, Key{3}) && s.slotsByClient.at(client.id) == 2);
+        s.Expire3(deviceTime + seconds(45));
+        assert(s.deviceSeats.empty() && s.slotsByClient.empty() && s.occupiedSlots == 0);
+
         // Reconnect with every user slot held by legacy sessions. Neither an
         // explicit close nor expiry of an unbound allocation may consume a slot.
         client.id[0] = 3;
+        client.maxConnections = 1;
         client.role = ClientRole::Admin;
         Random(client.secret.data(), client.secret.size());
         inv.clientId = id.client = client.id;
         inv.clientSecret = client.secret;
         assert(s.store.Add(client));
-        auto at = now + seconds(1001);
+        auto at = deviceTime + seconds(46);
         for (unsigned limit : {1u, 2u})
         {
             s.maxSessions = limit;

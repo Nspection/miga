@@ -21,8 +21,12 @@ bool PublicPeer(uint32_t ip) {
 
 Client::Previous::~Previous() { sodium_memzero(resume.data(), resume.size()); }
 
-Client::Client(const v2::Invitation& invitation) : invitation_(invitation) {}
-Client::~Client() { sodium_memzero(integrity_.data(), integrity_.size()); }
+Client::Client(const v2::Invitation& invitation, const Key& device, const Id& purpose)
+    : invitation_(invitation), device_(device), purpose_(purpose) {}
+Client::~Client() {
+    sodium_memzero(integrity_.data(), integrity_.size());
+    sodium_memzero(device_.data(), device_.size());
+}
 
 uint16_t Client::EntryPort(uint64_t day) const {
     return v2::DailyPort(v2::ScheduleKey(invitation_.serverSecret), day,
@@ -119,12 +123,14 @@ void Client::SendRequest(Method method, Time now) {
         earlySuccess_ = false;
         Identity identity;
         identity.client = invitation_.clientId;
+        identity.purpose = purpose_;
+        identity.attempt = current_.path.attempt;
         if (previous_) {
             identity.session = previous_->snapshot.path.session;
             identity.generation = previous_->snapshot.path.generation;
-            identity.attempt = current_.path.attempt;
         }
-        request_.username = Username(invitation_, request_, identity, previous_ ? &previous_->resume : nullptr);
+        request_.username = Username(invitation_, request_, identity, previous_ ? &previous_->resume : nullptr,
+                                     device_ == Key{} ? nullptr : &device_);
         if (request_.username.empty()) {
             Fail("invalid_identity");
             return;
@@ -232,7 +238,8 @@ void Client::StartNoise(Time now) {
     Path context = current_.path;
     context.session = body.session;
     context.generation = body.generation;
-    Queue(SealGreeting(invitation_, context, hello, salt, previous_ ? &previous_->resume : nullptr), State::Noise, now);
+    const Key* installation = !previous_ && device_ != Key{} && OffersDeviceSeats(request_.nonce) ? &device_ : nullptr;
+    Queue(SealGreeting(invitation_, context, hello, salt, previous_ ? &previous_->resume : nullptr, installation), State::Noise, now);
 }
 
 void Client::ChannelBound(Time now) {
@@ -256,7 +263,8 @@ Client::Event Client::StunReply(const Bytes& wire, Time now) {
         request_.nonce = response.nonce;
         SendRequest(request_.method, now);
     } else if (response.error) {
-        Fail(response.error == 486 ? "invitation_limit" : response.error == 508 ? "server_limit" :
+        Fail(response.error == 437 && previous_ && request_.method == Method::Allocate ? "recovery_mismatch" :
+             response.error == 486 ? "invitation_limit" : response.error == 508 ? "server_limit" :
              request_.method == Method::Allocate ? "allocate_denied" : "binding_denied");
     } else if (state_ == State::Allocate) {
         if (!AllocationContext(wire, request_, integrity_, invitation_.serverKey, invitation_.clientId,

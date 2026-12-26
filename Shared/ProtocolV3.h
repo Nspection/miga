@@ -41,6 +41,8 @@ struct Identity {
     Id client{}, session{}, attempt{};
     uint64_t generation = 0;
     Key proof{};
+    Key device{};
+    Id purpose{};
 };
 
 struct Path {
@@ -85,9 +87,14 @@ struct NoisePayload {
 
 size_t InnerLimit(size_t mtu);
 bool ValidRealm(const std::string& realm);
-std::string Nonce(const Key& boot, const Transaction& iv, uint64_t issued, Address source, uint16_t listener);
-bool CheckNonce(const Key& boot, const std::string& nonce, uint64_t now, Address source, uint16_t listener, bool allocation = true);
-std::string Username(const v2::Invitation& invitation, const Stun& request, const Identity& identity, const Key* resume);
+std::string Nonce(const Key& boot, const Transaction& iv, uint64_t issued, Address source, uint16_t listener,
+                  bool deviceSeats = false, uint64_t sequence = 0);
+bool CheckNonce(const Key& boot, const std::string& nonce, uint64_t now, Address source, uint16_t listener,
+                bool allocation = true, uint64_t* sequence = nullptr);
+bool OffersDeviceSeats(const std::string& nonce);
+Id ChannelPurpose(std::string_view role, const v2::Invitation* target = nullptr);
+std::string Username(const v2::Invitation& invitation, const Stun& request, const Identity& identity, const Key* resume,
+                     const Key* installation = nullptr);
 bool ReadIdentity(const Key& privateKey, const Key& server, const Stun& request, Identity& identity);
 bool VerifyRecovery(const Key& resume, const Key& server, const Identity& identity, const Stun& request);
 Key IntegrityKey(const Key& personal, const Key& server, const std::string& username, const std::string& realm);
@@ -101,9 +108,9 @@ bool AllocationContext(const Bytes& wire, const Stun& request, const Key& key,
 Bytes EncodeNoisePayload(Stage stage, const NoisePayload& data);
 bool ReadNoisePayload(Stage stage, const Bytes& encoded, NoisePayload& data);
 Bytes SealGreeting(const v2::Invitation& invitation, const Path& path, const Greeting& message,
-                   const Id& salt, const Key* oldResume);
+                   const Id& salt, const Key* oldResume, const Key* installation = nullptr);
 bool ReadGreeting(const v2::Invitation& invitation, const Path& path, Direction direction,
-                  const Bytes& wire, const Key* oldResume, Greeting& result);
+                  const Bytes& wire, const Key* oldResume, Greeting& result, const Key* device = nullptr);
 Keys DeriveKeys(const Key& secret, const Key& transcript, const Id& client, const Path& path);
 bool ValidPlaintext(const uint8_t* data, size_t size, Direction direction, const Path& path);
 bool SealPacket(const TrafficKeys& keys, const Path& path, Direction direction, uint32_t number,

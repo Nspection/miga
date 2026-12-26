@@ -80,6 +80,28 @@ Path Allocation(const v2::Invitation& inv) {
           id.client == inv.clientId, "fresh ephemeral");
     another.transaction[0] ^= 1;
     Check(!ReadIdentity(Sample<Key>("static"), inv.serverKey, another, id), "transaction substitution");
+    const Key seed{1}, otherSeed{2};
+    another = req;
+    another.nonce = Nonce(boot, Sample<Transaction>("device-seat"), 1000, source, 3478, true);
+    Check(OffersDeviceSeats(another.nonce) && !OffersDeviceSeats(req.nonce) &&
+          CheckNonce(boot, another.nonce, 1001, source, 3478), "device-seat offer");
+    auto downgradedNonce = another.nonce;
+    downgradedNonce.erase(13, 3);
+    Check(!CheckNonce(boot, downgradedNonce, 1001, source, 3478), "nonce binds the device-seat offer");
+    id.purpose = ChannelPurpose("vpn-transit", &inv);
+    another.username = Username(inv, another, id, nullptr, &seed);
+    Identity bound;
+    Check(ReadIdentity(Sample<Key>("static"), inv.serverKey, another, bound) && bound.device != Key{} &&
+          bound.purpose == id.purpose, "proved device and purpose");
+    v2::Random(another.transaction.data(), another.transaction.size());
+    another.username = Username(inv, another, id, nullptr, &otherSeed);
+    Identity competing;
+    Check(ReadIdentity(Sample<Key>("static"), inv.serverKey, another, competing) &&
+          competing.device != bound.device, "same invitation, different device");
+    auto old = req;
+    old.username = Username(inv, old, id, nullptr, &seed);
+    Check(ReadIdentity(Sample<Key>("static"), inv.serverKey, old, competing) && competing.device == Key{},
+          "legacy nonce keeps the original allocation identity");
     auto invalid = vectors.at("allocate");
     const auto algorithmList = invalid.size() - 36 - 16;
     invalid[algorithmList + 1] = 0x11;

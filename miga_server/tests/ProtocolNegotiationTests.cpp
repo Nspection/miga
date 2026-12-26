@@ -545,7 +545,8 @@ struct V2ServerTests
             denied.Stop();
         }
         ProtocolV2Session entry(outer, a.listenAddress, fd);
-        v3::Client first3(outer), last3(inner);
+        const Key device{1};
+        v3::Client first3(outer, device, v3::ChannelPurpose("vpn-transit", &inner)), last3(inner, device);
         const auto day = uint64_t(std::time(nullptr)) / 86400;
         auto start3 = [](v3::Client &client, auto exchange) {
             assert(client.Start(0xc0a80102,v3::Administration,Clock::now()));
@@ -591,6 +592,33 @@ struct V2ServerTests
             reply.resize(size_t(n));
             return reply;
         });
+        if (outer3)
+        {
+            const int directFd = local();
+            ProtocolV2Session bootstrap(outer, a.listenAddress, directFd, ProtocolV2Session::LoginMode::Challenge);
+            assert(!negotiate(bootstrap, true)); // The user invitation already has its only slot occupied.
+            v3::Client direct(outer, device);
+            const auto directExchange = [&](const Bytes &request) {
+                if (!request.empty()) assert(Send(directFd, peer, request));
+                pollfd ready{directFd, POLLIN, 0};
+                if (poll(&ready, 1, 50) != 1) return Bytes{};
+                Bytes reply(4096);
+                const auto count = recv(directFd, reply.data(), reply.size(), 0);
+                assert(count > 0);
+                reply.resize(size_t(count));
+                return reply;
+            };
+            start3(direct, directExchange);
+            const auto respond = [&](v3::Type type, v3::Client::Event expected) {
+                assert(direct.Request(type, Id{2}, {}, Clock::now()));
+                const auto reply = directExchange(direct.Poll(Clock::now()));
+                Bytes plain;
+                assert(direct.Receive(reply.data(), reply.size(), Clock::now(), plain) == expected);
+            };
+            respond(v3::Type::Probe, v3::Client::Event::Alive);
+            respond(v3::Type::Close, v3::Client::Event::Closed);
+            close(directFd);
+        }
         assert(outer3 || state);
         const auto source = outer3 ? first3.Current(Clock::now())->addresses.at(0xc0a80102)
                                    : state->addresses.at(0xc0a80102);
@@ -698,6 +726,119 @@ struct V2ServerTests
                   << elapsed << " ms" << std::endl;
     }
 
+    static void CheckDeviceSeatVersions(const std::filesystem::path &fixture, const Invitation &invitation,
+                                        const Key &privateKey, bool force20)
+    {
+        using namespace std::chrono_literals;
+        const auto directory = fixture / (force20 ? "device-20" : "device-21");
+        assert(std::filesystem::create_directory(directory));
+        V2Server server;
+        auto &s = *server.impl_;
+        const int tun = PrepareServer(s, directory.c_str(), privateKey, invitation);
+        assert(s.store.Add(ClientRecord{invitation.clientId, invitation.clientSecret, "device-seat", 1, false, ClientRole::User}));
+        s.Start3();
+        std::atomic<bool> running{true};
+        std::thread worker([&] { s.Run(running); });
+        const Key seed{9};
+        constexpr uint32_t local = 0xc0a80102;
+        const Id own{}, transit{1};
+        const auto socket = [&] {
+            const int fd = BindPort(0, 256 * 1024, s.listenAddress);
+            assert(fd >= 0);
+            return fd;
+        };
+        const auto firstFd = socket(), secondFd = socket(), legacyFd = socket(), v3Fd = socket(), replacementFd = socket();
+        const auto start2 = [&](ProtocolV2Session &client, const Id &purpose, const Key &installation) {
+            if (installation != Key{}) client.SetDeviceSeat(installation, purpose);
+            if (force20) client.LimitToV20();
+            assert(client.Start(local));
+            const auto until = Clock::now() + (force20 && installation == Key{} ? 1200ms : 12000ms);
+            while (Clock::now() < until && !client.Snapshot() && !client.LastRefusal().present)
+                std::this_thread::sleep_for(10ms);
+            return client.Snapshot();
+        };
+        ProtocolV2Session first(invitation, s.listenAddress, firstFd), second(invitation, s.listenAddress, secondFd);
+        const auto original = start2(first, own, seed);
+        assert(original && original->version == (force20 ? ControlVersion::V20 : ControlVersion::V21));
+        std::this_thread::sleep_for(1s);
+        const auto sibling = start2(second, transit, seed);
+        assert(sibling);
+        const auto probe2 = [&](int fd, const SessionSnapshot &state) {
+            sockaddr_in target{};
+            target.sin_family = AF_INET;
+            target.sin_addr.s_addr = s.listenAddress;
+            target.sin_port = htons(state.port);
+            Id sent{}, observed{};
+            Random(sent.data(), sent.size());
+            Bytes wire, plain;
+            assert(EncryptDataProbe(state.keys.dataC2S, state.keys.prefixC2S, sent, false, wire) && Send(fd, target, wire));
+            pollfd pending{fd, POLLIN, 0};
+            assert(poll(&pending, 1, 1000) == 1);
+            wire.resize(4096);
+            const auto len = recv(fd, wire.data(), wire.size(), 0);
+            assert(len > 0 && DecryptData(state.keys.dataS2C, state.keys.prefixS2C, wire.data(), size_t(len), plain) &&
+                   ReadDataProbe(state.keys.dataS2C, plain, true, observed) && observed == sent);
+        };
+        probe2(firstFd, *original);
+        probe2(secondFd, *sibling);
+        ProtocolV2Session other(invitation, s.listenAddress, legacyFd);
+        assert(!start2(other, own, Key{13}) && other.LastRefusal().present);
+        other.Stop();
+        ProtocolV2Session legacy(invitation, s.listenAddress, legacyFd);
+        assert(!start2(legacy, own, {})); // Released clients retain per-session accounting.
+        if (!force20) assert(legacy.LastRefusal().present);
+        legacy.Stop();
+
+        v3::Client upgraded(invitation, seed, own);
+        assert(upgraded.Start(local, 0, Clock::now()));
+        sockaddr_in peer{};
+        peer.sin_family = AF_INET;
+        peer.sin_addr.s_addr = s.listenAddress;
+        peer.sin_port = htons(upgraded.EntryPort(uint64_t(std::time(nullptr)) / 86400));
+        const auto exchange = [&](const Bytes &request) {
+            if (!request.empty()) assert(Send(v3Fd, peer, request));
+            pollfd pending{v3Fd, POLLIN, 0};
+            if (poll(&pending, 1, 30) != 1) return Bytes{};
+            Bytes reply(4096);
+            const auto count = recv(v3Fd, reply.data(), reply.size(), 0);
+            assert(count > 0);
+            reply.resize(size_t(count));
+            return reply;
+        };
+        const auto until = Clock::now() + 12s;
+        while (Clock::now() < until && !upgraded.Ready(Clock::now()))
+        {
+            auto reply = exchange(upgraded.Poll(Clock::now()));
+            Bytes plain;
+            if (!reply.empty()) upgraded.Receive(reply.data(), reply.size(), Clock::now(), plain);
+        }
+        const auto address = original->addresses.at(local);
+        assert(upgraded.Ready(Clock::now()) && upgraded.Current(Clock::now())->addresses.at(local) == address);
+        first.Stop(); // Late Close for the retired 2.x path must leave 3.0 and the other purpose working.
+        assert(upgraded.Request(v3::Type::Probe, Id{1}, {}, Clock::now()));
+        auto response = exchange(upgraded.Poll(Clock::now()));
+        Bytes plain;
+        assert(upgraded.Receive(response.data(), response.size(), Clock::now(), plain) == v3::Client::Event::Alive);
+        probe2(secondFd, *sibling);
+
+        std::this_thread::sleep_for(1s);
+        ProtocolV2Session replacement(invitation, s.listenAddress, replacementFd);
+        const auto restored = start2(replacement, own, seed);
+        assert(restored && restored->addresses.at(local) == address);
+        assert(upgraded.Request(v3::Type::Close, Id{2}, {}, Clock::now()));
+        assert(exchange(upgraded.Poll(Clock::now())).empty());
+        probe2(replacementFd, *restored);
+        probe2(secondFd, *sibling);
+        replacement.Stop();
+        second.Stop();
+        running = false;
+        worker.join();
+        assert(s.occupiedSlots == 0 && s.deviceSeats.empty());
+        for (int fd : {firstFd, secondFd, legacyFd, v3Fd, replacementFd, tun}) close(fd);
+        std::cout << "PASS " << (force20 ? "2.0" : "2.1")
+                  << " device seat, legacy refusal, isolated sibling and replacement through 3.0" << std::endl;
+    }
+
     static void CheckNegotiation()
     {
         assert(Initialize());
@@ -723,6 +864,8 @@ struct V2ServerTests
         assert(NoiseHandshake::GenerateKeypair(privateKey, issued.serverKey));
         Random(issued.serverSecret.data(), issued.serverSecret.size());
         Random(issued.clientSecret.data(), issued.clientSecret.size());
+        for (bool force20 : {false, true})
+            CheckDeviceSeatVersions(fixture, issued, privateKey, force20);
         for (bool outer3 : {false,true})
             for (bool inner3 : {false,true})
                 CheckMirrorSession(fixture, issued, privateKey, outer3, inner3);

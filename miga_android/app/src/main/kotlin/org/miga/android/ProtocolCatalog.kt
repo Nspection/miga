@@ -47,8 +47,17 @@ internal class ProtocolCatalog(vararg providers: ProtocolProvider) {
     private fun find(value: String) = registered[value.substring(0, value.indexOf(':') + 1)]
     fun recognizes(value: String) = find(value) != null
     fun provider(value: String) = requireNotNull(find(value)) { "Неизвестный формат приглашения MIGA" }
-    fun open(context: Context, network: Network, profile: ServerSession, path: PhysicalPath?) =
-        provider(profile.invitation).open(context, network, profile, path)
+    fun open(context: Context, network: Network, profile: ServerSession, path: PhysicalPath?,
+             purposeRole: String = ""): ProtocolTransport {
+        val provider = provider(profile.invitation)
+        if (purposeRole.isEmpty() || provider.prefix !in setOf("miga2:", "miga37:"))
+            return provider.open(context, network, profile, path)
+        if (provider.prefix == "miga37:") {
+            require(profile.outer == null)
+            if (parseAccess37(profile.invitation).awg) return provider.open(context, network, profile, path)
+        }
+        return ProtocolV2Transport(context, network, profile, path, purposeRole)
+    }
 }
 
 internal val protocols = ProtocolCatalog(
@@ -58,5 +67,7 @@ internal val protocols = ProtocolCatalog(
             if (parseAccess37(profile.invitation).awg) AwgTransport(context, network, profile)
             else ProtocolV2Transport(context, network, profile, path)
         }, { parseAccess37(it).requireShareable() }),
-    ProtocolProvider("miga2:", ::parseV2Invitation, ::v2ClientId, ::ProtocolV2Transport, ::validateV2Package, ::replaceV2Ports),
+    ProtocolProvider("miga2:", ::parseV2Invitation, ::v2ClientId,
+        { context, network, profile, path -> ProtocolV2Transport(context, network, profile, path) },
+        ::validateV2Package, ::replaceV2Ports),
 )

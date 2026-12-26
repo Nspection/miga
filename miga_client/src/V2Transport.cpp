@@ -34,7 +34,8 @@ bool Parse(const std::string& text, runtime::ProfileInfo& result, std::string* c
     return true;
 }
 
-std::shared_ptr<runtime::ClientSession> CreateSession(const ServerConfig& rules, uint32_t destination, uintptr_t reservation, std::shared_ptr<mirror::Path> path = {}) {
+std::shared_ptr<runtime::ClientSession> CreateSession(const ServerConfig& rules, uint32_t destination, uintptr_t reservation,
+                                                      std::shared_ptr<mirror::Path> path = {}, const Id& purpose = {}) {
     miga::v2::Invitation invitation;
     if (!ProtocolProfiles::Load(rules.credentialId, invitation)) return {};
     const bool limitToV20 = rules.transportMode == "2.0";
@@ -47,6 +48,9 @@ std::shared_ptr<runtime::ClientSession> CreateSession(const ServerConfig& rules,
         confirmation == Session::LoginConfirmation::None || confirmation == Session::LoginConfirmation::LegacyUtc);
     const auto loginMode = legacy ? Session::LoginMode::LegacyUtc : Session::LoginMode::Challenge;
     auto session = std::make_shared<V2Transport>(invitation, destination, reservation, loginMode, std::move(path));
+    auto device = ProtocolProfiles::DeviceKey();
+    session->native.SetDeviceSeat(device, purpose);
+    SecureZeroMemory(device.data(), device.size());
     if (limitToV20) session->native.LimitToV20();
     else if (!rules.controlVersion && !knownV21) {
         session->native.ConfigureLoginConfirmation(confirmation,
@@ -58,7 +62,8 @@ std::shared_ptr<runtime::ClientSession> CreateSession(const ServerConfig& rules,
             });
     }
     if (rules.transportMode == "auto" || rules.transportMode == "3.0")
-        return std::make_shared<v3::Transport>(invitation, destination, reservation, rules.credentialId, session, rules.transportMode == "3.0");
+        return std::make_shared<v3::Transport>(invitation, destination, reservation, rules.credentialId, session,
+                                               rules.transportMode == "3.0", purpose);
     return session;
 }
 std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32_t destination, uintptr_t reservation) {
@@ -90,7 +95,7 @@ std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32
     if (!ProtocolProfiles::Load(rules.credentialId, targetIdentity) ||
         !ProtocolProfiles::Load(rules.mirror->credentialId, mirrorIdentity,&pinned) || pinned ||
         targetIdentity.serverKey == mirrorIdentity.serverKey) return {};
-    auto outer=CreateSession(*rules.mirror,destination,reservation);
+    auto outer=CreateSession(*rules.mirror,destination,reservation,{},v3::ChannelPurpose("vpn-transit", &targetIdentity));
     if (!outer) return {};
     auto link=std::make_shared<runtime::MirrorTransport>(outer,reservation,destination,target.s_addr,rules.portStart);
     link->create=[rules,target,reservation](std::shared_ptr<mirror::Path> path) {

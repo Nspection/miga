@@ -3,6 +3,7 @@
 #include "ProtocolV2Packets.h"
 #include <algorithm>
 #include <ctime>
+#include <sodium.h>
 
 namespace {
 using namespace miga;
@@ -16,7 +17,8 @@ struct PathState {
     v2::Ipv4Reassembler fragments;
     Bytes reply;
     bool alive = false;
-    explicit PathState(const v2::Invitation& inv) : client(inv), port(client.EntryPort(uint64_t(std::time(nullptr))/86400)) {}
+    PathState(const v2::Invitation& inv, const Key& device, const Id& purpose)
+        : client(inv, device, purpose), port(client.EntryPort(uint64_t(std::time(nullptr))/86400)) {}
 };
 PathState& Get(jlong handle) { return *reinterpret_cast<PathState*>(handle); }
 Bytes Read(JNIEnv* env, jbyteArray input) {
@@ -25,6 +27,14 @@ Bytes Read(JNIEnv* env, jbyteArray input) {
     if (n <= 0 || n > 65535) return {};
     Bytes result(n);
     env->GetByteArrayRegion(input, 0, n, reinterpret_cast<jbyte*>(result.data()));
+    return result;
+}
+std::string Read(JNIEnv* env, jstring input) {
+    if (!input) return {};
+    const char* text = env->GetStringUTFChars(input, nullptr);
+    if (!text) return {};
+    const std::string result(text);
+    env->ReleaseStringUTFChars(input, text);
     return result;
 }
 jbyteArray Write(JNIEnv* env, const Bytes& data) {
@@ -36,16 +46,21 @@ jbyteArray Write(JNIEnv* env, const Bytes& data) {
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_org_miga_android_ProtocolV3Native_open(
-    JNIEnv* env, jobject, jstring encoded, jlong previous) {
+    JNIEnv* env, jobject, jstring encoded, jlong previous, jbyteArray seed, jstring role, jstring target) {
     try {
         if (!encoded || !v2::Initialize()) return 0;
-        const auto* text = env->GetStringUTFChars(encoded, nullptr);
-        if (!text) return 0;
-        const std::string invitation(text);
-        env->ReleaseStringUTFChars(encoded, text);
         v2::Invitation inv;
-        if (!v2::ParseInvitation(invitation, inv)) return 0;
-        auto state = std::make_unique<PathState>(inv);
+        if (!v2::ParseInvitation(Read(env, encoded), inv)) return 0;
+        v2::Invitation destination;
+        if (target && !v2::ParseInvitation(Read(env, target), destination)) return 0;
+        struct DeviceSeed {
+            Key value{};
+            ~DeviceSeed() { sodium_memzero(value.data(), value.size()); }
+        } device;
+        if (seed && env->GetArrayLength(seed) == jsize(device.value.size()))
+            env->GetByteArrayRegion(seed, 0, jsize(device.value.size()), reinterpret_cast<jbyte*>(device.value.data()));
+        const auto purpose = ChannelPurpose(Read(env, role), target ? &destination : nullptr);
+        auto state = std::make_unique<PathState>(inv, device.value, purpose);
         const auto now = Clock::now();
         if (previous ? !state->client.Recover(Get(previous).client, false, now) :
                        !state->client.Start(local, Administration | Ipv6, now)) return 0;

@@ -24,7 +24,8 @@ import org.miga.core.DatagramTransport
 import org.miga.core.ReceivedDatagram
 
 internal class ProtocolV2Transport(private val context: Context, initialNetwork: Network, initialProfile: ServerSession,
-                                   initialPath: PhysicalPath?) : ProtocolTransport {
+                                   initialPath: PhysicalPath?, private val purposeRole: String = "",
+                                   private val purposeTarget: String? = null) : ProtocolTransport {
     private val service = context as? VpnService
     @Volatile private var profile = initialProfile
     @Volatile private var data = DatagramSocket(null)
@@ -80,6 +81,9 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         Log.i(TAG, "Resume confirmed in ${now - started} ms, deferred TCP sent=$sent")
     }
 
+    private fun openV3Path(socket: DatagramSocket, previous: ProtocolV3Path? = null, mirror: MirrorLink? = null) =
+        ProtocolV3Path(profile, socket, server, context, previous, mirror, purposeRole, purposeTarget)
+
     private fun activate3() {
         if (handle != 0L) {
             ProtocolV2Native.close(handle)
@@ -87,7 +91,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         }
         control.close()
         if (mirror == null && service != null && !BIND_TO_NETWORK && !server.isLoopbackAddress) boundNetwork.bindSocket(data)
-        active3 = ProtocolV3Path(profile, data, server, mirror = mirror)
+        active3 = openV3Path(data, mirror = mirror)
         confirmed = false
         health.usePath(0L)
     }
@@ -108,7 +112,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             socket.bind(InetSocketAddress(0))
             check((service ?: MigaVpnService.current)?.protect(socket) != false)
             if (!server.isLoopbackAddress) target.bindSocket(socket)
-            val next = ProtocolV3Path(profile, socket, server, previous)
+            val next = openV3Path(socket, previous)
             recovery3.resuming(started)
             candidate3 = next
             candidateNetwork = target
@@ -400,7 +404,8 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                 require(initialProfile.outer == null || pinned == null && endpoint.outer == null && endpoint.serverIp != serverIp)
                 // The inner native API requires FDs. They never bind to a physical network.
                 for (socket in listOf(data, control)) socket.bind(InetSocketAddress("127.0.0.1", 0))
-                val outer = if (pinned == null) ProtocolV2Transport(context, initialNetwork, endpoint, initialPath)
+                val outer = if (pinned == null) ProtocolV2Transport(context, initialNetwork, endpoint, initialPath,
+                    if (purposeRole == "admin") "admin-transit" else "vpn-transit", initialProfile.invitation)
                     else PinnedTransport(context, initialNetwork, endpoint, pinned)
                 mirror = try { MirrorLink(endpoint, outer, initialProfile) }
                     catch (error: Throwable) { outer.close(); throw error }
@@ -439,9 +444,12 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             Log.i(TAG, "UDP data receive buffer requested=$DATA_RECEIVE_BUFFER_BYTES actual=$effectiveBuffer local_port=${data.localPort}")
             ParcelFileDescriptor.fromDatagramSocket(data).use { dataFd ->
                 ParcelFileDescriptor.fromDatagramSocket(control).use { controlFd ->
-                    handle = ProtocolV2Native.open(profile.invitation, profile.serverIp, dataFd.fd, controlFd.fd,
-                        legacy, mobile, warmup.count, warmup.size, warmup.fill, warmup.pauseMs, warmup.content,
-                        profile.transport == "auto", limitToV20, profile.transport == "3.0")
+                    handle = withDeviceSeed { seed ->
+                        ProtocolV2Native.open(profile.invitation, profile.serverIp, dataFd.fd, controlFd.fd,
+                            legacy, mobile, warmup.count, warmup.size, warmup.fill, warmup.pauseMs, warmup.content,
+                            profile.transport == "auto", limitToV20, profile.transport == "3.0",
+                            seed, purposeRole, purposeTarget?.innerInvitation())
+                    }
                 }
             }
             check(active3 != null || handle != 0L) { "Cannot initialize MIGA transport" }
@@ -453,11 +461,19 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             throw error
         }
     }
+    private inline fun withDeviceSeed(open: (ByteArray?) -> Long): Long {
+        val seed = DeviceSeatKey.read(context)
+        return try { open(seed) } finally { seed?.fill(0) }
+    }
+
     private fun openInner(link: MirrorLink) {
         ParcelFileDescriptor.fromDatagramSocket(data).use { dataFd ->
             ParcelFileDescriptor.fromDatagramSocket(control).use { controlFd ->
-                handle = ProtocolV2Native.openMirror(profile.invitation.innerInvitation(), serverIp, dataFd.fd, controlFd.fd,
-                    legacy, false, 0, 0, 0, 0, 0, profile.transport == "auto", limitToV20, profile.transport == "3.0", link.id)
+                handle = withDeviceSeed { seed ->
+                    ProtocolV2Native.openMirror(profile.invitation.innerInvitation(), serverIp, dataFd.fd, controlFd.fd,
+                        legacy, false, 0, 0, 0, 0, 0, profile.transport == "auto", limitToV20, profile.transport == "3.0",
+                        link.id, seed, purposeRole, purposeTarget?.innerInvitation())
+                }
             }
         }
         if (handle == 0L) throw SocketException("Cannot initialize mirrored MIGA transport")
@@ -558,7 +574,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             if (generation == 0L) return@synchronized it.failed
             if (recovery3.verifying) return@synchronized recovery3.restart
             health.usePath(generation)
-            return@synchronized health.check(now) {
+            return@synchronized health.checkIncludingIdle(now) {
                 it.queueProbe().also { queued -> if (queued) Log.i(TAG, "MIGA 3.0 data probe queued") }
             }
         }
@@ -577,7 +593,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             return@synchronized false
         }
         if (path == 0L || path != initialProbePath) return@synchronized false
-        health.check(now) {
+        health.checkIncludingIdle(now) {
             ProtocolV2Native.sendProbe(handle, path, serverIp).also { if (it) Log.i(TAG, "data probe sent path=$path") }
         }
     }

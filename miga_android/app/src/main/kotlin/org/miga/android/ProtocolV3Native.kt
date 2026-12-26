@@ -1,12 +1,13 @@
 package org.miga.android
 
+import android.content.Context
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 
 internal object ProtocolV3Native {
     init { System.loadLibrary("miga-v2") }
-    external fun open(invitation: String, previous: Long): Long
+    external fun open(invitation: String, previous: Long, seed: ByteArray?, role: String, target: String?): Long
     external fun close(handle: Long)
     external fun port(handle: Long): Int
     external fun phase(handle: Long): Int
@@ -22,8 +23,15 @@ internal object ProtocolV3Native {
 }
 
 internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket, private val server: InetAddress,
-                              previous: ProtocolV3Path? = null, private val mirror: MirrorLink? = null) {
-    private var handle: Long = ProtocolV3Native.open(profile.invitation.innerInvitation(), previous?.handle ?: 0L).also { check(it != 0L) }
+                              context: Context, previous: ProtocolV3Path? = null, private val mirror: MirrorLink? = null,
+                              purposeRole: String = "", purposeTarget: String? = null) {
+    private var handle: Long = run {
+        val seed = DeviceSeatKey.read(context)
+        try {
+            ProtocolV3Native.open(profile.invitation.innerInvitation(), previous?.handle ?: 0L,
+                seed, purposeRole, purposeTarget?.innerInvitation()).also { check(it != 0L) }
+        } finally { seed?.fill(0) }
+    }
     val port = ProtocolV3Native.port(handle)
     val generation get() = ProtocolV3Native.generation(handle)
     val status get() = ProtocolV3Native.status(handle)

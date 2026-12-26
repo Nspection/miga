@@ -1054,13 +1054,17 @@ public partial class AdminPanel
             var initial = status.GetProperty("instance_id").GetString();
             if (string.IsNullOrEmpty(initial)) throw new InvalidDataException("Не удалось определить экземпляр службы.");
             if (!dialogs.ShowYesNo($"Перезапустить MIGA на {card.DisplayName}? Сеансы прервутся.", "Управление VPN")) return;
-            await card.Operations.ExecuteAsync(channel, Guid.NewGuid(), "server", "restart", null, initial);
+            var restart = Guid.NewGuid();
+            await card.Operations.ExecuteAsync(channel, restart, "server", "restart", null, initial);
             card.AccessNotice = "Запрошен перезапуск. Проверяем состояние…";
             await Task.Delay(TimeSpan.FromSeconds(4));
             card.AccessNotice = "Перезапуск не подтверждён. После восстановления связи выберите «Проверить исход».";
             if (!ReferenceEquals(VpsDetails.Content, card) || card.Operations.HasSeveralPending) return;
-            channel = await FindChannelAsync(card, candidate => candidate.Supports("server_restart"));
-            card.AccessNotice = (await card.Operations.CheckAsync(channel, false)).Message;
+            if (card.Operations.SelectedRestart != restart) return;
+            var selection = cardSelection;
+            var result = await CheckRestartAsync(card, restart);
+            if (selection != cardSelection) return;
+            card.AccessNotice = result.Message;
             await ReadServiceStatusAsync(card);
         });
     }
@@ -1428,9 +1432,46 @@ public partial class AdminPanel
         if (sender is Button { DataContext: ServerAdministrationCard card }) card.Operations.SelectNext();
     }
 
+    private Task<ServerAdminCheckResult> CheckRestartAsync(ServerAdministrationCard card, Guid restart)
+    {
+        var selection = cardSelection;
+        return card.Operations.CheckRestartAsync(restart, async () =>
+        {
+            if (accessCheck is { } check) await check;
+            if (selection != cardSelection || !ReferenceEquals(VpsDetails.Content, card))
+                throw new ServerAdminOutcomeUnknownException();
+            return await FindChannelAsync(card, candidate => candidate.Supports("management"));
+        }, TimeSpan.FromSeconds(20));
+    }
+
     private async void CheckAdminOutcome_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card }) return;
+        if (card.Operations.SelectedRestart is Guid restart)
+        {
+            var selection = cardSelection;
+            bool ownsBusy = !card.Busy;
+            if (ownsBusy) card.Busy = true;
+            try
+            {
+                var result = await CheckRestartAsync(card, restart);
+                if (selection == cardSelection)
+                {
+                    card.AccessNotice = result.Message;
+                    dialogs.ShowInfo(result.Message);
+                }
+            }
+            catch (Exception error)
+            {
+                if (selection == cardSelection)
+                    dialogs.ShowWarning(SshCommandErrors.UserMessage(error, useSshFallback: card.HasSsh));
+            }
+            finally
+            {
+                if (ownsBusy) { card.Busy = false; card.Notify(); }
+            }
+            return;
+        }
         await WithCardAsync(card, async () =>
         {
             var issued = card.Operations.SelectedInvitation;

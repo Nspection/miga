@@ -193,7 +193,9 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             ?: error("Нет доступной сети для подключения к серверу")
         var opening: ProtocolTransport? = null
         try {
-            withContext(Dispatchers.IO) { opening = protocols.open(context, network, profile, PhysicalPathProbe(context, profile).measure(network)) }
+            withContext(Dispatchers.IO) {
+                opening = protocols.open(context, network, profile, PhysicalPathProbe(context, profile).measure(network), "admin")
+            }
         } catch (error: Throwable) {
             opening?.close()
             throw error

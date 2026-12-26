@@ -8,14 +8,18 @@ namespace miga::v3 {
 using std::chrono::seconds;
 using std::chrono::milliseconds;
 Transport::Transport(const v2::Invitation& inv, uint32_t server, SOCKET socket, std::string profile,
-                     std::shared_ptr<v2::V2Transport> legacy, bool strict)
-    : invitation_(inv), server_(server), socket_(socket), profile_(std::move(profile)), legacy_(std::move(legacy)) {
+                     std::shared_ptr<v2::V2Transport> legacy, bool strict, Id purpose)
+    : invitation_(inv), purpose_(purpose), server_(server), socket_(socket),
+      profile_(std::move(profile)), legacy_(std::move(legacy)) {
     std::function<void()> incompatible;
     if (strict) incompatible = [this] { incompatible_ = true; };
     if (legacy_) legacy_->native.SetTransportOffer(Revision, [this](uint32_t address) { Start3(address); }, incompatible);
 }
 
-Transport::~Transport() { Stop(); }
+Transport::~Transport() {
+    Stop();
+    sodium_memzero(device_.data(), device_.size());
+}
 
 bool Transport::Start(uint32_t local) {
     sockaddr_in source{};
@@ -30,7 +34,8 @@ bool Transport::Start3(uint32_t local) {
     std::lock_guard guard(lock_);
     if (worker_.joinable() || stop_ || !v2::Initialize()) return false;
     local_ = local;
-    client_ = std::make_unique<Client>(invitation_);
+    device_ = ProtocolProfiles::DeviceKey();
+    client_ = std::make_unique<Client>(invitation_, device_, purpose_);
     active_ = true;
     worker_ = std::thread(&Transport::Run, this);
     return true;
@@ -66,9 +71,11 @@ void Transport::Run() {
     while (!stop_) {
         const auto now = Clock::now();
         if (!local_ && !missing_.empty()) local_ = missing_.front();
-        if (local_ && (client_->Phase() == Client::State::Idle || client_->Phase() == Client::State::Failed) &&
+        if (local_ && (client_->Phase() == Client::State::Idle || client_->Phase() == Client::State::Failed ||
+                       (verifyOldPath_ && client_->Phase() == Client::State::Closed)) &&
             now >= retry_ && !candidate_) {
-            client_ = std::make_unique<Client>(invitation_);
+            client_ = std::make_unique<Client>(invitation_, device_, purpose_);
+            verifyOldPath_ = recover_ = changedPath_ = false;
             port_ = client_->EntryPort(uint64_t(std::time(nullptr)) / 86400);
             client_->Start(local_, uint16_t(Administration | Diagnostics | (maximum_ >= 1304 ? Ipv6 : 0)), now);
             retry_ = now + seconds(5);
@@ -79,10 +86,17 @@ void Transport::Run() {
         if (client_->Ready(now) && !candidate_) {
             if (probeUntil_ != Clock::time_point{} && now >= probeUntil_) {
                 probeUntil_ = {};
+                if (verifyOldPath_) {
+                    // A 437 can also mean an allocation collision. Only abandon
+                    // the previous path after it fails a new authenticated probe.
+                    client_->Cancel();
+                    retry_ = now;
+                    continue;
+                }
                 recover_ = true;
             }
             if (recover_ && !awaiting_) {
-                auto next = std::make_unique<Client>(invitation_);
+                auto next = std::make_unique<Client>(invitation_, device_, purpose_);
                 if (next->Recover(*client_, !changedPath_, now)) candidate_ = std::move(next);
                 recover_ = false;
             } else if (!awaiting_ && outgoing.empty() && (!missing_.empty() || now >= nextProbe_)) {
@@ -90,7 +104,8 @@ void Transport::Run() {
                 v2::Random(request.data(), request.size());
                 const auto state = client_->Current(now);
                 while (!missing_.empty() && state->addresses.count(missing_.front())) missing_.pop_front();
-                if (!missing_.empty()) {
+                // A lost AddAddress reply must not starve path verification.
+                if (!missing_.empty() && now < nextProbe_) {
                     Bytes arg;
                     v2::Put32(arg, missing_.front());
                     if (client_->Request(Type::AddAddress, request, arg, now)) outgoing = client_->Poll(now);
@@ -105,12 +120,13 @@ void Transport::Run() {
         if (candidate_) {
             recovery = candidate_->Poll(now);
             if (candidate_->Phase() == Client::State::Failed) {
+                verifyOldPath_ = candidate_->Error() == "recovery_mismatch" && client_->Ready(now);
                 candidate_.reset();
-                if (!changedPath_ && client_->Ready(now)) {
+                if (!changedPath_ && client_->Ready(now) && !verifyOldPath_) {
                     changedPath_ = true;
                     recover_ = true;
                 } else changedPath_ = false;
-                nextProbe_ = now + seconds(10);
+                nextProbe_ = verifyOldPath_ ? now : now + seconds(10);
             }
         }
         guard.unlock();
@@ -232,7 +248,10 @@ runtime::DecodedPacket Transport::Decode(const uint8_t* input, size_t size, uint
         }
     }
     if (event != Client::Event::Data) {
-        if (event == Client::Event::Alive) probeUntil_ = {};
+        if (event == Client::Event::Alive) {
+            verifyOldPath_ = false;
+            probeUntil_ = {};
+        }
         if (awaiting_ && event == *awaiting_) {
             response_ = decoded;
         }

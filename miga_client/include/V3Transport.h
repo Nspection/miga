@@ -5,7 +5,8 @@
 namespace miga::v3 {
 class Transport final : public runtime::ClientSession {
 public:
-    Transport(const v2::Invitation&, uint32_t, SOCKET, std::string, std::shared_ptr<v2::V2Transport>, bool strict = false);
+    Transport(const v2::Invitation&, uint32_t, SOCKET, std::string, std::shared_ptr<v2::V2Transport>,
+              bool strict = false, Id purpose = {});
     ~Transport() override;
     bool Start(uint32_t local) override;
     void Stop() override;
@@ -34,6 +35,8 @@ private:
     using Clock = Client::Clock;
     static constexpr uint32_t Local6 = 0xf0000000;
     v2::Invitation invitation_;
+    Key device_{};
+    Id purpose_{};
     uint32_t server_;
     SOCKET socket_;
     std::string profile_;
@@ -52,7 +55,7 @@ private:
     Bytes response_, output_;
     std::optional<Client::Event> awaiting_;
     uint32_t local_ = 0;
-    bool recover_ = false, saved_ = false, changedPath_ = false;
+    bool recover_ = false, saved_ = false, changedPath_ = false, verifyOldPath_ = false;
     Clock::time_point nextProbe_{}, probeUntil_{}, retry_{}, saveAfter_{};
     bool Legacy() const { return legacy_ && !active_.load(); }
     bool Start3(uint32_t local);

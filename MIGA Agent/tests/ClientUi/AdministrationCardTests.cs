@@ -905,8 +905,28 @@ internal static class AdministrationCardTests
         try { await journal.CheckAsync(channel, false); }
         catch (ServerAdminOutcomeUnknownException) { }
         Require(journal.HasPending && sends == 1, "restart was repeated or confirmed without a new instance");
+        var restart = journal.SelectedRestart!.Value;
+        var late = new TaskCompletionSource<ServerAdminChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try { await journal.CheckRestartAsync(restart, () => late.Task, TimeSpan.FromMilliseconds(20)); }
+        catch (ServerAdminOutcomeUnknownException) { }
+        Require(journal.SelectedRestart == restart, "connection timeout lost restart outcome");
+        var staleStatus = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var offline = channel with { Request = (_, _, operation, _) =>
+            operation == "status" ? staleStatus.Task : throw new InvalidOperationException() };
+        try { await journal.CheckRestartAsync(restart, () => Task.FromResult(offline), TimeSpan.FromMilliseconds(20)); }
+        catch (ServerAdminOutcomeUnknownException) { }
+        Require(journal.SelectedRestart == restart, "status timeout lost restart outcome");
+        var delayed = new TaskCompletionSource<ServerAdminChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var automatic = journal.CheckRestartAsync(restart, () => delayed.Task, TimeSpan.FromSeconds(5));
+        var manual = journal.CheckRestartAsync(restart, () => throw new InvalidOperationException(), TimeSpan.FromSeconds(5));
+        Require(ReferenceEquals(automatic, manual), "manual and automatic restart checks raced");
         current = "new";
-        await journal.CheckAsync(channel, false);
+        staleStatus.SetResult(Json("""{"running":true,"instance_id":"late"}"""));
+        late.SetResult(channel);
+        await Task.Yield();
+        Require(journal.SelectedRestart == restart, "late response completed a different check");
+        delayed.SetResult(channel);
+        await Task.WhenAll(automatic, manual);
         Require(!journal.HasPending && sends == 1, "restart was not confirmed by the new instance");
         try { await journal.ExecuteAsync(channel, Guid.NewGuid(), "server", "pause", null); }
         catch (ServerAdminOutcomeUnknownException) { }

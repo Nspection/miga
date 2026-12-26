@@ -120,7 +120,10 @@ ProtocolV2Session::ProtocolV2Session(Invitation invitation, uint32_t networkServ
     (void)warmupContent;
 #endif
 }
-ProtocolV2Session::~ProtocolV2Session() { Stop(); }
+ProtocolV2Session::~ProtocolV2Session() {
+    Stop();
+    sodium_memzero(device_.data(), device_.size());
+}
 bool ProtocolV2Session::Send(SOCKET socket, uint32_t ip, uint16_t port, const Bytes& packet, int flags) {
     if (!path_) return SendDirect(socket, ip, port, packet, flags);
     if (ip != serverIp_ || socket == INVALID_SOCKET || (socket != control_ && socket != reservation_)) return false;
@@ -160,7 +163,13 @@ bool ProtocolV2Session::Start(uint32_t localAddress, SOCKET control) {
     state_.store(State::Connecting);
     ClearRefusal();
     UpdatePorts();
-    thread_ = std::thread(&ProtocolV2Session::Run, this, localAddress);
+    try {
+        thread_ = std::thread(&ProtocolV2Session::Run, this, localAddress);
+    } catch (...) {
+        closesocket(control_.exchange(INVALID_SOCKET));
+        controlLocal_.store(0);
+        return false;
+    }
     return true;
 }
 struct SessionAdminExchange {
@@ -781,12 +790,21 @@ ProtocolV2Session::ExchangeResult ProtocolV2Session::Exchange(const Bytes& packe
             }
             if (incoming.request != request.request) continue;
             if (incoming.operation == Operation::Error) {
-                if (!helloFingerprint || request.version != ControlVersion::V21) return ExchangeResult::Rejected;
+                if (!helloFingerprint || (request.version != ControlVersion::V21 && device_ == Key{} &&
+                    (!nextTransport_ || !OffersProtocol(incoming, invitation_.clientSecret, nextTransport_))))
+                    return ExchangeResult::Rejected;
                 Busy busy;
                 if (DecodeBusy(incoming.body, busy) &&
                     VerifyBusy(busy, invitation_.clientSecret, invitation_.serverKey,
                                invitation_.clientId, request.request, *helloFingerprint)) {
-                    RecordRefusal(busy);
+                    // A negotiated upgrade still has to authenticate the device.
+                    // Publishing Busy here would tear down the Android mirror
+                    // before its reader can transfer the session to 3.0.
+                    if (!limitToV20_ && nextTransport_ && activateTransport_ &&
+                        OffersProtocol(incoming, invitation_.clientSecret, nextTransport_))
+                        ClearRefusal();
+                    else
+                        RecordRefusal(busy);
                     response = std::move(incoming);
                     return ExchangeResult::Received;
                 }
@@ -976,6 +994,7 @@ bool ProtocolV2Session::Connect(uint32_t localAddress) {
     }
     const auto encoded = EncodeHello(hello);
     request.body.insert(request.body.end(), encoded.begin(), encoded.end());
+    if (device_ != Key{}) request.extension = EncodeDeviceHello(request, invitation_, device_, purpose_);
     const auto packet = Seal(envelope_, EncodeMessage(request));
     const auto sourcePort = request.operation == Operation::FreshHello ? port : uint16_t{0};
     const auto fingerprint = HelloFingerprint(envelope_, request.body);
@@ -984,7 +1003,14 @@ bool ProtocolV2Session::Connect(uint32_t localAddress) {
         MIGA_TRACE("connect: hello reply missing local=%u remote=%u", unsigned(LocalPort(control_)), unsigned(port));
         return false;
     }
-    if (response.operation == Operation::Error) return false;
+    if (response.operation == Operation::Error) {
+        if (!limitToV20_ && nextTransport_ && activateTransport_ &&
+            OffersProtocol(response, invitation_.clientSecret, nextTransport_)) {
+            transferred_ = true;
+            if (!stopping_.load()) activateTransport_(localAddress);
+        }
+        return false;
+    }
     MIGA_TRACE("connect: hello reply received");
     Bytes replyPayload;
     Key hash{};

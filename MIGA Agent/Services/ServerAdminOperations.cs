@@ -148,8 +148,49 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         }
     }
 
+    internal Guid? SelectedRestart => pending.FirstOrDefault() is { Scope: "server", Operation: "restart" } item
+        ? item.Id : null;
+
+    private Task<ServerAdminCheckResult>? restartCheck;
+
+    // Both the delayed check and a click refer to the captured journal entry.
+    // Time out only read-only work. A late status reply cannot complete another entry.
+    internal Task<ServerAdminCheckResult> CheckRestartAsync(Guid id, Func<Task<ServerAdminChannel>> connect,
+        TimeSpan timeout)
+    {
+        if (SelectedRestart != id) throw new ServerAdminOutcomeUnknownException();
+        if (restartCheck is { IsCompleted: false }) return restartCheck;
+        if (working) throw new ServerAdminOutcomeUnknownException();
+        return restartCheck = ReadRestartAsync(pending[0], connect, timeout);
+    }
+
+    private async Task<ServerAdminCheckResult> ReadRestartAsync(Pending item,
+        Func<Task<ServerAdminChannel>> connect, TimeSpan timeout)
+    {
+        working = true;
+        try
+        {
+            using var budget = new CancellationTokenSource(timeout);
+            var channel = await connect().WaitAsync(budget.Token);
+            budget.Token.ThrowIfCancellationRequested();
+            var status = await channel.Request(Guid.Empty, "server", "status", null).WaitAsync(budget.Token);
+            if (SelectedRestart != item.Id || item.InitialInstance == null || !status.GetProperty("running").GetBoolean() ||
+                status.GetProperty("instance_id").GetString() is not { Length: > 0 } instance || instance == item.InitialInstance)
+                throw new ServerAdminOutcomeUnknownException();
+            Complete(item);
+            return new("Перезапуск подтверждён. Служба работает.");
+        }
+        catch (Exception error) when (error is not ServerAdminAccessException)
+        {
+            throw new ServerAdminOutcomeUnknownException();
+        }
+        finally { working = false; }
+    }
+
     internal async Task<ServerAdminCheckResult> CheckAsync(ServerAdminChannel channel, bool recoverIssuance)
     {
+        if (SelectedRestart is Guid restart)
+            return await CheckRestartAsync(restart, () => Task.FromResult(channel), TimeSpan.FromSeconds(20));
         if (pending.FirstOrDefault() is not { } item || working) throw new ServerAdminOutcomeUnknownException();
         working = true;
         try
@@ -179,15 +220,6 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
                     : "Смена управляющих портов отменена сервером.");
             }
 
-            if (item is { Scope: "server", Operation: "restart" })
-            {
-                var status = await channel.Request(Guid.Empty, "server", "status", null);
-                if (item.InitialInstance == null || !status.GetProperty("running").GetBoolean() ||
-                    status.GetProperty("instance_id").GetString() is not { Length: > 0 } instance || instance == item.InitialInstance)
-                    throw new ServerAdminOutcomeUnknownException();
-                Complete(item);
-                return new("Перезапуск подтверждён. Служба работает.");
-            }
             if (item is { Scope: "server", Operation: "pause" or "start" })
             {
                 var status = await channel.Request(Guid.Empty, "server", "status", null);

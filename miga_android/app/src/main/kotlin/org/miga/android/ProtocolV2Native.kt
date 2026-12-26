@@ -6,7 +6,8 @@ internal object ProtocolV2Native {
     init { System.loadLibrary("miga-v2") }
     external fun open(invitation: String, ip: Int, data: Int, control: Int, legacyUtc: Boolean,
                       mobile: Boolean, warmupCount: Int, warmupSize: Int, warmupFill: Int,
-                      warmupPause: Int, warmupContent: Int, automatic: Boolean = false, limitToV20: Boolean = false, strict: Boolean = false): Long
+                      warmupPause: Int, warmupContent: Int, automatic: Boolean = false, limitToV20: Boolean = false, strict: Boolean = false,
+                      seed: ByteArray? = null, role: String = "", target: String? = null): Long
     external fun tcpCreate(targetIp: Int, port: Int): Long
     external fun tcpPoll(id: Long, timeoutMs: Int): ByteArray?
     external fun tcpAccept(id: Long, packet: ByteArray): Boolean
@@ -24,7 +25,7 @@ internal object ProtocolV2Native {
     external fun openMirror(invitation: String, ip: Int, data: Int, control: Int, legacyUtc: Boolean,
                             mobile: Boolean, warmupCount: Int, warmupSize: Int, warmupFill: Int,
                             warmupPause: Int, warmupContent: Int, automatic: Boolean, limitToV20: Boolean,
-                            strict: Boolean, link: Long): Long
+                            strict: Boolean, link: Long, seed: ByteArray?, role: String, target: String?): Long
     external fun incompatible(handle: Long): Boolean
     external fun transfer(handle: Long): Boolean
     external fun rebind(handle: Long, data: Int, control: Int, mobile: Boolean,

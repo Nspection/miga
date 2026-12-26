@@ -63,17 +63,21 @@ int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText,
         if (ip.s_addr==target.s_addr) return 1;
         auto entry = std::make_shared<V2Transport>(via,ip.s_addr,data.value,V2Transport::MirrorLogin(via,mode));
         if (mode != "auto" && mode != "3.0" && mode != "2.1") return 1;
+        entry->native.SetDeviceSeat(ProtocolProfiles::DeviceKey(), v3::ChannelPurpose("admin-transit", &invitation));
         outer = entry;
         if (mode != "2.1")
-            outer = std::make_shared<v3::Transport>(via,ip.s_addr,data.value,"",entry,mode=="3.0");
+            outer = std::make_shared<v3::Transport>(via,ip.s_addr,data.value,"",entry,mode=="3.0",
+                                                    v3::ChannelPurpose("admin-transit", &invitation));
         }
         runtime::MirrorTransport link(outer,data.value,ip.s_addr,target.s_addr,invitation.portStart,pinned);
         link.create=[&](std::shared_ptr<mirror::Path> route) -> std::shared_ptr<runtime::ClientSession> {
             auto session = std::make_shared<V2Transport>(invitation,target.s_addr,data.value,
                 ProtocolV2Session::LoginMode::Challenge,std::move(route));
             if (!session->MatchesAdminIdentity(fingerprint,initiator)) return nullptr;
+            session->native.SetDeviceSeat(ProtocolProfiles::DeviceKey(), v3::ChannelPurpose("admin"));
             if (mode == "2.1") return session;
-            return std::make_shared<v3::Transport>(invitation,target.s_addr,data.value,"",session,mode=="3.0");
+            return std::make_shared<v3::Transport>(invitation,target.s_addr,data.value,"",session,mode=="3.0",
+                                                   v3::ChannelPurpose("admin"));
         };
         link.SetMaximumPayload(path.mtu > 28 ? path.mtu - 28 : 0);
         if (!link.Start(ntohl(path.path.source))) return 1;
@@ -113,6 +117,7 @@ int RunMirrorAdminSession(const char* profile, std::string_view fingerprintText,
         return 0;
     }
     ProtocolV2Session session(std::move(invitation), ip.S_un.S_addr, data.value);
+    session.SetDeviceSeat(ProtocolProfiles::DeviceKey(), v3::ChannelPurpose("admin"));
     if (!session.MatchesAdminIdentity(fingerprint, initiator) || !session.Start(ntohl(path.path.source))) return 1;
     std::jthread receiver([&](std::stop_token stop) {
         std::array<uint8_t, MaxAdminDatagram> buffer{};

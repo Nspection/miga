@@ -88,12 +88,15 @@ int main() {
     assert(!ProtocolProfiles::Save(text, id, &reason) && std::string(reason) == "storage_owner");
     assert(id.empty() && std::filesystem::is_empty(primary) && std::filesystem::is_empty(isolated));
     assert(!TrustedOwner(primary) && !TrustedOwner(isolated));
+    assert(ProtocolProfiles::DeviceKey() == miga::v2::Key{});
     assert(RemoveDirectoryW(isolated.c_str()));
     BOOL elevated = FALSE;
     assert(CheckTokenMembership(nullptr, administrators.data(), &elevated));
     if (elevated) {
         assert(ProtocolProfiles::Save(text, id, &reason));
         assert(RootFor(id) == isolated / L"profiles");
+        const auto device = ProtocolProfiles::DeviceKey();
+        assert(device != miga::v2::Key{} && ProtocolProfiles::DeviceKey() == device);
         assert(ProtocolProfiles::Load(id, restored));
         assert(RemoveDirectoryW(primary.c_str()));
         assert(EnsureDirectory(primary, &reason));
@@ -110,6 +113,8 @@ int main() {
         assert(DeleteFileW((RootFor(secondId) / (secondId + ".dpapi")).c_str()));
         assert(ProtocolProfiles::Load(id, restored) && restored.serverSecret == invitation.serverSecret);
         assert(DeleteFileW((RootFor(id) / (id + ".dpapi")).c_str()));
+        assert(ProtocolProfiles::DeviceKey() == device);
+        assert(DeleteFileW((isolated / L"profiles" / L"device-seat-v1.dpapi").c_str()));
         assert(RemoveDirectoryW((isolated / L"profiles").c_str()));
         assert(RemoveDirectoryW(isolated.c_str()));
     } else {

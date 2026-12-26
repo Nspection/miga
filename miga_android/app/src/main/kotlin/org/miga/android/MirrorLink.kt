@@ -64,8 +64,7 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
             }
         }
         worker = pump("send") {
-            val deadline = SystemClock.elapsedRealtime() + 18_000
-            var connected = false
+            var deadline = SystemClock.elapsedRealtime() + 18_000
             var nextHealth = 0L
             while (!stopped) {
                 val now = SystemClock.elapsedRealtime()
@@ -75,11 +74,13 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
                     nextHealth = now + 1000
                 }
                 if (!outer.sessionReady()) {
-                    check(connected || now < deadline)
+                    check(now < deadline)
                     Thread.sleep(40)
                     continue
                 }
-                connected = true
+                // Allow a running resume to finish, but never leave the inner
+                // tunnel waiting forever after an earlier successful connection.
+                deadline = now + 45_000
                 if (!sender.step()) stopped = true
             }
         }

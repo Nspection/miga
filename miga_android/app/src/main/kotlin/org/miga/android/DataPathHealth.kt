@@ -5,6 +5,7 @@ internal class DataPathHealth {
     private var unansweredSince: Long? = null
     private var lastSend = 0L
     private var deadline: Long? = null
+    private var nextIdleCheck: Long? = null
     private var failures = 0
     private var blockedSince: Long? = null
     private var localRecoveryRequested = false
@@ -16,6 +17,7 @@ internal class DataPathHealth {
     }
 
     fun replied() {
+        nextIdleCheck = null
         blockedSince = null
         localRecoveryRequested = false
         unansweredSince = null
@@ -43,6 +45,22 @@ internal class DataPathHealth {
         if (localRecoveryRequested || now - start < 30_000) return false
         localRecoveryRequested = true
         return true
+    }
+
+    // The control channel may survive a lost data path. Verify idle paths
+    // even when no app is generating packets, using the usual retry budget.
+    fun checkIncludingIdle(now: Long, probe: () -> Boolean): Boolean {
+        if (generation != 0L && unansweredSince == null) {
+            val due = nextIdleCheck ?: (now + 45_000).also { nextIdleCheck = it }
+            if (now >= due) {
+                val queued = try { probe() } catch (_: Exception) { return true }
+                if (!queued) return probeBlocked(now)
+                sent(now)
+                deadline = now + 5_000
+            }
+            return false
+        }
+        return check(now, probe)
     }
 
     fun check(now: Long, probe: () -> Boolean): Boolean {

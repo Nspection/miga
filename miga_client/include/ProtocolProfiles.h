@@ -31,6 +31,7 @@ public:
     void Stop();
     static bool Load(const std::string& id, miga::v2::Invitation& invitation, uint16_t* entry=nullptr);
     static bool AccessText(const std::string& id, std::string& text);
+    static miga::v2::Key DeviceKey();
     static LoginConfirmation LoadLoginConfirmation(const std::string& id, const miga::v2::Invitation& invitation);
     static bool SaveLoginConfirmation(const std::string& id, const miga::v2::Invitation& invitation, LoginConfirmation confirmation);
     static bool HasNegotiatedV21(const std::string& id, const miga::v2::Invitation& invitation);
