@@ -831,9 +831,13 @@ namespace MIGA_Agent.Views
             UpdatePreflight? preflight = null,
             UpdateCandidate? candidate = null,
             string? targetVersion = null,
-            int excludeProcessId = 0)
+            InstallApprovalContext? approval = null)
         {
-            if (UpdateRecovery.ServiceStartBlockReason(options) is { } serviceReason)
+            var serviceReason = approval == null
+                ? UpdateRecovery.ServiceStartBlockReason(options)
+                : UpdateRecovery.InstallApprovalBlockReason(options, approval, targetVersion,
+                    markerValidatedByHelper: options.UserCache);
+            if (serviceReason != null)
                 return UpdateBlockInfo.ServiceBlock(serviceReason);
 
             if (adminPanel?.DiagnoseUpdateBlocker(targetVersion) is { } adminBlocker)
@@ -850,7 +854,7 @@ namespace MIGA_Agent.Views
                 var others = preflight.FindOtherSessionInstances();
                 foreach (var other in others)
                 {
-                    if (excludeProcessId != 0 && other.ProcessId == excludeProcessId) continue;
+                    if (approval != null && other.ProcessId == approval.OwnerPid) continue;
                     return UpdateBlockInfo.SecondSession(other.User, targetVersion);
                 }
 
@@ -968,14 +972,14 @@ namespace MIGA_Agent.Views
                 UpdateBlockInfo? lateBlocker = null;
                 try
                 {
-                    var startResult = await ElevatedUpdate.StartAsync(selected, downloaded, helper =>
+                    var startResult = await ElevatedUpdate.StartAsync(selected, downloaded, approval =>
                     {
                         lateBlocker = DiagnosePreInstallBlocker(
                             model, ResolveAdminPanel(), coordinator.Options,
-                            coordinator.Preflight, candidate: null, targetVersion, excludeProcessId: helper);
+                            coordinator.Preflight, candidate: null, targetVersion, approval);
                         if (lateBlocker != null)
                         {
-                            UpdateLog.Warn($"elevated pre-close guard blocked: {lateBlocker.LogSummary} helper_pid={helper} cached=true");
+                            UpdateLog.Warn($"elevated pre-close guard blocked: {lateBlocker.LogSummary} helper_pid={approval.OwnerPid} cached=true");
                             return false;
                         }
                         return true;
@@ -1072,9 +1076,10 @@ namespace MIGA_Agent.Views
             {
                 // Recheck immediately before the GUI exits: another session or unsaved
                 // configuration appearing after the first preflight must abort cleanly.
-                var lateBlock = DiagnosePreInstallBlocker(
-                    model, ResolveAdminPanel(), coordinator.Options,
-                    coordinator.Preflight, candidate: null, targetVersion);
+                var lateBlock = result.RecoveryHostIsRunning()
+                    ? DiagnosePreInstallBlocker(model, ResolveAdminPanel(), coordinator.Options,
+                        coordinator.Preflight, candidate: null, targetVersion, result.ApprovalContext)
+                    : UpdateBlockInfo.ServiceBlock(UpdateRecovery.WaitForUpdate);
                 if (lateBlock != null)
                 {
                     UpdateLog.Warn($"late pre-close guard blocked: {lateBlock.LogSummary} cached=true");
@@ -1091,12 +1096,12 @@ namespace MIGA_Agent.Views
                 UpdateLog.Info("handshake complete; closing the GUI for the installer");
                 try
                 {
-                    app.SetUpdateApprovalOnExit(result);
+                    app.SetUpdateApprovalOnExit(coordinator.Installer, result, targetVersion);
                     CloseForUpdate();
                 }
                 catch
                 {
-                    app.SetUpdateApprovalOnExit(null);
+                    app.SetUpdateApprovalOnExit(coordinator.Installer, null, targetVersion);
                     await AbortWaitingInstallAsync(result);
                     throw;
                 }
@@ -1115,12 +1120,8 @@ namespace MIGA_Agent.Views
                 retryAvailable: !rebootRequired);
         }
 
-        private Task AbortWaitingInstallAsync(InstallLaunchResult result) => Task.Run(() =>
-        {
-            result.CloseApproval();
-            coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
-            if (result.PreviousTunnel is { } previous) coordinator.Installer.RestoreTunnel(previous);
-        });
+        private Task AbortWaitingInstallAsync(InstallLaunchResult result) =>
+            Task.Run(() => coordinator.Installer.CancelWaitingInstall(result));
 
         private void RestoreBlockedInstallUi(UpdateCandidate selected, UpdateBlockInfo blocker, bool packageCached)
         {

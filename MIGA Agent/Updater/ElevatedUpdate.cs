@@ -56,7 +56,7 @@ internal sealed class ElevatedShutdownAcknowledgement(Stream pipe) : IDisposable
 // Only the elevated process writes machine state and opens the staged package.
 internal static class ElevatedUpdate
 {
-    internal static Func<UpdateCandidate, DownloadedPackage, Func<int, bool>, Task<ElevatedStartResult>>? StartAsyncOverride { get; set; }
+    internal static Func<UpdateCandidate, DownloadedPackage, Func<InstallApprovalContext, bool>, Task<ElevatedStartResult>>? StartAsyncOverride { get; set; }
     internal const string Switch = "--install-verified-update";
     private const string Prefix = "MIGA.Install.";
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -90,13 +90,11 @@ internal static class ElevatedUpdate
 
     // This watcher is started by the original GUI. It keeps the operator's token,
     // does not lock the installed files and never executes a path from the marker.
-    private static bool WatchRecovery(int helper)
+    private static bool WatchRecovery(InstallApprovalContext approval)
     {
         using var identity = WindowsIdentity.GetCurrent();
-        string? sid = identity.User?.Value;
         var options = new UpdateOptions();
-        var marker = UpdateMarkerStore.Read(options);
-        if (sid == null || !MatchesOperator(marker, helper, UpdatePreflight.CurrentSessionId, sid) ||
+        if (identity.User?.Value != approval.OperatorSid ||
             new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return false;
         var start = new ProcessStartInfo(options.RecoveryHostPath)
         {
@@ -104,7 +102,7 @@ internal static class ElevatedUpdate
             WorkingDirectory = Environment.SystemDirectory
         };
         start.Environment["MIGA_RECEIPT"] = UpdateMarkerStore.PathFor(options);
-        start.Environment["MIGA_EVENT"] = marker!.Event;
+        start.Environment["MIGA_EVENT"] = approval.EventName;
         start.Environment["MIGA_GUI"] = Environment.ProcessPath;
         start.ArgumentList.Add("-NoProfile");
         start.ArgumentList.Add("-NonInteractive");
@@ -158,7 +156,7 @@ while ([DateTime]::UtcNow -lt $limit) {
     };
 
     internal static async Task<ElevatedStartResult> StartAsync(UpdateCandidate candidate, DownloadedPackage package,
-        Func<int, bool> canClose)
+        Func<InstallApprovalContext, bool> canClose)
     {
         if (StartAsyncOverride != null) return await StartAsyncOverride(candidate, package, canClose);
         if (candidate.Envelope == null || candidate.SourceOrigin == null)
@@ -227,12 +225,20 @@ while ([DateTime]::UtcNow -lt $limit) {
             UpdateLog.Warn($"elevated helper refused start reason={reason}");
             return new ElevatedStartResult(false, reason, child.Id, DescribeFailure(reason));
         }
-        if (!canClose(child.Id))
+        if (read != reply.Length) throw new EndOfStreamException("Incomplete installer status frame.");
+        var recoveryPid = new byte[sizeof(int)];
+        await pipe.ReadExactlyAsync(recoveryPid, token);
+        var eventName = Encoding.UTF8.GetString(await ReadBlock(pipe, 128, token));
+        using var identity = WindowsIdentity.GetCurrent();
+        var approval = new InstallApprovalContext(child.Id, UpdatePreflight.CurrentSessionId,
+            identity.User?.Value ?? throw new UnauthorizedAccessException("No SID for the initiating update process."),
+            eventName, BitConverter.ToInt32(recoveryPid));
+        if (!canClose(approval))
         {
             await pipe.WriteAsync(new byte[] { 0 }, token);
             return new ElevatedStartResult(false, ElevatedFailureReason.None, child.Id);
         }
-        if (!WatchRecovery(child.Id))
+        if (!WatchRecovery(approval))
         {
             UpdateLog.Warn($"elevated helper aborted: WatchRecovery failed helper_pid={child.Id}");
             await pipe.WriteAsync(new byte[] { 0 }, token);
@@ -380,34 +386,43 @@ while ([DateTime]::UtcNow -lt $limit) {
                 }
                 launched = true;
                 bool accepted = false;
-                using (result.ApprovalEvent)
+                try
                 {
-                    try
+                    var approval = result.ApprovalContext;
+                    var target = candidate.Windows.ProductVersion;
+                    var reason = UpdateRecovery.InstallApprovalBlockReason(options, approval, target);
+                    if (approval == null || reason != null || !result.RecoveryHostIsRunning())
                     {
-                        timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                        await pipe.WriteAsync(new byte[] { 1, 0 }, token);
-                        var ack = new byte[1];
-                        await pipe.ReadExactlyAsync(ack, token);
-                        // Do not release the MSI merely by exiting this helper. The
-                        // original GUI must consent and close its files first.
-                        if (ack[0] == 1 && gui.WaitForExit(8000) && gui.ExitCode == 0)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            result.Approve();
-                            accepted = true;
-                            UpdateLog.Info("elevated helper: clean GUI shutdown acknowledged; MSI approved");
-                        }
-                        else UpdateLog.Warn($"elevated helper aborting install: gui_ack={ack[0]}");
-                        return accepted ? 0 : 1;
+                        UpdateLog.Warn($"elevated helper: update approval invalid before GUI confirmation: {reason}");
+                        await SendStatusAsync(pipe, false, reason == UpdateTexts.RebootRequired
+                            ? ElevatedFailureReason.RestartRequired : ElevatedFailureReason.WatchRecoveryFailed);
+                        return 1;
                     }
-                    finally
+                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                    var eventName = Encoding.UTF8.GetBytes(approval.EventName);
+                    await pipe.WriteAsync(new byte[] { 1, 0 }, token);
+                    await pipe.WriteAsync(BitConverter.GetBytes(approval.RecoveryPid), token);
+                    await pipe.WriteAsync(BitConverter.GetBytes(eventName.Length), token);
+                    await pipe.WriteAsync(eventName, token);
+                    var ack = new byte[1];
+                    await pipe.ReadExactlyAsync(ack, token);
+                    // Do not release the MSI merely by exiting this helper. The
+                    // original GUI must consent and close its files first.
+                    if (ack[0] == 1 && gui.WaitForExit(8000) && gui.ExitCode == 0)
                     {
-                        if (!accepted)
-                        {
-                            coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
-                            if (result.PreviousTunnel is { } old) coordinator.Installer.RestoreTunnel(old);
-                        }
+                        token.ThrowIfCancellationRequested();
+                        accepted = UpdateRecovery.InstallApprovalBlockReason(options, approval, target) == null &&
+                            result.TryApprove();
+                        if (accepted) UpdateLog.Info("elevated helper: clean GUI shutdown acknowledged; MSI approved");
+                        else UpdateLog.Warn("elevated helper: MSI approval withheld because recovery is no longer ready");
                     }
+                    else UpdateLog.Warn($"elevated helper aborting install: gui_ack={ack[0]}");
+                    return accepted ? 0 : 1;
+                }
+                finally
+                {
+                    if (accepted) result.CloseApproval();
+                    else coordinator.Installer.CancelWaitingInstall(result);
                 }
             }
             finally

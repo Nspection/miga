@@ -22,7 +22,10 @@ namespace MIGA_Agent.Updater
 
     /// <summary>Distinct readiness failures: preparation, access, pid, wait handle, timeout.</summary>
     public sealed record RecoveryStartResult(bool Ok, string WireCode, string UserText, string? Detail,
-        int? RecoveryPid = null);
+        int? RecoveryPid = null)
+    {
+        internal Process? RunningProcess { get; init; }
+    }
 
     /// <summary>
     /// R4: recovery runs as a separate executable outside INSTALLFOLDER. The recovery
@@ -128,7 +131,7 @@ namespace MIGA_Agent.Updater
         /// and a readiness timeout are reported as distinct codes and texts.
         /// </summary>
         internal static RecoveryStartResult Start(UpdateOptions options, UpdateMarker marker, int installerPid,
-            int sessionId, bool hardenDirectory)
+            int sessionId, bool hardenDirectory, bool retainProcess = false)
         {
             RecoveryPlan plan;
             try
@@ -205,8 +208,11 @@ namespace MIGA_Agent.Updater
                                        $"launch_ms={launchElapsedMs} ready_ms={readiness.ElapsedMilliseconds} " +
                                        $"host={plan.HostPath} script={plan.ScriptPath} sha256={plan.ScriptSha256}");
                         var recoveryPid = process.Id;
-                        process.Dispose();
-                        return new RecoveryStartResult(true, "OK", string.Empty, null, recoveryPid);
+                        if (!retainProcess) process.Dispose();
+                        return new RecoveryStartResult(true, "OK", string.Empty, null, recoveryPid)
+                        {
+                            RunningProcess = retainProcess ? process : null
+                        };
                     }
                     if (process.HasExited)
                     {
@@ -318,17 +324,23 @@ namespace MIGA_Agent.Updater
         private static void Kill(Process? process)
         {
             if (process == null) return;
+            try { StopOwnedProcess(process); }
+            finally { process.Dispose(); }
+        }
+
+        internal static void StopOwnedProcess(Process process)
+        {
             try
             {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit(5000);
+                }
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
                 UpdateLog.Warn("recovery termination failed: " + error.Message);
-            }
-            finally
-            {
-                process.Dispose();
             }
         }
 
@@ -355,11 +367,13 @@ namespace MIGA_Agent.Updater
 
         /// <summary>A1.3/A7: recovery file, readiness files and an empty recovery directory
         /// are removed when the installation is cancelled.</summary>
-        public static void Cleanup(UpdateOptions options, UpdateMarker? marker)
+        public static void Cleanup(UpdateOptions options, UpdateMarker? marker) => Cleanup(options, marker, stopProcess: true);
+
+        internal static void Cleanup(UpdateOptions options, UpdateMarker? marker, bool stopProcess)
         {
             try
             {
-                if (marker?.RecoveryPid is { } recoveryPid)
+                if (stopProcess && marker?.RecoveryPid is { } recoveryPid)
                 {
                     try
                     {
@@ -485,7 +499,7 @@ function Save-Json([string]$path, $value) {
     $tmp = $path + '.tmp'
     $json = $value | ConvertTo-Json -Depth 8
     [IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
-    Move-Item -LiteralPath $tmp -Destination $path -Force
+    Move-Item -LiteralPath $tmp -Destination $path -Force -ErrorAction Stop
     return $true
   } catch { return $false }
 }
@@ -508,10 +522,12 @@ function Save-Marker {
     $json = $marker | ConvertTo-Json -Depth 10
     $tmp = $markerPath + '.tmp'
     [IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
-    Move-Item -LiteralPath $tmp -Destination $markerPath -Force
+    Move-Item -LiteralPath $tmp -Destination $markerPath -Force -ErrorAction Stop
+    return $true
   } catch {
     try { [IO.File]::WriteAllText($markerPath + '.error', $_.Exception.ToString()) } catch { }
     Write-Log 'recovery: marker write failed'
+    return $false
   }
 }
 function Get-BootTickMs {
@@ -619,6 +635,12 @@ if ($probe -ne 0 -and $probe -ne 258) {
 $alreadyExited = ($probe -eq 0)
 $tickMs = Get-BootTickMs
 $bootUtc = (Get-Date).ToUniversalTime().AddMilliseconds(-$tickMs)
+$marker | Add-Member -NotePropertyName recovery_pid -NotePropertyValue $PID -Force
+$marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $false -Force
+if (-not (Save-Marker)) {
+  [MigaRecoveryNative]::Close($handle)
+  Fail 'prepare' 'recovery PID cannot be written to the marker'
+}
 $ready = [ordered]@{
   schema = 1
   recovery_pid = $PID
@@ -632,9 +654,6 @@ if (-not (Save-Json $readyPath $ready)) {
   Fail 'prepare' 'recovery.ready cannot be written'
 }
 Write-Log ('recovery: ready pid=' + $PID + ' installer=' + $installerPid + ' tick_ms=' + $tickMs)
-$marker | Add-Member -NotePropertyName recovery_pid -NotePropertyValue $PID -Force
-$marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $false -Force
-Save-Marker
 $wait = [MigaRecoveryNative]::Wait($handle, 1800000)
 if ($wait -eq -2) {
   [MigaRecoveryNative]::Close($handle)
@@ -645,7 +664,7 @@ if ($wait -eq -2) {
   $marker | Add-Member -NotePropertyName boot_time_utc -NotePropertyValue ($bootUtc.ToString('o')) -Force
   $marker | Add-Member -NotePropertyName recovery_error -NotePropertyValue 'wait_timeout' -Force
   $marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $false -Force
-  Save-Marker
+  $null = Save-Marker
   exit 0
 }
 if ($wait -eq -1) {
@@ -657,7 +676,7 @@ if ($wait -eq -1) {
   $marker | Add-Member -NotePropertyName boot_time_utc -NotePropertyValue ($bootUtc.ToString('o')) -Force
   $marker | Add-Member -NotePropertyName recovery_error -NotePropertyValue 'wait_failed' -Force
   $marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $false -Force
-  Save-Marker
+  $null = Save-Marker
   exit 0
 }
 $code = [MigaRecoveryNative]::ExitCode($handle)
@@ -683,7 +702,7 @@ $marker | Add-Member -NotePropertyName outcome -NotePropertyValue $(if ($reboot)
 $marker | Add-Member -NotePropertyName boot_tick_ms -NotePropertyValue $tickMs -Force
 $marker | Add-Member -NotePropertyName boot_time_utc -NotePropertyValue ($bootUtc.ToString('o')) -Force
 $marker | Add-Member -NotePropertyName recovery_error -NotePropertyValue $null -Force
-Save-Marker
+$null = Save-Marker
 function Test-ExpectedFile([string]$name, [string]$expectedHash) {
   if (-not $expectedHash) { return $true }
   try {
@@ -821,7 +840,7 @@ if ($marker.package -and $marker.package_sha256) {
 # Relaunch is handled only by the original user process.
 $marker | Add-Member -NotePropertyName recovery_complete -NotePropertyValue $true -Force
 $marker | Add-Member -NotePropertyName recovery_result_at -NotePropertyValue ((Get-Date).ToUniversalTime().ToString('o')) -Force
-Save-Marker
+$null = Save-Marker
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 exit 0
 """;

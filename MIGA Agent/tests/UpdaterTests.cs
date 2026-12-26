@@ -53,10 +53,12 @@ internal static class UpdaterTests
             File.Copy(cache, copy);
             if (changed) File.AppendAllText(copy, "changed");
             var readyDirectory = UpdateRecoveryHost.RecoveryDirectory(options, "1.3.36").Replace("'", "''");
+            var markerPath = UpdateMarkerStore.PathFor(options).Replace("'", "''");
             // The synthetic installer exits only after the host owns a wait handle.
             var fakeInstaller = $"$deadline = (Get-Date).AddSeconds(20); " +
                 $"while (!(Get-ChildItem -LiteralPath '{readyDirectory}' -Filter 'recovery-*.ready' -ErrorAction SilentlyContinue)) {{ " +
                 "if ((Get-Date) -ge $deadline) { exit 1603 }; Start-Sleep -Milliseconds 100 }; " +
+                $"if (-not ((Get-Content -LiteralPath '{markerPath}' -Raw | ConvertFrom-Json).recovery_pid -gt 0)) {{ exit 1603 }}; " +
                 $"exit {code}";
             var encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(fakeInstaller));
             using var installer = Process.Start(new ProcessStartInfo(options.RecoveryHostPath,
@@ -77,6 +79,143 @@ internal static class UpdaterTests
                 throw new Exception($"reboot staging failed {code}, changed={changed}, exit={recovery.ExitCode}");
             Console.WriteLine($"PASS recovery {code} {kind} changed={changed} user cache retained");
         }
+    }
+
+    private static void TestInstallApproval(Fixture fixture)
+    {
+        const string target = "1.3.36";
+        var root = fixture.NewRoot();
+        var options = fixture.Options(root);
+        var approval = new InstallApprovalContext(42, 1, "S-1-5-21-1", "Global\\MIGAUpdate-42-current", 43);
+        var marker = new UpdateMarker
+        {
+            Pid = approval.OwnerPid, SessionId = approval.SessionId, OperatorSid = approval.OperatorSid,
+            Event = approval.EventName, To = target, RecoveryPid = approval.RecoveryPid,
+            RecoveryPath = Path.Combine(root, "recovery.ps1")
+        };
+        void Save() => fixture.Equal(true, UpdateMarkerStore.TryWrite(options, marker, out _), "save approval marker");
+        void RequireBlocked(string name) => fixture.Equal(UpdateRecovery.WaitForUpdate,
+            UpdateRecovery.InstallApprovalBlockReason(options, approval, target)!, name);
+
+        Save();
+        fixture.Equal(UpdateRecovery.WaitForUpdate, UpdateRecovery.ServiceStartBlockReason(options)!, "normal preflight still blocks recovery");
+        fixture.Equal(true, UpdateRecovery.InstallApprovalBlockReason(options, approval, target) == null, "late guard accepts own ready operation");
+        fixture.Equal(UpdateTexts.RebootRequired, UpdateRecovery.InstallApprovalBlockReason(
+            fixture.Options(root, pendingReboot: true), approval, target)!, "pending file reboot still blocks own operation");
+        fixture.Equal(UpdateRecovery.WaitForUpdate, UpdateRecovery.InstallApprovalBlockReason(options, null, target)!, "missing approval context");
+
+        marker.Event = "Global\\MIGAUpdate-42-earlier";
+        Save();
+        RequireBlocked("earlier event with same helper PID and target");
+        fixture.Equal(UpdateRecovery.WaitForUpdate, UpdateRecovery.InstallApprovalBlockReason(options, approval, target,
+            markerValidatedByHelper: true)!, "visible conflicting marker still blocks the GUI");
+        marker.Event = approval.EventName;
+        marker.To = "1.3.37";
+        Save();
+        RequireBlocked("wrong target");
+        marker.To = target;
+        marker.Pid++;
+        Save();
+        RequireBlocked("wrong owner PID");
+        marker.Pid = approval.OwnerPid;
+        marker.SessionId++;
+        Save();
+        RequireBlocked("wrong session");
+        marker.SessionId = approval.SessionId;
+        marker.OperatorSid = null;
+        Save();
+        RequireBlocked("missing operator");
+        marker.OperatorSid = approval.OperatorSid;
+        marker.RecoveryPid = null;
+        Save();
+        RequireBlocked("recovery has not recorded readiness");
+        marker.RecoveryPid = approval.RecoveryPid;
+        marker.RecoveryComplete = true;
+        Save();
+        RequireBlocked("completed recovery");
+        marker.RecoveryComplete = false;
+        marker.RecoveryError = "wait_failed";
+        Save();
+        RequireBlocked("failed recovery");
+        marker.RecoveryError = null;
+        marker.InstallerExitCode = 1603;
+        Save();
+        RequireBlocked("installer already exited");
+        marker.InstallerExitCode = null;
+        marker.StartedAt = DateTimeOffset.UtcNow.AddMinutes(-15);
+        Save();
+        RequireBlocked("stale marker");
+        File.WriteAllText(UpdateMarkerStore.PathFor(options), "{");
+        RequireBlocked("unreadable marker from machine context");
+        UpdateMarkerStore.Delete(options);
+        RequireBlocked("missing marker from machine context");
+        fixture.Equal(true, UpdateRecovery.InstallApprovalBlockReason(options, approval, target,
+            markerValidatedByHelper: true) == null, "unelevated GUI can rely on authenticated helper confirmation");
+
+        using var finished = Process.Start(new ProcessStartInfo("cmd.exe", "/d /c exit 0")
+        {
+            UseShellExecute = false, CreateNoWindow = true
+        }) ?? throw new InvalidOperationException("Could not start the short-lived recovery fixture.");
+        fixture.Equal(true, finished.WaitForExit(5000), "short-lived recovery process terminated");
+        var launch = new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, approval.EventName, 1);
+        fixture.Equal(false, (launch with
+        {
+            ApprovalContext = approval with { RecoveryPid = finished.Id }, RecoveryProcess = finished
+        }).RecoveryHostIsRunning(),
+            "recovery process that ended before acknowledgement cannot approve the install");
+
+        var state = new TunnelServices(true, false, "Running", "NotFound");
+        var dead = approval with { RecoveryPid = finished.Id };
+        marker.StartedAt = DateTimeOffset.UtcNow;
+        marker.RecoveryPid = dead.RecoveryPid;
+        Save();
+        var shutdown = new RecoveryProbeInstaller(options);
+        fixture.Equal(false, shutdown.FinishGuiShutdown(launch with
+        {
+            ApprovalEvent = new EventWaitHandle(false, EventResetMode.ManualReset),
+            ApprovalContext = dead,
+            RecoveryProcess = finished,
+            PreviousTunnel = state
+        }, cleanExit: true, target), "recovery exited after the window guard and before GUI shutdown");
+        fixture.Equal(1, shutdown.AbortCount, "shutdown without recovery aborts the waiting MSI");
+        fixture.Equal(1, shutdown.RestoreCount, "shutdown without recovery restores the earlier tunnel");
+
+        marker.Event = "Global\\MIGAUpdate-42-foreign";
+        File.WriteAllText(marker.RecoveryPath!, "test script");
+        using var ownProcess = StartWaitingProcess();
+        using var ownRecovery = StartWaitingProcess();
+        var running = approval with { RecoveryPid = ownRecovery.Id };
+        marker.RecoveryPid = running.RecoveryPid;
+        Save();
+        try
+        {
+            var installer = new UpdateInstaller(options, new UpdatePreflight(options));
+            installer.AbortPendingInstall(launch with
+            {
+                ApprovalContext = running, InstallerProcess = ownProcess, RecoveryProcess = ownRecovery,
+                InstallerProcessId = ownProcess.Id
+            });
+            fixture.Equal(true, ownProcess.HasExited, "abort terminates only the retained installer process");
+            fixture.Equal(true, ownRecovery.HasExited, "abort stops its own recovery before it can overwrite the foreign marker");
+            fixture.Equal(marker.Event, UpdateMarkerStore.Read(options)?.Event, "abort preserves the foreign marker");
+            fixture.Equal(true, File.Exists(marker.RecoveryPath), "abort preserves the foreign recovery script");
+
+            marker.Event = running.EventName;
+            Save();
+            installer.AbortPendingInstall(launch with { ApprovalContext = running });
+            fixture.Equal(true, UpdateMarkerStore.Read(options) == null, "abort removes the owned marker");
+            fixture.Equal(false, File.Exists(marker.RecoveryPath), "abort removes the owned recovery script");
+        }
+        finally
+        {
+            if (!ownProcess.HasExited) ownProcess.Kill();
+            if (!ownRecovery.HasExited) ownRecovery.Kill();
+        }
+
+        static Process StartWaitingProcess() => Process.Start(new ProcessStartInfo("cmd.exe", "/d /k")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+        }) ?? throw new InvalidOperationException("Could not start the waiting process fixture.");
     }
 
     public static async Task RunAsync()
@@ -110,6 +249,8 @@ internal static class UpdaterTests
         if (!interactive.UserCache || interactive.UpdatesRoot == machine.UpdatesRoot ||
             !machine.HardenDownloadStaging || UpdateMarkerStore.PathFor(interactive) != UpdateMarkerStore.PathFor(machine))
             throw new InvalidOperationException("GUI cache must be separate and observe machine recovery");
+        cases++;
+        TestInstallApproval(fixture);
         cases++;
         foreach (ElevatedFailureReason reason in Enum.GetValues<ElevatedFailureReason>())
         {
@@ -920,7 +1061,8 @@ internal static class UpdaterTests
         // installer mutex. It must be reported as busy (not as a GUI timeout), the marker must
         // survive with outcome=busy and the retry must be offered from it.
         var busyRoot = fixture.NewRoot();
-        var busyOptions = fixture.Options(busyRoot, busyTimeout: TimeSpan.FromMilliseconds(600));
+        var busyOptions = fixture.Options(busyRoot, busyTimeout: TimeSpan.FromMilliseconds(600),
+            tunnelReadiness: expected => expected == true);
         Directory.CreateDirectory(busyOptions.UpdatesRoot);
         var busyPackagePath = Path.Combine(busyOptions.UpdatesRoot, "MIGA-1.3.36-x64.msi");
         File.WriteAllText(busyPackagePath, "busy-package");
@@ -3457,7 +3599,7 @@ internal static class UpdaterTests
                 throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), "access denied");
         }
 
-        public override void AbortPendingInstall(int installerProcessId) => AbortCount++;
+        public override void AbortPendingInstall(InstallLaunchResult result) => AbortCount++;
 
         public override void RestoreTunnel(TunnelServices previous) => RestoreCount++;
 
@@ -3585,7 +3727,7 @@ internal static class UpdaterTests
             string? installDirectory = null, string? keyring = null, string? recoveryRoot = null,
             string? recoveryHostPath = null, long? currentTick = null, DateTimeOffset? currentBoot = null,
             TimeSpan? recoveryReadyTimeout = null, bool? pendingReboot = null, TimeSpan? busyTimeout = null,
-            string? lastShownPath = null) => new()
+            string? lastShownPath = null, Func<bool?, bool>? tunnelReadiness = null) => new()
         {
             Channel = channel,
             TrustKeyringJson = keyring ?? this.keyring,
@@ -3602,6 +3744,7 @@ internal static class UpdaterTests
             InstallDirectory = installDirectory ?? Path.Combine(baseRoot, "install"),
             InstalledVersionOverride = installedVersion,
             PendingRebootOverride = pendingReboot ?? false,
+            TunnelReadinessOverride = tunnelReadiness,
             HardenDownloadStaging = false,
             AllowNonStandardHttpsPort = false,
             LastShownPath = lastShownPath ?? Path.Combine(baseRoot, "user", "update-notification", "last-shown.json")

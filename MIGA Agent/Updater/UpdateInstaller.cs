@@ -19,6 +19,9 @@ namespace MIGA_Agent.Updater
         LaunchFailed
     }
 
+    internal sealed record InstallApprovalContext(int OwnerPid, int SessionId, string OperatorSid,
+        string EventName, int RecoveryPid);
+
     public sealed record InstallLaunchResult(
         InstallLaunchOutcome Outcome,
         int? ExitCode,
@@ -28,9 +31,37 @@ namespace MIGA_Agent.Updater
         TunnelServices? PreviousTunnel = null)
     {
         internal EventWaitHandle? ApprovalEvent { get; init; }
+        internal InstallApprovalContext? ApprovalContext { get; init; }
+        internal Process? InstallerProcess { get; init; }
+        internal Process? RecoveryProcess { get; init; }
 
-        internal void Approve() => UpdateInstaller.Approve(ApprovalEvent);
-        internal void CloseApproval() => ApprovalEvent?.Dispose();
+        internal bool TryApprove()
+        {
+            if (ApprovalEvent == null || !RecoveryHostIsRunning()) return false;
+            UpdateInstaller.Approve(ApprovalEvent);
+            return true;
+        }
+
+        internal bool RecoveryHostIsRunning()
+        {
+            try
+            {
+                return RecoveryProcess is { } process && process.Id == ApprovalContext?.RecoveryPid && !process.HasExited;
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or
+                System.ComponentModel.Win32Exception)
+            {
+                UpdateLog.Warn($"approval could not confirm recovery process: {error.Message}");
+                return false;
+            }
+        }
+
+        internal void CloseApproval()
+        {
+            ApprovalEvent?.Dispose();
+            InstallerProcess?.Dispose();
+            RecoveryProcess?.Dispose();
+        }
     }
 
     /// <summary>
@@ -190,8 +221,8 @@ namespace MIGA_Agent.Updater
             }
             catch (Exception error)
             {
-                result.CloseApproval();
-                AbortPendingInstall(result.InstallerProcessId);
+                try { AbortPendingInstall(result); }
+                finally { result.CloseApproval(); }
                 if (stopStarted) RestoreTunnel(previous);
                 UpdateLog.Error("installation cancelled before releasing the MSI wait", error);
                 var failure = error as UpdateFailure ??
@@ -349,10 +380,12 @@ namespace MIGA_Agent.Updater
             var eventName = $"Global\\MIGAUpdate-{Environment.ProcessId}-{Guid.NewGuid():N}";
             EventWaitHandle? handshake = null;
             EventWaitHandle? approval = null;
+            string operatorSid;
             try
             {
                 using var identity = WindowsIdentity.GetCurrent();
                 var caller = identity.User ?? throw new UnauthorizedAccessException("No SID for the update process.");
+                operatorSid = OperatorSid ?? caller.Value;
                 handshake = CreateUpdateEvent(eventName, caller, EventWaitHandleRights.Modify);
                 approval = CreateUpdateEvent(ApprovalEventName(eventName), caller, EventWaitHandleRights.Synchronize);
             }
@@ -387,7 +420,7 @@ namespace MIGA_Agent.Updater
                 TunnelStateCaptured = true,
                 Event = eventName,
                 Pid = Environment.ProcessId,
-                OperatorSid = OperatorSid,
+                OperatorSid = operatorSid,
                 SessionId = UpdatePreflight.CurrentSessionId,
                 StartedAt = DateTimeOffset.UtcNow
             };
@@ -460,6 +493,7 @@ namespace MIGA_Agent.Updater
                     "cannot start msiexec: " + error.Message, null, eventName);
             }
 
+            var retainInstaller = false;
             try
             {
                 var deadline = DateTime.UtcNow + options.HandshakeTimeout;
@@ -478,9 +512,10 @@ namespace MIGA_Agent.Updater
                         // INSTALLFOLDER must prove it can wait for this msiexec and write
                         // recovery.ready. Otherwise the install is cancelled before close.
                         var recovery = UpdateRecoveryHost.Start(options, marker, process.Id,
-                            UpdatePreflight.CurrentSessionId);
-                        if (!recovery.Ok)
+                            UpdatePreflight.CurrentSessionId, hardenDirectory: true, retainProcess: true);
+                        if (!recovery.Ok || recovery.RunningProcess is not { } recoveryProcess || recovery.RecoveryPid is not > 0)
                         {
+                            recovery.RunningProcess?.Dispose();
                             TryKill(process);
                             UpdateMarkerStore.Delete(options);
                             handshake.Dispose();
@@ -490,6 +525,7 @@ namespace MIGA_Agent.Updater
                         handshake.Dispose();
                         if (process.HasExited)
                         {
+                            recoveryProcess.Dispose();
                             // The watcher already owns the marker. An installer that has
                             // exited can no longer be waiting for us to stop the tunnel.
                             var code = SafeExitCode(process);
@@ -498,9 +534,14 @@ namespace MIGA_Agent.Updater
                         }
                         var result = new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id)
                         {
-                            ApprovalEvent = approval
+                            ApprovalEvent = approval,
+                            ApprovalContext = new InstallApprovalContext(marker.Pid, marker.SessionId, operatorSid,
+                                eventName, recovery.RecoveryPid.Value),
+                            InstallerProcess = process,
+                            RecoveryProcess = recoveryProcess
                         };
                         approval = null;
+                        retainInstaller = true;
                         return result;
                     }
                     if (process.HasExited) break;
@@ -572,7 +613,7 @@ namespace MIGA_Agent.Updater
             }
             finally
             {
-                if (process.HasExited) process.Dispose();
+                if (!retainInstaller) process.Dispose();
             }
             }
             }
@@ -584,28 +625,58 @@ namespace MIGA_Agent.Updater
         }
 
         /// <summary>Cancels an installation whose CA handshake already succeeded.</summary>
-        public virtual void AbortPendingInstall(int installerProcessId)
+        public virtual void AbortPendingInstall(InstallLaunchResult result)
         {
             // Stop the watcher before releasing its installer wait. It must not try
             // to restore the old snapshot when the operator changed the tunnel state.
+            if (result.RecoveryProcess is { } recovery) UpdateRecoveryHost.StopOwnedProcess(recovery);
             var activeMarker = UpdateMarkerStore.Read(options);
-            UpdateRecoveryHost.Cleanup(options, activeMarker);
+            if (OwnsRecoveryMarker(activeMarker, result))
+                UpdateRecoveryHost.Cleanup(options, activeMarker, stopProcess: false);
+
+            // The original process handle remains owned by the launch result. A later
+            // process with a recycled PID must not be terminated by cancellation.
+            if (result.InstallerProcess is { } installer)
+            {
+                UpdateLog.Warn($"aborting msiexec pid={result.InstallerProcessId} before InstallValidate");
+                TryKill(installer);
+            }
+
+            // Recovery could have updated its receipt while handling the MSI exit.
+            // Never delete a receipt for an unrelated event.
+            if (OwnsRecoveryMarker(UpdateMarkerStore.Read(options), result)) UpdateMarkerStore.Delete(options);
+        }
+
+        private static bool OwnsRecoveryMarker(UpdateMarker? marker, InstallLaunchResult result) =>
+            marker != null && result.ApprovalContext is { } approval && marker.Event == approval.EventName &&
+            marker.RecoveryPid == approval.RecoveryPid &&
+            ElevatedUpdate.MatchesOperator(marker, approval.OwnerPid, approval.SessionId, approval.OperatorSid);
+
+        internal void CancelWaitingInstall(InstallLaunchResult result)
+        {
+            try { AbortPendingInstall(result); }
+            finally
+            {
+                result.CloseApproval();
+                if (result.PreviousTunnel is { } previous) RestoreTunnel(previous);
+            }
+        }
+
+        internal bool FinishGuiShutdown(InstallLaunchResult result, bool cleanExit, string targetVersion)
+        {
+            var approved = false;
             try
             {
-                using var process = Process.GetProcessById(installerProcessId);
-                if (!process.HasExited)
-                {
-                    UpdateLog.Warn($"aborting msiexec pid={installerProcessId} before InstallValidate");
-                    process.Kill(entireProcessTree: false);
-                    process.WaitForExit(5000);
-                }
+                approved = cleanExit &&
+                    UpdateRecovery.InstallApprovalBlockReason(options, result.ApprovalContext, targetVersion) == null &&
+                    result.TryApprove();
+                return approved;
             }
-            catch (Exception error) when (error is ArgumentException or InvalidOperationException
-                or System.ComponentModel.Win32Exception)
+            finally
             {
-                UpdateLog.Warn("abort msiexec failed: " + error.Message);
+                if (approved) result.CloseApproval();
+                else CancelWaitingInstall(result);
             }
-            UpdateMarkerStore.Delete(options);
         }
 
         public static UpdateFailure ClassifyExitCode(int code, string? fromVersion) => code switch

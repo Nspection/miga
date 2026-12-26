@@ -355,7 +355,7 @@ internal static class UpdateTunnelRecoveryTests
             Stops++;
         }
 
-        public override void AbortPendingInstall(int installerProcessId) => Aborts++;
+        public override void AbortPendingInstall(InstallLaunchResult result) => Aborts++;
 
         protected override InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate, InstalledProduct installed,
             bool wasServiceRunning, bool wasTunnelActive, bool tunnelModeWasRunning)

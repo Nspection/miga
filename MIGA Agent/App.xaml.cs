@@ -17,7 +17,7 @@ namespace MIGA_Agent
         private static IHost? _host;
         private Mutex? instance;
         private bool ownsInstance;
-        private InstallLaunchResult? updateApprovalOnExit;
+        private (UpdateInstaller Installer, InstallLaunchResult Result, string TargetVersion)? updateApprovalOnExit;
         private ElevatedShutdownAcknowledgement? elevatedAcknowledgementOnExit;
 
         public static IServiceProvider Services => _host?.Services ?? throw new InvalidOperationException("Host is not built.");
@@ -168,7 +168,8 @@ namespace MIGA_Agent
                 });
         }
 
-        internal void SetUpdateApprovalOnExit(InstallLaunchResult? approval) => updateApprovalOnExit = approval;
+        internal void SetUpdateApprovalOnExit(UpdateInstaller installer, InstallLaunchResult? approval, string targetVersion) =>
+            updateApprovalOnExit = approval == null ? null : (installer, approval, targetVersion);
 
         internal void SetElevatedAcknowledgementOnExit(ElevatedShutdownAcknowledgement? acknowledgement) =>
             elevatedAcknowledgementOnExit = acknowledgement;
@@ -179,11 +180,15 @@ namespace MIGA_Agent
             // The MSI still holds our process handle and waits for it to terminate.
             var approval = updateApprovalOnExit;
             updateApprovalOnExit = null;
-            if (approval != null)
+            if (approval is { } waiting)
             {
-                try { if (e.ApplicationExitCode == 0) approval.Approve(); }
+                try
+                {
+                    if (!waiting.Installer.FinishGuiShutdown(waiting.Result, e.ApplicationExitCode == 0,
+                            waiting.TargetVersion))
+                        UpdateLog.Warn("MSI cancelled during GUI shutdown: update approval conditions were not met");
+                }
                 catch (Exception error) { UpdateLog.Error("could not approve MSI during GUI shutdown", error); }
-                finally { approval.CloseApproval(); }
             }
             var acknowledgement = elevatedAcknowledgementOnExit;
             elevatedAcknowledgementOnExit = null;

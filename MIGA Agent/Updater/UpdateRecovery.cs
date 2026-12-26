@@ -229,6 +229,8 @@ namespace MIGA_Agent.Updater
             return bootChanged;
         }
 
+        internal const string WaitForUpdate = "Дождитесь завершения обновления MIGA.";
+
         public static string? ServiceStartBlockReason(UpdateOptions options)
         {
             var marker = UpdateMarkerStore.Read(options);
@@ -239,7 +241,29 @@ namespace MIGA_Agent.Updater
             if (UpdateMarkerStore.RebootPending(options, marker, installed) ||
                 (marker.InstallerExitCode == 0 && InstalledRelease.PendingReboot(options)))
                 return UpdateTexts.RebootRequired;
-            return IsRecoveryPending(marker) ? "Дождитесь завершения обновления MIGA." : null;
+            return IsRecoveryPending(marker) ? WaitForUpdate : null;
+        }
+
+        internal static string? InstallApprovalBlockReason(UpdateOptions options, InstallApprovalContext? approval,
+            string? target, bool markerValidatedByHelper = false)
+        {
+            var marker = UpdateMarkerStore.Read(options);
+            var installed = InstalledRelease.Read(options).ReleaseVersion;
+            if (UpdateMarkerStore.RebootPending(options, marker, installed) || InstalledRelease.PendingReboot(options))
+                return UpdateTexts.RebootRequired;
+
+            if (approval == null || approval.OwnerPid <= 0 || approval.RecoveryPid <= 0 ||
+                string.IsNullOrWhiteSpace(approval.EventName) || string.IsNullOrWhiteSpace(approval.OperatorSid) ||
+                string.IsNullOrWhiteSpace(target)) return WaitForUpdate;
+
+            // The authenticated elevated helper performs a mandatory read with its own token
+            // before sending the approval context and rechecks the marker before releasing MSI.
+            if (marker == null) return markerValidatedByHelper ? null : WaitForUpdate;
+
+            return ElevatedUpdate.MatchesOperator(marker, approval.OwnerPid, approval.SessionId, approval.OperatorSid) &&
+                marker.Event == approval.EventName && marker.To == target && marker.RecoveryPid == approval.RecoveryPid &&
+                marker.InstallerExitCode == null && marker.Outcome == null && IsRecoveryPending(marker)
+                ? null : WaitForUpdate;
         }
 
         public static bool IsRecoveryPending(UpdateOptions options) =>

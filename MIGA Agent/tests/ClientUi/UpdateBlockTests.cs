@@ -535,7 +535,7 @@ internal static class UpdateBlockTests
                 {
                     // Simulate VPS edit appearing right before GUI exits
                     nyServer.ConnectionName = "NewYork-LateEdit";
-                    var allowed = canClose(77777);
+                    var allowed = canClose(new InstallApprovalContext(77777, 1, "test-operator", "test-event-1", 77787));
                     Require(!allowed, "canClose allowed exit while VPS had unsaved edit");
                     return Task.FromResult(new ElevatedStartResult(false, ElevatedFailureReason.None, 77777));
                 }
@@ -548,7 +548,7 @@ internal static class UpdateBlockTests
                     return Task.FromResult(new ElevatedStartResult(false, ElevatedFailureReason.InstallerFailed, 77778,
                         ElevatedUpdate.DescribeFailure(ElevatedFailureReason.InstallerFailed)));
                 }
-                var ok = canClose(77779);
+                var ok = canClose(new InstallApprovalContext(77779, 1, "test-operator", "test-event-4", 77789));
                 return Task.FromResult(new ElevatedStartResult(ok, ElevatedFailureReason.None, 77779));
             };
 

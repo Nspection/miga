@@ -6,12 +6,18 @@
 #include <string>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 namespace {
 std::map<std::wstring, std::wstring> properties;
 DWORD serviceState;
 DWORD serviceStartMode;
 DWORD openError;
+DWORD openConfigError;
+LSTATUS registryError;
+DWORD registrySize;
+std::vector<DWORD> openRights;
+unsigned registryReads;
 DWORD startError;
 DWORD stopError;
 ULONGLONG now;
@@ -27,10 +33,12 @@ void Require(bool condition, const char* reason) {
 }
 
 SC_HANDLE FakeOpenManager(LPCWSTR, LPCWSTR, DWORD) { return reinterpret_cast<SC_HANDLE>(1); }
-SC_HANDLE FakeOpenService(SC_HANDLE, LPCWSTR name, DWORD) {
+SC_HANDLE FakeOpenService(SC_HANDLE, LPCWSTR name, DWORD access) {
     Require(std::wstring(name) == L"MigaClient", "unexpected service name");
-    SetLastError(openError);
-    return openError ? nullptr : reinterpret_cast<SC_HANDLE>(2);
+    openRights.push_back(access);
+    const auto error = (access & SERVICE_QUERY_CONFIG) && openConfigError ? openConfigError : openError;
+    SetLastError(error);
+    return error ? nullptr : reinterpret_cast<SC_HANDLE>(2);
 }
 BOOL FakeClose(SC_HANDLE) { return TRUE; }
 BOOL FakeQuery(SC_HANDLE, LPSERVICE_STATUS status) {
@@ -45,6 +53,15 @@ BOOL FakeQueryConfig(SC_HANDLE, LPQUERY_SERVICE_CONFIGW config, DWORD size, LPDW
     }
     config->dwStartType = serviceStartMode;
     return TRUE;
+}
+LSTATUS FakeRegGetValue(HKEY root, LPCWSTR path, LPCWSTR field, DWORD flags, LPDWORD, PVOID data, LPDWORD size) {
+    ++registryReads;
+    Require(root == HKEY_LOCAL_MACHINE && std::wstring(path) == L"SYSTEM\\CurrentControlSet\\Services\\MigaClient" &&
+        std::wstring(field) == L"Start" && flags == RRF_RT_REG_DWORD && *size == sizeof(DWORD), "unexpected registry probe");
+    if (registryError) return registryError;
+    *static_cast<DWORD*>(data) = serviceStartMode;
+    *size = registrySize;
+    return ERROR_SUCCESS;
 }
 BOOL FakeChangeConfig(SC_HANDLE, DWORD, DWORD mode, DWORD, LPCWSTR, LPCWSTR,
     LPDWORD, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR) {
@@ -86,6 +103,7 @@ int FakeLog(MSIHANDLE, INSTALLMESSAGE, MSIHANDLE) { ++failures; return 0; }
 #define CloseServiceHandle FakeClose
 #define QueryServiceStatus FakeQuery
 #define QueryServiceConfigW FakeQueryConfig
+#define RegGetValueW FakeRegGetValue
 #define ChangeServiceConfigW FakeChangeConfig
 #define StartServiceW FakeStart
 #define ControlService FakeStop
@@ -101,7 +119,11 @@ void Reset(DWORD initialState) {
     properties.clear();
     serviceState = initialState;
     serviceStartMode = SERVICE_AUTO_START;
-    openError = startError = stopError = ERROR_SUCCESS;
+    openError = openConfigError = startError = stopError = ERROR_SUCCESS;
+    registryError = ERROR_SUCCESS;
+    registrySize = sizeof(DWORD);
+    registryReads = 0;
+    openRights.clear();
     now = starts = stops = failures = 0;
 }
 UINT Restore(const wchar_t* action) {
@@ -160,5 +182,55 @@ int main() {
     Reset(SERVICE_STOP_PENDING);
     Require(CaptureServiceState(1) == ERROR_INSTALL_FAILURE && !properties.count(L"MigaPriorServiceState"),
         "a timed-out pending stop does not become running");
-    std::puts("MSI service-state handlers: running, stopped, absent, error and rollback scenarios passed");
+
+    Reset(SERVICE_RUNNING);
+    openConfigError = ERROR_ACCESS_DENIED;
+    Require(CaptureServiceState(1) == ERROR_SUCCESS && properties[L"RestoreOldMigaService"] == L"running" &&
+        properties[L"RestoreNewMigaService"] == L"running" && registryReads == 1 &&
+        openRights == std::vector<DWORD>{SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS},
+        "a filtered token captures a running service by querying status and the fixed startup value");
+
+    Reset(SERVICE_STOPPED);
+    openConfigError = ERROR_ACCESS_DENIED;
+    serviceStartMode = SERVICE_DEMAND_START;
+    Require(CaptureServiceState(1) == ERROR_SUCCESS && properties[L"RestoreOldMigaService"] == L"stopped" &&
+        properties[L"RestoreNewMigaService"] == L"running", "fallback preserves the contract for an enabled, stopped service");
+
+    Reset(SERVICE_STOPPED);
+    openConfigError = ERROR_ACCESS_DENIED;
+    serviceStartMode = SERVICE_DISABLED;
+    Require(CaptureServiceState(1) == ERROR_SUCCESS && properties[L"MigaPriorServiceDisabled"] == L"1" &&
+        properties[L"RestoreOldMigaService"] == L"disabled" && properties[L"RestoreNewMigaService"] == L"disabled",
+        "fallback captures disabled startup for both install and rollback");
+
+    for (const LSTATUS error : {ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_UNSUPPORTED_TYPE}) {
+        Reset(SERVICE_RUNNING);
+        openConfigError = ERROR_ACCESS_DENIED;
+        registryError = error;
+        Require(CaptureServiceState(1) == ERROR_INSTALL_FAILURE && !properties.count(L"RestoreOldMigaService"),
+            "unreadable, missing or incorrectly typed startup value aborts upgrade");
+    }
+    Reset(SERVICE_RUNNING);
+    openConfigError = ERROR_ACCESS_DENIED;
+    serviceStartMode = SERVICE_DISABLED + 1;
+    Require(CaptureServiceState(1) == ERROR_INSTALL_FAILURE, "out-of-range startup value aborts upgrade");
+    Reset(SERVICE_RUNNING);
+    openConfigError = ERROR_ACCESS_DENIED;
+    registrySize = 0;
+    Require(CaptureServiceState(1) == ERROR_INSTALL_FAILURE, "invalid startup value length aborts upgrade");
+
+    Reset(SERVICE_RUNNING);
+    openError = ERROR_ACCESS_DENIED;
+    Require(CaptureServiceState(1) == ERROR_INSTALL_FAILURE && registryReads == 0 && openRights.size() == 2,
+        "denied status access cannot be inferred from the registry");
+    Reset(SERVICE_STOPPED);
+    openConfigError = ERROR_ACCESS_DENIED;
+    openError = ERROR_SERVICE_DOES_NOT_EXIST;
+    Require(CaptureServiceState(1) == ERROR_SUCCESS && registryReads == 0 && !properties.count(L"RestoreOldMigaService"),
+        "service removed before the status probe has no state to restore");
+    Reset(SERVICE_RUNNING);
+    openConfigError = ERROR_INVALID_HANDLE;
+    Require(CaptureServiceState(1) == ERROR_INSTALL_FAILURE && registryReads == 0 && openRights.size() == 1,
+        "only access denied triggers the least-privilege fallback");
+    std::puts("MSI service-state handlers: normal, restricted, absent, error and rollback scenarios passed");
 }

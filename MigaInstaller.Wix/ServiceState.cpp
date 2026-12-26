@@ -96,7 +96,11 @@ extern "C" __declspec(dllexport) UINT WINAPI CaptureServiceState(MSIHANDLE insta
 
     const ServiceHandle manager{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)};
     if (!manager.value) return Fail(install, L"open service manager", GetLastError());
-    const ServiceHandle service{OpenServiceW(manager.value, ServiceName, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG)};
+    // Immediate MSI actions may run with a filtered user token after UAC.
+    auto handle = OpenServiceW(manager.value, ServiceName, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+    const bool restricted = !handle && GetLastError() == ERROR_ACCESS_DENIED;
+    if (restricted) handle = OpenServiceW(manager.value, ServiceName, SERVICE_QUERY_STATUS);
+    const ServiceHandle service{handle};
     if (!service.value) {
         const auto error = GetLastError();
         if (error == ERROR_SERVICE_DOES_NOT_EXIST) return ERROR_SUCCESS;
@@ -105,7 +109,17 @@ extern "C" __declspec(dllexport) UINT WINAPI CaptureServiceState(MSIHANDLE insta
     DWORD state = 0;
     if (const auto error = StableState(service.value, state)) return Fail(install, L"capture service state", error);
     DWORD startMode = 0;
-    if (const auto error = ReadStartMode(service.value, startMode)) return Fail(install, L"capture startup mode", error);
+    if (restricted) {
+        DWORD size = sizeof(startMode);
+        const auto error = RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\MigaClient",
+                                        L"Start", RRF_RT_REG_DWORD, nullptr, &startMode, &size);
+        if (error != ERROR_SUCCESS)
+            return Fail(install, L"read startup mode from registry", static_cast<DWORD>(error));
+        if (size != sizeof(startMode) || startMode < SERVICE_AUTO_START || startMode > SERVICE_DISABLED)
+            return Fail(install, L"validate startup mode from registry", ERROR_INVALID_DATA);
+    } else if (const auto error = ReadStartMode(service.value, startMode)) {
+        return Fail(install, L"capture startup mode", error);
+    }
     if (startMode == SERVICE_DISABLED) {
         if (const auto error = MsiSetPropertyW(install, L"MigaPriorServiceDisabled", L"1"))
             return Fail(install, L"save disabled startup", error);
