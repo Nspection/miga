@@ -576,7 +576,7 @@ class MigaVpnService : VpnService() {
         if (engine?.readerAlive(id, token) != true) return false
         val path = physicalPaths[network]?.get(id)
         if (!force && !transport.updatePhysicalPath(network, path)) return true
-        if (!transport.sessionReady() && transport.refusal() == null) return false
+        if (!transport.canRebind()) return false
         return try {
             transport.rebind(network, path)
             true

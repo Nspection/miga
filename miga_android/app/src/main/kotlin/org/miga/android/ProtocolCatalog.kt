@@ -12,6 +12,7 @@ internal data class SessionRefusal(val reason: Int, val retryAfterMs: Int)
 internal interface ProtocolTransport : DatagramTransport, SessionCodec {
     fun negotiatedRevision(): Int = 0
     fun sessionReady(): Boolean
+    fun canRebind(): Boolean = sessionReady() || refusal() != null
     fun transportStatus(): String = ""
     fun refusal(): SessionRefusal?
     fun dataPathReady(): Boolean

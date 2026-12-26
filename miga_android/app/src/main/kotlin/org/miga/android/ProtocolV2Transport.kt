@@ -37,6 +37,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     private val routeProbePort get() = profile.firstPort
     private val lock = Any()
     private val administrationLock = Mutex()
+    // A confirmed outer session can carry the inner handshake before any user data has returned.
+    private val readiness = MirrorPathReadiness(
+        { mirror?.sessionReady() != false }, ::innerSessionReady, ::innerDataPathReady, ::innerLegacyDataPathActive,
+    )
     private val serverIp = profile.serverIp
     private val health = DataPathHealth()
     private var handle = 0L
@@ -211,8 +215,14 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         } else ""
     }
 
-    override fun sessionReady(): Boolean = synchronized(lock) {
+    private fun innerSessionReady(): Boolean =
         !recovery3.restart && confirmedPort() != 0 && (active3 != null || ProtocolV2Native.ready(handle))
+
+    override fun sessionReady(): Boolean = synchronized(lock) { readiness.sessionReady() }
+
+    override fun canRebind(): Boolean = synchronized(lock) {
+        // Keep a previously opened inner session eligible for physical recovery while its mirror reconnects.
+        innerSessionReady() || refusal() != null
     }
 
     override suspend fun requestSessionAdmin(operation: java.util.UUID, command: ByteArray,
@@ -285,16 +295,19 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     private fun currentPath(): Long = if (handle == 0L || !ProtocolV2Native.ready(handle)) 0L
         else ProtocolV2Native.probePath(handle).takeUnless { it == retiredPath } ?: 0L
 
-    override fun dataPathReady(): Boolean = synchronized(lock) {
-        if (active3 != null) return@synchronized confirmedPort() != 0
+    private fun innerDataPathReady(): Boolean {
+        if (active3 != null) return confirmedPort() != 0
         val path = currentPath()
-        path != 0L && ProtocolV2Native.authenticatedPath(handle, path, latestDecode = false)
+        return path != 0L && ProtocolV2Native.authenticatedPath(handle, path, latestDecode = false)
     }
 
-    override fun legacyDataPathActive(): Boolean = synchronized(lock) {
+    private fun innerLegacyDataPathActive(): Boolean {
         val path = currentPath()
-        path != 0L && path == legacyReplyPath
+        return path != 0L && path == legacyReplyPath
     }
+
+    override fun dataPathReady(): Boolean = synchronized(lock) { readiness.dataPathReady() }
+    override fun legacyDataPathActive(): Boolean = synchronized(lock) { readiness.legacyDataPathActive() }
 
     override fun dataPathNoResponse(now: Long): Boolean = synchronized(lock) {
         val path = currentPath()

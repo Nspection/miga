@@ -1,6 +1,8 @@
 package org.miga.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.miga.core.ConnectionState
 
@@ -39,5 +41,31 @@ class ConnectionProgressTest {
             { it == "a" }, { true })
         assertEquals(Phase.LEGACY_REPLY, summary.phase)
         assertEquals(2, summary.ready)
+    }
+
+    @Test fun mirrorReadinessAndConnectionProgressFollowTheOuterSession() {
+        for (legacy in listOf(false, true)) {
+            progress.reset()
+            var outerReady = true
+            val target = MirrorPathReadiness({ outerReady }, { true }, { !legacy }, { legacy })
+            fun measureMirror() = progress.measure(
+                mapOf("direct" to running, "target" to running), ConnectionState.RUNNING,
+                { it == "direct" || target.dataPathReady() }, { it == "target" && target.legacyDataPathActive() },
+            )
+            val ready = if (legacy) Phase.LEGACY_REPLY else Phase.REPLIED
+            assertTrue(target.sessionReady())
+            assertEquals(ready, measureMirror().phase)
+
+            outerReady = false
+            assertFalse(target.sessionReady())
+            assertFalse(target.dataPathReady())
+            assertFalse(target.legacyDataPathActive())
+            assertEquals(Phase.PARTIAL, measureMirror().phase)
+
+            outerReady = true
+            assertTrue(target.sessionReady())
+            assertEquals(ready, measureMirror().phase)
+            assertEquals(2, measureMirror().ready)
+        }
     }
 }

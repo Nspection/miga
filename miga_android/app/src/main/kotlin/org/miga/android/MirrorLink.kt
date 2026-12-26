@@ -7,6 +7,17 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import kotlin.concurrent.thread
 
+internal class MirrorPathReadiness(
+    private val outerReady: () -> Boolean,
+    private val innerSessionReady: () -> Boolean,
+    private val innerDataPathReady: () -> Boolean,
+    private val innerLegacyDataPathActive: () -> Boolean,
+) {
+    fun sessionReady() = outerReady() && innerSessionReady()
+    fun dataPathReady() = outerReady() && innerDataPathReady()
+    fun legacyDataPathActive() = outerReady() && innerLegacyDataPathActive()
+}
+
 /** Single consumer. A poll already in progress at shutdown could have observed an empty
  * queue before native Stop enqueued Close. Only a fresh poll can finish the sender. */
 internal class MirrorSender(private val poll: () -> ByteArray?, private val send: (ByteArray) -> Boolean) {
@@ -109,6 +120,8 @@ internal class MirrorChannel(private val endpoint: ServerSession, val outer: Pro
         if (stopped) throw SocketException("Mirror disconnected")
     }
 
+    fun sessionReady() = !stopped && outer.sessionReady()
+
     fun close() {
         stopped = true
         outer.close()
@@ -128,10 +141,11 @@ internal class MirrorLink(endpoint: ServerSession, val outer: ProtocolTransport,
     val refusal get() = channel.refusal
 
     fun start() = channel.start({ ProtocolV2Native.mirrorAccept(id, it) }, { ProtocolV2Native.mirrorPoll(id, 80) })
+    fun sessionReady() = channel.sessionReady()
 
     fun awaitOuter(): Boolean {
         channel.checkAlive()
-        if (outer.sessionReady() && ProtocolV2Native.mirrorReady(id)) return true
+        if (sessionReady() && ProtocolV2Native.mirrorReady(id)) return true
         Thread.sleep(30)
         return false
     }
