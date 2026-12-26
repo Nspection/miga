@@ -70,7 +70,13 @@ namespace MIGA_Agent
             var window = Services.GetRequiredService<MainWindow>();
             MainWindow = window;
             window.Show();
-            _ = ReportUpdateRecoveryAsync();
+            if (e.Args is [ElevatedUpdate.CancelledSwitch])
+            {
+                var installed = Services.GetRequiredService<UpdateCoordinator>().Installed.ReleaseVersion;
+                Services.GetRequiredService<NotificationCenter>().Show("Установка отменена",
+                    UpdateTexts.Cancelled(installed), NotificationKind.Warning);
+            }
+            else _ = ReportUpdateRecoveryAsync();
             var model = Services.GetRequiredService<MainViewModel>();
             await model.Initialization;
             if (activationStopping.IsCancellationRequested) return;
@@ -144,6 +150,7 @@ namespace MIGA_Agent
 
         private static async Task<string?> ReadActivationAsync(string[] args) => args switch
         {
+            [ElevatedUpdate.CancelledSwitch] => null,
             [var path] => await ClientFileActivation.ReadFileAsync(path),
             _ => null
         };

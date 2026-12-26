@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -39,17 +40,29 @@ internal readonly record struct ElevatedStartResult(
     string? Detail = null,
     ElevatedShutdownAcknowledgement? ShutdownAcknowledgement = null);
 
-internal sealed class ElevatedShutdownAcknowledgement(Stream pipe) : IDisposable
+internal sealed class ElevatedShutdownAcknowledgement(Stream pipe, Process? watcher = null) : IDisposable
 {
     private Stream? channel = pipe;
 
     internal void Acknowledge()
     {
         using var owned = Interlocked.Exchange(ref channel, null);
-        owned?.WriteByte(1);
+        if (owned == null) return;
+        try { owned.WriteByte(1); }
+        catch
+        {
+            if (watcher != null) ElevatedUpdate.StopWatcher(watcher);
+            throw;
+        }
+        finally { watcher?.Dispose(); }
     }
 
-    public void Dispose() => Interlocked.Exchange(ref channel, null)?.Dispose();
+    public void Dispose()
+    {
+        using var owned = Interlocked.Exchange(ref channel, null);
+        if (owned == null || watcher == null) return;
+        using (watcher) ElevatedUpdate.StopWatcher(watcher);
+    }
 }
 
 // The GUI sends bytes, never a file name, MSI arguments, or a command to run.
@@ -58,6 +71,7 @@ internal static class ElevatedUpdate
 {
     internal static Func<UpdateCandidate, DownloadedPackage, Func<InstallApprovalContext, bool>, Task<ElevatedStartResult>>? StartAsyncOverride { get; set; }
     internal const string Switch = "--install-verified-update";
+    internal const string CancelledSwitch = "--update-cancelled-after-close";
     private const string Prefix = "MIGA.Install.";
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint id);
@@ -90,12 +104,14 @@ internal static class ElevatedUpdate
 
     // This watcher is started by the original GUI. It keeps the operator's token,
     // does not lock the installed files and never executes a path from the marker.
-    private static bool WatchRecovery(InstallApprovalContext approval)
+    private static async Task<Process?> WatchRecoveryAsync(InstallApprovalContext approval, string name, CancellationToken token)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var options = new UpdateOptions();
         if (identity.User?.Value != approval.OperatorSid ||
-            new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return false;
+            new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return null;
+        var sid = identity.User!;
+        using var ready = CreateWatchEvent(WatchEventName(name, "Ready"), sid);
         var start = new ProcessStartInfo(options.RecoveryHostPath)
         {
             UseShellExecute = false, CreateNoWindow = true,
@@ -104,29 +120,91 @@ internal static class ElevatedUpdate
         start.Environment["MIGA_RECEIPT"] = UpdateMarkerStore.PathFor(options);
         start.Environment["MIGA_EVENT"] = approval.EventName;
         start.Environment["MIGA_GUI"] = Environment.ProcessPath;
+        start.Environment["MIGA_GUI_PID"] = Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        start.Environment["MIGA_HELPER_PID"] = approval.OwnerPid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        start.Environment["MIGA_WATCH_READY"] = WatchEventName(name, "Ready");
+        start.Environment["MIGA_WATCH_APPROVED"] = WatchEventName(name, "Approved");
+        start.Environment["MIGA_WATCH_CANCELLED"] = WatchEventName(name, "Cancelled");
+        start.Environment["MIGA_WATCH_CANCEL_SWITCH"] = CancelledSwitch;
         start.ArgumentList.Add("-NoProfile");
         start.ArgumentList.Add("-NonInteractive");
         start.ArgumentList.Add("-Command");
         start.ArgumentList.Add(Watcher);
-        using var process = Process.Start(start);
-        return process != null && !process.HasExited;
+        var process = Process.Start(start);
+        if (process == null) return null;
+        var confirmed = false;
+        try
+        {
+            confirmed = await Task.Run(() =>
+                WaitHandle.WaitAny([ready, token.WaitHandle], 4000) == 0 && !process.HasExited);
+            return confirmed ? process : null;
+        }
+        finally
+        {
+            if (!confirmed)
+            {
+                StopWatcher(process);
+                process.Dispose();
+            }
+        }
+    }
+
+    internal static string WatchEventName(string pipeName, string suffix) => $@"Local\{Prefix}{pipeName}.{suffix}";
+
+    internal static void StopWatcher(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(); }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+        { UpdateLog.Warn($"could not stop the update watcher: {error.Message}"); }
+    }
+
+    private static EventWaitHandle CreateWatchEvent(string name, SecurityIdentifier owner, SecurityIdentifier? reader = null)
+    {
+        var acl = new EventWaitHandleSecurity();
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        acl.AddAccessRule(new EventWaitHandleAccessRule(owner, EventWaitHandleRights.FullControl, AccessControlType.Allow));
+        if (reader != null && !reader.Equals(owner))
+            acl.AddAccessRule(new EventWaitHandleAccessRule(reader, EventWaitHandleRights.Synchronize, AccessControlType.Allow));
+        var handle = EventWaitHandleAcl.Create(false, EventResetMode.ManualReset, name, out var created, acl);
+        if (created) return handle;
+        handle.Dispose();
+        throw new IOException("The update watcher event already exists.");
     }
 
     internal const string Watcher = """
 $ErrorActionPreference = 'Stop'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$cancelled = [Threading.EventWaitHandle]::OpenExisting($env:MIGA_WATCH_CANCELLED, [Security.AccessControl.EventWaitHandleRights]::Synchronize)
+$approved = [Threading.EventWaitHandle]::OpenExisting($env:MIGA_WATCH_APPROVED, [Security.AccessControl.EventWaitHandleRights]::Synchronize)
+$ready = [Threading.EventWaitHandle]::OpenExisting($env:MIGA_WATCH_READY, [Security.AccessControl.EventWaitHandleRights]::Modify)
+$gui = [Diagnostics.Process]::GetProcessById([int]$env:MIGA_GUI_PID)
+$null = $gui.Handle
+function Read-OwnReceipt {
+    try { $m = [IO.File]::ReadAllText($env:MIGA_RECEIPT) | ConvertFrom-Json } catch { return }
+    if ($m.event -eq $env:MIGA_EVENT -and $m.pid -eq [int]$env:MIGA_HELPER_PID -and
+        $m.operator_sid -eq $sid -and $m.session_id -eq $session) { return $m }
+}
+# Confirm the ordinary operator can read this attempt before allowing the GUI to close.
+$receipt = Read-OwnReceipt
+if (!$receipt -or $receipt.recovery_complete) { exit 1 }
+[void]$ready.Set()
+$decision = [Threading.WaitHandle]::WaitAny([Threading.WaitHandle[]]@($cancelled, $approved), 60000)
+if ($decision -eq [Threading.WaitHandle]::WaitTimeout) { exit 1 }
+$wasCancelled = $decision -eq 0
 $limit = [DateTime]::UtcNow.AddMinutes(20)
 while ([DateTime]::UtcNow -lt $limit) {
-    Start-Sleep -Milliseconds 750
-    try { $m = [IO.File]::ReadAllText($env:MIGA_RECEIPT) | ConvertFrom-Json } catch { continue }
-    if ($m.event -ne $env:MIGA_EVENT -or $m.operator_sid -ne $sid -or $m.session_id -ne $session) { exit 1 }
-    if (!$m.recovery_complete) { continue }
+    if (!$wasCancelled) {
+        $receipt = Read-OwnReceipt
+        if (!$receipt -or !$receipt.recovery_complete) { Start-Sleep -Milliseconds 750; continue }
+    }
+    if (!$gui.WaitForExit(10000)) { exit 1 }
     if (Test-Path -LiteralPath $env:MIGA_GUI -PathType Leaf) {
         $info = New-Object Diagnostics.ProcessStartInfo
         $info.FileName = $env:MIGA_GUI
         $info.WorkingDirectory = [IO.Path]::GetDirectoryName($env:MIGA_GUI)
         $info.UseShellExecute = $false
+        if ($wasCancelled) { $info.Arguments = $env:MIGA_WATCH_CANCEL_SWITCH }
         [void][Diagnostics.Process]::Start($info)
     }
     exit 0
@@ -238,7 +316,8 @@ while ([DateTime]::UtcNow -lt $limit) {
             await pipe.WriteAsync(new byte[] { 0 }, token);
             return new ElevatedStartResult(false, ElevatedFailureReason.None, child.Id);
         }
-        if (!WatchRecovery(approval))
+        var watcher = await WatchRecoveryAsync(approval, name, token);
+        if (watcher == null)
         {
             UpdateLog.Warn($"elevated helper aborted: WatchRecovery failed helper_pid={child.Id}");
             await pipe.WriteAsync(new byte[] { 0 }, token);
@@ -247,7 +326,7 @@ while ([DateTime]::UtcNow -lt $limit) {
         }
         // Keep the authenticated pipe until the GUI's actual shutdown. Closing it
         // before the Exit callback is a refusal from the helper's point of view.
-        var acknowledgement = new ElevatedShutdownAcknowledgement(pipe);
+        var acknowledgement = new ElevatedShutdownAcknowledgement(pipe, watcher);
         transferred = true;
         return new ElevatedStartResult(true, ElevatedFailureReason.None, child.Id, ShutdownAcknowledgement: acknowledgement);
         }
@@ -386,6 +465,9 @@ while ([DateTime]::UtcNow -lt $limit) {
                 }
                 launched = true;
                 bool accepted = false;
+                bool guiAcknowledged = false;
+                EventWaitHandle? cancelled = null;
+                EventWaitHandle? approved = null;
                 try
                 {
                     var approval = result.ApprovalContext;
@@ -398,6 +480,9 @@ while ([DateTime]::UtcNow -lt $limit) {
                             ? ElevatedFailureReason.RestartRequired : ElevatedFailureReason.WatchRecoveryFailed);
                         return 1;
                     }
+                    var operatorSid = new SecurityIdentifier(sid);
+                    cancelled = CreateWatchEvent(WatchEventName(name, "Cancelled"), identity.User!, operatorSid);
+                    approved = CreateWatchEvent(WatchEventName(name, "Approved"), identity.User!, operatorSid);
                     timeout.CancelAfter(TimeSpan.FromSeconds(10));
                     var eventName = Encoding.UTF8.GetBytes(approval.EventName);
                     await pipe.WriteAsync(new byte[] { 1, 0 }, token);
@@ -406,23 +491,39 @@ while ([DateTime]::UtcNow -lt $limit) {
                     await pipe.WriteAsync(eventName, token);
                     var ack = new byte[1];
                     await pipe.ReadExactlyAsync(ack, token);
+                    guiAcknowledged = ack[0] == 1;
                     // Do not release the MSI merely by exiting this helper. The
                     // original GUI must consent and close its files first.
-                    if (ack[0] == 1 && gui.WaitForExit(8000) && gui.ExitCode == 0)
+                    if (guiAcknowledged && gui.WaitForExit(8000) && gui.ExitCode == 0)
                     {
                         token.ThrowIfCancellationRequested();
-                        accepted = UpdateRecovery.InstallApprovalBlockReason(options, approval, target) == null &&
-                            result.TryApprove();
-                        if (accepted) UpdateLog.Info("elevated helper: clean GUI shutdown acknowledged; MSI approved");
-                        else UpdateLog.Warn("elevated helper: MSI approval withheld because recovery is no longer ready");
+                        var finalBlock = UpdateRecovery.InstallApprovalBlockReason(options, approval, target);
+                        accepted = finalBlock == null && result.TryApprove();
+                        if (accepted)
+                        {
+                            approved.Set();
+                            UpdateLog.Info("elevated helper: clean GUI shutdown acknowledged; MSI approved");
+                        }
+                        else UpdateLog.Warn($"elevated helper: MSI approval withheld after GUI exit: {finalBlock ?? "recovery is no longer ready"}");
                     }
                     else UpdateLog.Warn($"elevated helper aborting install: gui_ack={ack[0]}");
                     return accepted ? 0 : 1;
                 }
                 finally
                 {
-                    if (accepted) result.CloseApproval();
-                    else coordinator.Installer.CancelWaitingInstall(result);
+                    using (approved)
+                    using (cancelled)
+                    {
+                        if (accepted) result.CloseApproval();
+                        else
+                        {
+                            try { coordinator.Installer.CancelWaitingInstall(result); }
+                            finally
+                            {
+                                if (guiAcknowledged) cancelled?.Set();
+                            }
+                        }
+                    }
                 }
             }
             finally

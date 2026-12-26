@@ -38,6 +38,104 @@ internal static class UpdaterTests
         Console.WriteLine("MIGA-23 package cache passed");
     }
 
+    public static void RunElevatedWatcherTests()
+    {
+        using var fixture = new Fixture();
+        TestElevatedWatcher(fixture);
+        Console.WriteLine("MIGA-48 elevated shutdown watcher passed");
+    }
+
+    private static void TestElevatedWatcher(Fixture fixture)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        foreach (var scenario in new[] { "approved", "cancelled-missing", "cancelled-foreign", "cancelled-complete", "unreadable" })
+        {
+            var root = fixture.NewRoot();
+            var options = fixture.Options(root);
+            var name = Guid.NewGuid().ToString("N");
+            var readyName = ElevatedUpdate.WatchEventName(name, "Ready");
+            var approvedName = ElevatedUpdate.WatchEventName(name, "Approved");
+            var cancelledName = ElevatedUpdate.WatchEventName(name, "Cancelled");
+            using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName);
+            using var approved = new EventWaitHandle(false, EventResetMode.ManualReset, approvedName);
+            using var cancelled = new EventWaitHandle(false, EventResetMode.ManualReset, cancelledName);
+            using var gui = Process.Start(new ProcessStartInfo("cmd.exe", "/d /k")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+            }) ?? throw new InvalidOperationException("Could not start the original GUI fixture.");
+            var marker = new UpdateMarker
+            {
+                Event = "Global\\MIGAUpdate-test-" + name, Pid = Environment.ProcessId,
+                OperatorSid = identity.User!.Value, SessionId = gui.SessionId,
+            };
+            fixture.Equal(true, UpdateMarkerStore.TryWrite(options, marker, out _), $"save watcher receipt: {scenario}");
+            string markerPath = UpdateMarkerStore.PathFor(options);
+            using var locked = scenario == "unreadable" ? File.Open(markerPath, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+            var observed = Path.Combine(root, "launched.txt");
+            var script = ElevatedUpdate.Watcher.Replace("[void][Diagnostics.Process]::Start($info)",
+                "[IO.File]::WriteAllText($env:MIGA_TEST_WATCH_RESULT, 'launched:' + $info.Arguments)", StringComparison.Ordinal);
+            var start = new ProcessStartInfo(options.RecoveryHostPath)
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
+            };
+            start.ArgumentList.Add("-NoProfile");
+            start.ArgumentList.Add("-NonInteractive");
+            start.ArgumentList.Add("-EncodedCommand");
+            start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+            start.Environment["MIGA_RECEIPT"] = markerPath;
+            start.Environment["MIGA_EVENT"] = marker.Event;
+            start.Environment["MIGA_GUI"] = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            start.Environment["MIGA_GUI_PID"] = gui.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            start.Environment["MIGA_HELPER_PID"] = marker.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            start.Environment["MIGA_WATCH_READY"] = readyName;
+            start.Environment["MIGA_WATCH_APPROVED"] = approvedName;
+            start.Environment["MIGA_WATCH_CANCELLED"] = cancelledName;
+            start.Environment["MIGA_WATCH_CANCEL_SWITCH"] = ElevatedUpdate.CancelledSwitch;
+            start.Environment["MIGA_TEST_WATCH_RESULT"] = observed;
+            using var watcher = Process.Start(start) ?? throw new InvalidOperationException("Could not start the watcher fixture.");
+            try
+            {
+                if (scenario == "unreadable")
+                {
+                    fixture.Equal(true, watcher.WaitForExit(8000), "watcher declines an unreadable machine receipt");
+                    fixture.Equal(1, watcher.ExitCode, "watcher exits instead of waiting on an unreadable receipt");
+                    fixture.Equal(false, ready.WaitOne(0) || File.Exists(observed) || gui.HasExited,
+                        "unreadable machine receipt cannot release the original GUI");
+                    continue;
+                }
+                if (!ready.WaitOne(8000))
+                    throw new InvalidOperationException($"Watcher did not confirm readiness: {scenario}, " +
+                        (watcher.HasExited ? watcher.StandardError.ReadToEnd() : "still running"));
+
+                if (scenario == "cancelled-missing") UpdateMarkerStore.Delete(options);
+                else
+                {
+                    marker.RecoveryComplete = true;
+                    if (scenario == "cancelled-foreign") marker.Event = "foreign-event";
+                    fixture.Equal(true, UpdateMarkerStore.TryWrite(options, marker, out _), $"publish watcher receipt: {scenario}");
+                }
+                gui.Kill();
+                fixture.Equal(true, gui.WaitForExit(5000), $"original GUI has exited: {scenario}");
+                if (scenario is "approved" or "cancelled-complete")
+                    fixture.Equal(false, watcher.WaitForExit(1100) || File.Exists(observed),
+                        $"completed receipt cannot restart the GUI before the helper decides: {scenario}");
+                if (scenario == "approved") approved.Set();
+                else cancelled.Set();
+                fixture.Equal(true, watcher.WaitForExit(8000), $"watcher handled terminal decision: {scenario}");
+                fixture.Equal(0, watcher.ExitCode, watcher.StandardError.ReadToEnd());
+                fixture.Equal("launched:" + (scenario == "approved" ? "" : ElevatedUpdate.CancelledSwitch),
+                    File.ReadAllText(observed), $"watcher restart mode: {scenario}");
+                if (scenario == "cancelled-foreign")
+                    fixture.Equal("foreign-event", UpdateMarkerStore.Read(options)?.Event, "watcher preserves the other attempt");
+            }
+            finally
+            {
+                if (!watcher.HasExited) watcher.Kill();
+                if (!gui.HasExited) gui.Kill();
+            }
+        }
+    }
+
     private static void TestRebootStaging(Fixture fixture)
     {
         foreach (var (code, kind, changed) in new[] { (3010, "msi", false), (1641, "msp", false), (3010, "msi", true) })
@@ -251,6 +349,8 @@ internal static class UpdaterTests
             throw new InvalidOperationException("GUI cache must be separate and observe machine recovery");
         cases++;
         TestInstallApproval(fixture);
+        cases++;
+        TestElevatedWatcher(fixture);
         cases++;
         foreach (ElevatedFailureReason reason in Enum.GetValues<ElevatedFailureReason>())
         {
