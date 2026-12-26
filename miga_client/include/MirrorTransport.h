@@ -23,6 +23,7 @@ class MirrorTransport final : public ClientSession {
     uint16_t controlLocal_ = 0;
     std::thread receiver_;
     bool Available() const { return pinned_ || outer_->HasAddress(local_); }
+    bool InnerPathAvailable() const { return started_ && Available(); }
     bool StartPinned() {
         controlSocket_=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
         if(controlSocket_==INVALID_SOCKET) return false;
@@ -144,14 +145,14 @@ public:
     uint32_t Overhead() const override {
         return (pinned_ ? 2u : outer_->Overhead() + uint32_t(mirror::Header - 28)) + (inner_ ? inner_->Overhead() : 64u);
     }
-    bool HasAddress(uint32_t ip) const override { return started_ && inner_->HasAddress(ip); }
-    bool HasAddress6(const std::array<uint8_t,16>& ip) const override { return started_ && inner_->HasAddress6(ip); }
+    bool HasAddress(uint32_t ip) const override { return InnerPathAvailable() && inner_->HasAddress(ip); }
+    bool HasAddress6(const std::array<uint8_t,16>& ip) const override { return InnerPathAvailable() && inner_->HasAddress6(ip); }
     bool AcceptsPort(uint16_t port) const override { return pinned_ ? port==pinned_ : outer_->AcceptsPort(port); }
     bool IsControlTuple(uint32_t ip,uint16_t remote,uint16_t local,bool outbound) const override {
         return pinned_ ? ip==ntohl(endpoint_) && remote==pinned_ && local==controlLocal_ : outer_->IsControlTuple(ip,remote,local,outbound);
     }
     const char* Send(uint8_t* p,size_t n,uint32_t ip,DatagramOutput& out,Buffer& icmp,bool& pending) override {
-        if (!started_ || !Available()) { pending=true; return nullptr; }
+        if (!InnerPathAvailable()) { pending=true; return nullptr; }
         TunnelDatagram builder;
         struct Context { MirrorTransport* self; DatagramOutput& original; } ctx{this,out};
         DatagramOutput wrapped{builder,out.source,target_,Data,out.packetId,65535,true,&ctx,
@@ -180,7 +181,7 @@ public:
         return inner_->Decode(b+28,packet.length-28,mirror::Read16(b+20),adminOnly,decoded,context);
     }
     SessionStatus Details() const override {
-        if (started_ && Available()) return inner_->Details();
+        if (InnerPathAvailable()) return inner_->Details();
         auto status=outer_ ? outer_->Details() : SessionStatus{};
         if(pinned_) status.state="ready";
         if (status.state=="ready") {
