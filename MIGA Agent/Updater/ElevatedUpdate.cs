@@ -40,7 +40,8 @@ internal readonly record struct ElevatedStartResult(
     string? Detail = null,
     ElevatedShutdownAcknowledgement? ShutdownAcknowledgement = null);
 
-internal sealed class ElevatedShutdownAcknowledgement(Stream pipe, Process? watcher = null) : IDisposable
+internal sealed class ElevatedShutdownAcknowledgement(Stream pipe, Process? watcher = null,
+    EventWaitHandle? closeIntent = null) : IDisposable
 {
     private Stream? channel = pipe;
 
@@ -48,20 +49,30 @@ internal sealed class ElevatedShutdownAcknowledgement(Stream pipe, Process? watc
     {
         using var owned = Interlocked.Exchange(ref channel, null);
         if (owned == null) return;
-        try { owned.WriteByte(1); }
-        catch
+        try
         {
-            if (watcher != null) ElevatedUpdate.StopWatcher(watcher);
-            throw;
+            // This event only allows the watcher to return the GUI after cancellation.
+            // The helper still requires the authenticated ACK before it can approve MSI.
+            if (closeIntent != null && !closeIntent.Set())
+                throw new IOException("Could not signal deliberate GUI shutdown.");
+            owned.WriteByte(1);
         }
-        finally { watcher?.Dispose(); }
+        finally
+        {
+            closeIntent?.Dispose();
+            watcher?.Dispose();
+        }
     }
 
     public void Dispose()
     {
         using var owned = Interlocked.Exchange(ref channel, null);
-        if (owned == null || watcher == null) return;
-        using (watcher) ElevatedUpdate.StopWatcher(watcher);
+        if (owned == null) return;
+        closeIntent?.Dispose();
+        if (watcher != null)
+        {
+            using (watcher) ElevatedUpdate.StopWatcher(watcher);
+        }
     }
 }
 
@@ -125,6 +136,7 @@ internal static class ElevatedUpdate
         start.Environment["MIGA_WATCH_READY"] = WatchEventName(name, "Ready");
         start.Environment["MIGA_WATCH_APPROVED"] = WatchEventName(name, "Approved");
         start.Environment["MIGA_WATCH_CANCELLED"] = WatchEventName(name, "Cancelled");
+        start.Environment["MIGA_WATCH_CLOSE_INTENT"] = WatchEventName(name, "CloseIntent");
         start.Environment["MIGA_WATCH_CANCEL_SWITCH"] = CancelledSwitch;
         start.ArgumentList.Add("-NoProfile");
         start.ArgumentList.Add("-NonInteractive");
@@ -177,6 +189,7 @@ $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $cancelled = [Threading.EventWaitHandle]::OpenExisting($env:MIGA_WATCH_CANCELLED, [Security.AccessControl.EventWaitHandleRights]::Synchronize)
 $approved = [Threading.EventWaitHandle]::OpenExisting($env:MIGA_WATCH_APPROVED, [Security.AccessControl.EventWaitHandleRights]::Synchronize)
+$closeIntent = [Threading.EventWaitHandle]::OpenExisting($env:MIGA_WATCH_CLOSE_INTENT, [Security.AccessControl.EventWaitHandleRights]::Synchronize)
 $ready = [Threading.EventWaitHandle]::OpenExisting($env:MIGA_WATCH_READY, [Security.AccessControl.EventWaitHandleRights]::Modify)
 $gui = [Diagnostics.Process]::GetProcessById([int]$env:MIGA_GUI_PID)
 $null = $gui.Handle
@@ -192,13 +205,16 @@ if (!$receipt -or $receipt.recovery_complete) { exit 1 }
 $decision = [Threading.WaitHandle]::WaitAny([Threading.WaitHandle[]]@($cancelled, $approved), 60000)
 if ($decision -eq [Threading.WaitHandle]::WaitTimeout) { exit 1 }
 $wasCancelled = $decision -eq 0
+# The helper can cancel before the GUI reaches OnExit. Remember the decision, but
+# never reopen an ordinary cancellation or count the exit wait before OnExit starts.
+if (!$closeIntent.WaitOne(60000)) { exit 1 }
 $limit = [DateTime]::UtcNow.AddMinutes(20)
 while ([DateTime]::UtcNow -lt $limit) {
     if (!$wasCancelled) {
         $receipt = Read-OwnReceipt
         if (!$receipt -or !$receipt.recovery_complete) { Start-Sleep -Milliseconds 750; continue }
     }
-    if (!$gui.WaitForExit(10000)) { exit 1 }
+    if (!$gui.WaitForExit(60000)) { exit 1 }
     if (Test-Path -LiteralPath $env:MIGA_GUI -PathType Leaf) {
         $info = New-Object Diagnostics.ProcessStartInfo
         $info.FileName = $env:MIGA_GUI
@@ -245,6 +261,7 @@ while ([DateTime]::UtcNow -lt $limit) {
         string name = Guid.NewGuid().ToString("N");
         var pipe = new NamedPipeServerStream(Prefix + name, PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        EventWaitHandle? closeIntent = null;
         var transferred = false;
         try
         {
@@ -316,6 +333,7 @@ while ([DateTime]::UtcNow -lt $limit) {
             await pipe.WriteAsync(new byte[] { 0 }, token);
             return new ElevatedStartResult(false, ElevatedFailureReason.None, child.Id);
         }
+        closeIntent = CreateWatchEvent(WatchEventName(name, "CloseIntent"), identity.User!);
         var watcher = await WatchRecoveryAsync(approval, name, token);
         if (watcher == null)
         {
@@ -326,13 +344,17 @@ while ([DateTime]::UtcNow -lt $limit) {
         }
         // Keep the authenticated pipe until the GUI's actual shutdown. Closing it
         // before the Exit callback is a refusal from the helper's point of view.
-        var acknowledgement = new ElevatedShutdownAcknowledgement(pipe, watcher);
+        var acknowledgement = new ElevatedShutdownAcknowledgement(pipe, watcher, closeIntent);
         transferred = true;
         return new ElevatedStartResult(true, ElevatedFailureReason.None, child.Id, ShutdownAcknowledgement: acknowledgement);
         }
         finally
         {
-            if (!transferred) pipe.Dispose();
+            if (!transferred)
+            {
+                closeIntent?.Dispose();
+                pipe.Dispose();
+            }
         }
     }
 
@@ -520,7 +542,7 @@ while ([DateTime]::UtcNow -lt $limit) {
                             try { coordinator.Installer.CancelWaitingInstall(result); }
                             finally
                             {
-                                if (guiAcknowledged) cancelled?.Set();
+                                cancelled?.Set();
                             }
                         }
                     }

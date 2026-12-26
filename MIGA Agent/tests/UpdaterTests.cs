@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Http;
 using System.Security.AccessControl;
@@ -48,7 +49,11 @@ internal static class UpdaterTests
     private static void TestElevatedWatcher(Fixture fixture)
     {
         using var identity = WindowsIdentity.GetCurrent();
-        foreach (var scenario in new[] { "approved", "cancelled-missing", "cancelled-foreign", "cancelled-complete", "unreadable" })
+        foreach (var scenario in new[]
+        {
+            "approved", "cancelled-missing", "cancelled-foreign", "cancelled-complete", "unreadable",
+            "late-ack-timeout", "ack-disconnected", "cancelled-without-intent"
+        })
         {
             var root = fixture.NewRoot();
             var options = fixture.Options(root);
@@ -56,9 +61,11 @@ internal static class UpdaterTests
             var readyName = ElevatedUpdate.WatchEventName(name, "Ready");
             var approvedName = ElevatedUpdate.WatchEventName(name, "Approved");
             var cancelledName = ElevatedUpdate.WatchEventName(name, "Cancelled");
+            var closeIntentName = ElevatedUpdate.WatchEventName(name, "CloseIntent");
             using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName);
             using var approved = new EventWaitHandle(false, EventResetMode.ManualReset, approvedName);
             using var cancelled = new EventWaitHandle(false, EventResetMode.ManualReset, cancelledName);
+            using var closeIntent = new EventWaitHandle(false, EventResetMode.ManualReset, closeIntentName);
             using var gui = Process.Start(new ProcessStartInfo("cmd.exe", "/d /k")
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
@@ -74,6 +81,10 @@ internal static class UpdaterTests
             var observed = Path.Combine(root, "launched.txt");
             var script = ElevatedUpdate.Watcher.Replace("[void][Diagnostics.Process]::Start($info)",
                 "[IO.File]::WriteAllText($env:MIGA_TEST_WATCH_RESULT, 'launched:' + $info.Arguments)", StringComparison.Ordinal);
+            if (scenario == "cancelled-without-intent")
+                script = script.Replace("$closeIntent.WaitOne(60000)", "$closeIntent.WaitOne(1000)", StringComparison.Ordinal);
+            if (scenario == "late-ack-timeout")
+                script = script.Replace("$gui.WaitForExit(60000)", "$gui.WaitForExit(1000)", StringComparison.Ordinal);
             var start = new ProcessStartInfo(options.RecoveryHostPath)
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
@@ -90,6 +101,7 @@ internal static class UpdaterTests
             start.Environment["MIGA_WATCH_READY"] = readyName;
             start.Environment["MIGA_WATCH_APPROVED"] = approvedName;
             start.Environment["MIGA_WATCH_CANCELLED"] = cancelledName;
+            start.Environment["MIGA_WATCH_CLOSE_INTENT"] = closeIntentName;
             start.Environment["MIGA_WATCH_CANCEL_SWITCH"] = ElevatedUpdate.CancelledSwitch;
             start.Environment["MIGA_TEST_WATCH_RESULT"] = observed;
             using var watcher = Process.Start(start) ?? throw new InvalidOperationException("Could not start the watcher fixture.");
@@ -107,13 +119,32 @@ internal static class UpdaterTests
                     throw new InvalidOperationException($"Watcher did not confirm readiness: {scenario}, " +
                         (watcher.HasExited ? watcher.StandardError.ReadToEnd() : "still running"));
 
-                if (scenario == "cancelled-missing") UpdateMarkerStore.Delete(options);
+                if (scenario is "cancelled-missing" or "late-ack-timeout" or "ack-disconnected") UpdateMarkerStore.Delete(options);
                 else
                 {
                     marker.RecoveryComplete = true;
                     if (scenario == "cancelled-foreign") marker.Event = "foreign-event";
                     fixture.Equal(true, UpdateMarkerStore.TryWrite(options, marker, out _), $"publish watcher receipt: {scenario}");
                 }
+
+                if (scenario == "cancelled-without-intent")
+                {
+                    cancelled.Set();
+                    gui.Kill();
+                    fixture.Equal(true, watcher.WaitForExit(5000), "ordinary cancellation stops the watcher");
+                    fixture.Equal(1, watcher.ExitCode, "watcher expires when the GUI never signals deliberate shutdown");
+                    fixture.Equal(false, File.Exists(observed), "ordinary cancellation must not reopen a manually closed GUI");
+                    continue;
+                }
+
+                if (scenario == "late-ack-timeout")
+                {
+                    cancelled.Set();
+                    fixture.Equal(false, watcher.WaitForExit(1500) || File.Exists(observed),
+                        "watcher preserves early cancellation without starting the GUI exit deadline before intent");
+                }
+                CheckWatcherAcknowledgement(fixture, scenario, watcher, closeIntentName, closeIntent);
+                fixture.Equal(false, watcher.HasExited || File.Exists(observed), $"watcher waits for the GUI to exit: {scenario}");
                 gui.Kill();
                 fixture.Equal(true, gui.WaitForExit(5000), $"original GUI has exited: {scenario}");
                 if (scenario is "approved" or "cancelled-complete")
@@ -134,6 +165,42 @@ internal static class UpdaterTests
                 if (!gui.HasExited) gui.Kill();
             }
         }
+    }
+
+    private static void CheckWatcherAcknowledgement(Fixture fixture, string scenario, Process watcher,
+        string closeIntentName, EventWaitHandle closeIntent)
+    {
+        var name = "miga-test-ack-" + Guid.NewGuid().ToString("N");
+        using var guiPipe = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous);
+        using var helperPipe = new NamedPipeClientStream(".", name, PipeDirection.In, PipeOptions.Asynchronous);
+        var connected = guiPipe.WaitForConnectionAsync();
+        helperPipe.Connect(5000);
+        connected.GetAwaiter().GetResult();
+        using var ack = new ElevatedShutdownAcknowledgement(guiPipe, Process.GetProcessById(watcher.Id),
+            EventWaitHandleAcl.OpenExisting(closeIntentName, EventWaitHandleRights.Modify));
+        if (scenario is "late-ack-timeout" or "ack-disconnected")
+        {
+            helperPipe.Dispose();
+            try
+            {
+                ack.Acknowledge();
+                throw new InvalidOperationException("Expected ACK write to fail after the helper closed the pipe.");
+            }
+            catch (IOException)
+            {
+                fixture.Equal(true, closeIntent.WaitOne(0), "GUI records deliberate shutdown before the broken ACK write");
+                fixture.Equal(false, watcher.HasExited, "ACK write failure preserves the ready watcher");
+            }
+            return;
+        }
+
+        var buffer = new byte[1];
+        var read = helperPipe.ReadAsync(buffer).AsTask();
+        ack.Acknowledge();
+        fixture.Equal(1, read.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(), "helper received the ACK byte");
+        fixture.Equal((byte)1, buffer[0], "authenticated ACK still authorizes the successful route");
+        fixture.Equal(true, closeIntent.WaitOne(0), "GUI records deliberate shutdown on successful ACK");
     }
 
     private static void TestRebootStaging(Fixture fixture)
