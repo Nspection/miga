@@ -300,7 +300,7 @@ namespace MIGA_Agent.Updater
                     ServiceReady(options, marker, rolledBack: false, waitForService: false))
                     return ServiceRestartDecision.StateChanged;
                 plan = new ServiceRestartPlan(status == ServiceControllerStatus.Running, connect,
-                    marker.TunnelStateCaptured ? marker.WasTunnelActive : connect);
+                    marker.TunnelStateCaptured ? marker.WasTunnelActive && (!marker.TunnelModeWasRunning || connect) : connect);
                 return ServiceRestartDecision.Ready;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException
@@ -355,7 +355,9 @@ namespace MIGA_Agent.Updater
                 {
                     if (rolledBack && marker.LegacyServiceRestored && !LocalServiceManager.HasTunnelControls())
                         return service.GetWindowsServiceStatus() == ServiceControllerStatus.Running;
-                    var expected = ExpectedTunnelAfterUpdate(marker, LocalServiceManager.ReadTunnelStartupMode());
+                    var startupMode = LocalServiceManager.ReadTunnelStartupMode();
+                    var expected = ExpectedTunnelAfterUpdate(marker, startupMode);
+                    if (marker.TunnelModeWasRunning && startupMode == false) marker.WasTunnelActive = false;
                     if (service.IsReadyAfterUpdateAsync(Path.Combine(options.InstallDirectory, "config.json"), expected)
                         .GetAwaiter().GetResult()) return true;
                 }
@@ -372,7 +374,8 @@ namespace MIGA_Agent.Updater
         }
 
         internal static bool ExpectedTunnelAfterUpdate(UpdateMarker marker, bool? startupMode) =>
-            (marker.TunnelStateCaptured && !marker.ServiceRestarted && marker.WasTunnelActive) ||
-            (startupMode ?? marker.WasTunnelActive);
+            !(marker.TunnelModeWasRunning && startupMode == false) &&
+            ((marker.TunnelStateCaptured && !marker.ServiceRestarted && marker.WasTunnelActive) ||
+             (startupMode ?? marker.WasTunnelActive));
     }
 }

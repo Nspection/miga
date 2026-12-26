@@ -119,10 +119,13 @@ namespace MIGA_Agent.Updater
                 {
                     try
                     {
+                        var expected = RestoreTunnelExpected(previous, LocalServiceManager.ReadTunnelModeSetting());
                         if (service.IsReadyAfterUpdateAsync(Path.Combine(options.InstallDirectory, "config.json"),
-                            previous.TunnelActive).GetAwaiter().GetResult()) return;
-                        if (previous.TunnelActive && !connectAttempted &&
-                            service.GetStatus() == ServiceControllerStatus.Stopped)
+                            expected).GetAwaiter().GetResult()) return;
+                        // A service with a persisted running mode connects at SCM startup.
+                        // A manual Connect could overwrite a concurrent Disconnect.
+                        if (!connectAttempted && service.GetStatus() == ServiceControllerStatus.Stopped &&
+                            CanSendRestoreConnect(previous, LocalServiceManager.ReadTunnelModeSetting()))
                         {
                             connectAttempted = true;
                             service.Start();
@@ -141,6 +144,12 @@ namespace MIGA_Agent.Updater
             else if (previous.DriverRunning) StartService(options.DriverServiceName);
         }
 
+        internal static bool RestoreTunnelExpected(TunnelServices previous, string? currentMode) =>
+            previous.TunnelActive && !(previous.TunnelStartupMode == true && currentMode == "stopped");
+
+        internal static bool CanSendRestoreConnect(TunnelServices previous, string? currentMode) =>
+            previous.TunnelActive && previous.TunnelStartupMode != true && currentMode != "stopped";
+
         /// <summary>
         /// The installer signals before InstallValidate and waits for this process to exit.
         /// Stop the tunnel only after the waiting installer and detached recovery are ready.
@@ -155,7 +164,8 @@ namespace MIGA_Agent.Updater
             InstallLaunchResult result;
             try
             {
-                result = Launch(package, candidate, installed, previous.ClientRunning, previous.TunnelActive);
+                result = Launch(package, candidate, installed, previous.ClientRunning, previous.TunnelActive,
+                    previous.TunnelStartupMode == true);
             }
             catch (Exception error)
             {
@@ -255,6 +265,7 @@ namespace MIGA_Agent.Updater
                         controller.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(10));
                     if (controller.Status == ServiceControllerStatus.Stopped)
                     {
+                        if (controller.StartType == ServiceStartMode.Disabled) return false;
                         UpdateLog.Info($"starting service {name}");
                         controller.Start();
                     }
@@ -327,7 +338,11 @@ namespace MIGA_Agent.Updater
         }
 
         public virtual InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
-            InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive)
+            InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive) =>
+            Launch(package, candidate, installed, wasServiceRunning, wasTunnelActive, tunnelModeWasRunning: false);
+
+        protected virtual InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
+            InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive, bool tunnelModeWasRunning)
         {
             UpdateLog.Info($"install start kind={package.Kind} target={candidate.Windows.ProductVersion} " +
                            $"installed={installed.ReleaseVersion}");
@@ -368,6 +383,7 @@ namespace MIGA_Agent.Updater
                 PreviousWindivertSha256 = InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, options.DriverFileName)),
                 WasServiceRunning = wasServiceRunning,
                 WasTunnelActive = wasTunnelActive,
+                TunnelModeWasRunning = tunnelModeWasRunning,
                 TunnelStateCaptured = true,
                 Event = eventName,
                 Pid = Environment.ProcessId,

@@ -34,13 +34,20 @@ internal static class UpdateTunnelRecoveryTests
         Assert(acceptedAck.ToArray().SequenceEqual(new byte[] { 1 }), "A clean exit acknowledges exactly once");
         CheckShutdownPipe(approve: false);
         CheckShutdownPipe(approve: true);
-        CheckAbortedWatcherPreservesOff();
+        CheckWatcherPreservesOff();
+        var beforeOff = new TunnelServices(true, true, "Running", "Running", true, TunnelStartupMode: true);
+        Assert(!UpdateInstaller.RestoreTunnelExpected(beforeOff, "stopped") &&
+            !UpdateInstaller.CanSendRestoreConnect(beforeOff, "stopped") &&
+            !UpdateInstaller.CanSendRestoreConnect(beforeOff, "running") &&
+            UpdateInstaller.CanSendRestoreConnect(beforeOff with { TunnelStartupMode = null }, null),
+            "Direct cancellation honors OFF, uses SCM autoconnect for known running mode and supports a legacy snapshot");
 
         foreach (bool tunnelActive in new[] { false, true })
         {
             var installer = new TestInstaller(tunnelActive, null);
             installer.Install(null!, null!, null!);
-            Assert(installer.Captured && installer.TunnelActive == tunnelActive && installer.Stops == 0 && installer.Restores == 0,
+            Assert(installer.Captured && installer.TunnelActive == tunnelActive && installer.TunnelModeWasRunning == tunnelActive &&
+                installer.Stops == 0 && installer.Restores == 0,
                 "Busy installation records the real tunnel state without interrupting it");
         }
 
@@ -230,33 +237,53 @@ internal static class UpdateTunnelRecoveryTests
             "Anonymous shutdown must close the authenticated pipe without ACK, and clean shutdown must send the byte before closing");
     }
 
-    private static void CheckAbortedWatcherPreservesOff()
+    private static void CheckWatcherPreservesOff()
     {
         var script = UpdateRecoveryHost.Script.ReplaceLineEndings("\n");
-        var restore = script.IndexOf("function Restore-Tunnel {", StringComparison.Ordinal);
-        var start = script.IndexOf("\n}\n", restore, StringComparison.Ordinal) + 3;
+        var start = script.IndexOf("function Get-ExpectedTunnelState {", StringComparison.Ordinal);
         var end = script.IndexOf("# The installer process has exited", start, StringComparison.Ordinal);
         var fixture = """
             $ErrorActionPreference = 'Stop'
-            function Get-ItemPropertyValue { param($LiteralPath, $Name) return $scenario.Mode }
+            class MigaRecoveryNative { static [uint32] ServicePid() { return 41 } }
+            function Get-ItemPropertyValue {
+              param($LiteralPath, $Name)
+              if ($Name -eq 'Status') { return '41:2:1:0' }
+              $script:modeReads++
+              if ($scenario.LateOff -and $script:modeReads -eq 1) { return 'running' }
+              return 'stopped'
+            }
             function Test-ExpectedFile { return $true }
             function Write-Log { }
-            function Restore-Tunnel { $script:restored = $true }
+            function Get-Service { return $script:fakeService }
             foreach ($scenario in @(
-              @{ Code = 1603; Mode = 'stopped'; Restore = $false },
-              @{ Code = 1603; Mode = 'running'; Restore = $true },
-              @{ Code = 1603; Mode = $null; Restore = $true },
-              @{ Code = 0; Mode = 'stopped'; Restore = $true }
+              @{ Code = 1603; Status = 'Running'; StartType = 'Automatic'; Starts = 0 },
+              @{ Code = 1603; Status = 'Stopped'; StartType = 'Automatic'; Starts = 1 },
+              @{ Code = 0; Status = 'Stopped'; StartType = 'Manual'; Starts = 1; LateOff = $true },
+              @{ Code = 0; Status = 'Running'; StartType = 'Automatic'; Starts = 0 },
+              @{ Code = 0; Status = 'Stopped'; StartType = 'Disabled'; Starts = 0; Error = 'service_disabled' },
+              @{ Code = 1603; Status = 'Running'; StartType = 'Automatic'; Starts = 0; Legacy = $true }
             )) {
               $code = $scenario.Code
               $reboot = $false
+              $installDir = $env:windir
               $marker = [pscustomobject]@{
-                was_tunnel_active = $true; was_service_running = $true; tunnel_state_captured = $true
+                was_tunnel_active = $true; was_service_running = $true; tunnel_mode_was_running = -not $scenario.Legacy
               }
-              $script:restored = $false
+              $script:modeReads = 0
+              $script:fakeService = [pscustomobject]@{
+                Status = $scenario.Status; StartType = $scenario.StartType; Starts = 0; Stops = 0; Connects = 0
+              }
+              $script:fakeService | Add-Member ScriptMethod Refresh { }
+              $script:fakeService | Add-Member ScriptMethod Start { $this.Starts++; $this.Status = 'Running' }
+              $script:fakeService | Add-Member ScriptMethod Stop { $this.Stops++; throw 'Unexpected restart' }
+              $script:fakeService | Add-Member ScriptMethod ExecuteCommand { $this.Connects++; throw 'Fixture ends legacy Connect' }
             """ + "\n" + script[start..end] + "\n" + """
-              if ($script:restored -ne $scenario.Restore -or $marker.was_tunnel_active -ne $scenario.Restore) {
-                throw "Unexpected recovery for exit=$code, Mode=$($scenario.Mode)"
+              $expectedConnects = [int][bool]$scenario.Legacy
+              $expectedError = if ($scenario.Legacy) { 'start_failed' } else { $scenario.Error }
+              if ($script:fakeService.Starts -ne $scenario.Starts -or $script:fakeService.Stops -ne 0 -or
+                  $script:fakeService.Connects -ne $expectedConnects -or $marker.was_tunnel_active -ne [bool]$scenario.Legacy -or
+                  $marker.service_start_error -ne $expectedError) {
+                throw "Unexpected recovery for exit=$code, service=$($scenario.Status), startup=$($scenario.StartType), legacy=$($scenario.Legacy)"
               }
             }
             """;
@@ -275,7 +302,7 @@ internal static class UpdateTunnelRecoveryTests
             process.Kill();
             throw new Exception("Recovery watcher fixture timed out");
         }
-        Assert(process.ExitCode == 0, "Recovery watcher must honor explicit OFF after an installer error: " +
+        Assert(process.ExitCode == 0, "Recovery watcher must honor explicit OFF after success or failure: " +
             stderr.GetAwaiter().GetResult());
     }
 
@@ -283,6 +310,7 @@ internal static class UpdateTunnelRecoveryTests
     {
         internal bool Captured;
         internal bool TunnelActive;
+        internal bool TunnelModeWasRunning;
         internal int Restores;
         internal int Stops;
         internal int Aborts;
@@ -301,11 +329,12 @@ internal static class UpdateTunnelRecoveryTests
 
         public override void AbortPendingInstall(int installerProcessId) => Aborts++;
 
-        public override InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate, InstalledProduct installed,
-            bool wasServiceRunning, bool wasTunnelActive)
+        protected override InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate, InstalledProduct installed,
+            bool wasServiceRunning, bool wasTunnelActive, bool tunnelModeWasRunning)
         {
             Captured = wasServiceRunning;
             TunnelActive = wasTunnelActive;
+            TunnelModeWasRunning = tunnelModeWasRunning;
             if (BadPackage) return new InstallLaunchResult(InstallLaunchOutcome.LaunchFailed, null,
                 new UpdateFailure("UPD_HASH", "Package hash changed"), null, 0);
             if (Handshake) return new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, null, 1);

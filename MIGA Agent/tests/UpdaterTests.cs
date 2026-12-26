@@ -3461,8 +3461,8 @@ internal static class UpdaterTests
 
         public override void RestoreTunnel(TunnelServices previous) => RestoreCount++;
 
-        public override InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
-            InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive)
+        protected override InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
+            InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive, bool tunnelModeWasRunning)
         {
             LaunchCalls++;
             if (ThrowOnLaunch)

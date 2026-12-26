@@ -24,6 +24,7 @@ namespace MIGA_Agent.Updater
         [JsonPropertyName("previous_windivert_sha256")] public string? PreviousWindivertSha256 { get; set; }
         [JsonPropertyName("was_service_running")] public bool WasServiceRunning { get; set; }
         [JsonPropertyName("was_tunnel_active")] public bool WasTunnelActive { get; set; }
+        [JsonPropertyName("tunnel_mode_was_running")] public bool TunnelModeWasRunning { get; set; }
         [JsonPropertyName("tunnel_state_captured")] public bool TunnelStateCaptured { get; set; }
         [JsonPropertyName("event")] public string? Event { get; set; }
         [JsonPropertyName("pid")] public int Pid { get; set; }

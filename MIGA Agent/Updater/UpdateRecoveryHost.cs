@@ -690,19 +690,32 @@ function Test-ExpectedFile([string]$name, [string]$expectedHash) {
     return (Get-FileHash -LiteralPath ([IO.Path]::Combine($installDir, $name)) -Algorithm SHA256 -ErrorAction Stop).Hash -eq $expectedHash
   } catch { return $false }
 }
+function Get-ExpectedTunnelState {
+  $mode = Get-ItemPropertyValue -LiteralPath $controlPath -Name Mode
+  if ($marker.tunnel_mode_was_running -and $mode -eq 'stopped') {
+    # SCM stop does not change Mode. Persist a user's explicit OFF for the GUI.
+    $marker.was_tunnel_active = $false
+    return 1
+  }
+  if ($marker.was_tunnel_active -or $mode -eq 'running') { return 4 }
+  return 1
+}
 function Restore-Tunnel {
-  $controlPath = 'HKLM:\SOFTWARE\MIGA\Tunnel'
   $configPath = [IO.Path]::Combine($installDir, 'config.json')
   $receiptPath = [IO.Path]::Combine($installDir, 'config.applied.sha256')
-  $autoConnect = (Get-ItemPropertyValue -LiteralPath $controlPath -Name Mode) -eq 'running'
-  $expectedState = if ($marker.was_tunnel_active -or $autoConnect) { 4 } else { 1 }
   $connectSent = $false
   $reason = 'control_not_ready'
   try {
     $service = Get-Service -Name 'MigaClient' -ErrorAction Stop
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
       $service.Refresh()
-      if ($service.Status -eq 'Stopped') { $service.Start() }
+      if ($service.Status -in 'Stopped', 'StopPending') {
+        if ($service.StartType -eq 'Disabled') { return 'service_disabled' }
+        if ($service.Status -eq 'StopPending') {
+          $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(8))
+        }
+        $service.Start()
+      }
       $timer = [Diagnostics.Stopwatch]::StartNew()
       do {
         $servicePid = [MigaRecoveryNative]::ServicePid()
@@ -717,6 +730,7 @@ function Restore-Tunnel {
               [uint32]$Matches[1] -eq $servicePid -and [uint64]$Matches[2] -gt 0) {
             $state = [int]$Matches[3]
             $tunnelError = [uint32]$Matches[4]
+            $expectedState = Get-ExpectedTunnelState
             $reason = if ($tunnelError) { 'tunnel_error_' + $tunnelError } else { 'tunnel_not_ready' }
             if ($state -eq $expectedState -and $tunnelError -eq 0) {
               $confirmed = $expectedState -eq 1
@@ -731,11 +745,13 @@ function Restore-Tunnel {
                 } catch { }
               }
               if ($confirmed -and [MigaRecoveryNative]::ServicePid() -eq $servicePid -and
-                  (Get-ItemPropertyValue -LiteralPath $controlPath -Name Status) -eq $status) { return $null }
+                  (Get-ItemPropertyValue -LiteralPath $controlPath -Name Status) -eq $status -and
+                  (Get-ExpectedTunnelState) -eq $expectedState) { return $null }
             }
-            if ($expectedState -eq 4 -and $state -eq 1 -and -not $connectSent) {
-              # Start only a previously active tunnel, once. A second service start
-              # can recover a failed service initialization or stale control receipt.
+            if ($expectedState -eq 4 -and $state -eq 1 -and -not $connectSent -and
+                -not $marker.tunnel_mode_was_running -and (Get-ExpectedTunnelState) -eq 4) {
+              # Legacy snapshots can require Connect. A persisted running mode
+              # already starts the tunnel with SCM and must never overwrite OFF.
               $connectSent = $true
               $service.ExecuteCommand(129)
             }
@@ -743,7 +759,8 @@ function Restore-Tunnel {
         }
         Start-Sleep -Milliseconds 250
       } while ($timer.Elapsed.TotalSeconds -lt 12)
-      if ($attempt -eq 0 -and $reason -eq 'control_not_ready' -and $marker.was_tunnel_active) {
+      if ($attempt -eq 0 -and $reason -eq 'control_not_ready' -and $marker.was_tunnel_active -and
+          $service.StartType -ne 'Disabled' -and (Get-ExpectedTunnelState) -eq 4) {
         $service.Refresh()
         if ($service.Status -eq 'Running') { $service.Stop() }
         $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(8))
@@ -759,15 +776,9 @@ function Restore-Tunnel {
   }
   return $reason
 }
-$vpnTurnedOff = $code -ne 0 -and -not $reboot -and $marker.was_service_running -and
-  $marker.tunnel_state_captured -and $marker.was_tunnel_active -and
-  (Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\MIGA\Tunnel' -Name Mode) -eq 'stopped'
-if ($vpnTurnedOff) {
-  # The updater stops the service without changing Mode. A saved OFF supersedes
-  # the older active snapshot, including for the GUI's subsequent readiness check.
-  $marker.was_tunnel_active = $false
-  Write-Log 'recovery: preserving VPN switched off during the update'
-} elseif ($marker.was_service_running -and -not $reboot) {
+$controlPath = 'HKLM:\SOFTWARE\MIGA\Tunnel'
+if ($marker.tunnel_mode_was_running) { $null = Get-ExpectedTunnelState }
+if ($marker.was_service_running -and -not $reboot) {
   $serviceHash = if ($code -eq 0) { $marker.service_sha256 } else { $marker.previous_service_sha256 }
   $driverHash = if ($code -eq 0) { $marker.windivert_sha256 } else { $marker.previous_windivert_sha256 }
   $reason = 'service_files_mismatch'
