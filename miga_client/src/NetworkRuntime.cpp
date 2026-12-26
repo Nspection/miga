@@ -1567,6 +1567,8 @@ void NetworkRuntime::Impl::Deliver(const Server* remote,DecodedPacket payload,st
 
 void NetworkRuntime::Impl::PacketReceived(uint8_t* bytes, size_t size, WINDIVERT_ADDRESS address, Clock::time_point capturedAt) {
     ++captured;
+    if (size >= 20 && (bytes[0] >> 4) == 4 &&
+        RejectUnknownFakeIp(Read32(bytes + (address.Outbound ? 16 : 12)))) return;
     if (address.Outbound && address.IPv6 && size >= 40 && bytes[6] == 58) {
         if (size < 48 || bytes[40] != 128 || bytes[41] || Read16(bytes + 4) != size - 40) {
             Drop("invalid_echo6");
@@ -1702,11 +1704,18 @@ bool NetworkRuntime::Impl::PreserveSystemDns(const uint8_t* bytes, const PacketV
     return windowsRoutes.PreserveSystemDns(name, endpoint, !tuple.ipv6 && privateAddress, tuple.protocol == 6);
 }
 
+bool NetworkRuntime::Impl::RejectUnknownFakeIp(uint32_t ip) {
+    if (!syntheticDns.HistoryUnknown() || !SyntheticDnsStore::CanIssue(ip)) return false;
+    Drop("synthetic_dns_history_unknown");
+    return true;
+}
+
 bool NetworkRuntime::Impl::HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, WINDIVERT_ADDRESS address, size_t length) {
     if (!SyntheticDnsStore::Contains(ip) || ip == SyntheticDnsStore::DiagnosticEchoAddress) return false;
+    if (RejectUnknownFakeIp(ip)) return true;
     const auto route = windowsRoutes.FakeIpRoute(ip);
     if (route == false) return false;
-    if (syntheticDns.Issued(ip) || (route == true && syntheticDns.HistoryUnknown())) {
+    if (syntheticDns.Issued(ip)) {
         Drop("synthetic_dns_route_conflict");
         return true;
     }

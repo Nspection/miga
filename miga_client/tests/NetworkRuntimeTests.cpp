@@ -493,7 +493,14 @@ void DnsTests() {
 }
 
 namespace miga::runtime {
+struct SyntheticDnsStoreTests {
+    static void SetHistoryUnknown(SyntheticDnsStore& store, bool unknown) { store.historyUnknown_ = unknown; }
+};
+
 struct SyntheticDnsResolverTestAccess {
+    static void SetHistoryUnknown(SyntheticDnsResolver& resolver, bool unknown) {
+        SyntheticDnsStoreTests::SetHistoryUnknown(resolver.store_, unknown);
+    }
     static std::optional<uint32_t> Allocate(SyntheticDnsResolver& resolver, const std::string& name) {
         return resolver.Allocate({name, 0, 0x08080808, 0xc0000201, 7});
     }
@@ -505,8 +512,9 @@ struct SyntheticDnsResolverTestAccess {
 }
 
 struct TunnelRouteCacheTestAccess {
-    static void SetFakeIpRoutes(TunnelRouteCache& routes, std::vector<std::pair<uint32_t, uint32_t>> entries = {}) {
-        routes.fakeIpRoutesKnown_ = true;
+    static void SetFakeIpRoutes(TunnelRouteCache& routes, std::vector<std::pair<uint32_t, uint32_t>> entries = {},
+        bool known = true) {
+        routes.fakeIpRoutesKnown_ = known;
         routes.fakeIpRoutes_ = std::move(entries);
         routes.fakeIpRevision_ = routes.Revision();
         routes.fakeIpChecked_ = Clock::now() + std::chrono::hours(1);
@@ -1189,6 +1197,7 @@ struct NetworkRuntimeTests {
         LocalDnsTests(logger, source);
         SyntheticDnsNetworkTests(logger, source);
         CorporateVpnTests(logger, source);
+        UnknownFakeIpHistoryTests(logger, source);
         StopReaderTests(logger, source);
         FullRoutingTests(logger, source);
         PacketDelayTests();
@@ -2490,6 +2499,55 @@ struct NetworkRuntimeTests {
         Pump(*runtime);
         assert(submissions.size() == before + 11 && submissions.back() == *dnsReply.bytes);
         assert(!runtime->dns.Select(*runtime->config, "unrelated.exe", 0xcb007166, Clock::now()));
+    }
+
+    static void UnknownFakeIpHistoryTests(Logger& logger, ConfigManager& source) {
+        auto runtime = Fixture(logger, source);
+        auto& windows = runtime->windowsRoutes;
+        SyntheticDnsResolverTestAccess::SetHistoryUnknown(runtime->syntheticDns, true);
+        constexpr auto stale = SyntheticDnsStore::FirstAddress;
+        const auto packet = [](uint32_t peer, bool outbound, bool tcp) {
+            auto item = MakePacket(tcp, outbound ? 53501 : 3389, outbound ? 3389 : 53501);
+            Write32(item.bytes->data() + (outbound ? 16 : 12), peer);
+            if (!outbound && tcp) (*item.bytes)[33] = 0x12;
+            item.address.Outbound = outbound;
+            assert(item.view.Read(item.bytes->data(), item.bytes->size()));
+            return item;
+        };
+
+        for (const auto route : {std::optional<bool>{}, std::optional<bool>{false}, std::optional<bool>{true}}) {
+            TunnelRouteCacheTestAccess::SetFakeIpRoutes(windows, route == true ?
+                std::vector<std::pair<uint32_t, uint32_t>>{{stale, stale}} : std::vector<std::pair<uint32_t, uint32_t>>{},
+                route.has_value());
+            assert(windows.FakeIpRoute(stale) == route);
+            const auto count = submissions.size();
+            for (const auto outbound : {false, true}) for (const auto tcp : {false, true}) {
+                Receive(*runtime, packet(stale, outbound, tcp));
+                Pump(*runtime);
+                assert(submissions.size() == count && runtime->waiting.empty());
+            }
+            // An ordinary LAN host still uses the system path in both directions.
+            for (const auto outbound : {false, true}) {
+                const auto local = packet(0xc0a80101, outbound, false);
+                const auto before = submissions.size();
+                Receive(*runtime, local);
+                assert(submissions.size() == before + 1 && submissions.back() == *local.bytes &&
+                    lastSubmissionOutbound == outbound);
+            }
+        }
+
+        const auto count = submissions.size();
+        const auto deferred = packet(stale, true, true);
+        runtime->Send(deferred, {}, false);
+        assert(submissions.size() == count);
+        SyntheticDnsResolverTestAccess::SetHistoryUnknown(runtime->syntheticDns, false);
+        for (const auto outbound : {false, true}) {
+            const auto corporate = packet(stale, outbound, true);
+            const auto before = submissions.size();
+            Receive(*runtime, corporate);
+            assert(submissions.size() == before + 1 && submissions.back() == *corporate.bytes &&
+                lastSubmissionOutbound == outbound);
+        }
     }
 
     static void StopReaderTests(Logger& logger, ConfigManager& source) {

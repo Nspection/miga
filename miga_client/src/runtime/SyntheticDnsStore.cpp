@@ -8,20 +8,23 @@
 
 namespace miga::runtime {
 namespace {
-constexpr uint32_t FirstAddress = SyntheticDnsStore::DiagnosticEchoAddress + 1;
-constexpr uint32_t LastAddress = 0xc613fffe;
-constexpr size_t Capacity = LastAddress - FirstAddress + 1;
+constexpr size_t Capacity = SyntheticDnsStore::LastAddress - SyntheticDnsStore::FirstAddress + 1;
 constexpr size_t Words = (Capacity + 63) / 64;
 constexpr uint64_t Padding = ~uint64_t{0} << (Capacity % 64);
 static_assert(Capacity % 64 != 0);
 
-// A previous service without a bitmap may already have issued addresses
-// during this Windows boot. A clean installation has no PID receipt yet.
-bool MayHaveLegacyAddresses() {
+}
+
+// The older 1.3 service had no Tunnel key. On upgrade the installer sets
+// Status=idle but copies the old service state into Mode (ServiceState.cpp).
+bool SyntheticDnsStore::LegacyRisk(std::wstring_view status, std::wstring_view mode, bool writtenThisBoot) {
+    return writtenThisBoot && !(status == L"idle" && mode.empty());
+}
+
+bool SyntheticDnsStore::MayHaveLegacyAddresses() {
     HKEY tunnel = nullptr;
     const auto opened = RegOpenKeyExW(HKEY_LOCAL_MACHINE, LR"(SOFTWARE\MIGA\Tunnel)", 0,
         KEY_QUERY_VALUE | KEY_WOW64_64KEY, &tunnel);
-    if (opened == ERROR_FILE_NOT_FOUND || opened == ERROR_PATH_NOT_FOUND) return false;
     if (opened != ERROR_SUCCESS) return true;
     FILETIME written{}, now{};
     const auto queried = RegQueryInfoKeyW(tunnel, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -29,15 +32,16 @@ bool MayHaveLegacyAddresses() {
     wchar_t status[256]{};
     DWORD size = sizeof(status);
     const auto read = RegGetValueW(tunnel, nullptr, L"Status", RRF_RT_REG_SZ, nullptr, status, &size);
+    wchar_t mode[64]{};
+    size = sizeof(mode);
+    const auto readMode = RegGetValueW(tunnel, nullptr, L"Mode", RRF_RT_REG_SZ, nullptr, mode, &size);
     RegCloseKey(tunnel);
-    if (read == ERROR_FILE_NOT_FOUND || (read == ERROR_SUCCESS && std::wstring_view(status) == L"idle")) return false;
-    if (queried != ERROR_SUCCESS || read != ERROR_SUCCESS) return true;
+    if (queried != ERROR_SUCCESS || read != ERROR_SUCCESS || readMode != ERROR_SUCCESS) return true;
     GetSystemTimeAsFileTime(&now);
     const auto ticks = [](FILETIME value) {
         return (uint64_t{value.dwHighDateTime} << 32) | value.dwLowDateTime;
     };
-    return ticks(written) + (GetTickCount64() + 2000) * 10000 >= ticks(now);
-}
+    return LegacyRisk(status, mode, ticks(written) + (GetTickCount64() + 2000) * 10000 >= ticks(now));
 }
 
 void SyntheticDnsStore::Restore(std::vector<uint64_t> words, SaveHistory save) {
@@ -140,7 +144,7 @@ std::optional<uint32_t> SyntheticDnsStore::FindOrAllocate(std::string_view name,
 }
 
 bool SyntheticDnsStore::Issued(uint32_t address) const {
-    if (address < FirstAddress || address > LastAddress) return false;
+    if (!CanIssue(address)) return false;
     const auto offset = address - FirstAddress;
     return (issued_[offset / 64].load(std::memory_order_acquire) & (uint64_t{1} << (offset % 64))) != 0;
 }

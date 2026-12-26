@@ -9,6 +9,11 @@ using namespace miga::runtime;
 namespace miga::runtime {
 struct SyntheticDnsStoreTests {
     static void Restart() {
+        assert(!SyntheticDnsStore::LegacyRisk(L"idle", L"", true));
+        assert(SyntheticDnsStore::LegacyRisk(L"idle", L"running", true));
+        assert(SyntheticDnsStore::LegacyRisk(L"idle", L"stopped", true));
+        assert(SyntheticDnsStore::LegacyRisk(L"42:1:1:0", L"", true));
+        assert(!SyntheticDnsStore::LegacyRisk(L"42:1:1:0", L"running", false));
         std::vector<uint64_t> saved(2048);
         const auto persist = [&](std::span<const uint64_t> words) {
             saved.assign(words.begin(), words.end());

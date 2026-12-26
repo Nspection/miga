@@ -22,10 +22,15 @@ public:
     bool Issued(uint32_t address) const;
     uint32_t LastAllocated() const { return lastAllocated_.load(std::memory_order_relaxed); }
     static constexpr uint32_t DiagnosticEchoAddress = 0xc6120001;
+    static constexpr uint32_t FirstAddress = DiagnosticEchoAddress + 1;
+    static constexpr uint32_t LastAddress = 0xc613fffe;
+    static constexpr bool CanIssue(uint32_t address) { return FirstAddress <= address && address <= LastAddress; }
     static constexpr bool Contains(uint32_t address) { return (address & 0xfffe0000u) == 0xc6120000u; }
 
 private:
     friend struct SyntheticDnsStoreTests;
+    static bool MayHaveLegacyAddresses();
+    static bool LegacyRisk(std::wstring_view status, std::wstring_view mode, bool writtenThisBoot);
     using SaveHistory = std::function<bool(std::span<const uint64_t>)>;
     void Restore(std::vector<uint64_t> words, SaveHistory save);
     SaveHistory save_;

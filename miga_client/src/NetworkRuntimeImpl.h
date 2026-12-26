@@ -203,6 +203,7 @@ struct NetworkRuntime::Impl {
     void Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRESS address, PacketView view, Clock::time_point capturedAt);
     void PacketReceived(uint8_t* bytes, size_t size, WINDIVERT_ADDRESS address, Clock::time_point capturedAt = Clock::now());
     bool PreserveSystemDns(const uint8_t* bytes, const PacketView& view, uint32_t interfaceIndex, bool inbound = false);
+    bool RejectUnknownFakeIp(uint32_t ip);
     bool HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, WINDIVERT_ADDRESS address, size_t length);
     void Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, const PacketView& view, bool allowSyntheticDns,
         Clock::time_point capturedAt, bool waitedForRoute = false);
