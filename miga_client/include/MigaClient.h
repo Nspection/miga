@@ -18,6 +18,9 @@ private:
     std::uint32_t m_TunnelCommand = 0;
     bool m_CommandBusy = false;
     std::uint32_t StartTunnel();
+    enum class Cleanup { None, Runtime, Dns };
+    Cleanup m_Cleanup = Cleanup::None; // Owned by the serial service command loop.
+    std::uint32_t FinishCleanup();
     std::uint32_t StopTunnel();
     std::mutex m_ServiceMutex;
     std::condition_variable m_ServiceWake;

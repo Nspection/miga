@@ -19,7 +19,9 @@ public:
     }
     explicit SyntheticDnsResolver(Logger* logger = nullptr) : logger_(logger) {}
     ~SyntheticDnsResolver();
+    void EnableServiceHistory() { store_.EnableServiceHistory(); }
     std::optional<uint32_t> Preflight(bool enabled);
+    bool Issued(uint32_t ip) const { return store_.Issued(ip); }
     uint32_t LastAllocated() const { return store_.LastAllocated(); }
     void Stop();
     void SetNetworkRevision(const TunnelRouteCache& routes);
@@ -101,6 +103,7 @@ private:
     DeadlineIndex<uint16_t> retirement_;
     Clock::time_point nextCheck_{};
     uint64_t revision_ = 0;
+    const TunnelRouteCache* routes_ = nullptr;
     SOCKET socket_ = INVALID_SOCKET;
     std::atomic<uint16_t> port_{0};
     uint64_t version_ = 0;

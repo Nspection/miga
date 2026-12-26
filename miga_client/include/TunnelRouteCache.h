@@ -12,6 +12,8 @@
 #include <chrono>
 #include <unordered_map>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 class TunnelRouteCache {
@@ -29,10 +31,13 @@ public:
         std::chrono::steady_clock::time_point checked{};
     };
     uint64_t Revision() const;
+    // No address requests a check of the whole synthetic range. Nullopt means the routing table was unavailable.
+    std::optional<bool> FakeIpRoute(uint32_t address = 0) const;
+    bool PreserveSystemDns(std::string_view name, uint32_t interfaceIndex, uint32_t privateServer);
     bool InterfaceChangedSince(uint32_t index, uint64_t revision) const;
     ~TunnelRouteCache();
     DWORD Start();
-    void Stop();
+    DWORD Stop();
     DWORD Resolve(uint32_t destination, Route& route) const;
     uint32_t LocalInterface(uint32_t address, uint32_t preferred);
     uint32_t LocalInterface6(const std::array<uint8_t, 16>& address, uint32_t preferred);
@@ -49,6 +54,14 @@ private:
     static bool SameRouter(const MIB_IPNET_ROW2& neighbor4, const MIB_IPNET_ROW2* neighbor6,
         const std::array<uint8_t, 16>& server);
     void RefreshRouterDns();
+    void RefreshDnsPolicy(uint64_t revision);
+    std::mutex dnsPolicyMutex_;
+    uint64_t dnsPolicyRevision_ = 0;
+    std::chrono::steady_clock::time_point dnsPolicyChecked_{};
+    bool hasDnsPolicy_ = false;
+    std::vector<std::wstring> dnsSuffixes_;
+    std::vector<uint32_t> dnsVirtualInterfaces_;
+    std::vector<std::pair<uint32_t, uint32_t>> dnsGateways_;
     std::vector<RouterDns> routerDns_;
     uint64_t routerDnsRevision_ = 0;
     std::chrono::steady_clock::time_point routerDnsChecked_{};
@@ -58,6 +71,11 @@ private:
     uint64_t localInterfacesRevision_ = 0;
     friend struct TunnelRouteCacheTestAccess;
     void Changed(uint32_t index);
+    mutable std::mutex fakeIpMutex_;
+    mutable uint64_t fakeIpRevision_ = 0;
+    mutable std::chrono::steady_clock::time_point fakeIpChecked_{};
+    mutable bool fakeIpRoutesKnown_ = false;
+    mutable std::vector<std::pair<uint32_t, uint32_t>> fakeIpRoutes_;
     mutable std::mutex changeMutex_;
     std::unordered_map<uint32_t, uint64_t> changedAt_;
     uint64_t allChangedAt_ = 1;

@@ -61,7 +61,12 @@ namespace MIGA_Agent.Services
             finally { CloseServiceHandle(manager); }
         }
 
-        internal readonly record struct TunnelStatus(ulong Sequence, ServiceControllerStatus State, uint Error);
+        internal readonly record struct TunnelStatus(ulong Sequence, ServiceControllerStatus State, uint Error)
+        {
+            // A stopped data path can still have outstanding cleanup in the service.
+            internal bool Confirms(ServiceControllerStatus expected) =>
+                State == expected && (expected != ServiceControllerStatus.Stopped || Error == 0);
+        }
 
         internal static TunnelStatus ParseTunnelStatus(string? value, uint processId)
         {
@@ -100,7 +105,7 @@ namespace MIGA_Agent.Services
         {
             var service = RequireStatus();
             var before = ReadTunnel(service);
-            if (before.State == expected) return;
+            if (before.Confirms(expected)) return;
             var pending = expected == ServiceControllerStatus.Running
                 ? ServiceControllerStatus.StartPending : ServiceControllerStatus.StopPending;
             if (before.State != pending)

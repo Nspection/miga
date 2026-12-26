@@ -15,6 +15,9 @@ std::string events;
 bool running = false;
 bool configured = false;
 bool flushOk = true;
+int transientFailures = 0;
+bool writeOk = true;
+bool closeOk = true;
 
 void Check(bool value, const char* reason) {
     if (!value) { std::cerr << reason << std::endl; std::exit(1); }
@@ -31,7 +34,10 @@ namespace miga::service {
 std::wstring TestRead(const wchar_t*) { return mode; }
 DWORD TestWrite(const wchar_t* name, const std::wstring& value) {
     std::lock_guard lock(gate);
-    if (std::wstring(name) == L"Mode") mode = value;
+    if (std::wstring(name) == L"Mode") {
+        if (!writeOk) return ERROR_ACCESS_DENIED;
+        mode = value;
+    }
     else state = value;
     changed.notify_one();
     return ERROR_SUCCESS;
@@ -53,16 +59,27 @@ int ConfigManager::GetLogLevel() const { return 0; }
 struct NetworkRuntime::Impl {};
 NetworkRuntime::NetworkRuntime(ConfigManager*, Logger*) {}
 NetworkRuntime::~NetworkRuntime() = default;
+void NetworkRuntime::EnableServiceHistory() {}
 bool NetworkRuntime::Start() { return false; }
 bool NetworkRuntime::StartFromConfig() { events += "start "; running = true; return true; }
-void NetworkRuntime::Stop() { events += "stop "; running = false; }
+unsigned long NetworkRuntime::Stop() {
+    events += "stop ";
+    running = false;
+    return closeOk ? ERROR_SUCCESS : ERROR_BUSY;
+}
 bool NetworkRuntime::IsRunning() const { return running; }
 bool NetworkRuntime::IsFullRouting() const { return false; }
 bool NetworkRuntime::ReloadConfig(const std::string&, std::string* revision) {
     events += "reload "; *revision = "updated"; return true;
 }
 void NetworkRuntime::RememberNegotiatedProfiles(std::unordered_set<std::string>&) const {}
-bool ServiceManager::FlushDnsCache() { events += "flush "; return flushOk; }
+bool ServiceManager::FlushDnsCache() {
+    events += "flush ";
+    if (flushOk && !transientFailures) return true;
+    if (transientFailures) --transientFailures;
+    SetLastError(ERROR_GEN_FAILURE);
+    return false;
+}
 ProtocolProfiles::~ProtocolProfiles() = default;
 void ProtocolProfiles::StartStorage() {}
 void ProtocolProfiles::Stop() {}
@@ -99,8 +116,53 @@ int main() {
     events.clear();
     send(129);
     Await(L":12:4:0");
+    writeOk = false;
+    events.clear();
+    send(130);
+    Await(L":14:4:5");
+    Check(running && mode == L"running" && events.empty(), "failed mode write tore down the tunnel");
+    writeOk = true;
+    flushOk = false;
+    send(130);
+    Await(L":16:1:31");
+    Check(!running && mode == L"stopped" && !fs::exists(appliedConfig), "DNS failure left the tunnel active");
+    Check(events == "stop flush flush flush ", "DNS retries were not bounded or repeated teardown");
+    events.clear();
+    flushOk = true;
+    send(130);
+    Await(L":17:1:0");
+    Check(events == "flush ", "disconnect retry acknowledged success without retrying just DNS");
+    events.clear();
+    send(129);
+    Await(L":19:4:0");
+    closeOk = false;
+    events.clear();
+    send(130);
+    Await(L":21:1:170");
+    Check(events == "stop stop stop ", "cleanup flushed DNS before releasing the runtime");
+    events.clear();
+    send(129);
+    Await(L":23:1:170");
+    Check(!running && events == "stop stop stop ", "started a tunnel over unresolved handles");
+    closeOk = true;
+    events.clear();
+    send(129);
+    Await(L":25:4:0");
+    Check(events == "stop flush start flush ", "cleanup did not finish before reconnect");
+    events.clear();
+    transientFailures = 1;
+    send(130);
+    Await(L":27:1:0");
+    Check(!running && events == "stop flush flush ", "temporary DNS failure repeated teardown");
+    events.clear();
+    send(130);
+    Await(L":28:1:0");
+    Check(events.empty(), "repeated disconnect touched a clean runtime");
+    send(129);
+    Await(L":30:4:0");
+    events.clear();
     client.RequestStop();
-    Check(service.get() == ERROR_SUCCESS && mode == L"running" && events == "start flush stop flush ",
+    Check(service.get() == ERROR_SUCCESS && mode == L"running" && events == "stop flush ",
         "SCM shutdown must preserve desired state and flush DNS");
     fs::current_path("..");
     Check(fs::remove(path), "receipt cleanup");

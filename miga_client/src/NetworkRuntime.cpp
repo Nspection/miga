@@ -155,7 +155,8 @@ bool NetworkRuntime::Start() {
     try { if (impl_->Start()) return true; } catch (...) { impl_->Error("runtime_start_failed", ERROR_NOT_ENOUGH_MEMORY); }
     impl_->Stop(); return false;
 }
-void NetworkRuntime::Stop() { impl_->Stop(); }
+unsigned long NetworkRuntime::Stop() { return impl_->Stop(); }
+void NetworkRuntime::EnableServiceHistory() { impl_->syntheticDns.EnableServiceHistory(); }
 bool NetworkRuntime::ReloadConfig(const std::string& path, std::string* revision) { return impl_->Reload(path, revision); }
 bool NetworkRuntime::IsRunning() const { return impl_->running.load() && WaitForSingleObject(impl_->stop, 0) == WAIT_TIMEOUT; }
 
@@ -618,13 +619,14 @@ void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
     if (Clock::now() >= item.ticket->expires) return;
     // Registered DNS has its own deadline and retry. Never enqueue it in the
     // longer interface/session queues, even if readiness changed since Query.
+    const bool systemDns = PreserveSystemDns(packet.bytes->data(), packet.view, packet.address.Network.IfIdx);
     if (route.kind == FlowRoute::Kind::Direct) {
         auto address = packet.address;
         auto bytes = packet.bytes->data();
         WinDivertHelperCalcChecksums(bytes, static_cast<UINT>(packet.view.length), &address, 0);
         if ((!item.ticket->networkRevision || item.ticket->networkRevision == windowsRoutes.Revision()) &&
             reinject.SendDirect(network, bytes, packet.view.length, address, nullptr)) return;
-    } else if (auto server = config->ById(route.serverId); server && server->transport->ReadyForDns()) {
+    } else if (auto server = config->ById(route.serverId); !systemDns && server && server->transport->ReadyForDns()) {
         auto ready = routes.find(route.serverId);
         if (ready != routes.end() && ready->second.mtu && ready->second.revision == windowsRoutes.Revision()) {
             if (Transmit(packet.bytes->data(), packet.view, packet.address, route, true, *server, ready->second,
@@ -861,7 +863,9 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
         }
         const auto now = Clock::now();
         syntheticDns.SetNetworkRevision(windowsRoutes);
-        const bool synthetic = SyntheticDnsResolver::Contains(*current, packet.view.tuple.remoteIp);
+        const auto ip = packet.view.tuple.remoteIp;
+        const bool synthetic = syntheticDns.Issued(ip) || (SyntheticDnsResolver::Contains(*current, ip) &&
+            windowsRoutes.FakeIpRoute(ip) != true);
         const bool directOnly = DirectIp::EchoProtocol(packet.view.tuple.protocol);
         auto owner = directOnly ? OwnerRecord{} : directory.Find(packet.view.tuple, packet.address.Timestamp, packet.view.syn, now);
         RouteDecision decision;
@@ -1243,6 +1247,8 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
         diagnostics.RejectFallback(packet.view.tuple, route)) { Drop("diagnostic_route_unconfirmed"); return; }
     auto* bytes = packet.bytes->data();
     auto address = packet.address;
+    if (address.Outbound && !packet.view.tuple.ipv6 &&
+        HandleFakeIpConflict(packet.view.tuple.remoteIp, bytes, address, packet.view.length)) return;
     if (route.kind == FlowRoute::Kind::Direct) {
         if (route.translatedIp) TranslateDirect(bytes, packet.view, address, route.translatedIp, false, dirty);
         else if (dirty) WinDivertHelperCalcChecksums(bytes, static_cast<UINT>(packet.view.length), &address, 0);
@@ -1371,9 +1377,11 @@ void NetworkRuntime::Impl::DrainSessions() {
         const auto flow = queues.find(FlowKey::From(packet.view.tuple));
         if (flow->second.front() != &*it) { ++it; continue; }
         const auto* server = config->ById(id);
-        if (!server || now - packet.received >= std::chrono::seconds(30)) {
+        const bool currentRouteAllowed = packet.view.tuple.ipv6 || !HandleFakeIpConflict(packet.view.tuple.remoteIp,
+            packet.bytes->data(), packet.address, packet.view.length);
+        if (currentRouteAllowed && (!server || now - packet.received >= std::chrono::seconds(30))) {
             Drop("session_not_ready");
-        } else {
+        } else if (currentRouteAllowed) {
             const auto ready = routes.find(id);
             if (ready == routes.end() || !ready->second.mtu || ready->second.revision != windowsRoutes.Revision()) {
                 QueueRouteRefresh();
@@ -1426,6 +1434,10 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRES
     if (!remote) {
         if (!view.tuple.ipv6 && syntheticDns.Port() && view.tuple.protocol == 17 && view.tuple.remotePort == syntheticDns.Port()) {
             SyntheticResponse(bytes, address, view, 0, capturedAt);
+            return;
+        }
+        if (PreserveSystemDns(bytes, view, address.Network.IfIdx, true)) {
+            reinject.SendDirect(network, bytes, size, address);
             return;
         }
         if (config->fullRoutingServerId && (view.tuple.ipv6 ? (view.tuple.local6[0] & 0xe0) == 0x20 : !Local(view.tuple.localIp))) {
@@ -1572,6 +1584,7 @@ void NetworkRuntime::Impl::PacketReceived(uint8_t* bytes, size_t size, WINDIVERT
     if (size >= 20 && (bytes[0] >> 4) == 4 && bytes[9] == 1) {
         if (address.Outbound) {
             PacketView view{};
+            if (HandleFakeIpConflict(Read32(bytes + 16), bytes, address, size)) return;
             if (SyntheticAddress(Read32(bytes + 16)) && !config->dnsResolverEnabled) Drop("synthetic_dns_disabled");
             else if (!DirectIp::Read(bytes, size, view) || bytes[view.header] != 8) Drop("invalid_echo");
             else Defer(bytes, size, address, view, {capturedAt, true});
@@ -1662,7 +1675,7 @@ void NetworkRuntime::Impl::SyntheticResponse(uint8_t* bytes, const WINDIVERT_ADD
         if (output.empty() && !wakeAddress) return;
         networkCommands.Push([this, current, output = std::move(output), wakeAddress] {
             if (prepared || config != current) return;
-            for (const auto& item : output) Send(item.packet, item.route, true);
+            for (const auto& item : output) SendDns(item);
             if (wakeAddress) RetrySynthetic(wakeAddress);
         });
     })) Drop("synthetic_dns_queue_full");
@@ -1673,14 +1686,46 @@ void NetworkRuntime::Impl::RetrySynthetic(uint32_t ip) {
         if (key.dstIp == ip && !group.readyGeneration) Request(key);
 }
 
+bool NetworkRuntime::Impl::PreserveSystemDns(const uint8_t* bytes, const PacketView& view, uint32_t interfaceIndex, bool inbound) {
+    const auto& tuple = view.tuple;
+    if ((inbound ? tuple.localPort : tuple.remotePort) != 53 || (tuple.protocol != 6 && tuple.protocol != 17)) return false;
+    if (tuple.ipv6 && ((inbound ? tuple.local6 : tuple.remote6)[0] & 0xfe) == 0xfc) return true;
+    const auto target = inbound ? tuple.localIp : tuple.remoteIp;
+    const bool privateAddress = Local(target) || (target & 0xffc00000u) == 0x64400000u ||
+        SyntheticDnsStore::Contains(target);
+    const auto privateServer = !tuple.ipv6 && privateAddress ? target : 0;
+    // A TCP handshake and an unrecognized UDP payload can rely only on endpoint and system policy.
+    DnsMessage message;
+    const std::string_view name = message.Read(bytes, view) && message.response == inbound ? message.question : std::string_view{};
+    return windowsRoutes.PreserveSystemDns(name, interfaceIndex, privateServer);
+}
+
+bool NetworkRuntime::Impl::HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, WINDIVERT_ADDRESS address, size_t length) {
+    if (!SyntheticDnsStore::Contains(ip) || ip == SyntheticDnsStore::DiagnosticEchoAddress) return false;
+    const auto route = windowsRoutes.FakeIpRoute(ip);
+    if (route == false) return false;
+    if (syntheticDns.Issued(ip)) {
+        Drop("synthetic_dns_route_conflict");
+        return true;
+    }
+    if (route != true) return false;
+    reinject.SendDirect(network, bytes, length, address);
+    return true;
+}
+
 void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, const PacketView& view,
     bool allowSyntheticDns, Clock::time_point capturedAt, bool waitedForRoute) {
+    if (!view.tuple.ipv6 && HandleFakeIpConflict(view.tuple.remoteIp, bytes, address, view.length)) return;
     const bool synthetic = SyntheticAddress(view.tuple.remoteIp);
     if (synthetic && !config->dnsResolverEnabled) {Drop("synthetic_dns_disabled"); return;}
+    if (!synthetic && PreserveSystemDns(bytes, view, address.Network.IfIdx)) {
+        reinject.SendDirect(network, bytes, view.length, address);
+        return;
+    }
     const auto& remote6 = view.tuple.remote6;
     const bool routerDns = view.tuple.ipv6 && !config->fullRoutingServerId &&
         remote6[0] == 0xfe && (remote6[1] & 0xc0) == 0x80;
-    if ((!view.tuple.ipv6 || routerDns) && allowSyntheticDns && config->dnsResolverEnabled && !synthetic &&
+    if ((!view.tuple.ipv6 || routerDns) && allowSyntheticDns && config->dnsResolverEnabled && !synthetic && windowsRoutes.FakeIpRoute() == false &&
         view.tuple.protocol == 17 && view.tuple.remotePort == 53) {
         auto current = config;
         Packet packet{buffers.Copy(bytes, view.length), address, view, Clock::now(), capturedAt, !config->fullRoutingServerId};
@@ -1692,8 +1737,9 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
             const auto owner = directory.Find(packet.view.tuple, packet.address.Timestamp, false, now);
             const auto* server = owner ? current->Process(owner->owner->process->Name()) : nullptr;
             syntheticDns.SetNetworkRevision(windowsRoutes);
-            const auto handled = syntheticDns.Query(packet, *current, buffers, now, output,
-                server ? server->transport->id : 0, &windowsRoutes);
+            const auto handled = !PreserveSystemDns(packet.bytes->data(), packet.view, packet.address.Network.IfIdx) &&
+                windowsRoutes.FakeIpRoute() == false && syntheticDns.Query(packet, *current, buffers, now, output,
+                    server ? server->transport->id : 0, &windowsRoutes);
             FlushDns(current, {});
             if (handled && output.empty()) return;
             networkCommands.Push([this, packet, current, handled, output = std::move(output), now,
@@ -1877,8 +1923,8 @@ bool NetworkRuntime::Impl::UpdateReader(const Configuration& next, uint8_t proto
     }
     if (!api.shutdown(readers[readers.size() - 2], WINDIVERT_SHUTDOWN_RECV)) {
         Error("reply_filter_shutdown_failed", GetLastError());
-        api.close(handle);
-        readers.pop_back();
+        if (CloseDivert(handle) == ERROR_SUCCESS) readers.pop_back();
+        else Halt();
         return false;
     }
     if (plan.broad) {
@@ -1937,9 +1983,20 @@ void NetworkRuntime::Impl::RankAcks(Clock::time_point now) {
 
 bool NetworkRuntime::Impl::AdvanceReader() {
     if (readers.size() < 2) return false;
-    api.close(readers.front());
+    if (CloseDivert(readers.front()) != ERROR_SUCCESS) return false;
     readers.pop_front();
     return true;
+}
+
+DWORD NetworkRuntime::Impl::CloseDivert(HANDLE& handle) {
+    if (handle == INVALID_HANDLE_VALUE) return ERROR_SUCCESS;
+    if (api.close(handle)) {
+        handle = INVALID_HANDLE_VALUE;
+        return ERROR_SUCCESS;
+    }
+    const auto error = GetLastError();
+    Error("divert_close_failed", error);
+    return error ? error : ERROR_GEN_FAILURE;
 }
 
 bool NetworkRuntime::Impl::Issue(Receive& receive) {
@@ -2222,7 +2279,7 @@ void NetworkRuntime::Impl::NetworkLoop() {
 bool NetworkRuntime::Impl::Start() {
     if (running.load() && WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) return true;
     if (!stop) return false;
-    Stop();
+    if (Stop() != ERROR_SUCCESS) return false;
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
     winsock = true;
@@ -2232,6 +2289,7 @@ bool NetworkRuntime::Impl::Start() {
     ResetEvent(stop);
     networkCommands.Reset(); classifierCommands.Reset(); windowsCommands.Reset(); socketCommands.Reset();
     if (windowsRoutes.Start() != NO_ERROR || !reinject.Reset() || !tunnel.Reset()) return false;
+    windowsRoutes.FakeIpRoute();
     const auto dnsEnabled = restartRules ? restartDnsResolverEnabled : initial->GetDnsResolverEnabled();
     const auto dnsGuard = syntheticDns.Preflight(dnsEnabled);
     if (!dnsGuard) {
@@ -2258,15 +2316,15 @@ bool NetworkRuntime::Impl::Start() {
         readers.push_back(api.open(DirectIp::Filter, WINDIVERT_LAYER_NETWORK, 1, 0));
         if (readers.back() == INVALID_HANDLE_VALUE) {
             readers.clear();
-            api.close(network);
-            network = INVALID_HANDLE_VALUE;
+            if (CloseDivert(network) != ERROR_SUCCESS) return false;
         } else {
             installed.broad = true;
             UpdateReader(*config);
+            if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return false;
         }
     }
     if (network == INVALID_HANDLE_VALUE) network = api.open(DirectIp::Filter, WINDIVERT_LAYER_NETWORK, 0, 0);
-    if (network == INVALID_HANDLE_VALUE) {Error("network_open_failed", GetLastError()); api.close(socket); socket = INVALID_HANDLE_VALUE; return false;}
+    if (network == INVALID_HANDLE_VALUE) {Error("network_open_failed", GetLastError()); return false;}
     reinject.SetErrorHandler([this](DWORD code) {Error("reinject_send_failed", code);});
     tunnel.SetErrorHandler([this](DWORD code) {Error("tunnel_send_failed", code);});
     running.store(true);
@@ -2361,28 +2419,33 @@ bool NetworkRuntime::Impl::Start() {
     return true;
 }
 
-void NetworkRuntime::Impl::Stop() {
-    const bool active = running.load() || network != INVALID_HANDLE_VALUE || socket != INVALID_HANDLE_VALUE;
+DWORD NetworkRuntime::Impl::Stop() {
+    const bool wasRunning = running.load();
     running.store(false);
     SetEvent(stop);
     PublishConfiguration({});
     profiles.Stop();
     networkCommands.Close(); classifierCommands.Close(); windowsCommands.Close(); socketCommands.Close();
-    if (network != INVALID_HANDLE_VALUE) api.shutdown(network, WINDIVERT_SHUTDOWN_RECV);
-    if (socket != INVALID_HANDLE_VALUE) api.shutdown(socket, WINDIVERT_SHUTDOWN_RECV);
     for (auto* thread : {&networkThread, &socketThread, &classifierThread, &windowsThread, &maintenanceThread})
         if (thread->joinable()) thread->join();
     diagnostics.Stop();
+    const bool active = wasRunning || !readers.empty() || network != INVALID_HANDLE_VALUE || socket != INVALID_HANDLE_VALUE;
     if (active) {lastSummary = Clock::now() - std::chrono::seconds(5); Summary();}
-    windowsRoutes.Stop();
-    for (auto reader : readers) api.close(reader);
-    readers.clear();
+    auto error = windowsRoutes.Stop();
+    const auto release = [&](HANDLE& handle) {
+        if (handle == INVALID_HANDLE_VALUE) return;
+        // The workers have cancelled and joined their overlapped operations.
+        api.shutdown(handle, WINDIVERT_SHUTDOWN_RECV);
+        const auto code = CloseDivert(handle);
+        if (error == ERROR_SUCCESS) error = code;
+    };
+    for (auto& reader : readers) release(reader);
+    std::erase(readers, INVALID_HANDLE_VALUE);
+    release(network);
+    release(socket);
     ackSamples.clear();
     selectedAcks.clear();
     installed = {};
-    if (network != INVALID_HANDLE_VALUE) api.close(network);
-    if (socket != INVALID_HANDLE_VALUE) api.close(socket);
-    network = socket = INVALID_HANDLE_VALUE;
     networkCommands.Reset(); classifierCommands.Reset(); windowsCommands.Reset(); socketCommands.Reset();
     waiting.clear(); waitingPorts.clear(); waitingDeadlines.Clear(); pendingPackets = pendingBytes = 0;
     readyWaiting.clear(); classificationRetries.clear(); routePendingServers.clear(); routeRefreshPending.store(false); processes.Clear();
@@ -2393,7 +2456,8 @@ void NetworkRuntime::Impl::Stop() {
     preparingSessions.store({});
     syntheticDns.Stop();
     if (winsock) {WSACleanup(); winsock = false;}
-    if (active) logger->log(LOGGER_LEVEL_INFO, "network_runtime_stopped");
+    if (active && error == ERROR_SUCCESS) logger->log(LOGGER_LEVEL_INFO, "network_runtime_stopped");
+    return error;
 }
 
 bool NetworkRuntime::Impl::Reload(const std::string& path, std::string* revision) {

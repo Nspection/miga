@@ -105,7 +105,7 @@ void SyntheticDnsResolver::Stop() {
     retired_.clear();
     retirement_.Clear();
     version_ = 0;
-    store_.Clear();
+    routes_ = nullptr;
     queries_.clear();
     deadlines_.Clear();
     pending_.clear();
@@ -139,6 +139,7 @@ bool SyntheticDnsResolver::Configure(const Configuration& config) {
 }
 
 void SyntheticDnsResolver::SetNetworkRevision(const TunnelRouteCache& routes) {
+    routes_ = &routes;
     const auto revision = routes.Revision();
     if (revision_ == revision) return;
     const auto previous = std::exchange(revision_, revision);
@@ -166,6 +167,7 @@ void SyntheticDnsResolver::SetNetworkRevision(const TunnelRouteCache& routes) {
 }
 
 std::optional<uint32_t> SyntheticDnsResolver::Allocate(const Key& key) {
+    if (routes_ && routes_->FakeIpRoute() != false) return std::nullopt;
     const auto scope = ":" + std::to_string(key.upstream) + ":" + std::to_string(key.source) +
         ":" + std::to_string(key.interfaceIndex);
     auto ip = store_.FindOrAllocate(key.name, scope);

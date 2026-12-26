@@ -13,7 +13,8 @@ public:
     ~NetworkRuntime();
     bool Start();
     bool StartFromConfig();
-    void Stop();
+    unsigned long Stop();
+    void EnableServiceHistory();
     bool ReloadConfig(const std::string& path, std::string* revision = nullptr);
     bool IsRunning() const;
     bool IsFullRouting() const;

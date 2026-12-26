@@ -1,13 +1,139 @@
 #include "TunnelRouteCache.h"
 #include <algorithm>
+#include <memory>
 
 uint64_t TunnelRouteCache::Revision() const { return revision_.load(); }
+
+std::optional<bool> TunnelRouteCache::FakeIpRoute(uint32_t address) const {
+    constexpr uint32_t first = 0xc6120000, last = 0xc613ffff;
+    if (address && (address < first || address > last)) return false;
+    std::lock_guard lock(fakeIpMutex_);
+    const auto now = std::chrono::steady_clock::now();
+    const auto revision = Revision();
+    if (fakeIpRevision_ != revision || now - fakeIpChecked_ >= std::chrono::seconds(2)) {
+        PMIB_IPFORWARD_TABLE2 raw = nullptr;
+        fakeIpRoutesKnown_ = GetIpForwardTable2(AF_INET, &raw) == NO_ERROR;
+        const std::unique_ptr<MIB_IPFORWARD_TABLE2, decltype(&FreeMibTable)> table(raw, FreeMibTable);
+        fakeIpRoutes_.clear();
+        if (fakeIpRoutesKnown_) for (ULONG i = 0; i < table->NumEntries; ++i) {
+            const auto& route = table->Table[i];
+            const auto length = route.DestinationPrefix.PrefixLength;
+            if (!length || length > 32 || route.ValidLifetime == 0) continue;
+            const auto mask = ~uint32_t{0} << (32 - length);
+            const auto low = ntohl(route.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr) & mask;
+            const auto high = low | ~mask;
+            if (low <= last && high >= first) fakeIpRoutes_.emplace_back(low, high);
+        }
+        fakeIpChecked_ = now;
+        fakeIpRevision_ = revision;
+    }
+    if (!fakeIpRoutesKnown_) return std::nullopt;
+    if (!address) return !fakeIpRoutes_.empty();
+    return std::any_of(fakeIpRoutes_.begin(), fakeIpRoutes_.end(), [&](const auto& prefix) {
+        return prefix.first <= address && address <= prefix.second;
+    });
+}
+
+bool TunnelRouteCache::PreserveSystemDns(std::string_view name, uint32_t interfaceIndex, uint32_t privateServer) {
+    // DNS names in this path are normalized by the packet parser.
+    if ((!name.empty() && name.find('.') == std::string_view::npos) || name.ends_with(".local") ||
+        name.ends_with(".localhost") || name.ends_with(".home.arpa") || name.ends_with(".intranet") ||
+        name.ends_with(".internal") || name.ends_with(".corp") || name.ends_with(".lan") ||
+        name.ends_with(".in-addr.arpa") || name.ends_with(".ip6.arpa")) return true;
+    std::lock_guard lock(dnsPolicyMutex_);
+    const auto revision = Revision();
+    if (dnsPolicyRevision_ != revision ||
+        std::chrono::steady_clock::now() - dnsPolicyChecked_ >= std::chrono::seconds(2))
+        RefreshDnsPolicy(revision);
+    if (hasDnsPolicy_ || std::find(dnsVirtualInterfaces_.begin(), dnsVirtualInterfaces_.end(), interfaceIndex) !=
+        dnsVirtualInterfaces_.end()) return true;
+    if (privateServer && std::find(dnsGateways_.begin(), dnsGateways_.end(),
+        std::pair{interfaceIndex, privateServer}) == dnsGateways_.end()) return true;
+    for (const auto& suffix : dnsSuffixes_) {
+        if (suffix.empty() || suffix.size() > name.size()) continue;
+        const auto offset = name.size() - suffix.size();
+        if (offset && name[offset - 1] != '.') continue;
+        const auto tail = std::wstring(name.begin() + offset, name.end());
+        if (CompareStringOrdinal(tail.data(), static_cast<int>(tail.size()), suffix.data(),
+            static_cast<int>(suffix.size()), TRUE) == CSTR_EQUAL) return true;
+    }
+    return false;
+}
+
+void TunnelRouteCache::RefreshDnsPolicy(uint64_t revision) {
+    dnsPolicyRevision_ = revision;
+    dnsPolicyChecked_ = std::chrono::steady_clock::now();
+    hasDnsPolicy_ = false;
+    dnsSuffixes_.clear();
+    dnsVirtualInterfaces_.clear();
+    dnsGateways_.clear();
+    // Defer to Windows for all DNS while a local or Group Policy NRPT is present.
+    for (const auto path : {
+        L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient\\DnsPolicyConfig",
+        L"SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters\\DnsPolicyConfig"}) {
+        HKEY key = nullptr;
+        const auto opened = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
+        if (opened == ERROR_FILE_NOT_FOUND || opened == ERROR_PATH_NOT_FOUND) continue;
+        if (opened != ERROR_SUCCESS) { hasDnsPolicy_ = true; return; }
+        DWORD rules = 0;
+        const auto queried = RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, &rules,
+            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        RegCloseKey(key);
+        if (queried != ERROR_SUCCESS || rules) { hasDnsPolicy_ = true; return; }
+    }
+
+    const auto addSuffix = [&](const wchar_t* value) {
+        if (!value || !*value) return;
+        std::wstring suffix(value);
+        if (suffix.ends_with(L'.')) suffix.pop_back();
+        if (!suffix.empty()) dnsSuffixes_.push_back(std::move(suffix));
+    };
+    wchar_t primary[256]{};
+    DWORD primaryLength = static_cast<DWORD>(std::size(primary));
+    if (GetComputerNameExW(ComputerNameDnsDomain, primary, &primaryLength)) addSuffix(primary);
+    ULONG size = 15000;
+    std::vector<uint8_t> buffer;
+    IP_ADAPTER_ADDRESSES* adapters = nullptr;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        buffer.resize(size);
+        adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+        const auto code = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS |
+            GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+            GAA_FLAG_SKIP_FRIENDLY_NAME, nullptr, adapters, &size);
+        if (code == NO_ERROR) break;
+        adapters = nullptr;
+        if (code != ERROR_BUFFER_OVERFLOW) break;
+    }
+    if (!adapters) { hasDnsPolicy_ = true; return; }
+    for (auto adapter = adapters; adapter; adapter = adapter->Next) {
+        if (adapter->OperStatus != IfOperStatusUp) continue;
+        addSuffix(adapter->DnsSuffix);
+        if (adapter->Length >= sizeof(*adapter))
+            for (auto suffix = adapter->FirstDnsSuffix; suffix; suffix = suffix->Next) addSuffix(suffix->String);
+        MIB_IF_ROW2 entry{};
+        entry.InterfaceLuid = adapter->Luid;
+        const bool virtualInterface = adapter->IfType == IF_TYPE_PPP || adapter->IfType == IF_TYPE_TUNNEL ||
+            (GetIfEntry2(&entry) == NO_ERROR && !entry.InterfaceAndOperStatusFlags.HardwareInterface);
+        if (virtualInterface) {
+            if (adapter->IfIndex) dnsVirtualInterfaces_.push_back(adapter->IfIndex);
+            if (adapter->Ipv6IfIndex) dnsVirtualInterfaces_.push_back(adapter->Ipv6IfIndex);
+            continue;
+        }
+        for (auto gateway = adapter->FirstGatewayAddress; gateway; gateway = gateway->Next) {
+            const auto address = gateway->Address.lpSockaddr;
+            if (address && address->sa_family == AF_INET)
+                dnsGateways_.emplace_back(adapter->IfIndex,
+                    ntohl(reinterpret_cast<const sockaddr_in*>(address)->sin_addr.s_addr));
+        }
+    }
+}
 
 TunnelRouteCache::~TunnelRouteCache() { Stop(); }
 
 DWORD TunnelRouteCache::Start() {
-    Stop();
-    auto code = NotifyRouteChange2(AF_INET, RouteChanged, this, FALSE, &routeNotification_);
+    auto code = Stop();
+    if (code != NO_ERROR) return code;
+    code = NotifyRouteChange2(AF_INET, RouteChanged, this, FALSE, &routeNotification_);
     if (code == NO_ERROR) code = NotifyUnicastIpAddressChange(AF_UNSPEC, AddressChanged, this, FALSE, &addressNotification_);
     if (code == NO_ERROR) code = NotifyIpInterfaceChange(AF_INET, InterfaceChanged, this, FALSE, &interfaceNotification_);
     if (code != NO_ERROR) Stop();
@@ -15,11 +141,15 @@ DWORD TunnelRouteCache::Start() {
     return code;
 }
 
-void TunnelRouteCache::Stop() {
+DWORD TunnelRouteCache::Stop() {
+    DWORD error = NO_ERROR;
     for (auto* handle : { &routeNotification_, &addressNotification_, &interfaceNotification_ }) {
-        if (*handle) CancelMibChangeNotify2(*handle);
-        *handle = nullptr;
+        if (!*handle) continue;
+        const auto code = CancelMibChangeNotify2(*handle);
+        if (code == NO_ERROR) *handle = nullptr;
+        else if (error == NO_ERROR) error = code;
     }
+    return error;
 }
 
 DWORD TunnelRouteCache::Resolve(uint32_t destination, Route& route) const {

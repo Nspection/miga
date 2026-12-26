@@ -109,6 +109,7 @@
             auto cfg = *runtime->config;
             cfg.version += 100;
             TunnelRouteCache notifications;
+            TunnelRouteCacheTestAccess::SetFakeIpRoutes(notifications);
             runtime->syntheticDns.SetNetworkRevision(notifications);
             cfg.servers[0].rules.domainRules = {"zone.example"};
             cfg.Index();
@@ -615,6 +616,8 @@
             retry.clear();
             // A more specific route can appear on an unrelated interface.
             TunnelRouteCacheTestAccess::Change(routes, 8);
+            TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes);
+            TunnelRouteCacheTestAccess::SetDnsPolicy(routes);
             dnsResolver.SetNetworkRevision(routes);
             dnsResolver.Cleanup(now + std::chrono::seconds(2), *split, runtime->buffers, retry);
             const auto retryDirect = std::find_if(retry.begin(), retry.end(), [&](const auto& item) {
@@ -627,6 +630,8 @@
             Pump(*runtime);
 
             TunnelRouteCacheTestAccess::Change(routes, 7);
+            TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes);
+            TunnelRouteCacheTestAccess::SetDnsPolicy(routes);
             const auto changedResolver = uint32_t(0xc0a80301);
             TunnelRouteCacheTestAccess::SetPairedDns(routes, router, 7, {changedResolver, 0xc0000201, 7});
             for (auto& [id, route] : runtime->routes) route.revision = routes.Revision();

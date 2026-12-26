@@ -494,6 +494,9 @@ void DnsTests() {
 
 namespace miga::runtime {
 struct SyntheticDnsResolverTestAccess {
+    static std::optional<uint32_t> Allocate(SyntheticDnsResolver& resolver, const std::string& name) {
+        return resolver.Allocate({name, 0, 0x08080808, 0xc0000201, 7});
+    }
     static size_t Pending(const SyntheticDnsResolver& resolver) { return resolver.queries_.size(); }
     static void StartResolver(SyntheticDnsResolver& resolver) {
         assert(resolver.Preflight(true) == 0xc613ffffu);
@@ -502,6 +505,21 @@ struct SyntheticDnsResolverTestAccess {
 }
 
 struct TunnelRouteCacheTestAccess {
+    static void SetFakeIpRoutes(TunnelRouteCache& routes, std::vector<std::pair<uint32_t, uint32_t>> entries = {}) {
+        routes.fakeIpRoutesKnown_ = true;
+        routes.fakeIpRoutes_ = std::move(entries);
+        routes.fakeIpRevision_ = routes.Revision();
+        routes.fakeIpChecked_ = Clock::now() + std::chrono::hours(1);
+    }
+    static void SetDnsPolicy(TunnelRouteCache& routes, bool hasPolicy = false,
+        std::vector<std::wstring> suffixes = {}, std::vector<uint32_t> virtualInterfaces = {}) {
+        routes.hasDnsPolicy_ = hasPolicy;
+        routes.dnsSuffixes_ = std::move(suffixes);
+        routes.dnsVirtualInterfaces_ = std::move(virtualInterfaces);
+        routes.dnsGateways_ = {{0, 0xc0a80001}, {7, 0xc0a80001}, {7, 0xc0a80301}};
+        routes.dnsPolicyRevision_ = routes.Revision();
+        routes.dnsPolicyChecked_ = Clock::now() + std::chrono::hours(1);
+    }
     static void Change(TunnelRouteCache& routes, uint32_t index) { routes.Changed(index); }
     static bool SameRouter(const MIB_IPNET_ROW2& neighbor4, const MIB_IPNET_ROW2* neighbor6, const Ip6& server) {
         return TunnelRouteCache::SameRouter(neighbor4, neighbor6, server);
@@ -519,6 +537,8 @@ struct NetworkRuntimeTests {
     using Impl = NetworkRuntime::Impl;
     static std::unique_ptr<Impl> Fixture(Logger& logger, ConfigManager& source) {
         auto runtime = std::make_unique<Impl>(&source, &logger);
+        TunnelRouteCacheTestAccess::SetFakeIpRoutes(runtime->windowsRoutes);
+        TunnelRouteCacheTestAccess::SetDnsPolicy(runtime->windowsRoutes);
         runtime->config = std::make_shared<Configuration>(ConfigurationFixture());
         runtime->published.store(runtime->config);
         assert(runtime->reinject.Reset() && runtime->tunnel.Reset());
@@ -1166,6 +1186,8 @@ struct NetworkRuntimeTests {
         NoActiveServersTests(logger, source);
         LocalDnsTests(logger, source);
         SyntheticDnsNetworkTests(logger, source);
+        CorporateVpnTests(logger, source);
+        StopReaderTests(logger, source);
         FullRoutingTests(logger, source);
         PacketDelayTests();
         BootstrapDnsTests(logger, source);
@@ -2376,6 +2398,109 @@ struct NetworkRuntimeTests {
         Receive(*runtime, packet); Pump(*runtime);
         assert(submissions.size() == before + 2 && Read32(submissions.back().data() + 16) == 0xc6336401);
     }
+    static void CorporateVpnTests(Logger& logger, ConfigManager& source) {
+        auto runtime = Fixture(logger, source);
+        runtime->config->dnsResolverEnabled = true;
+        runtime->config->dnsResolverReserveRange = true;
+        runtime->config->dnsResolverReservedThrough = 0xc613ffff;
+        runtime->config->fullRoutingServerId = 2;
+        auto& windows = runtime->windowsRoutes;
+        auto& resolver = runtime->syntheticDns;
+        resolver.SetNetworkRevision(windows);
+        const auto issued = SyntheticDnsResolverTestAccess::Allocate(resolver, "original.example");
+        assert(issued && resolver.Issued(*issued) && !resolver.Issued(0xc6120002u));
+        resolver.Stop();
+        assert(resolver.Issued(*issued));
+        resolver.SetNetworkRevision(windows);
+        TunnelRouteCacheTestAccess::SetFakeIpRoutes(windows, {{0xc6120000, 0xc613ffff}});
+        assert(!SyntheticDnsResolverTestAccess::Allocate(resolver, "new.example"));
+        const auto before = submissions.size();
+        auto rdp = MakePacket(true, 53500, 3389);
+        Write32(rdp.bytes->data() + 16, *issued);
+        assert(rdp.view.Read(rdp.bytes->data(), rdp.bytes->size()));
+        rdp.address.Outbound = 1;
+        Receive(*runtime, rdp);
+        Pump(*runtime);
+        assert(submissions.size() == before);
+
+        Write32(rdp.bytes->data() + 16, 0xc6120002);
+        assert(rdp.view.Read(rdp.bytes->data(), rdp.bytes->size()));
+        Receive(*runtime, rdp);
+        assert(submissions.size() == before + 1 && submissions.back() == *rdp.bytes && lastSubmissionOutbound);
+        TunnelRouteCacheTestAccess::SetFakeIpRoutes(windows);
+        assert(SyntheticDnsResolverTestAccess::Allocate(resolver, "original.example") == issued);
+
+        auto dns = DnsPacket(654, false);
+        dns.address.Network.IfIdx = 17;
+        TunnelRouteCacheTestAccess::SetDnsPolicy(windows, false, {L"example.com"});
+        Receive(*runtime, dns);
+        Pump(*runtime);
+        assert(submissions.size() == before + 2 && submissions.back() == *dns.bytes && lastSubmissionOutbound);
+        TunnelRouteCacheTestAccess::SetDnsPolicy(windows, true);
+        Receive(*runtime, dns);
+        assert(submissions.size() == before + 3 && submissions.back() == *dns.bytes && lastSubmissionOutbound);
+        TunnelRouteCacheTestAccess::SetDnsPolicy(windows, false, {}, {17});
+        Receive(*runtime, dns);
+        assert(submissions.size() == before + 4 && submissions.back() == *dns.bytes && lastSubmissionOutbound);
+        auto dnsTcp = MakePacket(true, 53501, 53);
+        dnsTcp.address.Network.IfIdx = 17;
+        Receive(*runtime, dnsTcp);
+        assert(submissions.size() == before + 5 && submissions.back() == *dnsTcp.bytes && lastSubmissionOutbound);
+        TunnelRouteCacheTestAccess::SetDnsPolicy(windows);
+        Receive(*runtime, dnsTcp);
+        assert(submissions.size() == before + 6 && submissions.back() != *dnsTcp.bytes);
+
+        runtime->config->servers[0].rules.domainRules = {"example.com"};
+        runtime->config->Index();
+        TunnelRouteCacheTestAccess::SetDnsPolicy(windows, false, {L"example.com"});
+        auto dnsReply = DnsPacket(654, true, {0xcb007166});
+        dnsReply.address.Outbound = 0;
+        Receive(*runtime, dnsReply);
+        Pump(*runtime);
+        assert(submissions.size() == before + 7 && submissions.back() == *dnsReply.bytes);
+        assert(!runtime->dns.Select(*runtime->config, "unrelated.exe", 0xcb007166, Clock::now()));
+    }
+
+    static void StopReaderTests(Logger& logger, ConfigManager& source) {
+        auto runtime = Fixture(logger, source);
+        static std::vector<HANDLE> closed, shutdown;
+        static bool failClose = true;
+        closed.clear();
+        shutdown.clear();
+        failClose = true;
+        runtime->api.receive = ReceiveMock;
+        runtime->api.result = ResultMock;
+        runtime->api.cancel = CancelMock;
+        runtime->api.close = [](HANDLE handle) -> BOOL {
+            if (handle == reinterpret_cast<HANDLE>(2) && std::exchange(failClose, false)) {
+                SetLastError(ERROR_ACCESS_DENIED);
+                return FALSE;
+            }
+            closed.push_back(handle);
+            return TRUE;
+        };
+        runtime->api.shutdown = [](HANDLE handle, WINDIVERT_SHUTDOWN how) -> BOOL {
+            assert(how == WINDIVERT_SHUTDOWN_RECV);
+            shutdown.push_back(handle);
+            return TRUE;
+        };
+        runtime->network = reinterpret_cast<HANDLE>(1);
+        runtime->readers = {reinterpret_cast<HANDLE>(2), reinterpret_cast<HANDLE>(3)};
+        runtime->socket = reinterpret_cast<HANDLE>(4);
+        ResetEvent(runtime->stop);
+        runtime->running.store(true);
+        runtime->networkThread = std::thread([&] {runtime->NetworkLoop();});
+        WaitReceive();
+        assert(runtime->Stop() == ERROR_ACCESS_DENIED);
+        assert(receiveStates.empty());
+        assert(runtime->readers.size() == 1 && runtime->readers.front() == reinterpret_cast<HANDLE>(2));
+        assert(closed.size() == 3 && shutdown.size() == 4);
+        assert(runtime->Stop() == ERROR_SUCCESS);
+        assert(runtime->readers.empty());
+        assert(closed.size() == 4 && shutdown.size() == 5);
+        assert(runtime->Stop() == ERROR_SUCCESS && closed.size() == 4);
+    }
+
     static void BatchErrorTests(Logger& logger, ConfigManager& source) {
         auto runtime = Fixture(logger, source);
         runtime->api.receive = ReceiveMock; runtime->api.result = ResultMock; runtime->api.cancel = CancelMock;

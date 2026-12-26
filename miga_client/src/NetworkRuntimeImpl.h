@@ -202,13 +202,16 @@ struct NetworkRuntime::Impl {
     void Deliver(const Server*,DecodedPacket,std::string,WINDIVERT_ADDRESS,Clock::time_point);
     void Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRESS address, PacketView view, Clock::time_point capturedAt);
     void PacketReceived(uint8_t* bytes, size_t size, WINDIVERT_ADDRESS address, Clock::time_point capturedAt = Clock::now());
+    bool PreserveSystemDns(const uint8_t* bytes, const PacketView& view, uint32_t interfaceIndex, bool inbound = false);
+    bool HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, WINDIVERT_ADDRESS address, size_t length);
     void Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, const PacketView& view, bool allowSyntheticDns,
         Clock::time_point capturedAt, bool waitedForRoute = false);
     void SyntheticResponse(uint8_t* bytes, const WINDIVERT_ADDRESS& address, const PacketView& view,
         size_t server, Clock::time_point capturedAt);
     void RetrySynthetic(uint32_t ip);
     bool SyntheticAddress(uint32_t ip) const {
-        return SyntheticDnsResolver::Contains(*config, ip);
+        return syntheticDns.Issued(ip) || (SyntheticDnsResolver::Contains(*config, ip) &&
+            windowsRoutes.FakeIpRoute(ip) != true);
     }
     using TcpKey = std::array<uint32_t, 4>;
     static TcpKey TcpIdentity(const SocketTuple& tuple) {
@@ -241,6 +244,7 @@ struct NetworkRuntime::Impl {
     Clock::time_point refreshAfter{};
     bool UpdateReader(const Configuration& next, uint8_t protocol = 0, uint16_t port = 0, uint32_t remoteIp = 0);
     bool AdvanceReader();
+    DWORD CloseDivert(HANDLE& handle);
     bool Issue(Receive& receive);
     void ApplyPrepared();
     void PublishConfiguration(std::shared_ptr<const Configuration> next);
@@ -251,6 +255,6 @@ struct NetworkRuntime::Impl {
                                     const OperationId* initiator = nullptr, const std::string* expectedMirror = nullptr);
     void NetworkLoop();
     bool Start();
-    void Stop();
+    DWORD Stop();
     bool Reload(const std::string& path, std::string* revision = nullptr);
 };

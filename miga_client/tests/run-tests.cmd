@@ -39,7 +39,7 @@ cl /nologo /MD /EHsc /std:c++20 /W4 /WX /I miga_client\include /I Shared miga_cl
 if not "%errorlevel%"=="0" exit /b 1
 Build\tests\packet-buffer-pool-tests.exe
 if not "%errorlevel%"=="0" exit /b 1
-cl /nologo /MD /EHsc /std:c++20 /W4 /WX /DWINDIVERTEXPORT=extern /I miga_client\include /I Shared miga_client\tests\TunnelSendTests.cpp Shared\InternetChecksum.cpp miga_client\src\AsyncTunnelSender.cpp miga_client\src\TunnelDatagram.cpp miga_client\src\TunnelRouteCache.cpp /FoBuild\tests\ /FeBuild\tests\tunnel-send-tests.exe /link ws2_32.lib iphlpapi.lib
+cl /nologo /MD /EHsc /std:c++20 /W4 /WX /DWINDIVERTEXPORT=extern /I miga_client\include /I Shared miga_client\tests\TunnelSendTests.cpp Shared\InternetChecksum.cpp miga_client\src\AsyncTunnelSender.cpp miga_client\src\TunnelDatagram.cpp miga_client\src\TunnelRouteCache.cpp /FoBuild\tests\ /FeBuild\tests\tunnel-send-tests.exe /link ws2_32.lib iphlpapi.lib advapi32.lib
 if not "%errorlevel%"=="0" exit /b 1
 Build\tests\tunnel-send-tests.exe
 if not "%errorlevel%"=="0" exit /b 1

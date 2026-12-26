@@ -6,6 +6,37 @@
 
 using namespace miga::runtime;
 
+namespace miga::runtime {
+struct SyntheticDnsStoreTests {
+    static void Restart() {
+        std::vector<uint64_t> saved(2048);
+        const auto persist = [&](std::span<const uint64_t> words) {
+            saved.assign(words.begin(), words.end());
+            return true;
+        };
+        SyntheticDnsStore initial;
+        initial.Restore(saved, persist);
+        const auto first = initial.FindOrAllocate("node43.test");
+        assert(first && initial.Issued(*first));
+        SyntheticDnsStore restarted;
+        restarted.Restore(saved, persist);
+        assert(restarted.Issued(*first) && !restarted.Lookup(*first));
+        assert(restarted.LastAllocated() == *first);
+        const auto next = restarted.FindOrAllocate("node43.test");
+        assert(next && *next != *first && !restarted.Lookup(*first));
+        const auto other = restarted.FindOrAllocate("node934.test");
+        assert(other && *other != *first && *other != *next);
+
+        SyntheticDnsStore failed;
+        failed.Restore(std::vector<uint64_t>(2048), [](auto) { return false; });
+        assert(!failed.FindOrAllocate("node43.test") && !failed.Issued(*first));
+        SyntheticDnsStore full;
+        full.Restore(std::vector<uint64_t>(2048, ~uint64_t{0}), persist);
+        assert(!full.FindOrAllocate("example.test"));
+    }
+};
+}
+
 namespace {
 void WireQueries() {
     const auto query = BuildSyntheticDnsQuery("WiRe.Example", 1, 0x4321);
@@ -148,6 +179,7 @@ void NegativeTtl() {
 }
 
 int main() {
+    SyntheticDnsStoreTests::Restart();
     WireQueries();
     WireAnswers();
     AliasAnswers();

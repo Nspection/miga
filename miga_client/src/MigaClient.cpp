@@ -85,19 +85,41 @@ std::uint32_t CMigaClient::StartTunnel() {
 }
 
 std::uint32_t CMigaClient::StopTunnel() {
-    m_NetworkRuntime.Stop();
+    m_Cleanup = Cleanup::Runtime;
     m_RememberedNegotiations.clear();
     DeleteFileW(appliedConfig);
-    if (ServiceManager::FlushDnsCache()) return ERROR_SUCCESS;
-    const auto error = GetLastError();
-    m_Logger.log(LOGGER_LEVEL_WARNING, "dns_cache_flush_failed error=" + std::to_string(error));
-    return error ? error : ERROR_GEN_FAILURE;
+    return FinishCleanup();
+}
+
+std::uint32_t CMigaClient::FinishCleanup() {
+    // Keep retries on the command thread. No delayed flush may cross a new Connect.
+    DWORD error = ERROR_SUCCESS;
+    for (unsigned attempt = 0; attempt < 3 && m_Cleanup != Cleanup::None; ++attempt) {
+        if (attempt) Sleep(50 * attempt);
+        if (m_Cleanup == Cleanup::Runtime) {
+            error = m_NetworkRuntime.Stop();
+            if (error != ERROR_SUCCESS) {
+                m_Logger.log(LOGGER_LEVEL_WARNING, "tunnel_release_failed error=" + std::to_string(error));
+                continue;
+            }
+            m_Cleanup = Cleanup::Dns;
+        }
+        if (ServiceManager::FlushDnsCache()) {
+            m_Cleanup = Cleanup::None;
+            return ERROR_SUCCESS;
+        }
+        error = GetLastError();
+        if (!error) error = ERROR_GEN_FAILURE;
+        m_Logger.log(LOGGER_LEVEL_WARNING, "dns_cache_flush_failed error=" + std::to_string(error));
+    }
+    return error;
 }
 
 std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStopping)()) {
     using namespace miga::service;
     DeleteFileW(appliedConfig);
     ProtocolProfiles storage;
+    m_NetworkRuntime.EnableServiceHistory();
     storage.StartStorage();
     unsigned long long sequence = 0;
     auto publish = [&](DWORD state, DWORD error = ERROR_SUCCESS) {
@@ -125,11 +147,14 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
         if (command == Connect && !active) {
             result = publish(SERVICE_START_PENDING);
             if (result != ERROR_SUCCESS) break;
-            error = StartTunnel();
-            active = error == ERROR_SUCCESS;
-            if (!active) {
-                StopTunnel();
-                WriteSetting(L"Mode", L"stopped");
+            error = FinishCleanup();
+            if (error == ERROR_SUCCESS) {
+                error = StartTunnel();
+                active = error == ERROR_SUCCESS;
+                if (!active) {
+                    StopTunnel();
+                    WriteSetting(L"Mode", L"stopped");
+                }
             }
         } else if (command == Disconnect && active) {
             result = publish(SERVICE_STOP_PENDING);
@@ -139,6 +164,9 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
                 error = StopTunnel();
                 active = false;
             }
+            else m_Logger.log(LOGGER_LEVEL_WARNING, "disconnect_mode_write_failed error=" + std::to_string(error));
+        } else if (!active && command && m_Cleanup != Cleanup::None) {
+            error = FinishCleanup();
         } else if (command == Reload && active) {
             ReloadConfig();
         } else if (!command && active) {
@@ -153,6 +181,7 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
     reportStopping();
     storage.Stop();
     if (active) StopTunnel();
+    else FinishCleanup();
     return result;
 }
 
