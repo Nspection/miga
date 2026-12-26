@@ -7,6 +7,16 @@ import org.junit.Test
 import org.miga.core.ConnectionState
 
 class ConnectionProgressTest {
+    @Test fun onlyOrdinaryVpnMirrorIsEligibleForDataPathChecks() {
+        assertTrue(shouldCheckVpnMirrorData(hasOuter = true, pinned = false, purposeRole = ""))
+        assertFalse(shouldCheckVpnMirrorData(hasOuter = false, pinned = false, purposeRole = ""))
+        assertFalse(shouldCheckVpnMirrorData(hasOuter = false, pinned = true, purposeRole = ""))
+        assertFalse(shouldCheckVpnMirrorData(hasOuter = true, pinned = true, purposeRole = ""))
+        for (role in listOf("admin", "vpn-transit", "admin-transit")) {
+            assertFalse(shouldCheckVpnMirrorData(hasOuter = true, pinned = false, purposeRole = role))
+        }
+    }
+
     @Test fun echoTimeoutRetiresOnlyTheMirrorAndDoesNotTransmitAnEmptyPacket() {
         val sent = mutableListOf<ByteArray>()
         val probe = byteArrayOf(1, 2)

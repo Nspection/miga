@@ -23,6 +23,9 @@ import org.json.JSONObject
 import org.miga.core.DatagramTransport
 import org.miga.core.ReceivedDatagram
 
+internal fun shouldCheckVpnMirrorData(hasOuter: Boolean, pinned: Boolean, purposeRole: String): Boolean =
+    hasOuter && !pinned && purposeRole.isEmpty()
+
 internal class ProtocolV2Transport(private val context: Context, initialNetwork: Network, initialProfile: ServerSession,
                                    initialPath: PhysicalPath?, private val purposeRole: String = "",
                                    private val purposeTarget: String? = null) : ProtocolTransport {
@@ -43,6 +46,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     )
     private val serverIp = profile.serverIp
     private val health = DataPathHealth()
+    private val monitorVpnMirrorData: Boolean
     private var mirrorStalled = false
     private var handle = 0L
     private var boundNetwork = initialNetwork
@@ -413,6 +417,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     init {
         try {
             val pinned = parseServerQr(initialProfile.invitation).entryPort
+            monitorVpnMirrorData = shouldCheckVpnMirrorData(initialProfile.outer != null, pinned != null, purposeRole)
             val endpoint = initialProfile.outer ?: initialProfile.takeIf { pinned != null }
             if (endpoint != null) {
                 require(initialProfile.outer == null || pinned == null && endpoint.outer == null && endpoint.serverIp != serverIp)
@@ -633,7 +638,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                     val now = SystemClock.elapsedRealtime()
                     pendingTcp?.expire(now)
                     // Use the route's reader, never the main thread or the outer transport.
-                    if (confirmed && link != null && purposeRole != "admin" && candidate3 == null &&
+                    if (confirmed && monitorVpnMirrorData && candidate3 == null &&
                         !recovery3.verifying && !it.checkMirrorPath()) {
                         Log.w(TAG, "MIGA 3.0 mirror data timeout, restarting this route")
                         mirrorStalled = true
