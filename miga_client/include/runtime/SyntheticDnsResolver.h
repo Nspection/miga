@@ -22,6 +22,7 @@ public:
     void EnableServiceHistory() { store_.EnableServiceHistory(); }
     std::optional<uint32_t> Preflight(bool enabled);
     bool Issued(uint32_t ip) const { return store_.Issued(ip); }
+    bool HistoryUnknown() const { return store_.HistoryUnknown(); }
     uint32_t LastAllocated() const { return store_.LastAllocated(); }
     void Stop();
     void SetNetworkRevision(const TunnelRouteCache& routes);

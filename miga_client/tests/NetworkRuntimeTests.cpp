@@ -512,9 +512,11 @@ struct TunnelRouteCacheTestAccess {
         routes.fakeIpChecked_ = Clock::now() + std::chrono::hours(1);
     }
     static void SetDnsPolicy(TunnelRouteCache& routes, bool hasPolicy = false,
-        std::vector<std::wstring> suffixes = {}, std::vector<uint32_t> virtualInterfaces = {}) {
+        std::vector<std::wstring> suffixes = {}, std::vector<uint32_t> virtualInterfaces = {},
+        std::vector<TunnelRouteCache::DnsEndpoint> servers = {}) {
         routes.hasDnsPolicy_ = hasPolicy;
         routes.dnsSuffixes_ = std::move(suffixes);
+        routes.dnsServers_ = std::move(servers);
         routes.dnsVirtualInterfaces_ = std::move(virtualInterfaces);
         routes.dnsGateways_ = {{0, 0xc0a80001}, {7, 0xc0a80001}, {7, 0xc0a80301}};
         routes.dnsPolicyRevision_ = routes.Revision();
@@ -2415,19 +2417,38 @@ struct NetworkRuntimeTests {
         TunnelRouteCacheTestAccess::SetFakeIpRoutes(windows, {{0xc6120000, 0xc613ffff}});
         assert(!SyntheticDnsResolverTestAccess::Allocate(resolver, "new.example"));
         const auto before = submissions.size();
+        const auto synAck = [](const Packet& request) {
+            auto reply = request;
+            reply.bytes = std::make_shared<std::vector<uint8_t>>(*request.bytes);
+            auto* bytes = reply.bytes->data();
+            Write32(bytes + 12, request.view.tuple.remoteIp);
+            Write32(bytes + 16, request.view.tuple.localIp);
+            Write16(bytes + 20, request.view.tuple.remotePort);
+            Write16(bytes + 22, request.view.tuple.localPort);
+            bytes[33] = 0x12;
+            reply.address.Outbound = 0;
+            assert(reply.view.Read(bytes, reply.bytes->size()));
+            return reply;
+        };
         auto rdp = MakePacket(true, 53500, 3389);
         Write32(rdp.bytes->data() + 16, *issued);
         assert(rdp.view.Read(rdp.bytes->data(), rdp.bytes->size()));
         rdp.address.Outbound = 1;
         Receive(*runtime, rdp);
         Pump(*runtime);
+        Receive(*runtime, synAck(rdp));
         assert(submissions.size() == before);
 
         Write32(rdp.bytes->data() + 16, 0xc6120002);
         assert(rdp.view.Read(rdp.bytes->data(), rdp.bytes->size()));
         Receive(*runtime, rdp);
         assert(submissions.size() == before + 1 && submissions.back() == *rdp.bytes && lastSubmissionOutbound);
+        const auto rdpReply = synAck(rdp);
+        Receive(*runtime, rdpReply);
+        assert(submissions.size() == before + 2 && submissions.back() == *rdpReply.bytes && !lastSubmissionOutbound);
         TunnelRouteCacheTestAccess::SetFakeIpRoutes(windows);
+        Receive(*runtime, rdpReply);
+        assert(submissions.size() == before + 2);
         assert(SyntheticDnsResolverTestAccess::Allocate(resolver, "original.example") == issued);
 
         auto dns = DnsPacket(654, false);
@@ -2435,20 +2456,30 @@ struct NetworkRuntimeTests {
         TunnelRouteCacheTestAccess::SetDnsPolicy(windows, false, {L"example.com"});
         Receive(*runtime, dns);
         Pump(*runtime);
-        assert(submissions.size() == before + 2 && submissions.back() == *dns.bytes && lastSubmissionOutbound);
+        assert(submissions.size() == before + 3 && submissions.back() == *dns.bytes && lastSubmissionOutbound);
         TunnelRouteCacheTestAccess::SetDnsPolicy(windows, true);
         Receive(*runtime, dns);
-        assert(submissions.size() == before + 3 && submissions.back() == *dns.bytes && lastSubmissionOutbound);
+        assert(submissions.size() == before + 4 && submissions.back() == *dns.bytes && lastSubmissionOutbound);
         TunnelRouteCacheTestAccess::SetDnsPolicy(windows, false, {}, {17});
         Receive(*runtime, dns);
-        assert(submissions.size() == before + 4 && submissions.back() == *dns.bytes && lastSubmissionOutbound);
+        assert(submissions.size() == before + 5 && submissions.back() == *dns.bytes && lastSubmissionOutbound);
         auto dnsTcp = MakePacket(true, 53501, 53);
         dnsTcp.address.Network.IfIdx = 17;
         Receive(*runtime, dnsTcp);
-        assert(submissions.size() == before + 5 && submissions.back() == *dnsTcp.bytes && lastSubmissionOutbound);
-        TunnelRouteCacheTestAccess::SetDnsPolicy(windows);
+        assert(submissions.size() == before + 6 && submissions.back() == *dnsTcp.bytes && lastSubmissionOutbound);
+        const TunnelRouteCache::DnsEndpoint systemServer{17, dnsTcp.view.tuple.remoteIp};
+        TunnelRouteCacheTestAccess::SetDnsPolicy(windows, false, {L"example.com"}, {}, {systemServer});
         Receive(*runtime, dnsTcp);
-        assert(submissions.size() == before + 6 && submissions.back() != *dnsTcp.bytes);
+        assert(submissions.size() == before + 7 && submissions.back() == *dnsTcp.bytes && lastSubmissionOutbound);
+        const auto dnsTcpReply = synAck(dnsTcp);
+        Receive(*runtime, dnsTcpReply);
+        assert(submissions.size() == before + 8 && submissions.back() == *dnsTcpReply.bytes && !lastSubmissionOutbound);
+        TunnelRouteCacheTestAccess::SetDnsPolicy(windows, false, {}, {}, {systemServer});
+        Receive(*runtime, dnsTcp);
+        assert(submissions.size() == before + 9 && submissions.back() != *dnsTcp.bytes);
+        TunnelRouteCacheTestAccess::SetDnsPolicy(windows, false, {L"example.com"}, {}, {{23, systemServer.ipv4}});
+        Receive(*runtime, dnsTcp);
+        assert(submissions.size() == before + 10 && submissions.back() != *dnsTcp.bytes);
 
         runtime->config->servers[0].rules.domainRules = {"example.com"};
         runtime->config->Index();
@@ -2457,7 +2488,7 @@ struct NetworkRuntimeTests {
         dnsReply.address.Outbound = 0;
         Receive(*runtime, dnsReply);
         Pump(*runtime);
-        assert(submissions.size() == before + 7 && submissions.back() == *dnsReply.bytes);
+        assert(submissions.size() == before + 11 && submissions.back() == *dnsReply.bytes);
         assert(!runtime->dns.Select(*runtime->config, "unrelated.exe", 0xcb007166, Clock::now()));
     }
 

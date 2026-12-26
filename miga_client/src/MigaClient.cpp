@@ -173,6 +173,9 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
             RememberNegotiatedProtocols();
         }
         lock.lock();
+        // Preserve the four-field receipt. A failed disconnect remains retryable
+        // after reopening Agent. The original Win32 cause is in the service log.
+        if (!active && m_Cleanup != Cleanup::None && command == Disconnect) error = ERROR_RETRY;
         if (command) result = publish(active ? SERVICE_RUNNING : SERVICE_STOPPED, error);
         m_CommandBusy = false;
         if (result != ERROR_SUCCESS) break;

@@ -44,7 +44,7 @@ public partial class MainViewModel
     public bool HomeSessionConfirmed => _localState == ServiceControllerStatus.Running && !_exchangeNeedsReload &&
         !_applyingConfiguration && !HomeSelectionPending && !ReconnectRequired && _homeSessionState == "ready";
     public bool HomeHasProfiles => HomeProfiles.Any();
-    public bool HomeNeedsProfile => !HomeHasProfiles;
+    public bool HomeNeedsProfile => !HomeHasProfiles && !_cleanupPending;
     public bool HomeShowTunnelAction => !HomeNeedsProfile;
     public bool ReconnectRequired => RoutingMode != (_localState == ServiceControllerStatus.Running ? _runningRoutingMode ?? _savedRoutingMode : _savedRoutingMode);
     public bool HomeSelectionPending => RoutingMode != _savedRoutingMode ||
@@ -53,7 +53,7 @@ public partial class MainViewModel
     public string HomeActionText => ServiceStatus switch
     {
         "Запускается…" or "Останавливается…" => ServiceStatus,
-        _ when _localState == ServiceControllerStatus.Running => "Отключиться",
+        _ when _cleanupPending || _localState == ServiceControllerStatus.Running => "Отключиться",
         _ => "Подключиться"
     };
 
@@ -76,6 +76,7 @@ public partial class MainViewModel
     {
         get
         {
+            if (_cleanupPending) return "Ошибка";
             if (HomeSessionConfirmed)
                 return _savedRoutingMode == "split" ? "Подключено · Трафик по правилам" : "Подключено · " + HomePrimary?.DisplayName;
             if (_localState == ServiceControllerStatus.Stopped && !_serviceTransitionInProgress) return "Не подключено";
@@ -89,6 +90,7 @@ public partial class MainViewModel
 
     public string HomeSessionText =>
         _applyingConfiguration ? "Применяем изменения…" :
+        _cleanupPending ? "Ошибка" :
         HomeNeedsProfile ? "Добавьте сервер для подключения" :
         ServiceStatus is "Запускается…" or "Останавливается…" ? ServiceStatus :
         _localState == ServiceControllerStatus.Stopped ? "Не подключено" :
@@ -254,7 +256,7 @@ public partial class MainViewModel
 
     private bool CanToggleHome() => CanInteractWithConfiguration && !_serviceTransitionInProgress &&
         !ApplyConfigurationCommand.IsRunning && !Servers.Any(server => server.IsBusy) &&
-        (_localState == ServiceControllerStatus.Running ||
+        (_cleanupPending || _localState == ServiceControllerStatus.Running ||
          _localState == ServiceControllerStatus.Stopped && HomeHasProfiles);
 
     [RelayCommand(CanExecute = nameof(CanToggleHome))]
@@ -265,7 +267,7 @@ public partial class MainViewModel
         NotifyHomeStatus();
         try
         {
-            if (_localState == ServiceControllerStatus.Running)
+            if (_cleanupPending || _localState == ServiceControllerStatus.Running)
             {
                 await StopLocalServiceAsync();
                 return;

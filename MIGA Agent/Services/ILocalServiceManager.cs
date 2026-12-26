@@ -8,8 +8,10 @@ namespace MIGA_Agent.Services
     public interface ILocalServiceManager
     {
         ServiceControllerStatus? GetStatus();
+        (ServiceControllerStatus? State, bool CleanupPending) GetTunnelState() => (GetStatus(), false);
         void Start();
         void Stop();
+        void RetryCleanup() => Stop();
         void ReloadConfig();
         Task<bool> HasAppliedConfigurationAsync(string configPath, string revision) => Task.FromResult(false);
         Task<string?> ReadAppliedRoutingModeAsync(string configPath) => Task.FromResult<string?>(null);

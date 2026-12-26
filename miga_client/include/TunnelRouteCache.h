@@ -33,7 +33,13 @@ public:
     uint64_t Revision() const;
     // No address requests a check of the whole synthetic range. Nullopt means the routing table was unavailable.
     std::optional<bool> FakeIpRoute(uint32_t address = 0) const;
-    bool PreserveSystemDns(std::string_view name, uint32_t interfaceIndex, uint32_t privateServer);
+    struct DnsEndpoint {
+        uint32_t interfaceIndex = 0;
+        uint32_t ipv4 = 0;
+        std::array<uint8_t, 16> ipv6{};
+        bool operator==(const DnsEndpoint&) const = default;
+    };
+    bool PreserveSystemDns(std::string_view name, const DnsEndpoint& endpoint, bool privateServer, bool tcp);
     bool InterfaceChangedSince(uint32_t index, uint64_t revision) const;
     ~TunnelRouteCache();
     DWORD Start();
@@ -60,6 +66,7 @@ private:
     std::chrono::steady_clock::time_point dnsPolicyChecked_{};
     bool hasDnsPolicy_ = false;
     std::vector<std::wstring> dnsSuffixes_;
+    std::vector<DnsEndpoint> dnsServers_;
     std::vector<uint32_t> dnsVirtualInterfaces_;
     std::vector<std::pair<uint32_t, uint32_t>> dnsGateways_;
     std::vector<RouterDns> routerDns_;

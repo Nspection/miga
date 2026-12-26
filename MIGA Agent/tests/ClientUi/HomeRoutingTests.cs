@@ -89,7 +89,9 @@ internal static class HomeRoutingTests
             LocalServiceManager.ParseTunnelStatus("42:9:4:0", 42).State == ServiceControllerStatus.Running &&
             LocalServiceManager.ParseTunnelStatus("42:10:3:0", 42).State == ServiceControllerStatus.StopPending &&
             LocalServiceManager.ParseTunnelStatus("42:11:1:13", 42).Error == 13, "tunnel state mapping");
-        Check(!LocalServiceManager.ParseTunnelStatus("42:11:1:31", 42).Confirms(ServiceControllerStatus.Stopped) &&
+        Check(LocalServiceManager.ParseTunnelStatus("42:10:1:1237", 42).CleanupPending &&
+            !LocalServiceManager.ParseTunnelStatus("42:10:1:13", 42).CleanupPending &&
+            !LocalServiceManager.ParseTunnelStatus("42:11:1:31", 42).Confirms(ServiceControllerStatus.Stopped) &&
             LocalServiceManager.ParseTunnelStatus("42:12:1:0", 42).Confirms(ServiceControllerStatus.Stopped) &&
             !LocalServiceManager.ParseTunnelStatus("42:13:4:5", 42).Confirms(ServiceControllerStatus.Stopped),
             "disconnect skipped outstanding service cleanup");

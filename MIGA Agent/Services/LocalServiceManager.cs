@@ -64,6 +64,7 @@ namespace MIGA_Agent.Services
         internal readonly record struct TunnelStatus(ulong Sequence, ServiceControllerStatus State, uint Error)
         {
             // A stopped data path can still have outstanding cleanup in the service.
+            internal bool CleanupPending => State == ServiceControllerStatus.Stopped && Error == 1237; // ERROR_RETRY
             internal bool Confirms(ServiceControllerStatus expected) =>
                 State == expected && (expected != ServiceControllerStatus.Stopped || Error == 0);
         }
@@ -91,21 +92,27 @@ namespace MIGA_Agent.Services
 
         internal ServiceControllerStatus? GetWindowsServiceStatus() => QueryStatus()?.State;
 
-        public ServiceControllerStatus? GetStatus()
+        public ServiceControllerStatus? GetStatus() => GetTunnelState().State;
+
+        public (ServiceControllerStatus? State, bool CleanupPending) GetTunnelState()
         {
-            if (QueryStatus() is not { } service) return null;
-            return service.State is ServiceControllerStatus.StartPending or ServiceControllerStatus.StopPending
-                ? service.State : ReadTunnel(service).State;
+            if (QueryStatus() is not { } service) return (null, false);
+            if (service.State is ServiceControllerStatus.StartPending or ServiceControllerStatus.StopPending)
+                return (service.State, false);
+            var tunnel = ReadTunnel(service);
+            return (tunnel.State, tunnel.CleanupPending);
         }
 
         private static ServiceStatus RequireStatus() => QueryStatus() ??
             throw new InvalidOperationException("Локальная служба не установлена.");
 
-        private static void ChangeTunnel(int command, ServiceControllerStatus expected)
+        private static void ChangeTunnel(int command, ServiceControllerStatus expected, bool cleanupOnly = false)
         {
             var service = RequireStatus();
             var before = ReadTunnel(service);
             if (before.Confirms(expected)) return;
+            if (cleanupOnly && !before.CleanupPending)
+                throw new InvalidOperationException("Состояние туннеля изменилось во время выполнения команды.");
             var pending = expected == ServiceControllerStatus.Running
                 ? ServiceControllerStatus.StartPending : ServiceControllerStatus.StopPending;
             if (before.State != pending)
@@ -123,6 +130,8 @@ namespace MIGA_Agent.Services
                 var tunnel = ReadTunnel(current);
                 if (tunnel.Sequence > before.Sequence && tunnel.State != pending)
                 {
+                    if (tunnel.CleanupPending)
+                        throw new InvalidOperationException("Не удалось завершить отключение. Нажмите «Отключиться» ещё раз.");
                     if (tunnel.Error != 0) throw new Win32Exception((int)tunnel.Error);
                     if (tunnel.State == expected) return;
                     throw new InvalidOperationException("Состояние туннеля изменилось во время выполнения команды.");
@@ -134,6 +143,7 @@ namespace MIGA_Agent.Services
 
         public void Start() => ChangeTunnel(129, ServiceControllerStatus.Running);
         public void Stop() => ChangeTunnel(130, ServiceControllerStatus.Stopped);
+        public void RetryCleanup() => ChangeTunnel(130, ServiceControllerStatus.Stopped, cleanupOnly: true);
 
         public void ReloadConfig()
         {

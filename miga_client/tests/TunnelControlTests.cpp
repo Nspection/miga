@@ -124,7 +124,7 @@ int main() {
     writeOk = true;
     flushOk = false;
     send(130);
-    Await(L":16:1:31");
+    Await(L":16:1:1237");
     Check(!running && mode == L"stopped" && !fs::exists(appliedConfig), "DNS failure left the tunnel active");
     Check(events == "stop flush flush flush ", "DNS retries were not bounded or repeated teardown");
     events.clear();
@@ -138,7 +138,7 @@ int main() {
     closeOk = false;
     events.clear();
     send(130);
-    Await(L":21:1:170");
+    Await(L":21:1:1237");
     Check(events == "stop stop stop ", "cleanup flushed DNS before releasing the runtime");
     events.clear();
     send(129);

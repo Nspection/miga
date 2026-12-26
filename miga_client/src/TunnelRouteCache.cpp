@@ -34,7 +34,7 @@ std::optional<bool> TunnelRouteCache::FakeIpRoute(uint32_t address) const {
     });
 }
 
-bool TunnelRouteCache::PreserveSystemDns(std::string_view name, uint32_t interfaceIndex, uint32_t privateServer) {
+bool TunnelRouteCache::PreserveSystemDns(std::string_view name, const DnsEndpoint& endpoint, bool privateServer, bool tcp) {
     // DNS names in this path are normalized by the packet parser.
     if ((!name.empty() && name.find('.') == std::string_view::npos) || name.ends_with(".local") ||
         name.ends_with(".localhost") || name.ends_with(".home.arpa") || name.ends_with(".intranet") ||
@@ -45,10 +45,14 @@ bool TunnelRouteCache::PreserveSystemDns(std::string_view name, uint32_t interfa
     if (dnsPolicyRevision_ != revision ||
         std::chrono::steady_clock::now() - dnsPolicyChecked_ >= std::chrono::seconds(2))
         RefreshDnsPolicy(revision);
-    if (hasDnsPolicy_ || std::find(dnsVirtualInterfaces_.begin(), dnsVirtualInterfaces_.end(), interfaceIndex) !=
+    if (hasDnsPolicy_ || std::find(dnsVirtualInterfaces_.begin(), dnsVirtualInterfaces_.end(), endpoint.interfaceIndex) !=
         dnsVirtualInterfaces_.end()) return true;
     if (privateServer && std::find(dnsGateways_.begin(), dnsGateways_.end(),
-        std::pair{interfaceIndex, privateServer}) == dnsGateways_.end()) return true;
+        std::pair{endpoint.interfaceIndex, endpoint.ipv4}) == dnsGateways_.end()) return true;
+    // A name is unavailable at the handshake. With a Windows DNS suffix configured,
+    // preserve TCP sessions to a DNS server listed on that interface.
+    if (tcp && !dnsSuffixes_.empty() &&
+        std::find(dnsServers_.begin(), dnsServers_.end(), endpoint) != dnsServers_.end()) return true;
     for (const auto& suffix : dnsSuffixes_) {
         if (suffix.empty() || suffix.size() > name.size()) continue;
         const auto offset = name.size() - suffix.size();
@@ -65,6 +69,7 @@ void TunnelRouteCache::RefreshDnsPolicy(uint64_t revision) {
     dnsPolicyChecked_ = std::chrono::steady_clock::now();
     hasDnsPolicy_ = false;
     dnsSuffixes_.clear();
+    dnsServers_.clear();
     dnsVirtualInterfaces_.clear();
     dnsGateways_.clear();
     // Defer to Windows for all DNS while a local or Group Policy NRPT is present.
@@ -91,6 +96,7 @@ void TunnelRouteCache::RefreshDnsPolicy(uint64_t revision) {
     wchar_t primary[256]{};
     DWORD primaryLength = static_cast<DWORD>(std::size(primary));
     if (GetComputerNameExW(ComputerNameDnsDomain, primary, &primaryLength)) addSuffix(primary);
+    const bool hasPrimarySuffix = !dnsSuffixes_.empty();
     ULONG size = 15000;
     std::vector<uint8_t> buffer;
     IP_ADAPTER_ADDRESSES* adapters = nullptr;
@@ -107,9 +113,25 @@ void TunnelRouteCache::RefreshDnsPolicy(uint64_t revision) {
     if (!adapters) { hasDnsPolicy_ = true; return; }
     for (auto adapter = adapters; adapter; adapter = adapter->Next) {
         if (adapter->OperStatus != IfOperStatusUp) continue;
+        const auto suffixCount = dnsSuffixes_.size();
         addSuffix(adapter->DnsSuffix);
         if (adapter->Length >= sizeof(*adapter))
             for (auto suffix = adapter->FirstDnsSuffix; suffix; suffix = suffix->Next) addSuffix(suffix->String);
+        if (hasPrimarySuffix || dnsSuffixes_.size() != suffixCount) {
+            for (auto dns = adapter->FirstDnsServerAddress; dns; dns = dns->Next) {
+                const auto* address = dns->Address.lpSockaddr;
+                if (!address) continue;
+                if (address->sa_family == AF_INET && adapter->IfIndex) {
+                    const auto ip = reinterpret_cast<const sockaddr_in*>(address)->sin_addr.s_addr;
+                    dnsServers_.push_back({adapter->IfIndex, ntohl(ip)});
+                } else if (address->sa_family == AF_INET6 && adapter->Ipv6IfIndex) {
+                    const auto& ip = reinterpret_cast<const sockaddr_in6*>(address)->sin6_addr;
+                    DnsEndpoint endpoint{adapter->Ipv6IfIndex};
+                    std::copy_n(ip.s6_addr, endpoint.ipv6.size(), endpoint.ipv6.begin());
+                    dnsServers_.push_back(endpoint);
+                }
+            }
+        }
         MIB_IF_ROW2 entry{};
         entry.InterfaceLuid = adapter->Luid;
         const bool virtualInterface = adapter->IfType == IF_TYPE_PPP || adapter->IfType == IF_TYPE_TUNNEL ||

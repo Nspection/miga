@@ -27,6 +27,9 @@ struct SyntheticDnsStoreTests {
         const auto other = restarted.FindOrAllocate("node934.test");
         assert(other && *other != *first && *other != *next);
 
+        SyntheticDnsStore unknown;
+        unknown.historyUnknown_ = true;
+        assert(unknown.HistoryUnknown() && !unknown.FindOrAllocate("node43.test"));
         SyntheticDnsStore failed;
         failed.Restore(std::vector<uint64_t>(2048), [](auto) { return false; });
         assert(!failed.FindOrAllocate("node43.test") && !failed.Issued(*first));

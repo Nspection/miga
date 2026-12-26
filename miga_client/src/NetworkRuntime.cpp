@@ -1436,6 +1436,7 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRES
             SyntheticResponse(bytes, address, view, 0, capturedAt);
             return;
         }
+        if (!view.tuple.ipv6 && HandleFakeIpConflict(view.tuple.localIp, bytes, address, size)) return;
         if (PreserveSystemDns(bytes, view, address.Network.IfIdx, true)) {
             reinject.SendDirect(network, bytes, size, address);
             return;
@@ -1693,18 +1694,19 @@ bool NetworkRuntime::Impl::PreserveSystemDns(const uint8_t* bytes, const PacketV
     const auto target = inbound ? tuple.localIp : tuple.remoteIp;
     const bool privateAddress = Local(target) || (target & 0xffc00000u) == 0x64400000u ||
         SyntheticDnsStore::Contains(target);
-    const auto privateServer = !tuple.ipv6 && privateAddress ? target : 0;
-    // A TCP handshake and an unrecognized UDP payload can rely only on endpoint and system policy.
+    TunnelRouteCache::DnsEndpoint endpoint{interfaceIndex};
+    if (tuple.ipv6) endpoint.ipv6 = inbound ? tuple.local6 : tuple.remote6;
+    else endpoint.ipv4 = target;
     DnsMessage message;
     const std::string_view name = message.Read(bytes, view) && message.response == inbound ? message.question : std::string_view{};
-    return windowsRoutes.PreserveSystemDns(name, interfaceIndex, privateServer);
+    return windowsRoutes.PreserveSystemDns(name, endpoint, !tuple.ipv6 && privateAddress, tuple.protocol == 6);
 }
 
 bool NetworkRuntime::Impl::HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, WINDIVERT_ADDRESS address, size_t length) {
     if (!SyntheticDnsStore::Contains(ip) || ip == SyntheticDnsStore::DiagnosticEchoAddress) return false;
     const auto route = windowsRoutes.FakeIpRoute(ip);
     if (route == false) return false;
-    if (syntheticDns.Issued(ip)) {
+    if (syntheticDns.Issued(ip) || (route == true && syntheticDns.HistoryUnknown())) {
         Drop("synthetic_dns_route_conflict");
         return true;
     }
@@ -1725,8 +1727,9 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
     const auto& remote6 = view.tuple.remote6;
     const bool routerDns = view.tuple.ipv6 && !config->fullRoutingServerId &&
         remote6[0] == 0xfe && (remote6[1] & 0xc0) == 0x80;
-    if ((!view.tuple.ipv6 || routerDns) && allowSyntheticDns && config->dnsResolverEnabled && !synthetic && windowsRoutes.FakeIpRoute() == false &&
-        view.tuple.protocol == 17 && view.tuple.remotePort == 53) {
+    if ((!view.tuple.ipv6 || routerDns) && allowSyntheticDns && config->dnsResolverEnabled && !synthetic &&
+        view.tuple.protocol == 17 && view.tuple.remotePort == 53 && !syntheticDns.HistoryUnknown() &&
+        windowsRoutes.FakeIpRoute() == false) {
         auto current = config;
         Packet packet{buffers.Copy(bytes, view.length), address, view, Clock::now(), capturedAt, !config->fullRoutingServerId};
         if (!classifierCommands.TryPush([this, packet = std::move(packet), current] {
@@ -1738,7 +1741,8 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
             const auto* server = owner ? current->Process(owner->owner->process->Name()) : nullptr;
             syntheticDns.SetNetworkRevision(windowsRoutes);
             const auto handled = !PreserveSystemDns(packet.bytes->data(), packet.view, packet.address.Network.IfIdx) &&
-                windowsRoutes.FakeIpRoute() == false && syntheticDns.Query(packet, *current, buffers, now, output,
+                !syntheticDns.HistoryUnknown() && windowsRoutes.FakeIpRoute() == false &&
+                syntheticDns.Query(packet, *current, buffers, now, output,
                     server ? server->transport->id : 0, &windowsRoutes);
             FlushDns(current, {});
             if (handled && output.empty()) return;

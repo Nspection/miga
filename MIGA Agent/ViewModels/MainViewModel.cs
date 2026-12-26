@@ -146,6 +146,7 @@ namespace MIGA_Agent.ViewModels
         private async Task RefreshServiceStatus() => await UpdateServiceStatusAsync();
 
         private bool _serviceTransitionInProgress;
+        private bool _cleanupPending;
         private bool CanRefreshServiceStatus() => !_serviceTransitionInProgress;
 
         [RelayCommand(CanExecute = nameof(CanStartLocalService))]
@@ -154,7 +155,7 @@ namespace MIGA_Agent.ViewModels
 
         [RelayCommand(CanExecute = nameof(CanStopLocalService))]
         private async Task StopLocalService() => await StopLocalServiceAsync();
-        private bool CanStopLocalService() => !_serviceTransitionInProgress && ServiceStatus == "Работает";
+        private bool CanStopLocalService() => !_serviceTransitionInProgress && (ServiceStatus == "Работает" || _cleanupPending);
 
         [RelayCommand(CanExecute = nameof(CanApplyConfiguration))]
         private async Task ApplyConfiguration() => await ApplyConfigurationAsync();
@@ -639,12 +640,13 @@ namespace MIGA_Agent.ViewModels
                     PublishWindowsService(windows);
                     windowsRead = true;
                 }
-                var status = _localService is LocalServiceManager && !_windowsService.Running
-                    ? null : await Task.Run(_localService.GetStatus);
+                var (status, cleanupPending) = _localService is LocalServiceManager && !_windowsService.Running
+                    ? ((ServiceControllerStatus?)null, false) : await Task.Run(_localService.GetTunnelState);
                 if (request != _serviceStatusRequest) return;
+                _cleanupPending = cleanupPending;
                 _localState = status;
                 if (_localState != ServiceControllerStatus.Running) ResetHomeSessionStatus();
-                ServiceStatus = _windowsService.Matches(false) ? "Служба отключена" : status switch
+                ServiceStatus = _windowsService.Matches(false) ? "Служба отключена" : _cleanupPending ? "Ошибка" : status switch
                 {
                     System.ServiceProcess.ServiceControllerStatus.Running => "Работает",
                     System.ServiceProcess.ServiceControllerStatus.Stopped => "Остановлена",
@@ -666,6 +668,7 @@ namespace MIGA_Agent.ViewModels
                     PublishWindowsService(default);
                 }
                 _localState = null;
+                _cleanupPending = false;
                 ResetHomeSessionStatus();
                 ServiceStatus = "Ошибка";
                 if (reportError) _dialogService.ShowError($"Не удалось получить статус локальной службы: {ex.Message}");
@@ -695,7 +698,7 @@ namespace MIGA_Agent.ViewModels
         }
 
         private Task<bool> StopLocalServiceAsync() => ChangeServiceStateAsync(
-            _localService.Stop, System.ServiceProcess.ServiceControllerStatus.Stopped,
+            _cleanupPending ? _localService.RetryCleanup : _localService.Stop, System.ServiceProcess.ServiceControllerStatus.Stopped,
             "Останавливается…", "Туннель остановлен", "Ошибка остановки туннеля");
 
         private async Task<bool> ChangeServiceStateAsync(Action operation,

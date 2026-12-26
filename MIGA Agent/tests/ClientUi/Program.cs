@@ -518,6 +518,15 @@ internal static class Program
         if (model.ServiceStatus != "Работает" || !model.StopLocalServiceCommand.CanExecute(null) ||
             !messages.Errors.Any(error => error.Contains("synthetic timeout")))
             throw new Exception("service state after timeout was not refreshed");
+
+        local.CleanupPending = true;
+        await model.RefreshServiceStatusCommand.ExecuteAsync(null);
+        if (!model.HomeToggleCommand.CanExecute(null) || model.HomeActionText != "Отключиться" ||
+            !model.StopLocalServiceCommand.CanExecute(null) || model.StartLocalServiceCommand.CanExecute(null))
+            throw new Exception("unfinished cleanup offered a new connection");
+        await model.HomeToggleCommand.ExecuteAsync(null);
+        if (local.CleanupPending || model.ServiceStatus != "Остановлена" || model.HomeActionText != "Подключиться")
+            throw new Exception("home did not retry only unfinished cleanup");
     }
 
     private static async Task CheckPortUpdateAsync()
@@ -1415,6 +1424,14 @@ internal static class Program
 
     private sealed class DelayedService : ILocalServiceManager
     {
+        public bool CleanupPending { get; set; }
+        public (ServiceControllerStatus? State, bool CleanupPending) GetTunnelState() =>
+            CleanupPending ? (ServiceControllerStatus.Stopped, true) : (status, false);
+        public void RetryCleanup()
+        {
+            CleanupPending = false;
+            status = ServiceControllerStatus.Stopped;
+        }
         public TaskCompletionSource StartEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource StopEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AllowStart { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

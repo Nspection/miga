@@ -16,6 +16,7 @@ class SyntheticDnsStore {
 public:
     void Clear();
     void EnableServiceHistory();
+    bool HistoryUnknown() const { return historyUnknown_; }
     std::optional<uint32_t> FindOrAllocate(std::string_view name, std::string_view scope = {});
     const std::string* Lookup(uint32_t address) const;
     bool Issued(uint32_t address) const;
@@ -28,6 +29,7 @@ private:
     using SaveHistory = std::function<bool(std::span<const uint64_t>)>;
     void Restore(std::vector<uint64_t> words, SaveHistory save);
     SaveHistory save_;
+    bool historyUnknown_ = false;
     size_t reserved_ = 0;
     // One bit per address, plus set padding bits in the last word.
     std::vector<uint64_t> occupied_;
