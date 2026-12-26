@@ -694,7 +694,8 @@ function Restore-Tunnel {
   $controlPath = 'HKLM:\SOFTWARE\MIGA\Tunnel'
   $configPath = [IO.Path]::Combine($installDir, 'config.json')
   $receiptPath = [IO.Path]::Combine($installDir, 'config.applied.sha256')
-  $expectedState = if ($marker.was_tunnel_active) { 4 } else { 1 }
+  $autoConnect = (Get-ItemPropertyValue -LiteralPath $controlPath -Name Mode) -eq 'running'
+  $expectedState = if ($marker.was_tunnel_active -or $autoConnect) { 4 } else { 1 }
   $connectSent = $false
   $reason = 'control_not_ready'
   try {

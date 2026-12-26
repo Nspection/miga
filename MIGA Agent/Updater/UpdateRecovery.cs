@@ -112,7 +112,8 @@ namespace MIGA_Agent.Updater
                 message = UpdateTexts.ServiceMissing;
             }
             else if (marker.WasServiceRunning && (versionMatches || previousVersionPresent) &&
-                !ServiceReady(options, marker, previousVersionPresent && !versionMatches, bootChanged))
+                !ServiceReady(options, marker, previousVersionPresent && !versionMatches,
+                    waitForService: bootChanged || !marker.TunnelStateCaptured))
             {
                 outcome = PostLaunchOutcome.Failed;
                 title = "Не удалось восстановить туннель MIGA";
@@ -249,11 +250,21 @@ namespace MIGA_Agent.Updater
             var restartPending = UpdateMarkerStore.RebootPending(options, marker, installedVersion);
             if (restartPending && marker.InstallerExitCode != 3010)
                 return false;
+            try
+            {
+                var startupMode = options.ServiceStartModeOverride ?? LocalServiceManager.ReadWindowsServiceStartMode();
+                if (startupMode is not (ServiceStartMode.Automatic or ServiceStartMode.Manual)) return false;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                UpdateLog.Warn("could not read Windows service startup policy: " + error.Message);
+                return false;
+            }
             return MatchesInstalledFile(options.ExecutableName, marker.AppSha256) &&
                 MatchesInstalledFile(options.ServiceExecutableName, marker.ServiceSha256) &&
                 MatchesInstalledFile(options.DriverFileName, marker.WindivertSha256) &&
                 (restartPending || marker.ServiceStartError != null ||
-                    !ServiceReady(options, marker, rolledBack: false, bootChanged: false));
+                    !ServiceReady(options, marker, rolledBack: false, waitForService: false));
 
             bool MatchesInstalledFile(string name, string? expected) => expected is { Length: 64 } &&
                 string.Equals(InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, name)), expected, StringComparison.OrdinalIgnoreCase);
@@ -266,21 +277,21 @@ namespace MIGA_Agent.Updater
                    DateTimeOffset.UtcNow - (marker.RecoveryResultAt ?? marker.StartedAt) < TimeSpan.FromMinutes(10);
         }
 
-        private static bool ServiceReady(UpdateOptions options, UpdateMarker marker, bool rolledBack, bool bootChanged)
+        private static bool ServiceReady(UpdateOptions options, UpdateMarker marker, bool rolledBack, bool waitForService)
         {
-            bool? expected = marker.TunnelStateCaptured && !marker.ServiceRestarted ? marker.WasTunnelActive : null;
-            if (options.TunnelReadinessOverride is { } readiness) return readiness(expected);
+            if (options.TunnelReadinessOverride is { } readiness) return readiness(ExpectedTunnelAfterUpdate(marker, null));
             var service = new LocalServiceManager();
-            // Boot can reach the user session before the automatic service and its runtime.
-            // The recovery host already waited on the normal post-install path.
+            // Boot and older recovery hosts can open the GUI before the tunnel is ready.
+            // The current recovery host already waited on the normal post-install path.
             var deadline = Stopwatch.StartNew();
-            var wait = bootChanged ? TimeSpan.FromSeconds(15) : TimeSpan.Zero;
+            var wait = waitForService ? TimeSpan.FromSeconds(15) : TimeSpan.Zero;
             do
             {
                 try
                 {
                     if (rolledBack && marker.LegacyServiceRestored && !LocalServiceManager.HasTunnelControls())
                         return service.GetWindowsServiceStatus() == ServiceControllerStatus.Running;
+                    var expected = ExpectedTunnelAfterUpdate(marker, LocalServiceManager.ReadTunnelStartupMode());
                     if (service.IsReadyAfterUpdateAsync(Path.Combine(options.InstallDirectory, "config.json"), expected)
                         .GetAwaiter().GetResult()) return true;
                 }
@@ -295,5 +306,9 @@ namespace MIGA_Agent.Updater
 
             return false;
         }
+
+        internal static bool ExpectedTunnelAfterUpdate(UpdateMarker marker, bool? startupMode) =>
+            (marker.TunnelStateCaptured && !marker.ServiceRestarted && marker.WasTunnelActive) ||
+            (startupMode ?? marker.WasTunnelActive);
     }
 }

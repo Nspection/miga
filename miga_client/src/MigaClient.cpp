@@ -151,17 +151,16 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
             if (error == ERROR_SUCCESS) {
                 error = StartTunnel();
                 active = error == ERROR_SUCCESS;
-                if (!active) {
-                    StopTunnel();
-                    WriteSetting(L"Mode", L"stopped");
-                }
+                // Preserve the last requested mode when runtime startup fails. The
+                // separate status reports this failure, and explicit Disconnect clears Mode.
+                if (!active) StopTunnel();
             }
-        } else if (command == Disconnect && active) {
+        } else if (command == Disconnect) {
             result = publish(SERVICE_STOP_PENDING);
             if (result != ERROR_SUCCESS) break;
             error = WriteSetting(L"Mode", L"stopped");
             if (error == ERROR_SUCCESS) {
-                error = StopTunnel();
+                error = active ? StopTunnel() : FinishCleanup();
                 active = false;
             }
             else m_Logger.log(LOGGER_LEVEL_WARNING, "disconnect_mode_write_failed error=" + std::to_string(error));

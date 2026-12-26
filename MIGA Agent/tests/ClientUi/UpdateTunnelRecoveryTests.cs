@@ -84,8 +84,20 @@ internal static class UpdateTunnelRecoveryTests
         Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: true, confirmedOff: false) == null,
             "Refuse the restart if the service would automatically enable the previously disabled VPN");
         restartMarker.WasTunnelActive = true;
-        Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: false, confirmedOff: true) == false,
-            "Keep the tunnel off when the operator disconnected it after the update");
+        Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: false, confirmedOff: true) == null,
+            "A clean stopped state cannot prove restoration of a previously active tunnel");
+        Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: true, confirmedOff: true) == true,
+            "A preserved active startup preference still requires running readiness");
+        Assert(!UpdateRecovery.CanRestartService(Options(root, "service-disabled", false, _ => true,
+                startMode: ServiceStartMode.Disabled), restartMarker, "1.4.16"),
+            "A Windows service manually disabled by the operator must not be offered a restart");
+        restartMarker.TunnelStateCaptured = false;
+        Assert(!UpdateRecovery.ExpectedTunnelAfterUpdate(restartMarker, false),
+            "An old updater's was_tunnel_active cannot override a disabled VPN preference");
+        Assert(UpdateRecovery.ExpectedTunnelAfterUpdate(restartMarker, true),
+            "An old updater must wait for a VPN with a saved running preference");
+        Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: false, confirmedOff: false) == false,
+            "Administrative restart must preserve a disabled preference from an old updater");
         Assert(UpdateMarkerStore.RebootPending(restart, restartMarker, "1.4.16"),
             "Offering a restart must retain the native reboot request");
         Assert(!UpdateRecovery.CanRestartService(Options(root, "rename", true, _ => true), restartMarker, "1.4.16"),
@@ -103,13 +115,14 @@ internal static class UpdateTunnelRecoveryTests
     }
 
     private static UpdateOptions Options(string root, string scenario, bool pendingRename, Func<bool?, bool> readiness,
-        string installed = "1.4.16", bool rebooted = false) => new()
+        string installed = "1.4.16", bool rebooted = false, ServiceStartMode startMode = ServiceStartMode.Automatic) => new()
     {
         UpdatesRoot = Path.Combine(root, scenario),
         InstallDirectory = Path.Combine(root, "install"),
         InstalledVersionOverride = installed,
         PendingRebootOverride = pendingRename,
         CurrentTickOverride = rebooted ? 1000 : 10000,
+        ServiceStartModeOverride = startMode,
         TunnelReadinessOverride = readiness
     };
 

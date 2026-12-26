@@ -1398,10 +1398,16 @@ internal class UpdateCoordinator(
         if (!resumed || !restorePending) return
         val control = tunnel ?: return
         restorePending = false
-        val start = marker.read()?.vpnWasActive == true && !control.isActive()
-        marker.clear()
+        if (control.isActive()) {
+            if (VpnState.applied.value != null) marker.clear()
+            publish { it.copy(tunnelWasActive = false) }
+            return
+        }
+        if (!marker.reserveRestore(background = false)) return
+        // The service acknowledges the applied profile. Do not discard the intent
+        // merely because permission or service startup has been requested.
         publish { it.copy(tunnelWasActive = false) }
-        if (start) control.start()
+        control.start()
     }
 
     private fun reportInstallFailure(code: String, details: String?, vpnWasActive: Boolean) {

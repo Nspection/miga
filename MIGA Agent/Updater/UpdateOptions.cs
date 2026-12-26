@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.ServiceProcess;
 using System.Text;
 using Miga.UpdateManifest;
 
@@ -130,6 +131,7 @@ namespace MIGA_Agent.Updater
         /// <summary>Test seam: override the pending-reboot probe.</summary>
         public bool? PendingRebootOverride { get; init; }
         internal Func<bool?, bool>? TunnelReadinessOverride { get; init; }
+        internal ServiceStartMode? ServiceStartModeOverride { get; init; }
 
         /// <summary>MSP is a pilot: disabled by default, full MSI is the supported path.</summary>
         public bool UseMsp { get; init; }

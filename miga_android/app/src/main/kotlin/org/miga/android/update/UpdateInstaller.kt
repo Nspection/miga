@@ -67,6 +67,8 @@ internal class UpdateMarker(context: Context) {
             .putString("to_name", toVersionName)
             .putBoolean("vpn", vpnWasActive)
             .putBoolean("stoppedForInstall", false)
+            .remove("backgroundAttempt")
+            .remove("foregroundAttempt")
             .putString("stage", STAGE_COMMITTED)
             .putInt("status", STATUS_COMMITTING)
             .putInt("session", sessionId)
@@ -102,6 +104,15 @@ internal class UpdateMarker(context: Context) {
             // Older clients deliberately stopped the service before committing.
             stoppedForInstall = preferences.getBoolean("stoppedForInstall", true),
         )
+    }
+
+    // Main-thread only. Reserve at most one package-replaced attempt and one
+    // foreground fallback, including across process death.
+    fun reserveRestore(background: Boolean): Boolean {
+        val key = if (background) "backgroundAttempt" else "foregroundAttempt"
+        if (!preferences.getBoolean("vpn", false) || preferences.getBoolean(key, false) ||
+            (background && preferences.getBoolean("foregroundAttempt", false))) return false
+        return preferences.edit().putBoolean(key, true).commit()
     }
 
     fun cancelVpnRestore() {

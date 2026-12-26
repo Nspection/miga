@@ -10,6 +10,7 @@
 namespace {
 std::map<std::wstring, std::wstring> properties;
 DWORD serviceState;
+DWORD serviceStartMode;
 DWORD openError;
 DWORD startError;
 DWORD stopError;
@@ -34,6 +35,20 @@ SC_HANDLE FakeOpenService(SC_HANDLE, LPCWSTR name, DWORD) {
 BOOL FakeClose(SC_HANDLE) { return TRUE; }
 BOOL FakeQuery(SC_HANDLE, LPSERVICE_STATUS status) {
     status->dwCurrentState = serviceState;
+    return TRUE;
+}
+BOOL FakeQueryConfig(SC_HANDLE, LPQUERY_SERVICE_CONFIGW config, DWORD size, LPDWORD required) {
+    *required = sizeof(QUERY_SERVICE_CONFIGW);
+    if (size < *required) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    config->dwStartType = serviceStartMode;
+    return TRUE;
+}
+BOOL FakeChangeConfig(SC_HANDLE, DWORD, DWORD mode, DWORD, LPCWSTR, LPCWSTR,
+    LPDWORD, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR) {
+    serviceStartMode = mode;
     return TRUE;
 }
 BOOL FakeStart(SC_HANDLE, DWORD, LPCWSTR*) {
@@ -70,6 +85,8 @@ int FakeLog(MSIHANDLE, INSTALLMESSAGE, MSIHANDLE) { ++failures; return 0; }
 #define OpenServiceW FakeOpenService
 #define CloseServiceHandle FakeClose
 #define QueryServiceStatus FakeQuery
+#define QueryServiceConfigW FakeQueryConfig
+#define ChangeServiceConfigW FakeChangeConfig
 #define StartServiceW FakeStart
 #define ControlService FakeStop
 #define GetTickCount64 FakeTick
@@ -83,6 +100,7 @@ namespace {
 void Reset(DWORD initialState) {
     properties.clear();
     serviceState = initialState;
+    serviceStartMode = SERVICE_AUTO_START;
     openError = startError = stopError = ERROR_SUCCESS;
     now = starts = stops = failures = 0;
 }
@@ -109,6 +127,18 @@ int main() {
     serviceState = SERVICE_RUNNING;
     Require(Restore(L"RestoreOldMigaService") == ERROR_SUCCESS && serviceState == SERVICE_STOPPED,
         "rollback restores old stopped even if its installer starts it");
+
+    Reset(SERVICE_STOPPED);
+    serviceStartMode = SERVICE_DISABLED;
+    Require(CaptureServiceState(1) == ERROR_SUCCESS && properties[L"MigaPriorServiceDisabled"] == L"1",
+        "capture disabled startup separately from the stopped process");
+    serviceStartMode = SERVICE_AUTO_START;
+    Require(Restore(L"RestoreNewMigaService") == ERROR_SUCCESS && serviceStartMode == SERVICE_DISABLED && starts == 0,
+        "upgrade restores disabled startup and does not start the replacement");
+    serviceStartMode = SERVICE_AUTO_START;
+    serviceState = SERVICE_RUNNING;
+    Require(Restore(L"RestoreOldMigaService") == ERROR_SUCCESS && serviceStartMode == SERVICE_DISABLED &&
+        serviceState == SERVICE_STOPPED && stops == 1, "rollback also restores disabled startup and stops the process");
 
     Reset(SERVICE_RUNNING);
     Require(CaptureServiceState(1) == ERROR_SUCCESS, "capture for failure");

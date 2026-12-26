@@ -75,8 +75,20 @@ class MigaVpnService : VpnService() {
             return START_NOT_STICKY
         }
         val settings = PendingSession.take(requestId)
+        if (requestId == UpdateVpnReceiver.REQUEST && UpdateMarker(this).read()?.vpnWasActive != true) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (settings == null) { stopSelf(startId); return START_NOT_STICKY }
-        try { install(settings) }
+        try {
+            install(settings)
+            // A successful establish + applied snapshot acknowledges the handoff.
+            // Do not consume the intent of a newer APK still awaiting confirmation.
+            val marker = UpdateMarker(this)
+            val saved = marker.read()
+            if (saved != null && (saved.toVersionCode == BuildConfig.VERSION_CODE.toLong() ||
+                    saved.stage == UpdateMarker.STAGE_FAILED)) marker.cancelVpnRestore()
+        }
         catch (ex: Exception) {
             release()
             VpnState.update(Phase.UNAVAILABLE, "VPN startup failed: ${ex.javaClass.simpleName}")

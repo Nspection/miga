@@ -4,6 +4,7 @@
 #include <msiquery.h>
 #include <cwchar>
 #include <initializer_list>
+#include <vector>
 
 namespace {
 constexpr wchar_t ServiceName[] = L"MigaClient";
@@ -38,11 +39,23 @@ DWORD StableState(SC_HANDLE service, DWORD& state) {
     }
 }
 
-UINT SetRunning(MSIHANDLE install, bool running, bool allowAbsent) {
+DWORD ReadStartMode(SC_HANDLE service, DWORD& mode) {
+    DWORD bytes = 0;
+    if (QueryServiceConfigW(service, nullptr, 0, &bytes)) return ERROR_INVALID_DATA;
+    const auto error = GetLastError();
+    if (error != ERROR_INSUFFICIENT_BUFFER) return error;
+    std::vector<BYTE> buffer(bytes);
+    auto config = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buffer.data());
+    if (!QueryServiceConfigW(service, config, bytes, &bytes)) return GetLastError();
+    mode = config->dwStartType;
+    return ERROR_SUCCESS;
+}
+
+UINT SetRunning(MSIHANDLE install, bool running, bool allowAbsent, bool disabled = false) {
     const ServiceHandle manager{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)};
     if (!manager.value) return Fail(install, L"open service manager", GetLastError());
     const ServiceHandle service{OpenServiceW(manager.value, ServiceName,
-        SERVICE_QUERY_STATUS | (running ? SERVICE_START : SERVICE_STOP))};
+        SERVICE_QUERY_STATUS | (running ? SERVICE_START : SERVICE_STOP) | (disabled ? SERVICE_CHANGE_CONFIG : 0))};
     if (!service.value) {
         const auto error = GetLastError();
         if (allowAbsent && error == ERROR_SERVICE_DOES_NOT_EXIST) return ERROR_SUCCESS;
@@ -51,21 +64,26 @@ UINT SetRunning(MSIHANDLE install, bool running, bool allowAbsent) {
     DWORD state = 0;
     if (const auto error = StableState(service.value, state)) return Fail(install, L"query service", error);
     const DWORD expected = running ? SERVICE_RUNNING : SERVICE_STOPPED;
-    if (state == expected) return ERROR_SUCCESS;
-    if (running) {
-        if (!StartServiceW(service.value, 0, nullptr)) {
-            const auto error = GetLastError();
-            if (error != ERROR_SERVICE_ALREADY_RUNNING) return Fail(install, L"start service", error);
+    if (state != expected) {
+        if (running) {
+            if (!StartServiceW(service.value, 0, nullptr)) {
+                const auto error = GetLastError();
+                if (error != ERROR_SERVICE_ALREADY_RUNNING) return Fail(install, L"start service", error);
+            }
+        } else {
+            SERVICE_STATUS stopped{};
+            if (!ControlService(service.value, SERVICE_CONTROL_STOP, &stopped)) {
+                const auto error = GetLastError();
+                if (error != ERROR_SERVICE_NOT_ACTIVE) return Fail(install, L"stop service", error);
+            }
         }
-    } else {
-        SERVICE_STATUS stopped{};
-        if (!ControlService(service.value, SERVICE_CONTROL_STOP, &stopped)) {
-            const auto error = GetLastError();
-            if (error != ERROR_SERVICE_NOT_ACTIVE) return Fail(install, L"stop service", error);
-        }
+        if (const auto error = StableState(service.value, state)) return Fail(install, L"wait for service", error);
+        if (state != expected) return Fail(install, L"verify service", ERROR_INVALID_STATE);
     }
-    if (const auto error = StableState(service.value, state)) return Fail(install, L"wait for service", error);
-    return state == expected ? ERROR_SUCCESS : Fail(install, L"verify service", ERROR_INVALID_STATE);
+    if (disabled && !ChangeServiceConfigW(service.value, SERVICE_NO_CHANGE, SERVICE_DISABLED, SERVICE_NO_CHANGE,
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr))
+        return Fail(install, L"restore disabled startup", GetLastError());
+    return ERROR_SUCCESS;
 }
 }
 
@@ -78,7 +96,7 @@ extern "C" __declspec(dllexport) UINT WINAPI CaptureServiceState(MSIHANDLE insta
 
     const ServiceHandle manager{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)};
     if (!manager.value) return Fail(install, L"open service manager", GetLastError());
-    const ServiceHandle service{OpenServiceW(manager.value, ServiceName, SERVICE_QUERY_STATUS)};
+    const ServiceHandle service{OpenServiceW(manager.value, ServiceName, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG)};
     if (!service.value) {
         const auto error = GetLastError();
         if (error == ERROR_SERVICE_DOES_NOT_EXIST) return ERROR_SUCCESS;
@@ -86,6 +104,19 @@ extern "C" __declspec(dllexport) UINT WINAPI CaptureServiceState(MSIHANDLE insta
     }
     DWORD state = 0;
     if (const auto error = StableState(service.value, state)) return Fail(install, L"capture service state", error);
+    DWORD startMode = 0;
+    if (const auto error = ReadStartMode(service.value, startMode)) return Fail(install, L"capture startup mode", error);
+    if (startMode == SERVICE_DISABLED) {
+        if (const auto error = MsiSetPropertyW(install, L"MigaPriorServiceDisabled", L"1"))
+            return Fail(install, L"save disabled startup", error);
+        if (const auto error = MsiSetPropertyW(install, L"MigaPriorServiceState", L"stopped"))
+            return Fail(install, L"save service state", error);
+        for (const auto name : {L"RestoreOldMigaService", L"RestoreNewMigaService"}) {
+            if (const auto error = MsiSetPropertyW(install, name, L"disabled"))
+                return Fail(install, L"save disabled startup", error);
+        }
+        return ERROR_SUCCESS;
+    }
     const auto value = state == SERVICE_RUNNING ? L"running" : L"stopped";
     for (const auto name : {L"MigaPriorServiceState", L"RestoreOldMigaService"}) {
         if (const auto error = MsiSetPropertyW(install, name, value))
@@ -95,12 +126,13 @@ extern "C" __declspec(dllexport) UINT WINAPI CaptureServiceState(MSIHANDLE insta
 }
 
 extern "C" __declspec(dllexport) UINT WINAPI RestoreServiceState(MSIHANDLE install) {
-    wchar_t value[8]{};
+    wchar_t value[9]{};
     DWORD length = ARRAYSIZE(value);
     if (const auto error = MsiGetPropertyW(install, L"CustomActionData", value, &length))
         return Fail(install, L"read service state", error);
     if (std::wcscmp(value, L"running") == 0) return SetRunning(install, true, false);
     if (std::wcscmp(value, L"stopped") == 0) return SetRunning(install, false, false);
+    if (std::wcscmp(value, L"disabled") == 0) return SetRunning(install, false, false, true);
     return Fail(install, L"validate service state", ERROR_INVALID_DATA);
 }
 

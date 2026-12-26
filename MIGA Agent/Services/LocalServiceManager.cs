@@ -92,6 +92,12 @@ namespace MIGA_Agent.Services
 
         internal ServiceControllerStatus? GetWindowsServiceStatus() => QueryStatus()?.State;
 
+        internal static ServiceStartMode? ReadWindowsServiceStartMode()
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + ServiceName);
+            return key?.GetValue("Start") is int value ? (ServiceStartMode)value : null;
+        }
+
         internal static bool HasTunnelControls()
         {
             using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
@@ -99,11 +105,16 @@ namespace MIGA_Agent.Services
             return key?.GetValue("Status") != null || key?.GetValue("Mode") != null;
         }
 
-        internal static bool TunnelStartsWithService()
+        internal static bool? ReadTunnelStartupMode()
         {
             using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
             using var key = machine.OpenSubKey(@"SOFTWARE\MIGA\Tunnel");
-            return key?.GetValue("Mode") as string == "running";
+            return (key?.GetValue("Mode") as string) switch
+            {
+                "running" => true,
+                "stopped" or "" => false,
+                _ => null
+            };
         }
 
         internal async Task<bool> IsReadyAfterUpdateAsync(string configPath, bool? tunnelActive)

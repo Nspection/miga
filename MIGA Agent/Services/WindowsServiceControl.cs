@@ -4,7 +4,6 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.ServiceProcess;
-using Microsoft.Win32;
 using MIGA_Agent.Updater;
 
 namespace MIGA_Agent.Services;
@@ -38,8 +37,7 @@ internal static class WindowsServiceControl
     {
         var status = manager.GetWindowsServiceStatus();
         if (status == null) return default;
-        using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + Name);
-        return new(status, key?.GetValue("Start") is int value ? (ServiceStartMode)value : null);
+        return new(status, LocalServiceManager.ReadWindowsServiceStartMode());
     }
 
     internal static Task RequestAsync(bool enable) => RequestAsync(enable ? Enable : Disable);
@@ -122,7 +120,7 @@ internal static class WindowsServiceControl
 
         var manager = new LocalServiceManager();
         var config = Path.Combine(options.InstallDirectory, "config.json");
-        bool autoConnect = LocalServiceManager.TunnelStartsWithService();
+        if (LocalServiceManager.ReadTunnelStartupMode() is not { } autoConnect) return 3;
         bool currentlyOff = false;
         try { currentlyOff = manager.IsReadyAfterUpdateAsync(config, false).GetAwaiter().GetResult(); }
         catch (InvalidOperationException) { /* Missing status from a failed service initialization. */ }
@@ -160,8 +158,10 @@ internal static class WindowsServiceControl
 
     internal static bool? RestartTunnelState(UpdateMarker marker, bool autoConnect, bool confirmedOff)
     {
-        var active = (marker.TunnelStateCaptured ? marker.WasTunnelActive : autoConnect) && !confirmedOff;
-        return !active && autoConnect ? null : active;
+        if (!marker.TunnelStateCaptured) return autoConnect;
+        if (!marker.WasTunnelActive && autoConnect) return null;
+        if (marker.WasTunnelActive && confirmedOff && !autoConnect) return null;
+        return marker.WasTunnelActive;
     }
 
     internal static int Transition(bool enable, Func<Snapshot> read, Action<ServiceStartMode> configure, Action<bool> setRunning)
