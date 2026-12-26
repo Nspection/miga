@@ -87,8 +87,8 @@ RELEASE_DIR = re.compile(r"^[0-9]{1,5}(\.[0-9]{1,5}){2,3}$")
 RETENTION_DAYS = 30
 DEFAULT_KEEP = 2
 CHANNELS = ("qa", "stable")
-MODULE_REVISION = "3.5.1"
-PORTAL_SCHEMA_REQUIRED = 7
+MODULE_REVISION = "3.5.2"
+PORTAL_SCHEMA_REQUIRED = 8
 
 
 class MirrorError(Exception):

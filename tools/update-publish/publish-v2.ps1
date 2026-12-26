@@ -142,6 +142,12 @@ $payload | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $canonical -Encodi
 $v2Manifest = Join-Path $manifestDir 'manifest.json'
 & $Cli sign --key $KeyFile --in $canonical --out $v2Manifest --schema 2 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'v2 manifest signing failed' }
+# Android through 1.4.17 caps each JSON string, including Base64, at 8192.
+# Check the signed bytes because Unicode encoding and escaping change the length.
+$encodedLength = (Get-Content -LiteralPath $v2Manifest -Raw -Encoding UTF8 | ConvertFrom-Json).payload.Length
+if ($encodedLength -gt 8192) {
+    throw "Android manifest payload is $encodedLength characters (limit 8192). Shorten release notes before publishing."
+}
 
 $v1Manifest = $null
 if (!$NoV1) {

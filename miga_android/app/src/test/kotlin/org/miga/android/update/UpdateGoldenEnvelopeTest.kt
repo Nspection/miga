@@ -20,6 +20,22 @@ import java.util.Base64
  * a negative vector: a MIGA-1 client reads schema 2 only and must reject it.
  */
 class UpdateGoldenEnvelopeTest {
+    @Test fun envelopeAllowsTheFullPayloadWithoutRelaxingDecodedJsonLimits() {
+        fun envelope(size: Int): ByteArray {
+            val data = Base64.getEncoder().encodeToString(ByteArray(size))
+            return """{"schema":1,"payload":"$data","signatures":[{"key_id":"test","alg":"ES256-DER","sig":"AQ=="}]}""".toByteArray()
+        }
+        for (size in listOf(6144, 6189, UpdateManifestParser.MAX_PAYLOAD_BYTES)) {
+            assertEquals(size, UpdateManifestParser.parseEnvelope(envelope(size)).payloadBytes.size)
+        }
+        assertThrows(UpdateException::class.java) {
+            UpdateManifestParser.parseEnvelope(envelope(UpdateManifestParser.MAX_PAYLOAD_BYTES + 1))
+        }
+        assertThrows(UpdateException::class.java) {
+            CanonicalJson.parse("\"" + "a".repeat(8193) + "\"", UpdateCodes.SCHEMA)
+        }
+    }
+
     private fun resource(name: String): ByteArray =
         checkNotNull(javaClass.getResourceAsStream("/$name")) { "$name is missing" }.use { it.readBytes() }
 

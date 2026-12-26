@@ -781,9 +781,11 @@ class MirrorTestCase(unittest.TestCase):
         self.assertEqual(ORIGIN + "/?p=login", result["login_url"])
         self.assertEqual(ORIGIN + "/?p=download", result["download_url"])
         self.assertTrue(result["site_update_supported"])
-        self.assertEqual(mirror.PORTAL_SCHEMA_REQUIRED, 7)
-        self.assertEqual(result["portal_schema_required"], 7)
-        self.assertEqual(mirror.MODULE_REVISION, "3.5.1")
+        self.assertEqual(mirror.PORTAL_SCHEMA_REQUIRED, 8)
+        source = Path(mirror.__file__).with_name("miga_portal.py").read_text(encoding="utf-8")
+        self.assertIn(f"PORTAL_SCHEMA = {mirror.PORTAL_SCHEMA_REQUIRED}\n", source)
+        self.assertEqual(result["portal_schema_required"], 8)
+        self.assertEqual(mirror.MODULE_REVISION, "3.5.2")
 
     def _latest(self, release="1.4.0", sequence=SEQUENCE + 1, manifest_sha="c" * 64):
         return {"channel": CHANNEL, "sequence": sequence, "manifest_sha256": manifest_sha,

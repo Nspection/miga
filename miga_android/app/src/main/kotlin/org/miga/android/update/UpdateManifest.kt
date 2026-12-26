@@ -63,7 +63,10 @@ internal object UpdateManifestParser {
         if (bytes.isEmpty()) updateFailure(UpdateCodes.ENVELOPE, "manifest is empty")
         if (bytes.size > MAX_ENVELOPE_BYTES) updateFailure(UpdateCodes.ENVELOPE, "manifest is larger than 96 KiB")
         val text = decodeUtf8(bytes, UpdateCodes.ENVELOPE)
-        val root = CanonicalJson.parse(text, UpdateCodes.ENVELOPE) as? JObject
+        // A 64 KiB payload expands in Base64. Keep the stricter JSON string limit
+        // for the decoded document, including release notes and artifact paths.
+        val envelopeLimits = JsonLimits(maxString = ((MAX_PAYLOAD_BYTES + 2) / 3) * 4)
+        val root = CanonicalJson.parse(text, UpdateCodes.ENVELOPE, envelopeLimits) as? JObject
             ?: updateFailure(UpdateCodes.ENVELOPE, "manifest root is not an object")
         requireNoExtra(root, setOf("schema", "payload", "signatures"), UpdateCodes.ENVELOPE)
         val schema = root.requireInteger("schema", UpdateCodes.ENVELOPE)
