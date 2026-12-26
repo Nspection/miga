@@ -25,8 +25,9 @@ void Check(bool value, const char* reason) {
 
 void Await(const std::wstring& expected) {
     std::unique_lock lock(gate);
-    Check(changed.wait_for(lock, std::chrono::seconds(3), [&] { return state.ends_with(expected); }),
-        "tunnel did not publish the expected transition");
+    const bool received = changed.wait_for(lock, std::chrono::seconds(3), [&] { return state.ends_with(expected); });
+    if (!received) std::wcerr << L"expected " << expected << L", got " << state << std::endl;
+    Check(received, "tunnel did not publish the expected transition");
 }
 }
 
@@ -96,7 +97,7 @@ int main() {
     auto send = [&](DWORD command) { Check(!client.RequestTunnelCommand(command), "control rejected"); };
     send(129);
     Await(L":3:1:13");
-    Check(!running && mode == L"stopped", "missing configuration");
+    Check(!running && mode.empty() && !fs::exists(appliedConfig), "missing configuration changed unset intent");
     configured = true;
     events.clear();
     send(129);
@@ -130,40 +131,53 @@ int main() {
     events.clear();
     flushOk = true;
     send(130);
-    Await(L":17:1:0");
+    Await(L":18:1:0");
     Check(events == "flush ", "disconnect retry acknowledged success without retrying just DNS");
     events.clear();
     send(129);
-    Await(L":19:4:0");
+    Await(L":20:4:0");
     closeOk = false;
     events.clear();
     send(130);
-    Await(L":21:1:1237");
+    Await(L":22:1:1237");
     Check(events == "stop stop stop ", "cleanup flushed DNS before releasing the runtime");
     events.clear();
     send(129);
-    Await(L":23:1:170");
+    Await(L":24:1:170");
     Check(!running && events == "stop stop stop ", "started a tunnel over unresolved handles");
     closeOk = true;
     events.clear();
     send(129);
-    Await(L":25:4:0");
+    Await(L":26:4:0");
     Check(events == "stop flush start flush ", "cleanup did not finish before reconnect");
     events.clear();
     transientFailures = 1;
     send(130);
-    Await(L":27:1:0");
+    Await(L":28:1:0");
     Check(!running && events == "stop flush flush ", "temporary DNS failure repeated teardown");
     events.clear();
     send(130);
-    Await(L":28:1:0");
+    Await(L":30:1:0");
     Check(events.empty(), "repeated disconnect touched a clean runtime");
     send(129);
-    Await(L":30:4:0");
+    Await(L":32:4:0");
     events.clear();
     client.RequestStop();
     Check(service.get() == ERROR_SUCCESS && mode == L"running" && events == "stop flush ",
         "SCM shutdown must preserve desired state and flush DNS");
+    // A service restart after an update must preserve the previously enabled VPN
+    // even when configuration is temporarily unavailable.
+    configured = false;
+    state.clear();
+    CMigaClient restarted;
+    auto retry = std::async(std::launch::async, [&] { return restarted.RunService([] { return true; }, [] {}); });
+    Await(L":3:1:13");
+    Check(!running && mode == L"running" && !fs::exists(appliedConfig), "failed restart lost VPN intent");
+    Check(!restarted.RequestTunnelCommand(130), "disconnect after failed restart rejected");
+    Await(L":5:1:0");
+    Check(mode == L"stopped", "manual disconnect must clear VPN intent");
+    restarted.RequestStop();
+    Check(retry.get() == ERROR_SUCCESS, "shutdown after failed restart");
     fs::current_path("..");
     Check(fs::remove(path), "receipt cleanup");
     std::cout << "Tunnel control, retries, DNS ordering, receipts and SCM shutdown passed\n";
