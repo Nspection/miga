@@ -26,13 +26,13 @@ bool V2Server::Impl::Daily3(uint16_t port, uint64_t day) const
 bool V2Server::Impl::InUse3(uint16_t port) const
 {
     return std::any_of(allocations3.begin(), allocations3.end(), [port](const auto &pair) {
-        return pair.first.listener == port;
+        return pair.first.endpoint.listener == port;
     });
 }
 
 void V2Server::Impl::CloseDeviceChannel(const DeviceChannel &channel)
 {
-    if (const auto *ep = std::get_if<Endpoint3>(&channel))
+    if (const auto *ep = std::get_if<AllocationKey3>(&channel))
         Remove3(*ep);
     else
     {
@@ -90,7 +90,7 @@ const V2Server::Impl::Session *V2Server::Impl::PreviousDeviceChannel(const Id &c
     const auto path = seat->second.purposes.find(purpose);
     if (path == seat->second.purposes.end() || !path->second.active) return nullptr;
     const auto &channel = *path->second.active;
-    const auto *ep = std::get_if<Endpoint3>(&channel);
+    const auto *ep = std::get_if<AllocationKey3>(&channel);
     return sessions.at(ep ? allocations3.at(*ep).path.session : std::get<Id>(channel)).get();
 }
 
@@ -124,7 +124,7 @@ void V2Server::Impl::TakeReplacementAddresses(Session &session)
     session.replacementAddresses.clear();
 }
 
-void V2Server::Impl::Remove3(const Endpoint3 &endpoint)
+void V2Server::Impl::Remove3(const AllocationKey3 &endpoint)
 {
     auto it = allocations3.find(endpoint);
     if (it == allocations3.end()) return;
@@ -144,15 +144,15 @@ void V2Server::Impl::Remove3(const Endpoint3 &endpoint)
     Erase3(endpoint);
 }
 
-void V2Server::Impl::Erase3(const Endpoint3 &endpoint)
+void V2Server::Impl::Erase3(const AllocationKey3 &endpoint)
 {
     auto it = allocations3.find(endpoint);
     if (it == allocations3.end()) return;
     expiry3.erase({it->second.Deadline(), endpoint});
-    relays3.erase(it->second.relay);
+    relays3.erase(endpoint.relay);
     const auto &slot = it->second;
-    for (auto reply = replies3.lower_bound({endpoint, {}});
-         reply != replies3.end() && reply->first.first == endpoint;)
+    for (auto reply = replies3.lower_bound({endpoint.endpoint, {}});
+         reply != replies3.end() && reply->first.first == endpoint.endpoint;)
     {
         auto &saved = reply->second;
         if (!saved.requiresAllocation || saved.context != slot.path.allocation)
@@ -184,7 +184,7 @@ void V2Server::Impl::Erase3(const Endpoint3 &endpoint)
 
 void V2Server::Impl::Revoke3(const Id &client)
 {
-    std::vector<Endpoint3> affected;
+    std::vector<AllocationKey3> affected;
     for (const auto &item : allocations3)
         if (item.second.client == client) affected.push_back(item.first);
     for (const auto &ep : affected) Remove3(ep);
@@ -282,8 +282,9 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         return {};
     Expire3(now);
     const bool allocate = request.method == v3::Method::Allocate;
-    auto it = allocations3.find(ep);
-    const bool exists = it != allocations3.end();
+    const auto [first, last] = AllocationsAt3(ep);
+    auto it = last;
+    const bool exists = first != last;
     if (!exists && (!allocate || !Daily3(ep.listener, day))) return {};
     const auto elapsed = uint64_t(std::chrono::duration_cast<seconds>(now - started3).count());
     const v3::Address source{ep.ip, ep.port};
@@ -315,7 +316,10 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
     }
     else
     {
-        if (!exists || request.username != it->second.username) return {};
+        it = std::find_if(first, last, [&](const auto &entry) {
+            return request.username == entry.second.username;
+        });
+        if (it == last) return {};
         identity.client = it->second.client;
     }
     ClientRecord client;
@@ -334,7 +338,8 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
     {
         const auto &saved = cache->second;
         if (saved.input != wire || (saved.requiresAllocation &&
-            (!exists || saved.context != it->second.path.allocation))) return {};
+            std::none_of(first, last, [&](const auto &entry) { return saved.context == entry.second.path.allocation; })))
+            return {};
         return saved.output;
     }
     uint64_t nonceSequence = 0;
@@ -361,9 +366,21 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
     if (allocate)
     {
         const bool replaceEndpoint = exists && identity.device != Key{} && !identity.generation &&
-            !it->second.recovering && it->second.client == client.id && it->second.device == identity.device &&
-            it->second.purpose == identity.purpose && nonceSequence > it->second.admissionSequence;
+            std::all_of(first, last, [&](const auto &entry) {
+                const auto &slot = entry.second;
+                return !slot.recovering && slot.client == client.id && slot.device == identity.device &&
+                    slot.purpose == identity.purpose && nonceSequence > slot.admissionSequence;
+            });
         if ((exists && !replaceEndpoint) || !Daily3(ep.listener, day)) return failure(437);
+        Id managementPredecessor{};
+        std::optional<AllocationKey3> oldManagementPending;
+        for (auto previous = first; previous != last; ++previous)
+        {
+            const auto &old = previous->second;
+            if (!old.managementOnly) continue;
+            if (old.active) managementPredecessor = old.path.session;
+            else oldManagementPending = previous->first;
+        }
         Session *recover = nullptr;
         if (identity.generation)
         {
@@ -387,13 +404,13 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         }
         BusyReason reason{};
         const bool full = !recover && seat == deviceSeats.end() && Full(client, reason);
-        if (full && !AllowManagementOnly(client))
+        if (full && !AllowManagementOnly(client, oldManagementPending))
             return failure(reason == BusyReason::InvitationLimit ? 486 : 508);
         if (!globalBucket.Take(std::min(maxSessions, 100u), std::min(maxSessions, 100u), now) ||
             (!clientBuckets.count(client.id) && clientBuckets.size() >= 65536) ||
             !clientBuckets[client.id].Take(1, 4, now)) return {};
-        uint16_t relay = replaceEndpoint ? it->second.relay : 49152;
-        while (!replaceEndpoint && relays3.count(relay))
+        uint16_t relay = 49152;
+        while (relays3.count(relay))
         {
             if (relay == UINT16_MAX) return failure(508);
             ++relay;
@@ -415,49 +432,22 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         else if (seat != deviceSeats.end()) slot.lease = seat->second.lease;
         else if (full || !(slot.lease = AcquireLease(client.ingress)))
         {
-            if (!AllowManagementOnly(client)) return failure(508);
+            if (!AllowManagementOnly(client, oldManagementPending)) return failure(508);
             slot.managementOnly = true;
         }
         slot.client = client.id;
         slot.device = identity.device;
         slot.purpose = identity.purpose;
+        slot.managementPredecessor = managementPredecessor;
         slot.admissionSequence = nonceSequence;
         if (slot.device != Key{}) slot.path.attempt = identity.attempt;
         slot.username = request.username;
-        slot.relay = relay;
         slot.reservedUntil = now + seconds(45);
         slot.expires = now + seconds(600);
-        if (replaceEndpoint)
-        {
-            auto &old = it->second;
-            slot.reusableAddresses = std::move(old.reusableAddresses);
-            const auto session = sessions.find(old.path.session);
-            if (session != sessions.end())
-            {
-                auto &s = *session->second;
-                ForgetCandidate3(s);
-                if (s.active)
-                    for (const auto &[local, address] : s.addresses)
-                        slot.reusableAddresses.insert_or_assign(local, ReplacementAddress{address, s.id});
-                slot.reusableAddresses.insert(s.replacementAddresses.begin(), s.replacementAddresses.end());
-                Close(s);
-                sessions.erase(session);
-                Publish();
-            }
-            // The new allocation uses the same lease. Remove the retired endpoint
-            // without releasing its shared device seat.
-            if (!old.managementOnly)
-            {
-                auto &purpose = seat->second.purposes.at(old.purpose);
-                const DeviceChannel retired = ep;
-                if (purpose.active == retired) purpose.active.reset();
-                if (purpose.pending == retired) purpose.pending.reset();
-                old.recovering = true;
-            }
-            Erase3(ep);
-        }
-        const auto added = allocations3.emplace(ep, std::move(slot));
+        const AllocationKey3 allocation{ep, relay};
+        const auto added = allocations3.emplace(allocation, std::move(slot));
         if (!added.second) return {};
+        if (oldManagementPending) Remove3(*oldManagementPending);
         const auto &created = added.first->second;
         if (recover)
         {
@@ -467,13 +457,14 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         else if (!created.managementOnly)
         {
             if (created.device == Key{}) AddSlot(created.client);
-            else RegisterDeviceChannel(created.client, created.device, created.purpose, ep, created.lease);
+            else RegisterDeviceChannel(created.client, created.device, created.purpose, allocation, created.lease);
         }
         relays3.insert(relay);
-        expiry3.emplace(created.Deadline(), ep);
+        expiry3.emplace(created.Deadline(), allocation);
         return save(reply, &created.path.allocation);
     }
     auto &slot = it->second;
+    const auto allocation = it->first;
     if (request.method == v3::Method::ChannelBind)
     {
         if (slot.path.channel && (slot.path.channel != request.channel ||
@@ -487,12 +478,12 @@ Bytes V2Server::Impl::Admit3(const Endpoint3 &ep, const Bytes &wire, Clock::time
         response.lifetime = request.lifetime;
         if (!request.lifetime)
         {
-            Remove3(ep);
+            Remove3(allocation);
             return save(v3::EncodeStun(response, &key), nullptr);
         }
-        expiry3.erase({slot.Deadline(), ep});
+        expiry3.erase({slot.Deadline(), allocation});
         slot.expires = now + seconds(600);
-        expiry3.emplace(slot.Deadline(), ep);
+        expiry3.emplace(slot.Deadline(), allocation);
     }
     Sync3(slot);
     return save(v3::EncodeStun(response, &key), &slot.path.allocation);

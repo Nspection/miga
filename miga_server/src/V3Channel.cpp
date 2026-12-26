@@ -115,7 +115,7 @@ void V2Server::Impl::Sync3(Allocation3 &slot)
         socket->channel3->until = std::min(slot.boundUntil, slot.Deadline()).time_since_epoch().count();
 }
 
-void V2Server::Impl::Activate3(const Endpoint3 &ep, Allocation3 &slot, Session &s)
+void V2Server::Impl::Activate3(const AllocationKey3 &ep, Allocation3 &slot, Session &s)
 {
     expiry3.erase({slot.Deadline(), ep});
     if (slot.recovering)
@@ -133,6 +133,13 @@ void V2Server::Impl::Activate3(const Endpoint3 &ep, Allocation3 &slot, Session &
     }
     if (!slot.managementOnly && slot.device != Key{})
         ActivateDeviceChannel(slot.client, slot.device, slot.purpose, ep);
+    if (slot.managementPredecessor != Id{})
+    {
+        const auto old = std::find_if(allocations3.begin(), allocations3.end(), [&](const auto &entry) {
+            return entry.second.active && entry.second.path.session == slot.managementPredecessor;
+        });
+        if (old != allocations3.end()) Remove3(old->first);
+    }
     TakeReplacementAddresses(s);
     if (!s.active) s.diagnosticIdentity = slot.diagnosticIdentity;
     slot.path = s.pending->channel3->path;
@@ -226,23 +233,14 @@ bool V2Server::Impl::Hello3(Allocation3 &slot, int fd, const sockaddr_in &peer, 
     Random(reply.challenge.data(), reply.challenge.size());
     socket.challenge = reply.challenge;
     const auto *previous = s.deviceKey == Key{} ? nullptr : PreviousDeviceChannel(s.client, slot.device, slot.purpose);
+    if (!previous && slot.managementPredecessor != Id{})
+    {
+        const auto old = sessions.find(slot.managementPredecessor);
+        if (old != sessions.end()) previous = old->second.get();
+    }
     for (const auto &address : request.addresses)
     {
-        uint32_t assigned = 0;
-        const auto reuse = slot.reusableAddresses.find(address.first);
-        if (reuse != slot.reusableAddresses.end())
-        {
-            const auto retired = std::find_if(retiredAddresses.begin(), retiredAddresses.end(), [&](const auto &entry) {
-                return entry.address == reuse->second.address && entry.previousSession == reuse->second.previousSession;
-            });
-            if (retired != retiredAddresses.end())
-            {
-                retired->until = std::max(retired->until, slot.reservedUntil);
-                assigned = reuse->second.address;
-                s.replacementAddresses.emplace(address.first, reuse->second);
-            }
-        }
-        if (!assigned) assigned = ReserveReplacementAddress(s, previous, address.first);
+        const auto assigned = ReserveReplacementAddress(s, previous, address.first);
         if (!assigned)
         {
             Close(s);
@@ -272,7 +270,6 @@ bool V2Server::Impl::Hello3(Allocation3 &slot, int fd, const sockaddr_in &peer, 
         return false;
     }
     slot.path = path;
-    slot.reusableAddresses.clear();
     sessions.emplace(path.session, std::move(session));
     Sync3(slot);
     return Send(fd, peer, channel.helloReply);
@@ -315,7 +312,7 @@ void V2Server::Impl::FromClient3(Socket &socket, Bytes &plain)
     diagnostics.LoadPacket(miga::diagnostics::LoadCounters::TunWritten, plain.data(), plain.size(), identity, written);
 }
 
-void V2Server::Impl::Control3(const Endpoint3 &ep, Allocation3 &slot, Session &s,
+void V2Server::Impl::Control3(const AllocationKey3 &ep, Allocation3 &slot, Session &s,
                               const std::shared_ptr<Socket> &sock, const Bytes &input, const Bytes &plain)
 {
     auto &socket = *sock;
@@ -353,7 +350,7 @@ void V2Server::Impl::Control3(const Endpoint3 &ep, Allocation3 &slot, Session &s
             sodium_memcmp(channel.receipt.data(), plain.data() + 41, 16)) return;
         ClientRecord client;
         if (!store.Get(s.client, client) || client.revoked || client.pendingClaim ||
-            !client.Allows(ep.ip) || ((vpnPaused || TransitPaused(client.ingress)) && client.role != ClientRole::Admin) ||
+            !client.Allows(ep.endpoint.ip) || ((vpnPaused || TransitPaused(client.ingress)) && client.role != ClientRole::Admin) ||
             (slot.lease && slot.lease->Disconnected()) || Clock::now() >= slot.Deadline()) return;
         const auto previous = s.active;
         Activate3(ep, slot, s);
@@ -424,26 +421,50 @@ void V2Server::Impl::Control3(const Endpoint3 &ep, Allocation3 &slot, Session &s
 bool V2Server::Impl::ChannelInput3(int fd, const sockaddr_in &peer, const uint8_t *data, size_t size)
 {
     const Endpoint3 ep{ntohl(peer.sin_addr.s_addr), ntohs(peer.sin_port), AdmissionPort(fd)};
-    const auto alloc = allocations3.find(ep);
-    if (alloc == allocations3.end() || Get16(data) != alloc->second.path.channel) return false;
-    auto &slot = alloc->second;
+    const auto channel = Get16(data);
+    bool matched = false;
+    // Try protected records on both paths before spending a handshake token.
+    // The client can pick the same channel number on the same UDP endpoint.
+    for (bool greetingOnly : {false, true})
+    {
+        if (greetingOnly && (!matched || size > v3::MaxControl)) break;
+        auto allocation = allocations3.lower_bound({ep, 0});
+        while (allocation != allocations3.end() && allocation->first.endpoint == ep)
+        {
+            const auto key = allocation->first;
+            if (channel == allocation->second.path.channel)
+            {
+                matched = true;
+                if (AllocationInput3(key, allocation->second, fd, peer, data, size, greetingOnly)) return true;
+            }
+            allocation = allocations3.upper_bound(key);
+        }
+    }
+    return matched;
+}
+
+bool V2Server::Impl::AllocationInput3(const AllocationKey3 &ep, Allocation3 &slot, int fd,
+                                      const sockaddr_in &peer, const uint8_t *data, size_t size, bool greetingOnly)
+{
     const auto now = Clock::now();
-    if (now >= slot.Deadline() || now >= slot.boundUntil) return true;
+    if (now >= slot.Deadline() || now >= slot.boundUntil) return false;
     const auto found = sessions.find(slot.path.session);
     if (found == sessions.end())
     {
-        if (!slot.path.generation && size <= v3::MaxControl && clientBuckets[slot.client].Take(2, 8, now))
+        return greetingOnly && !slot.path.generation && clientBuckets[slot.client].Take(2, 8, now) &&
             Hello3(slot, fd, peer, Bytes(data, data + size));
-        return true;
     }
     auto &session = *found->second;
-    if (!session.transport3 || session.client != slot.client) return true;
+    if (!session.transport3 || session.client != slot.client) return false;
     if (session.recovery3 && now >= session.recoveryUntil3)
     {
         const bool wasCandidate = slot.recovering;
         ForgetCandidate3(session);
-        if (wasCandidate) return true;
+        if (wasCandidate) return false;
     }
+    if (greetingOnly)
+        return !session.pending && size >= 135 && clientBuckets[slot.client].Take(2, 8, now) &&
+            Resume3(slot, session, fd, peer, Bytes(data, data + size));
     const auto receive = [&](const std::shared_ptr<Socket> &socket) {
         if (!socket || !socket->channel3 || slot.path.allocation != socket->channel3->path.allocation) return false;
         auto &channel = *socket->channel3;
@@ -470,9 +491,6 @@ bool V2Server::Impl::ChannelInput3(int fd, const sockaddr_in &peer, const uint8_
         }
         return true;
     };
-    if (receive(session.active) || receive(session.pending)) return true;
-    if (!session.pending && size >= 135 && size <= v3::MaxControl && clientBuckets[slot.client].Take(2, 8, now))
-        Resume3(slot, session, fd, peer, Bytes(data, data + size));
-    return true;
+    return receive(session.active) || receive(session.pending);
 }
 }

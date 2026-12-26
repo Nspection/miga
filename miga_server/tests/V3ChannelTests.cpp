@@ -63,6 +63,11 @@ struct V2ServerTests
         const auto endpoint = [&](int fd) {
             return V2Server::Impl::Endpoint3{INADDR_LOOPBACK, ntohs(Bound(fd).sin_port), s.portStart};
         };
+        const auto onlyAllocation = [&](int fd) {
+            const auto [first, last] = s.AllocationsAt3(endpoint(fd));
+            assert(first != last && std::next(first) == last);
+            return first->first;
+        };
         const auto open = [&] {
             const int fd = BindPort(0, 256 * 1024, s.listenAddress);
             assert(fd >= 0);
@@ -122,20 +127,59 @@ struct V2ServerTests
             const int newFd = open();
             auto next = std::make_unique<v3::Client>(invitation, seed, primary);
             begin(*next, newFd, State::Commit);
-            assert(s.allocations3.at(endpoint(firstFd)).active && s.occupiedSlots == 1);
+            assert(s.allocations3.at(onlyAllocation(firstFd)).active && s.occupiedSlots == 1);
             assert(first->Request(v3::Type::Close, Id{1}, {}, Clock::now()));
             const auto lateClose = first->Poll(Clock::now());
             drive(*next, newFd, State::Ready);
             send(firstFd, lateClose, false);
             assert(next->Current(Clock::now())->addresses.at(local) == address);
             assert(s.allocations3.size() == 2 && s.sessions.size() == 2 && s.sessions.count(sibling));
-            assert(!s.allocations3.count(endpoint(firstFd)) && s.occupiedSlots == 1);
+            const auto [oldFirst, oldLast] = s.AllocationsAt3(endpoint(firstFd));
+            assert(oldFirst == oldLast && s.occupiedSlots == 1);
             close(firstFd);
             firstFd = newFd;
             first = std::move(next);
         }
         v3::Client delayed(invitation, seed, primary);
         begin(delayed, firstFd, State::Allocate);
+        int tun[2];
+        assert(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, tun) == 0);
+        s.tun.Adopt(tun[0]);
+        s.dataRunning = true;
+        std::thread dataWorker([&] { s.DataLoop(); });
+        const auto roundTrip = [&](v3::Client &client, int fd) {
+            Bytes packet(20), datagram, plaintext;
+            const auto assigned = client.Current(Clock::now())->addresses.at(local);
+            Bytes source;
+            Put32(source, assigned);
+            packet[0] = 0x45;
+            packet[3] = 28;
+            packet[9] = 17;
+            std::copy(source.begin(), source.end(), packet.begin() + 12);
+            packet[16] = 8;
+            packet.insert(packet.end(), {0, 1, 0, 2, 0, 8, 0, 0});
+            assert(client.Encode(packet.data(), packet.size(), Clock::now(), datagram));
+            send(fd, datagram, false);
+            auto forwarded = Read(tun[1]);
+            assert(forwarded.size() == packet.size() && Get32(forwarded.data() + 12) == assigned);
+            std::swap_ranges(forwarded.begin() + 12, forwarded.begin() + 16, forwarded.begin() + 16);
+            assert(write(tun[1], forwarded.data(), forwarded.size()) == ssize_t(forwarded.size()));
+            const auto response = Read(fd);
+            assert(client.Receive(response.data(), response.size(), Clock::now(), plaintext) == v3::Client::Event::Data);
+            assert(plaintext.size() == packet.size() && Get32(plaintext.data() + 16) == assigned);
+        };
+        v3::Client interrupted(invitation, seed, primary);
+        const auto originalPath = onlyAllocation(firstFd);
+        begin(interrupted, firstFd, State::Commit);
+        assert(s.allocations3.at(originalPath).active && s.allocations3.size() == 3 && s.occupiedSlots == 1);
+        roundTrip(*first, firstFd);
+        roundTrip(second, secondFd);
+        const auto lostCommit = interrupted.Poll(Clock::now());
+        s.Expire3(Clock::now() + std::chrono::seconds(46));
+        assert(onlyAllocation(firstFd) == originalPath && s.allocations3.at(originalPath).active);
+        send(firstFd, lostCommit, false);
+        roundTrip(*first, firstFd);
+        roundTrip(second, secondFd);
         for (int cycle = 0; cycle < 20; ++cycle)
         {
             auto next = std::make_unique<v3::Client>(invitation, seed, primary);
@@ -145,7 +189,7 @@ struct V2ServerTests
             send(firstFd, lateClose, false);
             assert(next->Current(Clock::now())->addresses.at(local) == address);
             assert(s.allocations3.size() == 2 && s.sessions.size() == 2 && s.sessions.count(sibling));
-            assert(s.allocations3.at(endpoint(firstFd)).active && s.occupiedSlots == 1);
+            assert(s.allocations3.at(onlyAllocation(firstFd)).active && s.occupiedSlots == 1);
             first = std::move(next);
         }
         v3::Stun refused;
@@ -158,9 +202,9 @@ struct V2ServerTests
         begin(wrongPurpose, firstFd, State::Allocate);
         assert(v3::ParseStun(send(firstFd, wrongPurpose.Poll(Clock::now())), refused) && refused.error == 437);
         assert(s.sessions.count(first->Current(Clock::now())->path.session) && s.sessions.count(sibling));
-        s.Remove3(endpoint(firstFd));
+        s.Remove3(onlyAllocation(firstFd));
         assert(s.sessions.size() == 1 && s.sessions.count(sibling) && s.occupiedSlots == 1 && !s.AcquireLease(0));
-        s.Remove3(endpoint(secondFd));
+        s.Remove3(onlyAllocation(secondFd));
         assert(s.sessions.empty() && s.occupiedSlots == 0 && s.deviceSeats.empty() && s.AcquireLease(0));
         const int freshFd = open();
         v3::Client fresh(invitation, seed, primary);
@@ -172,11 +216,14 @@ struct V2ServerTests
         const auto probe = send(freshFd, fresh.Poll(Clock::now()));
         Bytes plain;
         assert(fresh.Receive(probe.data(), probe.size(), Clock::now(), plain) == v3::Client::Event::Alive);
-        s.Remove3(endpoint(freshFd));
+        s.Remove3(onlyAllocation(freshFd));
         assert(s.occupiedSlots == 0 && s.deviceSeats.empty());
         close(freshFd);
         close(firstFd);
         close(secondFd);
+        s.dataRunning = false;
+        dataWorker.join();
+        close(tun[1]);
     }
 
     static void ChannelTest(const std::string &directory, bool ipv6, bool full = false)

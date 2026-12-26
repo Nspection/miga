@@ -1546,7 +1546,7 @@ void V2Server::Impl::Maintain()
     if (enable3)
     {
         Expire3(now);
-        std::vector<Endpoint3> disconnected;
+        std::vector<AllocationKey3> disconnected;
         for (const auto &[ep, slot] : allocations3)
             if (slot.lease && slot.lease->Disconnected()) disconnected.push_back(ep);
         for (const auto &ep : disconnected) Remove3(ep);
@@ -3123,7 +3123,7 @@ Json V2Server::Impl::SetVpnPaused(bool paused, const std::shared_ptr<Socket> &ow
     if (paused)
     {
         // Keep only the authenticated control path that must carry this reply.
-        std::vector<Endpoint3> endpoints;
+        std::vector<AllocationKey3> endpoints;
         for (const auto &entry : allocations3)
             if (!owner || entry.second.path.session != owner->adminSession)
                 endpoints.push_back(entry.first);

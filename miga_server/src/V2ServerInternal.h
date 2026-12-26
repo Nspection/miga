@@ -324,18 +324,30 @@ class V2Server::Impl
         Id client{};
         Key device{};
         Id purpose{};
+        Id managementPredecessor{};
         std::string username;
         v3::Path path;
         v3::Address peer;
-        std::map<uint32_t, ReplacementAddress> reusableAddresses;
         uint64_t admissionSequence = 0;
         uint32_t diagnosticIdentity = 0;
-        uint16_t relay = 0;
         Clock::time_point reservedUntil{}, expires{}, boundUntil{};
         bool active = false, recovering = false, managementOnly = false;
         Clock::time_point Deadline() const { return active ? expires : std::min(reservedUntil, expires); }
     };
-    using DeviceChannel = std::variant<Id, Endpoint3>;
+    struct AllocationKey3
+    {
+        Endpoint3 endpoint;
+        uint16_t relay;
+        bool operator==(const AllocationKey3 &other) const
+        {
+            return endpoint == other.endpoint && relay == other.relay;
+        }
+        bool operator<(const AllocationKey3 &other) const
+        {
+            return std::tie(endpoint, relay) < std::tie(other.endpoint, other.relay);
+        }
+    };
+    using DeviceChannel = std::variant<Id, AllocationKey3>;
     struct DevicePurpose
     {
         std::optional<DeviceChannel> active, pending;
@@ -373,16 +385,11 @@ class V2Server::Impl
     uint64_t challengeSequence3 = 0;
     Clock::time_point started3 = Clock::now();
     std::string realm3;
-    struct EndpointHash
+    std::map<AllocationKey3, Allocation3> allocations3;
+    auto AllocationsAt3(const Endpoint3 &ep)
     {
-        size_t operator()(const Endpoint3 &key) const noexcept
-        {
-            uint64_t value = (uint64_t(key.ip) << 32) | (uint64_t(key.port) << 16) | key.listener;
-            value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
-            return value ^ (value >> 27);
-        }
-    };
-    std::unordered_map<Endpoint3, Allocation3, EndpointHash> allocations3;
+        return std::make_pair(allocations3.lower_bound({ep, 0}), allocations3.upper_bound({ep, UINT16_MAX}));
+    }
     std::set<std::pair<Clock::time_point, Id>> recoveryExpiry3;
     Bytes incoming3;
     size_t occupiedSlots = 0;
@@ -403,7 +410,7 @@ class V2Server::Impl
     }
     // Only authenticated administrators can receive this bounded fallback.
     // No lease is held and no socket of this session may ever forward IP.
-    bool AllowManagementOnly(const ClientRecord &client) const
+    bool AllowManagementOnly(const ClientRecord &client, const std::optional<AllocationKey3> &replacedPending = {}) const
     {
         if (client.revoked || (client.role != ClientRole::Admin && !client.pendingClaim)) return false;
         size_t total = 0, own = 0;
@@ -414,7 +421,8 @@ class V2Server::Impl
                 if (entry.second->client == client.id) ++own;
             }
         for (const auto &entry : allocations3)
-            if (entry.second.managementOnly && !entry.second.recovering)
+            if (entry.second.managementOnly && !entry.second.recovering &&
+                (!replacedPending || !(entry.first == *replacedPending)))
             {
                 ++total;
                 if (entry.second.client == client.id) ++own;
@@ -445,25 +453,27 @@ class V2Server::Impl
     std::set<uint16_t> relays3;
     std::map<Transaction3, Cached3> replies3;
     std::set<std::pair<Clock::time_point, Transaction3>> replyExpiry3;
-    std::set<std::pair<Clock::time_point, Endpoint3>> expiry3;
+    std::set<std::pair<Clock::time_point, AllocationKey3>> expiry3;
     Bucket challenges3;
     bool ChannelInput3(int fd, const sockaddr_in &peer, const uint8_t *data, size_t size);
+    bool AllocationInput3(const AllocationKey3 &key, Allocation3 &slot, int fd, const sockaddr_in &peer,
+                          const uint8_t *data, size_t size, bool greetingOnly);
     bool Hello3(Allocation3 &slot, int fd, const sockaddr_in &peer, const Bytes &input);
-    void Control3(const Endpoint3 &ep, Allocation3 &slot, Session &session, const std::shared_ptr<Socket> &socket,
+    void Control3(const AllocationKey3 &key, Allocation3 &slot, Session &session, const std::shared_ptr<Socket> &socket,
                   const Bytes &input, const Bytes &plain);
     bool Seal3(Socket &socket, const uint8_t *data, size_t size, Bytes &wire);
     bool Output3(Socket &socket, const uint8_t *data, size_t size, Bytes &wire);
     void FromClient3(Socket &socket, Bytes &plain);
     bool Resume3(Allocation3 &slot, Session &session, int fd, const sockaddr_in &peer, const Bytes &input);
-    void Erase3(const Endpoint3 &endpoint);
+    void Erase3(const AllocationKey3 &key);
     void ForgetCandidate3(Session &session);
     void Disconnect3(const Id &session);
     void Sync3(Allocation3 &slot);
-    void Activate3(const Endpoint3 &ep, Allocation3 &slot, Session &session);
+    void Activate3(const AllocationKey3 &key, Allocation3 &slot, Session &session);
     void Start3();
     bool Daily3(uint16_t port, uint64_t day) const;
     bool InUse3(uint16_t port) const;
-    void Remove3(const Endpoint3 &endpoint);
+    void Remove3(const AllocationKey3 &key);
     void Revoke3(const Id &client);
     void CloseClientSessions(const Id &id, bool invalidateTickets);
     void Expire3(Clock::time_point now);

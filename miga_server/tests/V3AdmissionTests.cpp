@@ -183,10 +183,11 @@ struct V2ServerTests
         auto freshWire = v3::EncodeStun(fresh, &freshKey);
         assert(v3::ReadResponse(s.Admit3(first, freshWire, now + seconds(48), day), fresh, &freshKey, answer) &&
                !answer.error);
-        auto &slot = s.allocations3.at(first);
-        s.expiry3.erase({slot.Deadline(), first});
+        const auto firstKey = s.AllocationsAt3(first).first->first;
+        auto &slot = s.allocations3.at(firstKey);
+        s.expiry3.erase({slot.Deadline(), firstKey});
         slot.active = true;
-        s.expiry3.emplace(slot.Deadline(), first);
+        s.expiry3.emplace(slot.Deadline(), firstKey);
         s.Expire3(now + seconds(110));
         assert(s.InUse3(port));
         auto refresh = fresh;
@@ -238,9 +239,9 @@ struct V2ServerTests
         assert(!attempt(first, Key{1}) && !attempt(other, Key{2}));
         assert(attempt(third, Key{3}) == 486 && !s.AcquireLease(0));
         assert(!attempt(sibling, Key{1}, Id{1}) && s.occupiedSlots == 2);
-        s.Remove3(first);
+        s.Remove3(s.AllocationsAt3(first).first->first);
         assert(attempt(third, Key{3}) == 486);
-        s.Remove3(other);
+        s.Remove3(s.AllocationsAt3(other).first->first);
         assert(!attempt(third, Key{3}) && s.slotsByClient.at(client.id) == 2);
         s.Expire3(deviceTime + seconds(45));
         assert(s.deviceSeats.empty() && s.slotsByClient.empty() && s.occupiedSlots == 0);
@@ -273,10 +274,11 @@ struct V2ServerTests
                 const auto result = s.Admit3(first, wire, at, day);
                 assert(v3::ReadResponse(result, admin, &adminKey, answer) && !answer.error);
                 assert(s.Admit3(first, wire, at, day) == result);
-                assert(s.allocations3.size() == 1 && s.allocations3.at(first).managementOnly);
-                assert(!s.allocations3.at(first).lease);
+                const auto &allocation = *s.AllocationsAt3(first).first;
+                assert(s.allocations3.size() == 1 && allocation.second.managementOnly);
+                assert(!allocation.second.lease);
                 assert(s.occupiedSlots == limit && s.slotsByClient == occupied);
-                if (cycle % 2 == 0) s.Remove3(first);
+                if (cycle % 2 == 0) s.Remove3(allocation.first);
                 at += seconds(46);
                 s.Expire3(at);
                 assert(s.allocations3.empty() && s.relays3.empty() && s.expiry3.empty());
