@@ -5,8 +5,53 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.miga.android.V3Recovery.Action
+import org.miga.android.MirrorCascade.Action as RouteAction
 
 class V3RecoveryTest {
+    @Test fun verifiedReplacementKeepsTransitAndResetsTheRetryBudget() {
+        val route = MirrorCascade()
+        assertEquals(RouteAction.CLOSE_TARGET, route.step(0L, false, false, true))
+        // The old IP response must not confirm the new target.
+        assertEquals(RouteAction.CONTINUE, route.step(500L, false, true, false))
+        assertTrue(route.closing)
+        assertEquals(RouteAction.OPEN_TARGET, route.step(4_000L, true, true, false))
+        assertEquals(RouteAction.CONTINUE, route.step(6_000L, false, false, false))
+        assertTrue(route.verifying)
+        assertEquals(RouteAction.CONTINUE, route.step(7_000L, false, true, false))
+        assertFalse(route.recovering)
+        assertEquals(RouteAction.CLOSE_TARGET, route.step(50_000L, false, false, true))
+    }
+
+    @Test fun repeatedDataFailureOrFailedLoginRebuildsOnlyTheAffectedRoute() {
+        for (loginFailed in listOf(true, false)) {
+            val route = MirrorCascade()
+            val sibling = MirrorCascade()
+            assertEquals(RouteAction.CLOSE_TARGET, route.step(0L, false, false, true))
+            assertEquals(RouteAction.OPEN_TARGET, route.step(4_000L, true, false, false))
+            assertEquals(RouteAction.REBUILD_ROUTE, route.step(21_000L, loginFailed, false, !loginFailed))
+            assertTrue(route.stalled)
+            assertFalse(sibling.recovering)
+            val replacement = MirrorCascade()
+            replacement.verifyNewTransit(25_000L)
+            assertEquals(RouteAction.CONTINUE, replacement.step(27_000L, false, false, false))
+            assertTrue(replacement.verifying)
+            assertEquals(RouteAction.CONTINUE, replacement.step(28_000L, false, true, false))
+            assertFalse(replacement.recovering)
+            assertFalse(sibling.recovering)
+        }
+    }
+
+    @Test fun noHandshakeOrControlReplyCanExtendTheTransitDeadline() {
+        for (closed in listOf(true, false)) {
+            val route = MirrorCascade()
+            route.step(100L, false, false, true)
+            route.step(4_100L, closed, false, false)
+            assertEquals(RouteAction.CONTINUE, route.step(35_099L, false, false, false))
+            assertEquals(RouteAction.REBUILD_ROUTE, route.step(35_100L, false, false, false))
+            assertEquals(RouteAction.REBUILD_ROUTE, route.step(35_101L, false, true, false))
+        }
+    }
+
     @Test fun checksAfterSleepWithoutWaitingForUserTraffic() {
         val recovery = V3Recovery(0)
         repeat(200) { assertEquals(Action.NORMAL, recovery.check(it * 5_000L)) }

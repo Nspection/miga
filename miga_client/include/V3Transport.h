@@ -1,6 +1,7 @@
 #pragma once
 #include "V2Transport.h"
 #include "ProtocolV3Session.h"
+#include "MirrorRouteRecovery.h"
 
 namespace miga::v3 {
 class Transport final : public runtime::ClientSession {
@@ -11,6 +12,8 @@ public:
     bool Start(uint32_t local) override;
     void Stop() override;
     void RequestResume() override;
+    bool NeedsMirrorTransitRecovery() const override { return needsTransit_.load(); }
+    void VerifyReopenedMirrorTransit() override { verifyReopenedTransit_ = true; }
     void SetMaximumPayload(size_t payload) override;
     uint32_t Overhead() const override;
     bool HasAddress(uint32_t local) const override;
@@ -57,12 +60,15 @@ private:
     std::optional<Client::Event> awaiting_;
     uint32_t local_ = 0;
     bool recover_ = false, saved_ = false, changedPath_ = false, verifyOldPath_ = false;
-    bool reconnectDataPath_ = false;
+    MirrorRecovery mirrorRecovery_;
+    bool verifyReopenedTransit_ = false;
+    std::atomic<bool> needsTransit_{false};
     Clock::time_point nextProbe_{}, probeUntil_{}, retry_{}, saveAfter_{};
     bool Legacy() const { return legacy_ && !active_.load(); }
     bool Start3(uint32_t local);
     void Run();
     void CheckMirrorDataPath(Clock::time_point now, Bytes& outgoing, Bytes& probe);
+    void RestartMirrorTarget(Clock::time_point now, Bytes& outgoing);
     void Transmit(const Bytes& bytes);
     bool Suspended() const;
     std::optional<Bytes> Exchange(Type type, Client::Event event, const Id& id, const Bytes& argument);

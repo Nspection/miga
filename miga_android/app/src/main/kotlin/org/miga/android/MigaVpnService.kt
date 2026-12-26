@@ -395,11 +395,15 @@ class MigaVpnService : VpnService() {
         }
         val retiredTokens = mutableMapOf<String, Long>()
         fun addServer(id: String, profile: ServerSession) {
+            // Local to this controller, including across its transport replacements.
+            var verifyTransit = false
             VpnState.updateServerState(id, ConnectionState.WAITING_NETWORK)
             controllers[id] = ConnectionController(scheduler,
                 { base -> ThreadLocalRandom.current().nextLong(-base / 5, base / 5 + 1) },
                 { network: Network -> network.networkHandle },
-                { network: Network, token: Long -> openTransport(id, profile, network, session, token) },
+                { network: Network, token: Long ->
+                    openTransport(id, profile, network, session, token, verifyTransit) { verifyTransit = it }
+                },
                 { state, _ -> if (generation == session) {
                     VpnState.updateServerState(id, state)
                     updateOverall()
@@ -586,16 +590,19 @@ class MigaVpnService : VpnService() {
     }
 
     private fun openTransport(id: String, profile: ServerSession, network: Network,
-                              session: Long, token: Long): Closeable {
+                              session: Long, token: Long, verifyTransit: Boolean,
+                              onRetired: (Boolean) -> Unit): Closeable {
         val transport = protocols.open(this, network, profile, physicalPaths[network]?.get(id))
         try {
+            val mirror = transport as? ProtocolV2Transport
+            if (verifyTransit) mirror?.requireTransitVerification()
             val server = ServerTransport(id, token, transport.lease(), transport, profile.serverIp)
             check(generation == session)
             eventDispatcher?.advance(id, token)
             checkNotNull(engine).attach(server)
             transports[id] = transport
             return Closeable {
-                transports.remove(id, transport)
+                if (transports.remove(id, transport)) onRetired(mirror?.needsTransitVerification() == true)
                 try { engine?.detach(id, token) }
                 finally { transport.close() }
             }

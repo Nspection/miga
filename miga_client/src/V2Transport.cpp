@@ -96,9 +96,14 @@ std::shared_ptr<runtime::ClientSession> Create(const ServerConfig& rules, uint32
     if (!ProtocolProfiles::Load(rules.credentialId, targetIdentity) ||
         !ProtocolProfiles::Load(rules.mirror->credentialId, mirrorIdentity,&pinned) || pinned ||
         targetIdentity.serverKey == mirrorIdentity.serverKey) return {};
-    auto outer=CreateSession(*rules.mirror,destination,reservation,{},v3::ChannelPurpose("vpn-transit", &targetIdentity));
+    const auto purpose = v3::ChannelPurpose("vpn-transit", &targetIdentity);
+    const auto createOuter = [mirror = *rules.mirror, destination, reservation, purpose] {
+        return CreateSession(mirror, destination, reservation, {}, purpose);
+    };
+    auto outer = createOuter();
     if (!outer) return {};
     auto link=std::make_shared<runtime::MirrorTransport>(outer,reservation,destination,target.s_addr,rules.portStart);
+    link->createOuter = createOuter;
     link->create=[rules,target,reservation](std::shared_ptr<mirror::Path> path) {
         return CreateSession(rules,target.s_addr,reservation,std::move(path),{},true);
     };

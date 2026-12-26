@@ -2,12 +2,14 @@
 #include "ClientProtocol.h"
 #include "ProtocolV2Session.h"
 #include "ConfigManager.h"
+#include <shared_mutex>
 #include <ws2tcpip.h>
 
 namespace miga::runtime {
 // A profile retains its own session and credentials. Only the outer session
 // owns a physical UDP endpoint. The target cannot fall back to that socket.
 class MirrorTransport final : public ClientSession {
+    mutable std::shared_mutex sessions_;
     std::shared_ptr<ClientSession> outer_, inner_;
     std::shared_ptr<mirror::Path> path_;
     const SOCKET socket_;
@@ -22,7 +24,7 @@ class MirrorTransport final : public ClientSession {
     SOCKET controlSocket_ = INVALID_SOCKET;
     uint16_t controlLocal_ = 0;
     std::thread receiver_;
-    bool Available() const { return pinned_ || outer_->HasAddress(local_); }
+    bool Available() const { return pinned_ || (outer_ && outer_->HasAddress(local_)); }
     bool InnerPathAvailable() const { return started_ && Available(); }
     bool StartPinned() {
         controlSocket_=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
@@ -51,7 +53,7 @@ class MirrorTransport final : public ClientSession {
         });
         return true;
     }
-    bool Write(const Buffer& packet) {
+    bool Write(const Buffer& packet, ClientSession* outer) {
         if(pinned_) {
             if(packet.size()<=28) return false;
             Buffer wire(packet.begin()+26,packet.end());
@@ -65,7 +67,7 @@ class MirrorTransport final : public ClientSession {
                           reinterpret_cast<sockaddr*>(&peer),sizeof(peer))==int(wire.size());
         }
         // Keep the path usable until inner_->Stop() has sent its close packet.
-        if (!outer_->HasAddress(local_)) return false;
+        if (!outer || !outer->HasAddress(local_)) return false;
         TunnelDatagram builder;
         Buffer work = packet, icmp;
         bool pending = false;
@@ -81,7 +83,61 @@ class MirrorTransport final : public ClientSession {
                 return sendto(self.socket_, reinterpret_cast<const char*>(p+28), int(n-28), 0,
                               reinterpret_cast<sockaddr*>(&peer), sizeof(peer)) == int(n-28);
             }};
-        return !outer_->Send(work.data(), work.size(), local_, out, icmp, pending) && !pending && icmp.empty();
+        return !outer->Send(work.data(), work.size(), local_, out, icmp, pending) && !pending && icmp.empty();
+    }
+    std::shared_ptr<mirror::Path> CreatePath(std::shared_ptr<ClientSession> outer) {
+        return std::make_shared<mirror::Path>(local_, ntohl(target_), Control, Data,
+            [this, outer = std::move(outer)](const Buffer& packet) { return Write(packet, outer.get()); });
+    }
+    void RetireChain() {
+        std::shared_ptr<ClientSession> outer, inner;
+        std::shared_ptr<mirror::Path> path;
+        {
+            std::unique_lock guard(sessions_);
+            started_ = false;
+            outer.swap(outer_);
+            inner.swap(inner_);
+            path.swap(path_);
+        }
+        // Complete the target's Close while its own transit can still send it.
+        if (inner) inner->Stop();
+        if (path) path->Close();
+        if (outer) outer->Stop();
+    }
+    bool ReopenChain() {
+        auto outer = createOuter();
+        if (!outer || stop_) return false;
+        auto path = CreatePath(outer);
+        auto inner = create(path);
+        if (!path->Ready() || !inner) return false;
+        if (stop_) return false;
+        {
+            std::shared_lock guard(sessions_);
+            if (outerMaximum_) outer->SetMaximumPayload(*outerMaximum_);
+        }
+        if (!outer->Start(local_)) return false;
+        {
+            std::unique_lock guard(sessions_);
+            if (!stop_) {
+                if (outerMaximum_) outer->SetMaximumPayload(*outerMaximum_);
+                if (adminDisabled_) inner->DisableSessionAdmin();
+                if (controlPorts_) inner->SetControlPortRange(controlPorts_->first, controlPorts_->second);
+                inner->SetMaximumPayload(InnerMaximum(*outer));
+                inner->VerifyReopenedMirrorTransit();
+                outer_ = std::move(outer);
+                path_ = std::move(path);
+                inner_ = std::move(inner);
+                return true;
+            }
+        }
+        outer->Stop();
+        return false;
+    }
+
+    size_t InnerMaximum(const ClientSession& outer) const {
+        if (!outerMaximum_) return maximum_;
+        const size_t cost = outer.Overhead() + mirror::Header;
+        return *outerMaximum_ > cost ? *outerMaximum_ - cost : 0;
     }
 public:
     MirrorTransport(std::shared_ptr<ClientSession> outer, SOCKET socket, uint32_t endpoint,
@@ -90,11 +146,12 @@ public:
     ~MirrorTransport() override { Stop(); }
     using Factory = std::function<std::shared_ptr<ClientSession>(std::shared_ptr<mirror::Path>)>;
     Factory create;
+    std::function<std::shared_ptr<ClientSession>()> createOuter;
     bool Start(uint32_t local) override {
+        std::unique_lock guard(sessions_);
         if (!local || !create || stop_ || startup_.joinable()) return false;
         local_ = local;
-        path_ = std::make_shared<mirror::Path>(local,ntohl(target_),Control,Data,
-            [this](const Buffer& packet){ return Write(packet); });
+        path_ = CreatePath(outer_);
         inner_ = create(path_);
         if (!probePort_ || !path_->Ready() || !inner_ || !(pinned_ ? StartPinned() : outer_ && outer_->Start(local))) return false;
         inner_->SetMaximumPayload(maximum_);
@@ -105,14 +162,24 @@ public:
             auto retry = 250ms;
             while (!stop_) {
                 try {
-                    if (!Available()) {
+                    if (started_) {
+                        if (!createOuter) return;
+                        if (inner_->NeedsMirrorTransitRecovery()) RetireChain();
+                        else {
+                            std::this_thread::sleep_for(100ms);
+                            continue;
+                        }
+                    }
+                    if (!outer_ && !pinned_ && !ReopenChain()) {
+                        failed_ = true;
+                    } else if (!Available()) {
                         std::this_thread::sleep_for(50ms);
                         continue;
-                    }
-                    if (!stop_ && inner_->Start(local_)) {
+                    } else if (!stop_ && inner_->Start(local_)) {
                         failed_ = false;
                         started_ = true;
-                        return;
+                        retry = 250ms;
+                        continue;
                     }
                 } catch (...) { /* Start rolls back its resources on failure. */ }
                 failed_ = true;
@@ -126,32 +193,47 @@ public:
     void Stop() override {
         if (stop_.exchange(true)) return;
         if (startup_.joinable()) startup_.join();
-        if (inner_) inner_->Stop();
-        if (path_) path_->Close();
         if(receiver_.joinable()) receiver_.join();
+        RetireChain();
         if(controlSocket_!=INVALID_SOCKET) closesocket(controlSocket_);
-        if(outer_) outer_->Stop();
     }
     void RequestResume() override {
+        std::shared_lock guard(sessions_);
         if(outer_) outer_->RequestResume();
         if (started_) inner_->RequestResume();
     }
     void SetMaximumPayload(size_t n) override {
+        std::unique_lock guard(sessions_);
+        outerMaximum_ = n;
         if(outer_) outer_->SetMaximumPayload(n);
-        const size_t cost = pinned_ ? 2 : outer_->Overhead() + mirror::Header;
-        maximum_ = n > cost ? n - cost : 0;
+        if (pinned_) maximum_ = n > 2 ? n - 2 : 0;
+        else if (outer_) maximum_ = InnerMaximum(*outer_);
         if (inner_) inner_->SetMaximumPayload(maximum_);
     }
     uint32_t Overhead() const override {
-        return (pinned_ ? 2u : outer_->Overhead() + uint32_t(mirror::Header - 28)) + (inner_ ? inner_->Overhead() : 64u);
+        std::shared_lock guard(sessions_);
+        return (pinned_ ? 2u : (outer_ ? outer_->Overhead() : 64u) + uint32_t(mirror::Header - 28)) +
+            (inner_ ? inner_->Overhead() : 64u);
     }
-    bool HasAddress(uint32_t ip) const override { return InnerPathAvailable() && inner_->HasAddress(ip); }
-    bool HasAddress6(const std::array<uint8_t,16>& ip) const override { return InnerPathAvailable() && inner_->HasAddress6(ip); }
-    bool AcceptsPort(uint16_t port) const override { return pinned_ ? port==pinned_ : outer_->AcceptsPort(port); }
+    bool HasAddress(uint32_t ip) const override {
+        std::shared_lock guard(sessions_);
+        return InnerPathAvailable() && inner_->HasAddress(ip);
+    }
+    bool HasAddress6(const std::array<uint8_t,16>& ip) const override {
+        std::shared_lock guard(sessions_);
+        return InnerPathAvailable() && inner_->HasAddress6(ip);
+    }
+    bool AcceptsPort(uint16_t port) const override {
+        std::shared_lock guard(sessions_);
+        return pinned_ ? port==pinned_ : outer_ && outer_->AcceptsPort(port);
+    }
     bool IsControlTuple(uint32_t ip,uint16_t remote,uint16_t local,bool outbound) const override {
-        return pinned_ ? ip==ntohl(endpoint_) && remote==pinned_ && local==controlLocal_ : outer_->IsControlTuple(ip,remote,local,outbound);
+        std::shared_lock guard(sessions_);
+        return pinned_ ? ip==ntohl(endpoint_) && remote==pinned_ && local==controlLocal_ :
+            outer_ && outer_->IsControlTuple(ip,remote,local,outbound);
     }
     const char* Send(uint8_t* p,size_t n,uint32_t ip,DatagramOutput& out,Buffer& icmp,bool& pending) override {
+        std::shared_lock guard(sessions_);
         if (!InnerPathAvailable()) { pending=true; return nullptr; }
         TunnelDatagram builder;
         struct Context { MirrorTransport* self; DatagramOutput& original; } ctx{this,out};
@@ -165,10 +247,12 @@ public:
         return inner_->Send(p,n,ip,wrapped,icmp,pending);
     }
     DecodedPacket Decode(const uint8_t* p,size_t n,uint16_t port,bool adminOnly,Buffer& decoded,std::string& context) override {
+        std::shared_lock guard(sessions_);
         if(pinned_) {
             if(port!=pinned_ || n<=2 || !inner_) return {};
             return inner_->Decode(p+2,n-2,mirror::Read16(p),adminOnly,decoded,context);
         }
+        if (!outer_) return {};
         auto packet=outer_->Decode(p,n,port,false,outerPacket_,context);
         if (!packet.bytes) return packet;
         auto* b=packet.bytes;
@@ -181,8 +265,9 @@ public:
         return inner_->Decode(b+28,packet.length-28,mirror::Read16(b+20),adminOnly,decoded,context);
     }
     SessionStatus Details() const override {
+        std::shared_lock guard(sessions_);
         if (InnerPathAvailable()) return inner_->Details();
-        auto status=outer_ ? outer_->Details() : SessionStatus{};
+        auto status=outer_ ? outer_->Details() : SessionStatus{"recovering", "mirror_transit_reconnecting"};
         if(pinned_) status.state="ready";
         if (status.state=="ready") {
             status.state=failed_ ? "error" : "connecting";
@@ -192,17 +277,36 @@ public:
         return status;
     }
     std::string Status() const override { return Details().state; }
-    bool HasNegotiatedUpgrade() const override { return started_ && inner_->HasNegotiatedUpgrade(); }
-    bool RememberUpgrade(const std::string& id) const override { return started_ && inner_->RememberUpgrade(id); }
-    void SetControlPortRange(uint16_t first,uint16_t last) override { if(inner_) inner_->SetControlPortRange(first,last); }
-    void DisableSessionAdmin() override { if(inner_) inner_->DisableSessionAdmin(); }
+    bool HasNegotiatedUpgrade() const override {
+        std::shared_lock guard(sessions_);
+        return started_ && inner_->HasNegotiatedUpgrade();
+    }
+    bool RememberUpgrade(const std::string& id) const override {
+        std::shared_lock guard(sessions_);
+        return started_ && inner_->RememberUpgrade(id);
+    }
+    void SetControlPortRange(uint16_t first,uint16_t last) override {
+        std::unique_lock guard(sessions_);
+        controlPorts_ = std::pair{first, last};
+        if(inner_) inner_->SetControlPortRange(first,last);
+    }
+    void DisableSessionAdmin() override {
+        std::shared_lock guard(sessions_);
+        adminDisabled_.store(true);
+        if(inner_) inner_->DisableSessionAdmin();
+    }
     bool MatchesAdminIdentity(const Fingerprint& k,const OperationId& id) const override {
+        std::shared_lock guard(sessions_);
         return started_ && inner_->MatchesAdminIdentity(k,id);
     }
     std::string RequestSessionAdmin(const OperationId& id,const Buffer& command) override {
+        std::shared_lock guard(sessions_);
         return started_ ? inner_->RequestSessionAdmin(id,command) : ClientSession::RequestSessionAdmin(id,command);
     }
 private:
     size_t maximum_=1300;
+    std::optional<size_t> outerMaximum_;
+    std::optional<std::pair<uint16_t, uint16_t>> controlPorts_;
+    std::atomic<bool> adminDisabled_{false};
 };
 }

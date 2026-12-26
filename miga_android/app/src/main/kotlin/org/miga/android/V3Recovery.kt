@@ -1,5 +1,44 @@
 package org.miga.android
 
+/** Owned by one ordinary mirrored VPN route. Only IP traffic on the replacement
+ * can confirm recovery. A handshake or a reply from the retiring target cannot. */
+internal class MirrorCascade {
+    enum class Action { CONTINUE, CLOSE_TARGET, OPEN_TARGET, REBUILD_ROUTE }
+    private enum class Phase { NORMAL, CLOSING, VERIFYING, STALLED }
+    private var phase = Phase.NORMAL
+    private var deadline = 0L
+    val recovering get() = phase != Phase.NORMAL
+    val closing get() = phase == Phase.CLOSING
+    val verifying get() = phase == Phase.VERIFYING
+    val stalled get() = phase == Phase.STALLED
+
+    fun verifyNewTransit(now: Long) {
+        phase = Phase.VERIFYING
+        deadline = now + 35_000
+    }
+
+    fun step(now: Long, ended: Boolean, dataReply: Boolean, probeFailed: Boolean): Action {
+        if (verifying && dataReply && !ended) {
+            phase = Phase.NORMAL
+            return Action.CONTINUE
+        }
+        if (stalled || recovering && now >= deadline || verifying && (ended || probeFailed)) {
+            phase = Phase.STALLED
+            return Action.REBUILD_ROUTE
+        }
+        if (closing && ended) {
+            phase = Phase.VERIFYING
+            return Action.OPEN_TARGET
+        }
+        if (!recovering && probeFailed) {
+            deadline = now + 35_000
+            phase = Phase.CLOSING
+            return Action.CLOSE_TARGET
+        }
+        return Action.CONTINUE
+    }
+}
+
 internal class V3Recovery(now: Long) {
     enum class Action { NORMAL, WAIT, PROBE, RESTART }
 

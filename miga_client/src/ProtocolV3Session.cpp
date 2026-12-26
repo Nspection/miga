@@ -433,6 +433,7 @@ Client::Event Client::Receive(const uint8_t* input, size_t size, Time now, Bytes
         if (Ready(now) && (family == 4 || (current_.capabilities & Ipv6))) {
             const bool echo = IsRouteEcho(plain);
             if (!echo || (route_.attempts && std::equal(route_.nonce.begin(), route_.nonce.end(), plain.begin()+32))) {
+                route_.lastReply = now;
                 route_.firstSend = route_.deadline = {};
                 route_.attempts = 0;
                 route_.next = now + seconds(45);
@@ -457,7 +458,7 @@ bool Client::Encode(const uint8_t* ip, size_t length, Time now, Bytes& wire) {
     return true;
 }
 
-bool Client::CheckDataPath(Time now, Bytes& wire) {
+bool Client::CheckDataPath(Time now, Bytes& wire, bool verifyNow) {
     wire.clear();
     if (!Ready(now)) return true;
     if (!route_.supported) {
@@ -473,7 +474,7 @@ bool Client::CheckDataPath(Time now, Bytes& wire) {
     if (route_.attempts) {
         if (now < route_.deadline) return true;
         if (route_.attempts >= 3) return false;
-    } else if (now < route_.next &&
+    } else if (!verifyNow && now < route_.next &&
                (route_.firstSend == Time{} || now < route_.firstSend + seconds(5))) return true;
     const auto address = current_.addresses.find(local_);
     if (address == current_.addresses.end()) return true;

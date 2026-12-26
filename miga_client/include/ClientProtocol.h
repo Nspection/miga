@@ -57,6 +57,8 @@ public:
     virtual bool Start(uint32_t localAddress) = 0;
     virtual void Stop() = 0;
     virtual void RequestResume() = 0;
+    virtual bool NeedsMirrorTransitRecovery() const { return false; }
+    virtual void VerifyReopenedMirrorTransit() {}
     virtual void SetMaximumPayload(size_t payload) = 0;
     virtual uint32_t Overhead() const = 0;
     virtual bool HasAddress(uint32_t local) const = 0;

@@ -1,5 +1,4 @@
 #include "V3Transport.h"
-#include "MirrorRouteRecovery.h"
 #include "ProtocolProfiles.h"
 #include "ProtocolV2Packets.h"
 #include <sodium.h>
@@ -35,6 +34,7 @@ bool Transport::Start3(uint32_t local) {
     std::lock_guard guard(lock_);
     if (worker_.joinable() || stop_ || !v2::Initialize()) return false;
     local_ = local;
+    if (verifyReopenedTransit_) mirrorRecovery_.Begin(Clock::now());
     device_ = ProtocolProfiles::DeviceKey();
     client_ = std::make_unique<Client>(invitation_, device_, purpose_);
     active_ = true;
@@ -68,13 +68,22 @@ void Transport::Transmit(const Bytes& bytes) {
 }
 
 void Transport::CheckMirrorDataPath(Clock::time_point now, Bytes& outgoing, Bytes& probe) {
-    if (!monitorMirrorData_ || !legacy_ || !legacy_->relay || candidate_ || awaiting_) return;
-    if (!CloseStalledMirrorRoute(*client_, local_, missing_, now, outgoing, probe, [] {
+    if (!monitorMirrorData_ || !legacy_ || !legacy_->relay) return;
+    if (mirrorRecovery_.Expired(now, client_->LastDataPathReply())) needsTransit_ = true;
+    if (needsTransit_ || candidate_ || awaiting_ ||
+        client_->CheckDataPath(now, probe, mirrorRecovery_.Pending())) return;
+    probe.clear();
+    if (mirrorRecovery_.Pending()) needsTransit_ = true;
+    else RestartMirrorTarget(now, outgoing);
+}
+
+void Transport::RestartMirrorTarget(Clock::time_point now, Bytes& outgoing) {
+    if (!CloseMirrorRoute(*client_, local_, missing_, now, outgoing, [] {
         Id close{};
         v2::Random(close.data(), close.size());
         return close;
     })) return;
-    reconnectDataPath_ = true;
+    mirrorRecovery_.Begin(now);
     verifyOldPath_ = recover_ = changedPath_ = false;
     probeUntil_ = {};
     retry_ = now;
@@ -86,7 +95,7 @@ void Transport::Run() {
         const auto now = Clock::now();
         if (!local_ && !missing_.empty()) local_ = missing_.front();
         if (local_ && (client_->Phase() == Client::State::Idle || client_->Phase() == Client::State::Failed ||
-                       ((verifyOldPath_ || reconnectDataPath_) && client_->Phase() == Client::State::Closed)) &&
+                       ((verifyOldPath_ || mirrorRecovery_.Pending()) && client_->Phase() == Client::State::Closed)) &&
             now >= retry_ && !candidate_) {
             client_ = std::make_unique<Client>(invitation_, device_, purpose_);
             verifyOldPath_ = recover_ = changedPath_ = false;
@@ -99,23 +108,37 @@ void Transport::Run() {
         auto outgoing = client_->Poll(now);
         Bytes dataProbe;
         CheckMirrorDataPath(now, outgoing, dataProbe);
+        if (needsTransit_) {
+            wake_.wait(guard, [this] { return stop_.load(); });
+            break;
+        }
         if (client_->Ready(now) && !candidate_) {
             if (probeUntil_ != Clock::time_point{} && now >= probeUntil_) {
+                const auto probeSent = probeUntil_ - seconds(5);
+                const auto dataReply = client_->LastDataPathReply();
                 probeUntil_ = {};
-                if (verifyOldPath_) {
+                if (monitorMirrorData_ && dataReply > probeSent) {
+                    verifyOldPath_ = false;
+                } else if (monitorMirrorData_ && !mirrorRecovery_.Pending() &&
+                    !awaiting_ && MirrorRecovery::LostControlAndData(client_->DataPathEchoSupported(),
+                                                                     dataReply, probeSent)) {
+                    RestartMirrorTarget(now, outgoing);
+                    dataProbe.clear();
+                } else if (verifyOldPath_) {
                     // A 437 can also mean an allocation collision. Only abandon
                     // the previous path after it fails a new authenticated probe.
                     client_->Cancel();
                     retry_ = now;
                     continue;
+                } else {
+                    recover_ = true;
                 }
-                recover_ = true;
             }
-            if (recover_ && !awaiting_) {
+            if (client_->Ready(now) && recover_ && !awaiting_) {
                 auto next = std::make_unique<Client>(invitation_, device_, purpose_);
                 if (next->Recover(*client_, !changedPath_, now)) candidate_ = std::move(next);
                 recover_ = false;
-            } else if (!awaiting_ && outgoing.empty() && (!missing_.empty() || now >= nextProbe_)) {
+            } else if (client_->Ready(now) && !awaiting_ && outgoing.empty() && (!missing_.empty() || now >= nextProbe_)) {
                 Id request;
                 v2::Random(request.data(), request.size());
                 const auto state = client_->Current(now);
@@ -265,7 +288,6 @@ runtime::DecodedPacket Transport::Decode(const uint8_t* input, size_t size, uint
         }
     }
     if (event != Client::Event::Data) {
-        if (event == Client::Event::Ready) reconnectDataPath_ = false;
         if (event == Client::Event::Alive) {
             verifyOldPath_ = false;
             probeUntil_ = {};
@@ -309,14 +331,14 @@ runtime::SessionStatus Transport::Details() const {
         "probe", "commit", "status", "ready", "failed", "uncertain", "closed"};
     const auto phase = (candidate_ ? candidate_ : client_)->Phase();
     auto reason = candidate_ ? candidate_->Error() : client_->Error();
-    if (reason.empty() && reconnectDataPath_) reason = "mirror_data_path_reconnecting";
+    if (reason.empty() && mirrorRecovery_.Pending()) reason = "mirror_data_path_reconnecting";
     const auto error = lastSendError_.load();
     if (error == -1) reason = "local_relay_send_failed";
     else if (error) {
         const bool busy = error == WSAEWOULDBLOCK || error == WSAENOBUFS;
         reason = (busy ? "local_send_busy_" : "local_send_failed_") + std::to_string(error);
     }
-    return {candidate_ || (reconnectDataPath_ && client_->Error().empty()) ? "recovering" :
+    return {candidate_ || (mirrorRecovery_.Pending() && client_->Error().empty()) ? "recovering" :
         state ? "ready" : client_->Error().empty() ? "connecting" : "unavailable",
         reason, 0, "3.0",
         state && (state->capabilities & Administration) && admin_.load() && !candidate_,

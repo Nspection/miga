@@ -23,7 +23,8 @@ internal object ProtocolV3Native {
     external fun status(handle: Long): String
     external fun generation(handle: Long): Long
     external fun poll(handle: Long): ByteArray?
-    external fun checkDataPath(handle: Long): ByteArray?
+    external fun checkDataPath(handle: Long, verifyNow: Boolean): ByteArray?
+    external fun hasDataReply(handle: Long): Boolean
     external fun earlyChannelBind(handle: Long): ByteArray?
     external fun receive(handle: Long, bytes: ByteArray): ByteArray?
     external fun encode(handle: Long, bytes: ByteArray): ByteArray?
@@ -65,7 +66,18 @@ internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket
     fun receive(bytes: ByteArray) = ProtocolV3Native.receive(handle, bytes)
     fun replied() = ProtocolV3Native.replied(handle)
     fun queueProbe() = ProtocolV3Native.request(handle, 0, 0, 0, null)
-    fun checkMirrorPath() = handleMirrorCheck(ProtocolV3Native.checkDataPath(handle), ::send)
+    fun checkMirrorPath(verifyNow: Boolean) =
+        handleMirrorCheck(ProtocolV3Native.checkDataPath(handle, verifyNow), ::send)
+    fun hasDataReply() = ProtocolV3Native.hasDataReply(handle)
+    fun beginTargetClose() = ProtocolV3Native.request(handle, 2, 0, 0, null)
+
+    // The replacement inherits both the socket and the transit link. Never start
+    // a separate close reader or release those resources during this handoff.
+    fun releaseTarget() {
+        check(mirror != null && handle != 0L)
+        ProtocolV3Native.close(handle)
+        handle = 0L
+    }
     fun request(id: java.util.UUID, command: ByteArray): Boolean {
         if (!ProtocolV3Native.request(handle, 1, id.mostSignificantBits, id.leastSignificantBits, command)) return false
         tick()

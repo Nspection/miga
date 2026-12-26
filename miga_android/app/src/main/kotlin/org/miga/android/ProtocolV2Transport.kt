@@ -47,7 +47,16 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     private val serverIp = profile.serverIp
     private val health = DataPathHealth()
     private val monitorVpnMirrorData: Boolean
-    private var mirrorStalled = false
+    private val cascade = MirrorCascade()
+    private var verifyTransitOnActivation = false
+
+    fun requireTransitVerification() = synchronized(lock) {
+        verifyTransitOnActivation = monitorVpnMirrorData
+    }
+
+    fun needsTransitVerification() = synchronized(lock) {
+        verifyTransitOnActivation || cascade.recovering
+    }
     private var handle = 0L
     private var boundNetwork = initialNetwork
     @Volatile private var closed = false
@@ -101,6 +110,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         control.close()
         if (mirror == null && service != null && !BIND_TO_NETWORK && !server.isLoopbackAddress) boundNetwork.bindSocket(data)
         active3 = openV3Path(data, mirror = mirror)
+        if (verifyTransitOnActivation) {
+            verifyTransitOnActivation = false
+            cascade.verifyNewTransit(SystemClock.elapsedRealtime())
+        }
         confirmed = false
         health.usePath(0L)
     }
@@ -221,13 +234,13 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     }
 
     private fun innerSessionReady(): Boolean =
-        !mirrorStalled && !recovery3.restart && confirmedPort() != 0 && (active3 != null || ProtocolV2Native.ready(handle))
+        !cascade.recovering && !recovery3.restart && confirmedPort() != 0 && (active3 != null || ProtocolV2Native.ready(handle))
 
     override fun sessionReady(): Boolean = synchronized(lock) { readiness.sessionReady() }
 
     override fun canRebind(): Boolean = synchronized(lock) {
         // Keep a previously opened inner session eligible for physical recovery while its mirror reconnects.
-        !mirrorStalled && (innerSessionReady() || refusal() != null)
+        !cascade.recovering && (innerSessionReady() || refusal() != null)
     }
 
     override suspend fun requestSessionAdmin(operation: java.util.UUID, command: ByteArray,
@@ -301,7 +314,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         else ProtocolV2Native.probePath(handle).takeUnless { it == retiredPath } ?: 0L
 
     private fun innerDataPathReady(): Boolean {
-        if (active3 != null) return confirmedPort() != 0
+        if (active3 != null) return !cascade.recovering && confirmedPort() != 0
         val path = currentPath()
         return path != 0L && ProtocolV2Native.authenticatedPath(handle, path, latestDecode = false)
     }
@@ -327,7 +340,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
 
     override fun readyPath3(): Pair<Network, Long>? = synchronized(lock) {
         val path = active3 ?: return@synchronized null
-        if (closed || candidate3 != null || !confirmed || path.generation == 0L) null
+        if (closed || cascade.recovering || candidate3 != null || !confirmed || path.generation == 0L) null
         else boundNetwork to path.generation
     }
 
@@ -587,8 +600,9 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         }
     }
     override fun checkDataPath(now: Long): Boolean = synchronized(lock) {
-        if (mirrorStalled) return@synchronized true
+        if (cascade.stalled) return@synchronized true
         if (mirror?.failed == true) return@synchronized true
+        if (cascade.recovering) return@synchronized false
         active3?.let {
             val generation = it.generation
             if (generation == 0L) return@synchronized it.failed
@@ -619,6 +633,38 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     }
     override fun receive(): ReceivedDatagram? = receiveUntil { false }
 
+    // Called under lock by the sole route reader. Poll and receive continue to
+    // drive Close (including lost acknowledgements) on the existing link.
+    private fun advanceMirror(path: ProtocolV3Path, link: MirrorLink, now: Long): Boolean {
+        val verified = cascade.verifying && path.hasDataReply()
+        val failed = !path.failed && confirmed && !cascade.closing && !verified &&
+            !recovery3.verifying && !path.checkMirrorPath(cascade.verifying)
+        when (cascade.step(now, path.failed, verified, failed)) {
+            MirrorCascade.Action.CLOSE_TARGET -> {
+                Log.w(TAG, "Mirror data timeout, reopening target on current transit")
+                if (!path.beginTargetClose()) return false
+                confirmed = false
+            }
+            MirrorCascade.Action.OPEN_TARGET -> {
+                val replacement = openV3Path(data, mirror = link)
+                active3 = replacement
+                path.releaseTarget()
+                health.usePath(0L)
+                recovery3.replied(now)
+            }
+            MirrorCascade.Action.REBUILD_ROUTE -> {
+                Log.w(TAG, "Target recovery failed, rebuilding this mirror transit and target")
+                return false
+            }
+            MirrorCascade.Action.CONTINUE -> if (verified) {
+                health.replied()
+                recovery3.replied(now)
+                Log.i(TAG, "Replacement mirror target confirmed by IP data")
+            }
+        }
+        return true
+    }
+
     private fun receiveUntil(retired: () -> Boolean): ReceivedDatagram? {
         val packet = receivePacket
         while (!closed && !retired()) {
@@ -634,16 +680,12 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             val socket = synchronized(lock) {
                 if (closed || retired()) return null
                 if (handle != 0L && ProtocolV2Native.transfer(handle)) activate3()
+                if (link != null && monitorVpnMirrorData && candidate3 == null) {
+                    active3?.let { if (!advanceMirror(it, link, SystemClock.elapsedRealtime())) return null }
+                }
                 active3?.let {
                     val now = SystemClock.elapsedRealtime()
                     pendingTcp?.expire(now)
-                    // Use the route's reader, never the main thread or the outer transport.
-                    if (confirmed && monitorVpnMirrorData && candidate3 == null &&
-                        !recovery3.verifying && !it.checkMirrorPath()) {
-                        Log.w(TAG, "MIGA 3.0 mirror data timeout, restarting this route")
-                        mirrorStalled = true
-                        return null
-                    }
                     if (confirmed) when (recovery3.check(now)) {
                         V3Recovery.Action.RESTART -> {
                             Log.w(TAG, "MIGA 3.0 recovery expired, opening a new session")
@@ -656,7 +698,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                         else -> Unit
                     }
                     it.tick()
-                    if (it.failed) throw SocketException("MIGA 3.0 " + it.status)
+                    if (it.failed && !cascade.closing) throw SocketException("MIGA 3.0 " + it.status)
                 }
                 data
             }

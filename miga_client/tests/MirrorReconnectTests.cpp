@@ -4,22 +4,30 @@
 #include <stdexcept>
 #include <iostream>
 #include <map>
+#include <future>
 
 using namespace miga::runtime;
 using namespace std::chrono_literals;
 
 struct Session final : ClientSession {
     std::atomic<int> attempts{0};
+    std::atomic<int> stops{0};
+    std::atomic<int> transitVerifications{0};
     std::atomic<bool> ready{true};
+    std::atomic<bool> needsTransit{false};
     bool transient = false;
+    std::function<void()> onStart;
     std::function<const char*(uint8_t*, size_t, DatagramOutput&)> send;
     bool Start(uint32_t) override {
         const auto n = ++attempts;
+        if (onStart) onStart();
         if (transient && n == 2) throw std::runtime_error("temporary startup error");
         return !transient || n >= 3;
     }
-    void Stop() override {}
+    void Stop() override { ++stops; }
     void RequestResume() override {}
+    bool NeedsMirrorTransitRecovery() const override { return needsTransit; }
+    void VerifyReopenedMirrorTransit() override { ++transitVerifications; }
     void SetMaximumPayload(size_t) override {}
     uint32_t Overhead() const override { return 28; }
     bool HasAddress(uint32_t) const override { return ready; }
@@ -62,8 +70,9 @@ static bool ReconnectOnlyStalledRoute() {
     std::deque<uint32_t> targetMissing{3, 2}, neighborMissing{4};
     const auto now = std::chrono::steady_clock::now();
     auto check = [&](V3Route& route, std::deque<uint32_t>& missing, Buffer& outgoing, Buffer& probe) {
-        return miga::v3::CloseStalledMirrorRoute(route, 1, missing, now, outgoing, probe,
-                                               [] { return miga::v2::Id{1}; });
+        if (!route.Current(now) || route.CheckDataPath(now, probe)) return false;
+        probe.clear();
+        return miga::v3::CloseMirrorRoute(route, 1, missing, now, outgoing, [] { return miga::v2::Id{1}; });
     };
     // The shared client reports failure only after three unsuccessful IP
     // checks. While it is still Ready, existing control traffic can continue.
@@ -89,7 +98,86 @@ static bool ReconnectOnlyStalledRoute() {
     return check(unavailable, targetMissing, outgoing, probe) && unavailable.canceled && outgoing.empty();
 }
 
+static bool RebuildOnlyTheSelectedMirror() {
+    using miga::mirror::Path;
+    constexpr uint32_t local = 0x0a000001;
+    auto oldOuter = std::make_shared<Session>(), oldInner = std::make_shared<Session>();
+    auto newOuter = std::make_shared<Session>(), newInner = std::make_shared<Session>();
+    auto neighborOuter = std::make_shared<Session>(), neighborInner = std::make_shared<Session>();
+    std::shared_ptr<Path> oldPath, newPath;
+    MirrorTransport target(oldOuter, INVALID_SOCKET, htonl(0x08080808), htonl(0x01010101), 30100);
+    MirrorTransport neighbor(neighborOuter, INVALID_SOCKET, htonl(0x08080808), htonl(0x09090909), 30100);
+    target.createOuter = [newOuter] { return newOuter; };
+    target.create = [&](auto path) {
+        if (!oldPath) {
+            oldPath = std::move(path);
+            return oldInner;
+        }
+        newPath = std::move(path);
+        return newInner;
+    };
+    neighbor.create = [neighborInner](auto) { return neighborInner; };
+    auto waitFor = [](auto predicate) {
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (!predicate() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(10ms);
+        return predicate();
+    };
+    if (!target.Start(local) || !neighbor.Start(local) ||
+        !waitFor([&] { return target.HasAddress(local) && neighbor.HasAddress(local); })) return false;
+    oldInner->needsTransit = true;
+    if (!waitFor([&] { return newInner->attempts == 1 && target.HasAddress(local); })) return false;
+    return oldOuter->stops == 1 && oldInner->stops == 1 && newOuter->attempts == 1 && newInner->transitVerifications == 1 &&
+        oldPath && newPath && oldPath != newPath && !oldPath->Ready() && newPath->Ready() &&
+        neighbor.HasAddress(local) && neighborInner->attempts == 1 &&
+        neighborInner->stops == 0 && neighborOuter->stops == 0 && neighborInner->transitVerifications == 0;
+}
+
+static bool VerifyRecoveryByIpReply() {
+    miga::v3::MirrorRecovery recovery;
+    const auto now = std::chrono::steady_clock::now();
+    if (miga::v3::MirrorRecovery::LostControlAndData(true, now + 1s, now) ||
+        miga::v3::MirrorRecovery::LostControlAndData(false, now - 1s, now) ||
+        !miga::v3::MirrorRecovery::LostControlAndData(true, now - 1s, now)) return false;
+    recovery.Begin(now);
+    if (recovery.Expired(now + 34s, now - 1s) || !recovery.Pending() ||
+        !recovery.Expired(now + 35s, now - 1s)) return false;
+    recovery.Begin(now);
+    if (recovery.Expired(now + 12s, now + 11s) || recovery.Pending()) return false;
+    return !recovery.Expired(now + 35s, {});
+}
+
+static bool StopDuringTransitStart() {
+    constexpr uint32_t local = 0x0a000001;
+    auto oldOuter = std::make_shared<Session>(), oldInner = std::make_shared<Session>();
+    auto newOuter = std::make_shared<Session>(), newInner = std::make_shared<Session>();
+    std::promise<void> entered, resume;
+    auto transitStarting = entered.get_future();
+    auto finishStart = resume.get_future();
+    newOuter->onStart = [&] { entered.set_value(); finishStart.wait(); };
+    MirrorTransport target(oldOuter, INVALID_SOCKET, htonl(0x08080808), htonl(0x01010101), 30100);
+    target.createOuter = [newOuter] { return newOuter; };
+    unsigned creates = 0;
+    target.create = [&](auto) { return ++creates == 1 ? oldInner : newInner; };
+    if (!target.Start(local)) return false;
+    oldInner->needsTransit = true;
+    if (transitStarting.wait_for(3s) != std::future_status::ready) {
+        resume.set_value();
+        return false;
+    }
+    auto closing = std::async(std::launch::async, [&] { target.Stop(); });
+    const bool heldForStart = closing.wait_for(100ms) == std::future_status::timeout;
+    resume.set_value();
+    return heldForStart && closing.wait_for(3s) == std::future_status::ready && !target.HasAddress(local) &&
+        oldInner->stops == 1 && oldOuter->stops == 1 && newOuter->stops == 1 && newInner->attempts == 0;
+}
+
 int main() {
+    if (!VerifyRecoveryByIpReply() || !RebuildOnlyTheSelectedMirror() || !StopDuringTransitStart()) {
+        std::cerr << "Cascade recovery did not verify or replace only the selected mirror." << std::endl;
+        return 18;
+    }
+    std::cout << "Cascade recovery waited for IP proof and replaced only the selected mirror chain." << std::endl;
     if (!ReconnectOnlyStalledRoute()) {
         std::cerr << "Data-path recovery did not isolate the stalled mirror target." << std::endl;
         return 17;

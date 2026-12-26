@@ -133,6 +133,7 @@ struct V2ServerTests
             };
             assert(first->CheckDataPath(start, wire));
             assert(receive(send(firstFd, wire), start) == v3::Client::Event::Ignored && plain.empty());
+            assert(first->DataPathEchoSupported() && first->LastDataPathReply() == Clock::time_point{});
             // A peer without discovery support must never trigger a reconnect.
             for (int i = 0; i < 6; ++i) {
                 assert(second.CheckDataPath(start + i * 5s, wire));
@@ -143,6 +144,7 @@ struct V2ServerTests
             const auto late = send(firstFd, wire);
             assert(first->CheckDataPath(start + 50s, wire) && !wire.empty());
             assert(receive(send(firstFd, wire), start + 50s) == v3::Client::Event::Ignored && plain.empty());
+            assert(first->LastDataPathReply() == start + 50s);
             auto app = v3::RouteEcho(first->Current(start)->addresses.at(local), Id{9});
             app[21] = 1; // ordinary outgoing UDP, not a reserved probe
             assert(first->Encode(app.data(), app.size(), start + 51s, wire));
@@ -154,6 +156,7 @@ struct V2ServerTests
                 if (!i) assert(receive(late, now) == v3::Client::Event::Ignored);
                 assert(first->Request(v3::Type::Probe, Id{7}, {}, now));
                 assert(receive(send(firstFd, first->Poll(now)), now) == v3::Client::Event::Alive);
+                assert(first->LastDataPathReply() == start + 50s);
                 assert(first->CheckDataPath(now + 4s, wire) && wire.empty());
             }
             assert(!first->CheckDataPath(start + 71s, wire) && wire.empty());
@@ -166,6 +169,15 @@ struct V2ServerTests
             first = std::make_unique<v3::Client>(invitation, seed, primary);
             begin(*first, firstFd);
             assert(s.occupiedSlots == 1 && s.sessions.count(sibling));
+            const auto replacement = Clock::now();
+            assert(first->LastDataPathReply() == Clock::time_point{});
+            assert(first->CheckDataPath(replacement, wire, true));
+            assert(receive(send(firstFd, wire), replacement) == v3::Client::Event::Ignored);
+            assert(first->DataPathEchoSupported() && first->LastDataPathReply() == Clock::time_point{});
+            assert(first->CheckDataPath(replacement, wire, true) && !wire.empty());
+            assert(receive(send(firstFd, wire), replacement + 1ms) == v3::Client::Event::Ignored);
+            assert(first->LastDataPathReply() == replacement + 1ms);
+            std::cout << "replacement: immediate IP verification, no acknowledgement from control or stale echo\n";
             std::cout << "route echo: live control, 3 dropped data replies, lost Close ACK, sibling preserved\n";
         }
         // A full Close releases the address. Live replacements below must preserve the new one.

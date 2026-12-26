@@ -32,7 +32,9 @@ public:
     Event Receive(const uint8_t* input, size_t size, Time now, Bytes& plaintext);
     bool Encode(const uint8_t* ip, size_t length, Time now, Bytes& wire);
     // Mirrored sessions only. A false result retires this route, never its siblings.
-    bool CheckDataPath(Time now, Bytes& wire);
+    bool CheckDataPath(Time now, Bytes& wire, bool verifyNow = false);
+    Time LastDataPathReply() const { return route_.lastReply; }
+    bool DataPathEchoSupported() const { return route_.supported; }
     bool Request(Type type, const Id& id, const Bytes& argument, Time now);
     bool Closing() const { return operation_ == Type::Close; }
     uint16_t EntryPort(uint64_t day) const;
@@ -62,7 +64,7 @@ private:
     uint32_t sent_ = 0;
     struct RouteHealth {
         Id discovery{}, nonce{};
-        Time next{}, firstSend{}, deadline{};
+        Time next{}, firstSend{}, deadline{}, lastReply{};
         unsigned attempts = 0, queries = 0;
         bool supported = false;
     } route_;
