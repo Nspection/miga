@@ -4,7 +4,6 @@ using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
-using System.Text;
 using MIGA_Agent.Services;
 using MIGA_Agent.Updater;
 
@@ -34,7 +33,7 @@ internal static class UpdateTunnelRecoveryTests
         Assert(acceptedAck.ToArray().SequenceEqual(new byte[] { 1 }), "A clean exit acknowledges exactly once");
         CheckShutdownPipe(approve: false);
         CheckShutdownPipe(approve: true);
-        CheckWatcherPreservesOff();
+        CheckWatcherRecovery(root);
         var beforeOff = new TunnelServices(true, true, "Running", "Running", true, TunnelStartupMode: true);
         Assert(!UpdateInstaller.RestoreTunnelExpected(beforeOff, "stopped") &&
             !UpdateInstaller.CanSendRestoreConnect(beforeOff, "stopped") &&
@@ -237,20 +236,31 @@ internal static class UpdateTunnelRecoveryTests
             "Anonymous shutdown must close the authenticated pipe without ACK, and clean shutdown must send the byte before closing");
     }
 
-    private static void CheckWatcherPreservesOff()
+    private static void CheckWatcherRecovery(string root)
     {
         var script = UpdateRecoveryHost.Script.ReplaceLineEndings("\n");
-        var start = script.IndexOf("function Get-ExpectedTunnelState {", StringComparison.Ordinal);
+        var start = script.IndexOf("function Get-ExpectedTunnelState(", StringComparison.Ordinal);
         var end = script.IndexOf("# The installer process has exited", start, StringComparison.Ordinal);
+        // Expire after the first poll so each case exercises the real retry loop without waiting 12 seconds.
+        var watcher = script[start..end].Replace("[Diagnostics.Stopwatch]::StartNew()", "$expiredTimer", StringComparison.Ordinal);
         var fixture = """
             $ErrorActionPreference = 'Stop'
+            Add-Type -AssemblyName System.ServiceProcess
             class MigaRecoveryNative { static [uint32] ServicePid() { return 41 } }
+            $expiredTimer = [pscustomobject]@{ Elapsed = [TimeSpan]::FromSeconds(12) }
             function Get-ItemPropertyValue {
               param($LiteralPath, $Name)
-              if ($Name -eq 'Status') { return '41:2:1:0' }
+              if ($Name -eq 'Status') {
+                if ($scenario.ContainsKey('Receipt')) { return $scenario.Receipt }
+                return '41:2:1:0'
+              }
               $script:modeReads++
               if ($scenario.LateOff -and $script:modeReads -eq 1) { return 'running' }
-              return 'stopped'
+              return $script:mode
+            }
+            function Start-Sleep {
+              if ($scenario.OffBeforeRetry) { $script:mode = 'stopped' }
+              if ($scenario.DisabledBeforeRetry) { $script:fakeService.StartType = 'Disabled' }
             }
             function Test-ExpectedFile { return $true }
             function Write-Log { }
@@ -261,39 +271,57 @@ internal static class UpdateTunnelRecoveryTests
               @{ Code = 0; Status = 'Stopped'; StartType = 'Manual'; Starts = 1; LateOff = $true },
               @{ Code = 0; Status = 'Running'; StartType = 'Automatic'; Starts = 0 },
               @{ Code = 0; Status = 'Stopped'; StartType = 'Disabled'; Starts = 0; Error = 'service_disabled' },
-              @{ Code = 1603; Status = 'Running'; StartType = 'Automatic'; Starts = 0; Legacy = $true }
+              @{ Code = 1603; Status = 'Running'; StartType = 'Automatic'; Starts = 0; Legacy = $true },
+              @{ Code = 0; Status = 'Running'; StartType = 'Automatic'; Mode = 'running'; Receipt = '41:2:1:1237'; Starts = 1; Stops = 1; Error = 'tunnel_error_1237' },
+              @{ Code = 1603; Status = 'Running'; StartType = 'Manual'; Mode = 'running'; Receipt = '41:2:4:0'; Starts = 1; Stops = 1; Error = 'config_not_applied' },
+              @{ Code = 0; Status = 'Running'; StartType = 'Automatic'; Mode = 'running'; Starts = 1; Stops = 1; Error = 'tunnel_not_ready' },
+              @{ Code = 0; Status = 'Running'; StartType = 'Automatic'; Mode = 'running'; Receipt = $null; Starts = 1; Stops = 1; Error = 'control_not_ready' },
+              @{ Code = 0; Status = 'Running'; StartType = 'Automatic'; Mode = 'running'; OffBeforeRetry = $true; Receipt = '41:2:4:0'; Starts = 0; Error = 'config_not_applied' },
+              @{ Code = 1603; Status = 'Running'; StartType = 'Automatic'; Mode = 'running'; DisabledBeforeRetry = $true; Receipt = '41:2:1:1237'; Starts = 0; Error = 'tunnel_error_1237' },
+              @{ Code = 0; Status = 'Running'; StartType = 'Automatic'; Mode = $null; Receipt = '41:2:4:0'; Starts = 0; Error = 'config_not_applied' },
+              @{ Code = 0; Status = 'Running'; StartType = 'Automatic'; Mode = 'running'; WasOff = $true; Receipt = '41:2:4:0'; Starts = 0; Error = 'config_not_applied' },
+              @{ Code = 3010; Status = 'Stopped'; StartType = 'Automatic'; Mode = 'running'; Receipt = '41:2:4:0'; Starts = 0 },
+              @{ Code = 1641; Status = 'Stopped'; StartType = 'Automatic'; Mode = 'running'; Receipt = '41:2:1:1237'; Starts = 0 }
             )) {
               $code = $scenario.Code
-              $reboot = $false
-              $installDir = $env:windir
+              $reboot = $code -in 3010, 1641
+              $installDir = Join-Path $env:windir 'MigaFixtureNeverInstalled'
               $marker = [pscustomobject]@{
-                was_tunnel_active = $true; was_service_running = $true; tunnel_mode_was_running = -not $scenario.Legacy
+                was_tunnel_active = -not $scenario.WasOff; was_service_running = $true; tunnel_mode_was_running = -not $scenario.Legacy
               }
               $script:modeReads = 0
+              $script:mode = if ($scenario.ContainsKey('Mode')) { $scenario.Mode } else { 'stopped' }
               $script:fakeService = [pscustomobject]@{
                 Status = $scenario.Status; StartType = $scenario.StartType; Starts = 0; Stops = 0; Connects = 0
               }
               $script:fakeService | Add-Member ScriptMethod Refresh { }
               $script:fakeService | Add-Member ScriptMethod Start { $this.Starts++; $this.Status = 'Running' }
-              $script:fakeService | Add-Member ScriptMethod Stop { $this.Stops++; throw 'Unexpected restart' }
+              $script:fakeService | Add-Member ScriptMethod Stop { $this.Stops++; $this.Status = 'Stopped' }
+              $script:fakeService | Add-Member ScriptMethod WaitForStatus {
+                param($ExpectedStatus, $Timeout)
+                if ($this.Status -ne "$ExpectedStatus") { throw 'Unexpected service status' }
+              }
               $script:fakeService | Add-Member ScriptMethod ExecuteCommand { $this.Connects++; throw 'Fixture ends legacy Connect' }
-            """ + "\n" + script[start..end] + "\n" + """
+            """ + "\n" + watcher + "\n" + """
               $expectedConnects = [int][bool]$scenario.Legacy
               $expectedError = if ($scenario.Legacy) { 'start_failed' } else { $scenario.Error }
-              if ($script:fakeService.Starts -ne $scenario.Starts -or $script:fakeService.Stops -ne 0 -or
-                  $script:fakeService.Connects -ne $expectedConnects -or $marker.was_tunnel_active -ne [bool]$scenario.Legacy -or
+              $expectedActive = $scenario.Legacy -or ($scenario.ContainsKey('Mode') -and -not $scenario.OffBeforeRetry -and -not $scenario.WasOff)
+              if ($script:fakeService.Starts -ne $scenario.Starts -or $script:fakeService.Stops -ne [int]$scenario.Stops -or
+                  $script:fakeService.Connects -ne $expectedConnects -or $marker.was_tunnel_active -ne $expectedActive -or
                   $marker.service_start_error -ne $expectedError) {
-                throw "Unexpected recovery for exit=$code, service=$($scenario.Status), startup=$($scenario.StartType), legacy=$($scenario.Legacy)"
+                throw "Unexpected recovery for exit=$code, service=$($scenario.Status), startup=$($scenario.StartType), expected=$expectedError, actual=$($marker.service_start_error), starts=$($script:fakeService.Starts), stops=$($script:fakeService.Stops)"
               }
             }
             """;
+        var fixturePath = Path.Combine(root, "watcher-recovery-fixture.ps1");
+        File.WriteAllText(fixturePath, fixture);
         var options = new UpdateOptions();
         var child = new ProcessStartInfo(options.RecoveryHostPath)
         {
             UseShellExecute = false,
             RedirectStandardError = true,
             CreateNoWindow = true,
-            ArgumentList = { "-NoProfile", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(fixture)) }
+            ArgumentList = { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fixturePath }
         };
         using var process = Process.Start(child) ?? throw new Exception("Could not start recovery watcher fixture");
         var stderr = process.StandardError.ReadToEndAsync();
@@ -302,7 +330,7 @@ internal static class UpdateTunnelRecoveryTests
             process.Kill();
             throw new Exception("Recovery watcher fixture timed out");
         }
-        Assert(process.ExitCode == 0, "Recovery watcher must honor explicit OFF after success or failure: " +
+        Assert(process.ExitCode == 0, "Recovery watcher must honor VPN mode and bound the restart to one retry: " +
             stderr.GetAwaiter().GetResult());
     }
 

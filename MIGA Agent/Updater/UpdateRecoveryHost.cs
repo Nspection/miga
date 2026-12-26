@@ -690,8 +690,7 @@ function Test-ExpectedFile([string]$name, [string]$expectedHash) {
     return (Get-FileHash -LiteralPath ([IO.Path]::Combine($installDir, $name)) -Algorithm SHA256 -ErrorAction Stop).Hash -eq $expectedHash
   } catch { return $false }
 }
-function Get-ExpectedTunnelState {
-  $mode = Get-ItemPropertyValue -LiteralPath $controlPath -Name Mode
+function Get-ExpectedTunnelState($mode = (Get-ItemPropertyValue -LiteralPath $controlPath -Name Mode)) {
   if ($marker.tunnel_mode_was_running -and $mode -eq 'stopped') {
     # SCM stop does not change Mode. Persist a user's explicit OFF for the GUI.
     $marker.was_tunnel_active = $false
@@ -704,10 +703,10 @@ function Restore-Tunnel {
   $configPath = [IO.Path]::Combine($installDir, 'config.json')
   $receiptPath = [IO.Path]::Combine($installDir, 'config.applied.sha256')
   $connectSent = $false
-  $reason = 'control_not_ready'
   try {
     $service = Get-Service -Name 'MigaClient' -ErrorAction Stop
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
+      $reason = 'control_not_ready'
       $service.Refresh()
       if ($service.Status -in 'Stopped', 'StopPending') {
         if ($service.StartType -eq 'Disabled') { return 'service_disabled' }
@@ -759,12 +758,17 @@ function Restore-Tunnel {
         }
         Start-Sleep -Milliseconds 250
       } while ($timer.Elapsed.TotalSeconds -lt 12)
-      if ($attempt -eq 0 -and $reason -eq 'control_not_ready' -and $marker.was_tunnel_active -and
-          $service.StartType -ne 'Disabled' -and (Get-ExpectedTunnelState) -eq 4) {
-        $service.Refresh()
-        if ($service.Status -eq 'Running') { $service.Stop() }
-        $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(8))
-      } else { break }
+      $retryable = $reason -in 'control_not_ready', 'tunnel_not_ready', 'config_not_applied' -or $reason -like 'tunnel_error_*'
+      if ($attempt -ne 0 -or -not $marker.was_tunnel_active -or -not $retryable) { break }
+      $service.Refresh()
+      if ($service.StartType -eq 'Disabled') { break }
+      $mode = Get-ItemPropertyValue -LiteralPath $controlPath -Name Mode
+      if ($mode -ne 'running') {
+        $null = Get-ExpectedTunnelState $mode
+        break
+      }
+      if ($service.Status -eq 'Running') { $service.Stop() }
+      $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(8))
     }
   } catch {
     $errorDetail = $_.Exception
