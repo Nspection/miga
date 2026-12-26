@@ -759,7 +759,15 @@ function Restore-Tunnel {
   }
   return $reason
 }
-if ($marker.was_service_running -and -not $reboot) {
+$vpnTurnedOff = $code -ne 0 -and -not $reboot -and $marker.was_service_running -and
+  $marker.tunnel_state_captured -and $marker.was_tunnel_active -and
+  (Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\MIGA\Tunnel' -Name Mode) -eq 'stopped'
+if ($vpnTurnedOff) {
+  # The updater stops the service without changing Mode. A saved OFF supersedes
+  # the older active snapshot, including for the GUI's subsequent readiness check.
+  $marker.was_tunnel_active = $false
+  Write-Log 'recovery: preserving VPN switched off during the update'
+} elseif ($marker.was_service_running -and -not $reboot) {
   $serviceHash = if ($code -eq 0) { $marker.service_sha256 } else { $marker.previous_service_sha256 }
   $driverHash = if ($code -eq 0) { $marker.windivert_sha256 } else { $marker.previous_windivert_sha256 }
   $reason = 'service_files_mismatch'

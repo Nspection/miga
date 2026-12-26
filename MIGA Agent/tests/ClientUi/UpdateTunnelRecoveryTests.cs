@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
+using System.Text;
 using MIGA_Agent.Services;
 using MIGA_Agent.Updater;
 
@@ -32,6 +34,7 @@ internal static class UpdateTunnelRecoveryTests
         Assert(acceptedAck.ToArray().SequenceEqual(new byte[] { 1 }), "A clean exit acknowledges exactly once");
         CheckShutdownPipe(approve: false);
         CheckShutdownPipe(approve: true);
+        CheckAbortedWatcherPreservesOff();
 
         foreach (bool tunnelActive in new[] { false, true })
         {
@@ -225,6 +228,55 @@ internal static class UpdateTunnelRecoveryTests
         else acknowledgement.Dispose();
         Assert(received.GetAwaiter().GetResult() == (approve ? 1 : 0) && (!approve || data[0] == 1),
             "Anonymous shutdown must close the authenticated pipe without ACK, and clean shutdown must send the byte before closing");
+    }
+
+    private static void CheckAbortedWatcherPreservesOff()
+    {
+        var script = UpdateRecoveryHost.Script.ReplaceLineEndings("\n");
+        var restore = script.IndexOf("function Restore-Tunnel {", StringComparison.Ordinal);
+        var start = script.IndexOf("\n}\n", restore, StringComparison.Ordinal) + 3;
+        var end = script.IndexOf("# The installer process has exited", start, StringComparison.Ordinal);
+        var fixture = """
+            $ErrorActionPreference = 'Stop'
+            function Get-ItemPropertyValue { param($LiteralPath, $Name) return $scenario.Mode }
+            function Test-ExpectedFile { return $true }
+            function Write-Log { }
+            function Restore-Tunnel { $script:restored = $true }
+            foreach ($scenario in @(
+              @{ Code = 1603; Mode = 'stopped'; Restore = $false },
+              @{ Code = 1603; Mode = 'running'; Restore = $true },
+              @{ Code = 1603; Mode = $null; Restore = $true },
+              @{ Code = 0; Mode = 'stopped'; Restore = $true }
+            )) {
+              $code = $scenario.Code
+              $reboot = $false
+              $marker = [pscustomobject]@{
+                was_tunnel_active = $true; was_service_running = $true; tunnel_state_captured = $true
+              }
+              $script:restored = $false
+            """ + "\n" + script[start..end] + "\n" + """
+              if ($script:restored -ne $scenario.Restore -or $marker.was_tunnel_active -ne $scenario.Restore) {
+                throw "Unexpected recovery for exit=$code, Mode=$($scenario.Mode)"
+              }
+            }
+            """;
+        var options = new UpdateOptions();
+        var child = new ProcessStartInfo(options.RecoveryHostPath)
+        {
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            ArgumentList = { "-NoProfile", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(fixture)) }
+        };
+        using var process = Process.Start(child) ?? throw new Exception("Could not start recovery watcher fixture");
+        var stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(15000))
+        {
+            process.Kill();
+            throw new Exception("Recovery watcher fixture timed out");
+        }
+        Assert(process.ExitCode == 0, "Recovery watcher must honor explicit OFF after an installer error: " +
+            stderr.GetAwaiter().GetResult());
     }
 
     private sealed class TestInstaller(bool active, int? code) : UpdateInstaller(new UpdateOptions(), new UpdatePreflight(new UpdateOptions()))
