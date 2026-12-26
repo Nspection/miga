@@ -1,6 +1,8 @@
 package org.miga.android.update
 
 import android.content.Context
+import org.miga.android.VpnState
+import org.miga.android.tunnelOn
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -154,10 +156,9 @@ internal data class UpdateUiState(
     val pausedWarning: String? = null,
 )
 
-/** Called by the UI so the coordinator can stop and restore the tunnel around install. */
+/** Restore through the normal foreground start path once settings are loaded. */
 internal interface TunnelControl {
     fun isActive(): Boolean
-    fun stop()
     fun start()
 }
 
@@ -211,6 +212,7 @@ internal class UpdateCoordinator(
             field = value
             if (value != null && restorePending) restoreTunnel()
         }
+    private var resumed = false
     private var restorePending = false
     private val permissionReturn = PermissionReturn()
     private var job: Job? = null
@@ -274,6 +276,7 @@ internal class UpdateCoordinator(
         }
         when (installer.sessionState(id, stored.status)) {
             InstallSessionState.GONE -> {
+                UpdateInstallEvents.confirmation.finish(id)
                 activeSessionId = null
                 finishFailedInstall()
                 showContinuation()
@@ -308,8 +311,8 @@ internal class UpdateCoordinator(
             !installer.retirePrompt(id, stored.status)) {
             return false
         }
+        UpdateInstallEvents.confirmation.finish(id)
         activeSessionId = null
-        marker.clear()
         finishFailedInstall()
         return true
     }
@@ -649,7 +652,7 @@ internal class UpdateCoordinator(
                                 tunnelWasActive = it.tunnelWasActive,
                             )
                         }
-                        marker.clear()
+                        requestRestore(success = true)
                     }
                     is InstallEvent.Failed -> {
                         val vpnWasActive = marker.read()?.vpnWasActive ?: mutable.value.tunnelWasActive
@@ -824,11 +827,12 @@ internal class UpdateCoordinator(
         if (local) {
             if (expectedOfferKey != null || consent != UpdateConsent.INSTALL_ONLY) return
         } else if (expectedOfferKey == null || expectedOfferKey != currentKey()) return
-        if (activeSessionId != null || job?.isActive == true) return
+        if (activeSessionId != null) return
         if (mutable.value.busy || mutable.value.stage in setOf(
                 UpdateStage.DOWNLOADING, UpdateStage.VERIFYING, UpdateStage.INSTALLING,
                 UpdateStage.WAITING_USER, UpdateStage.NEEDS_PERMISSION, UpdateStage.SUCCEEDED,
             )) return
+        if (afterCleanup { confirmDownload(expectedOfferKey, consent) }) return
         acceptedOfferKey = expectedOfferKey
         job = cacheJob {
             var downloading = false
@@ -930,15 +934,32 @@ internal class UpdateCoordinator(
         }
     }
 
-    /** Called when the user returns from the "install unknown apps" settings screen. */
+    // A ready state can be published before the cache transaction finishes its IO sweep.
+    // Preserve one click for that exact operation and proposal, then rerun all entry gates.
+    private val installAfterCleanup = InstallAfterCleanup(scope)
+    private fun afterCleanup(action: () -> Unit): Boolean {
+        val current = job
+        val proposal = verified
+        val file = artifact
+        val stage = mutable.value.stage
+        return installAfterCleanup.defer(current, {
+            !closed && job === current && verified === proposal && artifact === file && mutable.value.stage == stage
+        }, action)
+    }
+
+    fun onPaused() {
+        resumed = false
+    }
+
     fun onResumed() {
+        resumed = true
+        restoreTunnel()
         activeSessionId?.let { reconcileSession(it) }
         // B1/B5: session and permission continuation are evaluated before any offer/card can
         // be presented. A pending permission/install stage is never treated as AVAILABLE.
         if (permissionReturn.consume() && mutable.value.stage == UpdateStage.NEEDS_PERMISSION &&
             installer.canInstallPackages()) {
-            val file = artifact
-            if (file != null && leavePrompt()) startInstallFromArtifact(file, RevalidationReason.RETURN_FROM_SETTINGS)
+            resumePermissionInstall()
         }
         // Real return from background wakes the same single automatic schedule. It re-checks
         // only when there is no fresh verified in-memory offer; a valid one is reused.
@@ -950,7 +971,7 @@ internal class UpdateCoordinator(
      * APK and manifest without a network check, and still passes the full revalidation.
      */
     fun continueInstall() {
-        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION || job?.isActive == true) return
+        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION || afterCleanup { continueInstall() }) return
         val file = artifact
         if (file == null || !file.isFile) {
             if (leavePrompt()) resetHandoff(UpdateCodes.MISSING_APK, null)
@@ -987,6 +1008,13 @@ internal class UpdateCoordinator(
         }
     }
 
+    private fun resumePermissionInstall() {
+        if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION ||
+            afterCleanup { resumePermissionInstall() } || !installer.canInstallPackages()) return
+        val file = artifact ?: return
+        if (leavePrompt()) startInstallFromArtifact(file, RevalidationReason.RETURN_FROM_SETTINGS)
+    }
+
     fun openInstallPermissionSettings() {
         if (mutable.value.stage != UpdateStage.NEEDS_PERMISSION) return
         if (installer.openInstallPermissionSettings()) permissionReturn.arm()
@@ -1013,7 +1041,7 @@ internal class UpdateCoordinator(
     private fun recovery() = UpdateRecovery(verified != null, localManifest != null, mutableOffer.value?.context?.key)
 
     fun retry(expectedOfferKey: String?) {
-        if (job?.isActive == true || mutable.value.busy) return
+        if (mutable.value.busy || afterCleanup { retry(expectedOfferKey) }) return
         when (recovery().retry(expectedOfferKey, artifact != null)) {
             UpdateRecovery.Retry.CHECK -> check()
             UpdateRecovery.Retry.IGNORE -> return
@@ -1225,7 +1253,10 @@ internal class UpdateCoordinator(
     /** Drops the artifact reference, hand-off, session and pending continuation (not revocation). */
     private fun invalidateInstall() {
         permissionReturn.consume()
-        activeSessionId?.let { installer.abandon(it) }
+        activeSessionId?.let {
+            UpdateInstallEvents.confirmation.finish(it)
+            installer.abandon(it)
+        }
         activeSessionId = null
         handoff.reset()
         verified = null
@@ -1273,19 +1304,22 @@ internal class UpdateCoordinator(
                 it.copy(stage = UpdateStage.INSTALLING, busy = true, tunnelWasActive = tunnelWasActive,
                     failurePhase = null, errorCode = null, details = null)
             }
-            if (tunnelWasActive) tunnel?.stop()
+            // Keep the VPN up through copying, verification and the system dialog.
+            // Android itself stops the old process when replacing the package.
             // R3.1 path 4: the same revalidation runs again inside the session, immediately
             // before PackageInstaller.commit().
             val sessionId = installer.install(file) { sessionId ->
                 revalidateBeforeInstall(file, RevalidationReason.BEFORE_COMMIT)
                 if (hasDraft()) updateFailure(UpdateCodes.CANCELLED, "Есть неприменённые изменения")
-                marker.writeCommitted(
-                    fromVersionCode = currentInstalled()?.versionCode ?: 0,
-                    toVersionCode = release.release.versionCode,
-                    toVersionName = release.release.versionName,
-                    vpnWasActive = tunnelWasActive,
-                    sessionId = sessionId,
-                )
+                withContext(Dispatchers.Main.immediate) {
+                    marker.writeCommitted(
+                        fromVersionCode = currentInstalled()?.versionCode ?: 0,
+                        toVersionCode = release.release.versionCode,
+                        toVersionName = release.release.versionName,
+                        vpnWasActive = tunnelOn(VpnState.status.value.phase),
+                        sessionId = sessionId,
+                    )
+                }
             }
             // A terminal callback can arrive before install() returns to the main thread.
             if (mutable.value.stage in setOf(UpdateStage.INSTALLING, UpdateStage.WAITING_USER)) {
@@ -1346,17 +1380,28 @@ internal class UpdateCoordinator(
         }
     }
 
-    private fun finishFailedInstall() {
-        restorePending = mutable.value.tunnelWasActive
-        if (restorePending) restoreTunnel() else marker.clear()
+    private fun finishFailedInstall() = requestRestore(success = false)
+
+    private fun requestRestore(success: Boolean) {
+        val saved = marker.read()
+        restorePending = saved != null && restoreAfterUpdate(
+            saved.vpnWasActive, success, saved.stoppedForInstall,
+            if (success) currentInstalled()?.versionCode else null, saved.toVersionCode,
+        )
+        if (restorePending) restoreTunnel() else {
+            marker.clear()
+            publish { it.copy(tunnelWasActive = false) }
+        }
     }
 
     private fun restoreTunnel() {
+        if (!resumed || !restorePending) return
         val control = tunnel ?: return
         restorePending = false
+        val start = marker.read()?.vpnWasActive == true && !control.isActive()
         marker.clear()
         publish { it.copy(tunnelWasActive = false) }
-        if (!control.isActive()) control.start()
+        if (start) control.start()
     }
 
     private fun reportInstallFailure(code: String, details: String?, vpnWasActive: Boolean) {
@@ -1515,7 +1560,7 @@ internal class UpdateCoordinator(
                         tunnelWasActive = stored.vpnWasActive,
                     )
                 }
-                marker.clear()
+                requestRestore(success = true)
             }
             UpdateMarker.STAGE_FAILED -> {
                 if (installed != null && installed.versionCode >= stored.toVersionCode) {
@@ -1529,7 +1574,7 @@ internal class UpdateCoordinator(
                 mutableOffer.value = null
                 acceptedOfferKey = null
                 publish { it.copy(stage = UpdateStage.SUCCEEDED, busy = false, successVersionName = installed.versionName, tunnelWasActive = stored.vpnWasActive) }
-                marker.clear()
+                requestRestore(success = true)
             } else if (stored.sessionId > 0 && installer.sessionState(stored.sessionId, stored.status) != InstallSessionState.GONE) {
                 activeSessionId = stored.sessionId
                 watchSession(stored.sessionId)

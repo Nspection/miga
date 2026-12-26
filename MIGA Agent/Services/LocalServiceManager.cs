@@ -92,6 +92,41 @@ namespace MIGA_Agent.Services
 
         internal ServiceControllerStatus? GetWindowsServiceStatus() => QueryStatus()?.State;
 
+        internal static bool HasTunnelControls()
+        {
+            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var key = machine.OpenSubKey(@"SOFTWARE\MIGA\Tunnel");
+            return key?.GetValue("Status") != null || key?.GetValue("Mode") != null;
+        }
+
+        internal static bool TunnelStartsWithService()
+        {
+            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var key = machine.OpenSubKey(@"SOFTWARE\MIGA\Tunnel");
+            return key?.GetValue("Mode") as string == "running";
+        }
+
+        internal async Task<bool> IsReadyAfterUpdateAsync(string configPath, bool? tunnelActive)
+        {
+            if (QueryStatus() is not { State: ServiceControllerStatus.Running, ProcessId: > 0 } service)
+                return false;
+            var tunnel = ReadTunnel(service);
+            var expected = (tunnelActive ?? (tunnel.State == ServiceControllerStatus.Running))
+                ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped;
+            if (!tunnel.Confirms(expected) ||
+                tunnel.Error != 0) return false;
+            if (expected == ServiceControllerStatus.Running)
+            {
+                var revision = Updater.InstalledRelease.HashFile(configPath);
+                if (revision == null) return false;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                var receipt = await ReadReceiptAsync(configPath, timeout.Token).ConfigureAwait(false);
+                if (!MatchesReceipt(receipt, revision, service.ProcessId)) return false;
+            }
+            return QueryStatus() is { State: ServiceControllerStatus.Running } current &&
+                current.ProcessId == service.ProcessId && ReadTunnel(current) == tunnel;
+        }
+
         public ServiceControllerStatus? GetStatus() => GetTunnelState().State;
 
         public (ServiceControllerStatus? State, bool CleanupPending) GetTunnelState()

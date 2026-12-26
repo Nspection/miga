@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
+using MIGA_Agent.Services;
 
 namespace MIGA_Agent.Updater
 {
@@ -14,10 +15,8 @@ namespace MIGA_Agent.Updater
 
     public sealed record OtherMigaInstance(int SessionId, int ProcessId, string? Path, string? User);
 
-    public sealed record TunnelServices(bool ClientRunning, bool DriverRunning, string ClientState, string DriverState)
-    {
-        public bool TunnelActive => ClientRunning;
-    }
+    public sealed record TunnelServices(bool ClientRunning, bool DriverRunning, string ClientState, string DriverState,
+        bool TunnelActive = false, bool TunnelStateKnown = true, bool LegacyClient = false);
 
     public sealed record FreeSpaceCheck(bool Ok, long Required, long Available, string? Detail);
 
@@ -157,7 +156,28 @@ namespace MIGA_Agent.Updater
         {
             var client = ReadServiceState(options.ServiceName);
             var driver = ReadServiceState(options.DriverServiceName);
-            return new TunnelServices(client.Running, driver.Running, client.State, driver.State);
+            if (!client.Running)
+                return new TunnelServices(false, driver.Running, client.State, driver.State,
+                    TunnelStateKnown: client.State is "Stopped" or "NotFound");
+
+            var service = new LocalServiceManager();
+            try
+            {
+                // Releases preceding the control receipt had one tunnel per service process.
+                if (!LocalServiceManager.HasTunnelControls())
+                    return new TunnelServices(true, driver.Running, client.State, driver.State, true, LegacyClient: true);
+
+                var tunnel = service.GetTunnelState();
+                return new TunnelServices(true, driver.Running, client.State, driver.State,
+                    tunnel.State == ServiceControllerStatus.Running,
+                    !tunnel.CleanupPending && tunnel.State is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped);
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                or UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            {
+                UpdateLog.Warn("pre-install tunnel state unavailable: " + error.Message);
+                return new TunnelServices(true, driver.Running, client.State, driver.State, TunnelStateKnown: false);
+            }
         }
 
         private static (bool Running, string State) ReadServiceState(string name)
@@ -168,13 +188,14 @@ namespace MIGA_Agent.Updater
                 var status = controller.Status;
                 return (status == ServiceControllerStatus.Running, status.ToString());
             }
-            catch (InvalidOperationException)
+            catch (Exception error) when (UpdateInstaller.IsMissingServiceError(error))
             {
                 return (false, "NotFound");
             }
-            catch (System.ComponentModel.Win32Exception)
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
-                return (false, "NotFound");
+                UpdateLog.Warn($"pre-install service status unavailable for {name}: {error.Message}");
+                return (false, "Unknown");
             }
         }
 

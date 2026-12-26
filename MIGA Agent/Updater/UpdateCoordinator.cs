@@ -460,7 +460,7 @@ namespace MIGA_Agent.Updater
                 return new UpdateTextsEntry(UpdateTexts.EntryAvailable(last.Version ?? ""), true);
             // D5: a completed install that still needs a restart is a real, reachable state; it
             // outranks the previous check result but never hides an available update.
-            if (UpdateMarkerStore.RebootPending(UpdateMarkerStore.Read(Options), installed.ReleaseVersion))
+            if (UpdateMarkerStore.RebootPending(Options, UpdateMarkerStore.Read(Options), installed.ReleaseVersion))
                 return new UpdateTextsEntry(UpdateTexts.EntryRebootRequired, false);
             if (last == null) return new UpdateTextsEntry(UpdateTexts.EntryNever, false);
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))

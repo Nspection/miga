@@ -1,6 +1,8 @@
 package org.miga.android
 
 import android.content.Intent
+import org.miga.android.update.UpdateInstallEvents
+import org.miga.android.update.UpdateMarker
 import android.net.VpnService
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -27,9 +29,18 @@ internal data class AppCatalogState(
 )
 
 class MainActivity : ComponentActivity() {
-    override fun onResume() {
-        super.onResume()
+    private val showInstaller: (Intent) -> Unit = { startActivity(it) }
+
+    override fun onPostResume() {
+        super.onPostResume()
         model.update.onResumed()
+        UpdateInstallEvents.confirmation.attach(showInstaller)
+    }
+
+    override fun onPause() {
+        UpdateInstallEvents.confirmation.detach(showInstaller)
+        model.update.onPaused()
+        super.onPause()
     }
 
     private val model by viewModels<MigaViewModel>()
@@ -226,6 +237,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopRequested() {
+        UpdateMarker(this).cancelVpnRestore()
         val preparingOnly = VpnState.status.value.phase == Phase.PREPARING
         val pending = model.startCoordinator.cancel()
         startJob?.cancel()

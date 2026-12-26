@@ -4,6 +4,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.ServiceProcess;
 using System.Threading;
+using MIGA_Agent.Services;
 
 namespace MIGA_Agent.Updater
 {
@@ -47,6 +48,9 @@ namespace MIGA_Agent.Updater
         public virtual TunnelServices StopTunnel()
         {
             var previous = preflight.ReadTunnelServices();
+            if (!previous.TunnelStateKnown || previous.DriverState == "Unknown")
+                throw new UpdateFailure("UPD_TUNNEL_STATE", UpdateTexts.WaitForTunnelBeforeInstall,
+                    $"cannot capture tunnel state: service={previous.ClientState}, driver={previous.DriverState}");
             try
             {
                 StopService(options.ServiceName, allowMissing: true);
@@ -92,7 +96,36 @@ namespace MIGA_Agent.Updater
 
         public virtual void RestoreTunnel(TunnelServices previous)
         {
-            if (previous.ClientRunning) StartService(options.ServiceName);
+            if (previous.ClientRunning)
+            {
+                StartService(options.ServiceName);
+                if (previous.LegacyClient) return;
+                var service = new LocalServiceManager();
+                var deadline = Stopwatch.StartNew();
+                bool connectAttempted = false;
+                do
+                {
+                    try
+                    {
+                        if (service.IsReadyAfterUpdateAsync(Path.Combine(options.InstallDirectory, "config.json"),
+                            previous.TunnelActive).GetAwaiter().GetResult()) return;
+                        if (previous.TunnelActive && !connectAttempted &&
+                            service.GetStatus() == ServiceControllerStatus.Stopped)
+                        {
+                            connectAttempted = true;
+                            service.Start();
+                        }
+                    }
+                    catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                        or System.TimeoutException or UnauthorizedAccessException or IOException or OperationCanceledException)
+                    {
+                        UpdateLog.Warn("early exit tunnel recovery: " + error.Message);
+                        if (connectAttempted) break;
+                    }
+                    Thread.Sleep(250);
+                } while (deadline.Elapsed < TimeSpan.FromSeconds(10));
+                UpdateLog.Warn("early exit: could not confirm previous tunnel state");
+            }
             else if (previous.DriverRunning) StartService(options.DriverServiceName);
         }
 
@@ -108,7 +141,7 @@ namespace MIGA_Agent.Updater
             InstallLaunchResult result;
             try
             {
-                result = Launch(package, candidate, installed, previous.ClientRunning, previous.ClientRunning);
+                result = Launch(package, candidate, installed, previous.ClientRunning, previous.TunnelActive);
             }
             catch (Exception error)
             {
@@ -136,6 +169,8 @@ namespace MIGA_Agent.Updater
             try
             {
                 using var controller = new ServiceController(name);
+                if (controller.Status == ServiceControllerStatus.StartPending)
+                    controller.WaitForStatus(ServiceControllerStatus.Running, options.ServiceStopTimeout);
                 if (controller.Status is ServiceControllerStatus.Stopped or ServiceControllerStatus.StopPending)
                 {
                     if (controller.Status == ServiceControllerStatus.StopPending)
@@ -167,7 +202,7 @@ namespace MIGA_Agent.Updater
             {
                 throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), $"stop {name}: {error.Message}", error);
             }
-            catch (System.TimeoutException error)
+            catch (Exception error) when (error is System.TimeoutException or System.ServiceProcess.TimeoutException)
             {
                 throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), $"stop {name} timed out", error);
             }
@@ -178,23 +213,26 @@ namespace MIGA_Agent.Updater
         /// a broken handle or any other stop error must abort the installation.
         /// </summary>
         internal static bool IsMissingServiceError(Exception error) =>
-            error is InvalidOperationException ||
-            error is System.ComponentModel.Win32Exception { NativeErrorCode: 1060 or 1072 };
+            (error is InvalidOperationException ? error.InnerException : error) is
+                System.ComponentModel.Win32Exception { NativeErrorCode: 1060 or 1072 };
 
         private void StartService(string name)
         {
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
-            var delay = 500;
-            while (true)
+            for (var attempt = 0; attempt < 2; attempt++)
             {
                 try
                 {
                     using var controller = new ServiceController(name);
                     if (controller.Status == ServiceControllerStatus.Running) return;
-                    UpdateLog.Info($"starting service {name}");
-                    controller.Start();
-                    controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
-                    if (controller.Status == ServiceControllerStatus.Running) return;
+                    if (controller.Status == ServiceControllerStatus.StopPending)
+                        controller.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(10));
+                    if (controller.Status == ServiceControllerStatus.Stopped)
+                    {
+                        UpdateLog.Info($"starting service {name}");
+                        controller.Start();
+                    }
+                    controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(10));
+                    return;
                 }
                 catch (Exception error) when (IsMissingServiceError(error))
                 {
@@ -207,18 +245,13 @@ namespace MIGA_Agent.Updater
                     return;
                 }
                 catch (Exception error) when (error is InvalidOperationException or
-                    System.ComponentModel.Win32Exception or System.TimeoutException)
+                    System.ComponentModel.Win32Exception or System.TimeoutException or System.ServiceProcess.TimeoutException)
                 {
                     UpdateLog.Warn($"service {name} start failed: {error.Message}");
                 }
-                if (DateTime.UtcNow >= deadline)
-                {
-                    UpdateLog.Error($"service {name} was not restored within 60 s");
-                    return;
-                }
-                Thread.Sleep(delay);
-                delay = Math.Min(2000, delay * 2);
+                if (attempt == 0) Thread.Sleep(500);
             }
+            UpdateLog.Error($"service {name} was not restored after two attempts");
         }
 
         public static string BuildArguments(string packagePath, string? logPath, bool patch, string eventName,
@@ -232,7 +265,8 @@ namespace MIGA_Agent.Updater
                 $" MIGA_WAIT_EVENT=\"{eventName}\"" +
                 $" MIGA_WAIT_PID={waitPid}" +
                 $" MIGA_WAIT_START={waitStartFileTime}" +
-                $" MIGA_SERVICE_SHA256={serviceSha256}";
+                $" MIGA_SERVICE_SHA256={serviceSha256}" +
+                " MIGA_RECOVER_SERVICE=1";
             return arguments;
         }
 
@@ -266,8 +300,11 @@ namespace MIGA_Agent.Updater
                 AppSha256 = candidate.Windows.AppSha256,
                 ServiceSha256 = candidate.Windows.ServiceSha256,
                 WindivertSha256 = candidate.Windows.WindivertSha256,
+                PreviousServiceSha256 = InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, options.ServiceExecutableName)),
+                PreviousWindivertSha256 = InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, options.DriverFileName)),
                 WasServiceRunning = wasServiceRunning,
                 WasTunnelActive = wasTunnelActive,
+                TunnelStateCaptured = true,
                 Event = eventName,
                 Pid = Environment.ProcessId,
                 OperatorSid = OperatorSid,
@@ -408,6 +445,12 @@ namespace MIGA_Agent.Updater
                     marker.InstallerExitCode = code;
                     marker.Outcome = UpdateOutcomes.ForEarlyExit(code);
                     marker.RebootRequired = code is 3010 or 1641;
+                    if (marker.RebootRequired)
+                    {
+                        var uptime = Environment.TickCount64;
+                        marker.BootTickMs = unchecked((uint)uptime);
+                        marker.BootTimeUtc = DateTimeOffset.UtcNow.AddMilliseconds(-uptime);
+                    }
                     marker.Detail = $"installer exited before the CA handshake: exit_code={code}";
                     UpdateMarkerStore.WriteResult(options, marker, marker.Outcome, $"exit_code={code}");
                     if (!UpdateMarkerStore.TryWrite(options, marker, out var keepError))

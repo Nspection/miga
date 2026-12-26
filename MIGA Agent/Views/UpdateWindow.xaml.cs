@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
+using MIGA_Agent.Services;
 using MIGA_Agent.Updater;
 using MIGA_Agent.ViewModels;
 
@@ -22,6 +23,7 @@ namespace MIGA_Agent.Views
         internal bool IsInstalling => installing && !closing;
         private bool closing;
         private bool restartRequired;
+        private bool offersServiceRestart;
         private bool operationHeld;
         private bool installFlowActive;
         private bool revalidatingForInstall;
@@ -124,7 +126,7 @@ namespace MIGA_Agent.Views
             if (restartRequired)
             {
                 UpdateLog.Warn("begin install from notification blocked: reboot required");
-                ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
+                ShowRestartRequired(UpdateMarkerStore.Read(coordinator.Options));
                 return;
             }
             if (coordinator.IsInstallOperationInProgress)
@@ -230,20 +232,30 @@ namespace MIGA_Agent.Views
             // A completed 3010 install is not retryable, but the pending reboot must stay
             // visible: the tunnel does not work until Windows is restarted. D5: the same
             // condition feeds the settings entry (UpdateMarkerStore.RebootPending).
-            if (UpdateMarkerStore.RebootPending(marker, installed))
+            if (UpdateMarkerStore.RebootPending(coordinator.Options, marker, installed))
             {
                 UpdateLog.Info($"retained reboot-required attempt: exit={marker!.InstallerExitCode}");
                 restartRequired = true;
                 SetCheckEnabled(false);
-                ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
+                ShowRestartRequired(marker);
             }
             else if (marker is { Outcome: UpdateOutcomes.Failed } &&
                      string.Equals(installed, marker.To, StringComparison.Ordinal))
             {
-                var text = marker.ServiceMissing ? UpdateTexts.ServiceMissing :
-                    marker.ServiceStartError != null ? UpdateTexts.ServiceNotStarted : UpdateTexts.FilesMismatch;
-                ShowFailure(text, retryAvailable: false);
+                var canRestart = UpdateRecovery.CanRestartService(coordinator.Options, marker, installed);
+                var text = marker.ServiceMissing ? UpdateTexts.ServiceMissing : marker.ServiceStartError != null
+                    ? UpdateTexts.TunnelNotRestored : UpdateTexts.FilesMismatch;
+                ShowFailure(text, retryAvailable: false, serviceRestartAvailable: canRestart);
             }
+            else if (UpdateRecovery.CanRestartService(coordinator.Options, marker, installed))
+                ShowFailure(UpdateTexts.TunnelNotRestored, retryAvailable: false, serviceRestartAvailable: true);
+        }
+
+        private void ShowRestartRequired(UpdateMarker? marker)
+        {
+            var installed = coordinator.Installed.ReleaseVersion;
+            var text = UpdateRecovery.RebootMessage(coordinator.Options, marker, installed);
+            ShowFailure(text, retryAvailable: false, serviceRestartAvailable: text == UpdateTexts.RestartServiceBeforeReboot);
         }
 
         private void RefreshHeader()
@@ -530,7 +542,7 @@ namespace MIGA_Agent.Views
             if (restartRequired)
             {
                 UpdateLog.Warn("begin install blocked: reboot required");
-                ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
+                ShowRestartRequired(UpdateMarkerStore.Read(coordinator.Options));
                 return;
             }
             if (coordinator.IsInstallOperationInProgress)
@@ -589,7 +601,7 @@ namespace MIGA_Agent.Views
                     }
                     cachedConsent = packageCached;
                     var tunnel = coordinator.Preflight.ReadTunnelServices();
-                    var pendingReboot = InstalledRelease.PendingReboot();
+                    var pendingReboot = InstalledRelease.PendingReboot(coordinator.Options);
                     if (!UpdateDialog.ConfirmInstall(this, UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
                             UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot, packageCached),
                             UpdateTexts.ConfirmAcceptFor(packageCached), UpdateTexts.CancelButton))
@@ -670,7 +682,7 @@ namespace MIGA_Agent.Views
                             CancelDownloadButton.Visibility = Visibility.Collapsed;
                             StatusText.Text = "";
                             var tunnel = coordinator.Preflight.ReadTunnelServices();
-                            var pendingReboot = InstalledRelease.PendingReboot();
+                            var pendingReboot = InstalledRelease.PendingReboot(coordinator.Options);
                             var downloadAccepted = UpdateDialog.ConfirmInstall(this,
                                 UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
                                 UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot,
@@ -971,6 +983,12 @@ namespace MIGA_Agent.Views
                     });
                     if (windowClosed) return;
                     if (startResult.Started) { CloseForUpdate(); return; }
+                    if (startResult.Reason == ElevatedFailureReason.RestartRequired)
+                    {
+                        restartRequired = true;
+                        FinishInstallFailure(selected, UpdateTexts.RebootRequired, retryAvailable: false);
+                        return;
+                    }
                     if (lateBlocker != null)
                     {
                         RestoreBlockedInstallUi(selected, lateBlocker, packageCached: true);
@@ -1081,7 +1099,7 @@ namespace MIGA_Agent.Views
             {
                 ClearOffer();
                 SetCheckEnabled(false);
-                ShowFailure(UpdateTexts.RebootRequired, retryAvailable: false);
+                ShowRestartRequired(UpdateMarkerStore.Read(coordinator.Options));
                 return;
             }
             InstallButton.Visibility = Visibility.Visible;
@@ -1092,11 +1110,15 @@ namespace MIGA_Agent.Views
             if (!string.IsNullOrEmpty(message)) ShowFailure(message, retryAvailable);
         }
 
-        private void ShowFailure(string message, bool retryAvailable = true)
+        private void ShowFailure(string message, bool retryAvailable = true, bool serviceRestartAvailable = false)
         {
             StatusText.Text = "";
             ErrorText.Text = message;
-            RetryButton.Visibility = retryAvailable ? Visibility.Visible : Visibility.Collapsed;
+            offersServiceRestart = serviceRestartAvailable;
+            var actionText = serviceRestartAvailable ? UpdateTexts.RestartServiceButton : "Повторить обновление";
+            RetryButton.Content = actionText;
+            AutomationProperties.SetName(RetryButton, actionText);
+            RetryButton.Visibility = retryAvailable || serviceRestartAvailable ? Visibility.Visible : Visibility.Collapsed;
             OpenLogButton.Visibility = Visibility.Visible;
             RetryButton.IsEnabled = true;
             OpenLogButton.IsEnabled = true;
@@ -1107,6 +1129,7 @@ namespace MIGA_Agent.Views
         {
             ErrorCard.Visibility = Visibility.Collapsed;
             ErrorText.Text = "";
+            offersServiceRestart = false;
         }
 
         /// <summary>
@@ -1131,6 +1154,11 @@ namespace MIGA_Agent.Views
         /// </summary>
         private async void RetryButton_Click(object sender, RoutedEventArgs e)
         {
+            if (offersServiceRestart)
+            {
+                await RestartUpdateServiceAsync();
+                return;
+            }
             if (installFlowActive || installing || restartRequired || closing || windowClosed ||
                 coordinator.IsInstallOperationInProgress || downloadCancellation != null) return;
             if (!coordinator.TryBeginInstallOperation())
@@ -1269,6 +1297,37 @@ namespace MIGA_Agent.Views
             finally
             {
                 installFlowActive = false;
+            }
+        }
+
+        private async Task RestartUpdateServiceAsync()
+        {
+            if (installFlowActive || installing || closing || windowClosed ||
+                !coordinator.TryBeginInstallOperation()) return;
+            installing = true;
+            RetryButton.IsEnabled = false;
+            try
+            {
+                await WindowsServiceControl.RequestRestartAsync();
+                if (windowClosed) return;
+                ShowFailure(restartRequired
+                    ? UpdateTexts.ServiceRestartedRebootPending
+                    : "Служба перезапущена. Состояние туннеля подтверждено.", retryAvailable: false);
+                await model.RefreshServiceStatusCommand.ExecuteAsync(null);
+            }
+            catch (Exception error)
+            {
+                if (windowClosed) return;
+                var text = error is Win32Exception { NativeErrorCode: 1223 }
+                    ? "Запрос прав администратора отменён." : error.Message;
+                var marker = UpdateMarkerStore.Read(coordinator.Options);
+                ShowFailure(text, retryAvailable: false, serviceRestartAvailable:
+                    UpdateRecovery.CanRestartService(coordinator.Options, marker, coordinator.Installed.ReleaseVersion));
+            }
+            finally
+            {
+                installing = false;
+                coordinator.EndInstallOperation();
             }
         }
 

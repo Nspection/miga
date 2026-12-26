@@ -1,6 +1,7 @@
 package org.miga.android
 
 import android.app.Notification
+import org.miga.android.update.UpdateMarker
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -63,7 +64,11 @@ class MigaVpnService : VpnService() {
     private var captureGeneration = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) { stopSession(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_STOP) {
+            UpdateMarker(this).cancelVpnRestore()
+            stopSession()
+            return START_NOT_STICKY
+        }
         val requestId = intent?.getLongExtra(EXTRA_REQUEST_ID, -1L) ?: -1L
         if (tun != null || controllers.isNotEmpty()) {
             PendingSession.discard(requestId)
@@ -654,6 +659,7 @@ class MigaVpnService : VpnService() {
             return
         }
         if (current !== this) return
+        UpdateMarker(this).cancelVpnRestore()
         val cleanup = release()
         VpnState.update(Phase.REVOKED, "VPN permission revoked${cleanup?.let { "; $it" } ?: ""}")
         stopSelf()

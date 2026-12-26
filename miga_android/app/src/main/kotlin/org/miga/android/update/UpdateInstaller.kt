@@ -25,6 +25,7 @@ internal sealed interface InstallEvent {
 
 /** In-process channel from the install broadcast receiver to the update card. */
 internal object UpdateInstallEvents {
+    val confirmation = InstallConfirmation<Intent>()
     private val mutable = MutableSharedFlow<InstallEvent>(extraBufferCapacity = 8, replay = 0)
     val events: SharedFlow<InstallEvent> = mutable.asSharedFlow()
 
@@ -54,6 +55,7 @@ internal class UpdateMarker(context: Context) {
         val message: String?,
         val at: Long,
         val sessionId: Int,
+        val stoppedForInstall: Boolean,
     )
 
     fun writeCommitted(
@@ -64,6 +66,7 @@ internal class UpdateMarker(context: Context) {
             .putLong("to", toVersionCode)
             .putString("to_name", toVersionName)
             .putBoolean("vpn", vpnWasActive)
+            .putBoolean("stoppedForInstall", false)
             .putString("stage", STAGE_COMMITTED)
             .putInt("status", STATUS_COMMITTING)
             .putInt("session", sessionId)
@@ -96,7 +99,13 @@ internal class UpdateMarker(context: Context) {
             message = preferences.getString("message", null),
             at = preferences.getLong("at", 0),
             sessionId = preferences.getInt("session", 0),
+            // Older clients deliberately stopped the service before committing.
+            stoppedForInstall = preferences.getBoolean("stoppedForInstall", true),
         )
+    }
+
+    fun cancelVpnRestore() {
+        if (preferences.getBoolean("vpn", false)) preferences.edit().putBoolean("vpn", false).commit()
     }
 
     fun clear() {
@@ -277,7 +286,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
         val sessionId = intent.getIntExtra(EXTRA_SESSION, -1).takeIf { it >= 0 }
-        val marker = UpdateMarker(context)
+        val marker = UpdateMarker(context.applicationContext)
         val committed = marker.read()
         // Earlier builds could write the marker before assigning a session ID.
         if (committed?.stage != UpdateMarker.STAGE_COMMITTED || sessionId == null ||
@@ -287,6 +296,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             return
         }
         fun failInstall(failureStatus: Int, detail: String?) {
+            UpdateInstallEvents.confirmation.finish(sessionId)
             marker.writeResult(failureStatus, detail)
             UpdateInstallEvents.emit(InstallEvent.Failed(codeFor(failureStatus), detail, sessionId))
         }
@@ -295,17 +305,22 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 marker.writeResult(status, message)
                 UpdateInstallEvents.emit(InstallEvent.UserActionRequired(sessionId))
                 val confirmation = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
-                if (confirmation == null) {
-                    failInstall(PackageInstaller.STATUS_FAILURE, "installer dialog intent is missing")
-                } else {
-                    try {
-                        context.startActivity(confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                UpdateInstallEvents.confirmation.offer(sessionId) { launch ->
+                    val current = marker.read()
+                    if (current?.stage != UpdateMarker.STAGE_COMMITTED ||
+                        current.sessionId != committed.sessionId ||
+                        current.status != PackageInstaller.STATUS_PENDING_USER_ACTION) return@offer
+                    if (confirmation == null) {
+                        failInstall(PackageInstaller.STATUS_FAILURE, "installer dialog intent is missing")
+                    } else try {
+                        launch(confirmation)
                     } catch (exception: Exception) {
                         failInstall(PackageInstaller.STATUS_FAILURE, exception.message)
                     }
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
+                UpdateInstallEvents.confirmation.finish(sessionId)
                 marker.writeResult(status, message)
                 // The process usually dies here: drop the pending permission continuation so a
                 // stale "continue installation" screen is never restored after the update.

@@ -1,6 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.ServiceProcess;
+using System.Threading;
+using MIGA_Agent.Services;
 
 namespace MIGA_Agent.Updater
 {
@@ -73,12 +76,9 @@ namespace MIGA_Agent.Updater
             var filesMatch = appMatches && serviceMatches && driverMatches;
             var pendingReboot = marker.RebootRequired ||
                 marker.InstallerExitCode is 3010 or 1641 ||
-                (options.PendingRebootOverride ?? InstalledRelease.PendingReboot());
+                (versionMatches && marker.InstallerExitCode is null or 0 && InstalledRelease.PendingReboot(options));
             var previousVersionPresent = marker.From != null &&
                 string.Equals(installed.ReleaseVersion, marker.From, StringComparison.Ordinal);
-            if (!options.UserCache && marker.WasServiceRunning && recoveryError == null && !pendingReboot && !marker.ServiceMissing &&
-                (versionMatches ? filesMatch : previousVersionPresent))
-                TryStartService(options.ServiceName);
 
             PostLaunchOutcome outcome;
             string title;
@@ -91,13 +91,13 @@ namespace MIGA_Agent.Updater
                     ? UpdateTexts.RecoveryWaitTimeout
                     : UpdateTexts.RecoveryResultFailed;
             }
-            else if (versionMatches && pendingReboot && (!bootChanged || filesMatch))
+            else if (pendingReboot)
             {
                 // The service is intentionally left stopped until the reboot; a pending
                 // reboot must not be reported as a failed installation.
                 outcome = PostLaunchOutcome.RebootRequired;
                 title = "Требуется перезагрузка";
-                message = UpdateTexts.RebootRequired;
+                message = RebootMessage(options, marker, installed.ReleaseVersion);
             }
             else if (versionMatches && !filesMatch)
             {
@@ -111,18 +111,22 @@ namespace MIGA_Agent.Updater
                 title = "Служба MIGA не найдена";
                 message = UpdateTexts.ServiceMissing;
             }
-            else if (marker.WasServiceRunning && !pendingReboot && !IsServiceRunning(options.ServiceName))
+            else if (marker.WasServiceRunning && (versionMatches || previousVersionPresent) &&
+                !ServiceReady(options, marker, previousVersionPresent && !versionMatches, bootChanged))
             {
                 outcome = PostLaunchOutcome.Failed;
-                title = "Служба MIGA не запустилась";
-                message = versionMatches ? UpdateTexts.ServiceNotStarted : UpdateTexts.RollbackServiceNotStarted;
-                marker.ServiceStartError ??= "start_failed";
+                title = "Не удалось восстановить туннель MIGA";
+                marker.ServiceStartError ??= "tunnel_not_ready";
+                message = CanRestartService(options, marker, installed.ReleaseVersion)
+                    ? UpdateTexts.TunnelNotRestored + " " + UpdateTexts.RestartServiceFromUpdates
+                    : UpdateTexts.TunnelNotRestored;
             }
             else if (versionMatches)
             {
                 outcome = PostLaunchOutcome.Success;
                 title = UpdateTexts.Success(marker.To ?? "");
-                message = marker.WasTunnelActive ? UpdateTexts.TunnelWasOff : "Настройки и маршруты сохранены.";
+                message = marker.TunnelStateCaptured && marker.WasTunnelActive
+                    ? UpdateTexts.TunnelRestored : "Настройки и маршруты сохранены.";
             }
             else if (marker.InstallerExitCode == 1602)
             {
@@ -151,7 +155,8 @@ namespace MIGA_Agent.Updater
 
             UpdateLog.Info($"post-launch outcome={outcome} from={marker.From} to={marker.To} " +
                            $"installed={installed.ReleaseVersion} app_hash_match={appMatches} " +
-                           $"service_hash_match={serviceMatches} driver_hash_match={driverMatches}");
+                           $"service_hash_match={serviceMatches} driver_hash_match={driverMatches} " +
+                           $"exit_code={marker.InstallerExitCode} tunnel_error={marker.ServiceStartError}");
 
             marker.Outcome = outcome switch
             {
@@ -214,15 +219,45 @@ namespace MIGA_Agent.Updater
         public static string? ServiceStartBlockReason(UpdateOptions options)
         {
             var marker = UpdateMarkerStore.Read(options);
-            if (marker == null || UpdateMarkerStore.IsSuperseded(marker, InstalledRelease.Read(options).ReleaseVersion))
+            if (marker == null) return null;
+            var installed = InstalledRelease.Read(options).ReleaseVersion;
+            if (UpdateMarkerStore.IsSuperseded(marker, installed))
                 return null;
-            if ((marker.RebootRequired || marker.InstallerExitCode is 3010 or 1641) && !BootChanged(options, marker))
+            if (UpdateMarkerStore.RebootPending(options, marker, installed) ||
+                (marker.InstallerExitCode == 0 && InstalledRelease.PendingReboot(options)))
                 return UpdateTexts.RebootRequired;
             return IsRecoveryPending(marker) ? "Дождитесь завершения обновления MIGA." : null;
         }
 
         public static bool IsRecoveryPending(UpdateOptions options) =>
             IsRecoveryPending(UpdateMarkerStore.Read(options));
+
+        internal static string RebootMessage(UpdateOptions options, UpdateMarker? marker, string? installedVersion)
+        {
+            if (marker?.InstallerExitCode == 1641) return UpdateTexts.RebootInitiated;
+            if (marker is { InstallerExitCode: 3010, ServiceRestarted: true }) return UpdateTexts.ServiceRestartedRebootPending;
+            return CanRestartService(options, marker, installedVersion) ? UpdateTexts.RestartServiceBeforeReboot : UpdateTexts.RebootRequired;
+        }
+
+        internal static bool CanRestartService(UpdateOptions options, UpdateMarker? marker, string? installedVersion)
+        {
+            if (marker is not { WasServiceRunning: true, ServiceMissing: false, ServiceRestarted: false } ||
+                marker.RecoveryError != null || (marker.RecoveryPath != null && !marker.RecoveryComplete) ||
+                !string.Equals(marker.To, installedVersion, StringComparison.Ordinal) ||
+                installedVersion == null || InstalledRelease.PendingRebootState(options) != false)
+                return false;
+            var restartPending = UpdateMarkerStore.RebootPending(options, marker, installedVersion);
+            if (restartPending && marker.InstallerExitCode != 3010)
+                return false;
+            return MatchesInstalledFile(options.ExecutableName, marker.AppSha256) &&
+                MatchesInstalledFile(options.ServiceExecutableName, marker.ServiceSha256) &&
+                MatchesInstalledFile(options.DriverFileName, marker.WindivertSha256) &&
+                (restartPending || marker.ServiceStartError != null ||
+                    !ServiceReady(options, marker, rolledBack: false, bootChanged: false));
+
+            bool MatchesInstalledFile(string name, string? expected) => expected is { Length: 64 } &&
+                string.Equals(InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, name)), expected, StringComparison.OrdinalIgnoreCase);
+        }
 
         private static bool IsRecoveryPending(UpdateMarker? marker)
         {
@@ -231,34 +266,34 @@ namespace MIGA_Agent.Updater
                    DateTimeOffset.UtcNow - (marker.RecoveryResultAt ?? marker.StartedAt) < TimeSpan.FromMinutes(10);
         }
 
-        private static bool IsServiceRunning(string name)
+        private static bool ServiceReady(UpdateOptions options, UpdateMarker marker, bool rolledBack, bool bootChanged)
         {
-            try
+            bool? expected = marker.TunnelStateCaptured && !marker.ServiceRestarted ? marker.WasTunnelActive : null;
+            if (options.TunnelReadinessOverride is { } readiness) return readiness(expected);
+            var service = new LocalServiceManager();
+            // Boot can reach the user session before the automatic service and its runtime.
+            // The recovery host already waited on the normal post-install path.
+            var deadline = Stopwatch.StartNew();
+            var wait = bootChanged ? TimeSpan.FromSeconds(15) : TimeSpan.Zero;
+            do
             {
-                using var controller = new ServiceController(name);
-                return controller.Status == ServiceControllerStatus.Running;
-            }
-            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
-            {
-                return false;
-            }
-        }
+                try
+                {
+                    if (rolledBack && marker.LegacyServiceRestored && !LocalServiceManager.HasTunnelControls())
+                        return service.GetWindowsServiceStatus() == ServiceControllerStatus.Running;
+                    if (service.IsReadyAfterUpdateAsync(Path.Combine(options.InstallDirectory, "config.json"), expected)
+                        .GetAwaiter().GetResult()) return true;
+                }
+                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                    or UnauthorizedAccessException or IOException or OperationCanceledException)
+                {
+                    UpdateLog.Warn("post-launch tunnel readiness unavailable: " + error.Message);
+                }
+                if (deadline.Elapsed >= wait) break;
+                Thread.Sleep(250);
+            } while (true);
 
-        private static void TryStartService(string name)
-        {
-            try
-            {
-                using var controller = new ServiceController(name);
-                if (controller.Status == ServiceControllerStatus.Running) return;
-                UpdateLog.Info($"post-launch start of {name}");
-                controller.Start();
-                controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
-            }
-            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
-                or System.TimeoutException)
-            {
-                UpdateLog.Warn($"post-launch service start failed: {error.Message}");
-            }
+            return false;
         }
     }
 }

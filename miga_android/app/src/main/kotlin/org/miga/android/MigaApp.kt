@@ -65,15 +65,12 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val saved by model.settings.collectAsStateWithLifecycle()
     val applied by VpnState.applied.collectAsStateWithLifecycle()
     val status by model.status.collectAsStateWithLifecycle()
-    val updateTunnelActive by rememberUpdatedState(tunnelOn(status.phase))
     val startUpdateTunnel by rememberUpdatedState(onStart)
-    val stopUpdateTunnel by rememberUpdatedState(onStop)
     DisposableEffect(model.update, saved != null) {
         if (saved == null) return@DisposableEffect onDispose { }
         val control = object : TunnelControl {
-            override fun isActive() = updateTunnelActive
+            override fun isActive() = editsLocked(model.status.value.phase)
             override fun start() = startUpdateTunnel()
-            override fun stop() = stopUpdateTunnel()
         }
         model.update.tunnel = control
         onDispose {

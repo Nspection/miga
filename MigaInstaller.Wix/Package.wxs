@@ -42,7 +42,9 @@
       <InstallExecute Sequence="6500" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <RemoveExistingProducts After="InstallExecute" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <Custom Action="StopReplacementMigaService" After="RemoveExistingProducts" Condition='MigaPriorServiceState AND WIX_UPGRADE_DETECTED AND NOT Installed' />
-      <Custom Action="RestoreNewMigaService" After="StopReplacementMigaService" Condition="MigaPriorServiceState AND WIX_UPGRADE_DETECTED AND NOT Installed" />
+      <!-- A cooperating updater starts the service after reading the final MSI exit code. -->
+      <StartServices Condition='NOT (MIGA_RECOVER_SERVICE = "1" AND MIGA_WAIT_EVENT AND MIGA_WAIT_PID)' />
+      <Custom Action="RestoreNewMigaService" After="StopReplacementMigaService" Condition='MigaPriorServiceState AND WIX_UPGRADE_DETECTED AND NOT Installed AND NOT (MIGA_RECOVER_SERVICE = "1" AND MIGA_WAIT_EVENT AND MIGA_WAIT_PID)' />
     </InstallExecuteSequence>
     <MediaTemplate EmbedCab="yes" />
     <Property Id="INSTALLLEVEL" Value="1" />
@@ -51,6 +53,7 @@
     <SetProperty Id="MigaDesktopShortcutChecked" Value="[MigaUnset]" Before="CostFinalize" Sequence="ui"
                  Condition='CREATEDESKTOPSHORTCUT &lt;&gt; "1"' />
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+    <Property Id="MIGA_RECOVER_SERVICE" Secure="yes" />
     <Property Id="INSTALLFOLDER" Secure="yes">
       <ComponentSearch Id="InstalledMigaServiceDirectory" Guid="{E4C5364D-39C7-591B-8569-B3624AA4F584}" Type="file" />
     </Property>

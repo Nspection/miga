@@ -233,6 +233,13 @@ foreach ($row in (Query 'SELECT `Action`,`Sequence`,`Condition` FROM `InstallExe
     $conditions[$row[0]] = [string]$row[2]
 }
 $remove = $sequence.RemoveExistingProducts
+$deferService = 'NOT (MIGA_RECOVER_SERVICE = "1" AND MIGA_WAIT_EVENT AND MIGA_WAIT_PID)'
+$secure = @(Query 'SELECT `Value` FROM `Property` WHERE `Property` = ''SecureCustomProperties''' 1)[0][0]
+if ($conditions.StartServices -ne $deferService -or
+    $conditions.RestoreNewMigaService -ne "WIX_UPGRADE_DETECTED AND NOT Installed AND $deferService" -or
+    'MIGA_RECOVER_SERVICE' -notin ($secure -split ';')) {
+    throw 'Service start must be deferred only for a cooperating updater.'
+}
 if ($conditions.RemoveExistingProducts -ne 'WIX_UPGRADE_DETECTED AND NOT Installed') {
     throw 'Old product removal must be skipped on clean installation.'
 }

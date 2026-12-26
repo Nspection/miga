@@ -129,6 +129,7 @@ namespace MIGA_Agent.Updater
 
         /// <summary>Test seam: override the pending-reboot probe.</summary>
         public bool? PendingRebootOverride { get; init; }
+        internal Func<bool?, bool>? TunnelReadinessOverride { get; init; }
 
         /// <summary>MSP is a pilot: disabled by default, full MSI is the supported path.</summary>
         public bool UseMsp { get; init; }

@@ -417,7 +417,7 @@ namespace MIGA_Agent.Views
                 }
                 if (_updateCardClosed) return;
                 var tunnel = _updateCoordinator.Preflight.ReadTunnelServices();
-                var pendingReboot = InstalledRelease.PendingReboot();
+                var pendingReboot = InstalledRelease.PendingReboot(_updateCoordinator.Options);
                 if (!UpdateDialog.ConfirmInstall(this, UpdateTexts.ConfirmTitle(offer.Candidate.Windows.ProductVersion),
                         UpdateTexts.ConfirmMessage(offer.Candidate.Artifact.Size, tunnel.TunnelActive, pendingReboot,
                             cachedPackage),

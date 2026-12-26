@@ -26,7 +26,9 @@ internal enum ElevatedFailureReason : byte
     InstallerFailed = 10,
     GuiWaitTimedOut = 11,
     WatchRecoveryFailed = 12,
-    UnexpectedError = 13
+    UnexpectedError = 13,
+    RestartRequired = 14,
+    TunnelStateUnavailable = 15
 }
 
 internal readonly record struct ElevatedStartResult(
@@ -132,6 +134,8 @@ while ([DateTime]::UtcNow -lt $limit) {
         ElevatedFailureReason.InstallerFailed => "Установщик MSI не подтвердил готовность к закрытию приложения.",
         ElevatedFailureReason.GuiWaitTimedOut => "Окно MIGA не закрылось в отведённое время для запуска установщика.",
         ElevatedFailureReason.WatchRecoveryFailed => "Не удалось запустить наблюдение за восстановлением после установки.",
+        ElevatedFailureReason.RestartRequired => UpdateTexts.RebootRequired,
+        ElevatedFailureReason.TunnelStateUnavailable => UpdateTexts.WaitForTunnelBeforeInstall,
         _ => string.IsNullOrWhiteSpace(detail)
             ? "Помощник установки не подтвердил запуск установщика."
             : detail
@@ -340,7 +344,8 @@ while ([DateTime]::UtcNow -lt $limit) {
                 if (result.Outcome != InstallLaunchOutcome.Handshake)
                 {
                     UpdateLog.Warn($"elevated helper install did not reach handshake outcome={result.Outcome} exit={result.ExitCode} code={result.Failure?.WireCode}");
-                    await SendStatusAsync(pipe, false, ElevatedFailureReason.InstallerFailed);
+                    await SendStatusAsync(pipe, false, result.ExitCode is 3010 or 1641
+                        ? ElevatedFailureReason.RestartRequired : ElevatedFailureReason.InstallerFailed);
                     return 1;
                 }
                 launched = true;
@@ -388,6 +393,12 @@ while ([DateTime]::UtcNow -lt $limit) {
         {
             UpdateLog.Warn("elevated helper timed out or was cancelled");
             await SendStatusAsync(pipe, false, ElevatedFailureReason.UnexpectedError);
+            return 1;
+        }
+        catch (UpdateFailure failure) when (failure.WireCode == "UPD_TUNNEL_STATE")
+        {
+            UpdateLog.Warn($"elevated helper: {failure.Message}");
+            await SendStatusAsync(pipe, false, ElevatedFailureReason.TunnelStateUnavailable);
             return 1;
         }
         catch (Exception error)

@@ -133,7 +133,14 @@ namespace MIGA_Agent.Updater
 
         public static string Success(string version) => $"MIGA обновлена до {version}";
         public const string TunnelWasOff = "Туннель был отключён на время обновления.";
+        public const string TunnelRestored = "Настройки и маршруты сохранены. Туннель восстановлен.";
+        public const string WaitForTunnelBeforeInstall = "Не удалось определить состояние туннеля. Проверьте его на главном экране и повторите обновление.";
         public const string RebootRequired = "Обновление установлено. Для работы туннеля нужна перезагрузка.";
+        public const string RebootInitiated = "Установщик уже инициировал перезагрузку Windows.";
+        public const string RestartServiceButton = "Перезапустить службу";
+        public const string RestartServiceFromUpdates = "В окне обновления нажмите «Перезапустить службу». Windows запросит права администратора.";
+        public const string RestartServiceBeforeReboot = "Установщик запросил перезагрузку. Сейчас можно попробовать перезапустить службу с правами администратора. Запрос перезагрузки Windows сохранится.";
+        public const string ServiceRestartedRebootPending = "Служба перезапущена. Запрос перезагрузки Windows сохранён.";
         public const string NotAvailableUntilReboot = "Доступно после перезагрузки";
 
         public static string InstallFailed(string? fromVersion = null) =>
@@ -272,6 +279,8 @@ namespace MIGA_Agent.Updater
             "Файлы обновления установлены, но служба MIGA не запустилась. Перезагрузите Windows и проверьте состояние службы.";
         public const string RollbackServiceNotStarted =
             "Служба MIGA не запустилась после прерванного обновления. Откройте журнал обновления для диагностики.";
+        public const string TunnelNotRestored =
+            "Служба MIGA не подтвердила состояние туннеля и применение настроек. Для диагностики откройте журнал обновления и проверьте состояние туннеля на главном экране.";
         public const string ReleaseRevokedOffered =
             "Предлагаемая версия обновления отозвана. Установка не начата. Установите исправленную версию с сайта MIGA.";
         public const string ReleaseRevokedBoth =

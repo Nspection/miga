@@ -109,28 +109,41 @@ namespace MIGA_Agent.Updater
             return Guid.TryParse(raw.Trim('{', '}'), out var guid) ? guid.ToString("B").ToUpperInvariant() : raw.Trim().ToUpperInvariant();
         }
 
-        /// <summary>Windows reports a pending restart through several independent markers.</summary>
-        public static bool PendingReboot()
+        /// <summary>Only rename operations involving this MIGA installation affect its recovery.</summary>
+        public static bool PendingReboot(UpdateOptions options) => PendingRebootState(options) == true;
+
+        internal static bool? PendingRebootState(UpdateOptions options)
         {
+            if (options.PendingRebootOverride is { } testOverride) return testOverride;
             try
             {
                 using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
-                using (var session = baseKey.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager"))
-                {
-                    if (session?.GetValue("PendingFileRenameOperations") is string[] { Length: > 0 }) return true;
-                }
-                using (var cbs = baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending"))
-                {
-                    if (cbs != null) return true;
-                }
-                using (var wu = baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"))
-                {
-                    if (wu != null) return true;
-                }
+                using var session = baseKey.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager");
+                if (session == null) return null;
+                var pending = session.GetValue("PendingFileRenameOperations");
+                var pending2 = session.GetValue("PendingFileRenameOperations2");
+                if (pending is not (null or string[]) || pending2 is not (null or string[])) return null;
+                return ContainsMigaRename(pending as string[], options) || ContainsMigaRename(pending2 as string[], options);
             }
             catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {
                 UpdateLog.Warn("pending reboot probe failed: " + error.Message);
+            }
+            return null;
+        }
+
+        internal static bool ContainsMigaRename(string[]? entries, UpdateOptions options)
+        {
+            if (entries == null) return false;
+            var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.InstallDirectory)) + Path.DirectorySeparatorChar;
+            var driver = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", options.DriverFileName);
+            foreach (var entry in entries)
+            {
+                var path = entry.TrimStart('!');
+                if (path.StartsWith(@"\??\", StringComparison.Ordinal)) path = path[4..];
+                else if (path.StartsWith(@"\DosDevices\", StringComparison.OrdinalIgnoreCase)) path = path[12..];
+                if (path.StartsWith(directory, StringComparison.OrdinalIgnoreCase) ||
+                    path.Equals(driver, StringComparison.OrdinalIgnoreCase)) return true;
             }
             return false;
         }

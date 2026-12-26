@@ -52,8 +52,15 @@ internal static class UpdaterTests
             var copy = Path.Combine(options.UpdatesRoot, $"miga-install-{hash}.{kind}");
             File.Copy(cache, copy);
             if (changed) File.AppendAllText(copy, "changed");
+            var readyDirectory = UpdateRecoveryHost.RecoveryDirectory(options, "1.3.36").Replace("'", "''");
+            // The synthetic installer exits only after the host owns a wait handle.
+            var fakeInstaller = $"$deadline = (Get-Date).AddSeconds(20); " +
+                $"while (!(Get-ChildItem -LiteralPath '{readyDirectory}' -Filter 'recovery-*.ready' -ErrorAction SilentlyContinue)) {{ " +
+                "if ((Get-Date) -ge $deadline) { exit 1603 }; Start-Sleep -Milliseconds 100 }; " +
+                $"exit {code}";
+            var encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(fakeInstaller));
             using var installer = Process.Start(new ProcessStartInfo(options.RecoveryHostPath,
-                $"-NoProfile -NonInteractive -Command \"exit {code}\"")
+                $"-NoProfile -NonInteractive -EncodedCommand {encodedCommand}")
             {
                 UseShellExecute = false, CreateNoWindow = true
             }) ?? throw new Exception("fixture did not start");
@@ -261,7 +268,7 @@ internal static class UpdaterTests
                                 "/l*v \"C:\\ProgramData\\MIGA\\updates\\install-1.3.36.log\" " +
                                 "MIGA_WAIT_EVENT=\"Global\\MIGAUpdate-123-abc\" MIGA_WAIT_PID=4242 " +
                                 "MIGA_WAIT_START=133000000000000000 " +
-                                "MIGA_SERVICE_SHA256=1d65d2b939f80908aa5fb3dccb1896c8e2dde909eeb3bd3a4dfce1f1f7dbb481";
+                                "MIGA_SERVICE_SHA256=1d65d2b939f80908aa5fb3dccb1896c8e2dde909eeb3bd3a4dfce1f1f7dbb481 MIGA_RECOVER_SERVICE=1";
         fixture.Equal(expected, arguments, "msiexec argument line");
         if (arguments.Contains("/norestart", StringComparison.OrdinalIgnoreCase))
             throw new Exception("3010/W2: /norestart suppresses PendingFileRenameOperations");
@@ -771,7 +778,7 @@ internal static class UpdaterTests
         UpdateMarkerStore.Write(supersededOptions, superseded);
         var history = File.ReadAllText(UpdateMarkerStore.PathFor(supersededOptions));
         fixture.Equal(false, UpdateMarkerStore.OffersRetry(superseded, "1.3.40"), "old package cannot be retried after a newer MSI");
-        fixture.Equal(false, UpdateMarkerStore.RebootPending(superseded, "1.3.40"), "the old 3010 does not appear in D5");
+        fixture.Equal(false, UpdateMarkerStore.RebootPending(supersededOptions, superseded, "1.3.40"), "the old 3010 does not appear in D5");
         fixture.Equal(true, UpdateRecovery.ServiceStartBlockReason(supersededOptions) == null, "obsolete 3010 cannot block the new service");
         fixture.Equal(true, UpdateRecovery.EvaluateAndApply(supersededOptions) == null &&
             File.ReadAllText(UpdateMarkerStore.PathFor(supersededOptions)) == history,
@@ -856,7 +863,8 @@ internal static class UpdaterTests
 
         // A3/A7: Win32 1060/1072 means the service is absent (not a stop error), while
         // access denied must abort the installation before Launch.
-        if (!UpdateInstaller.IsMissingServiceError(new InvalidOperationException()) ||
+        if (UpdateInstaller.IsMissingServiceError(new InvalidOperationException()) ||
+            !UpdateInstaller.IsMissingServiceError(new InvalidOperationException("fixture", new System.ComponentModel.Win32Exception(1060))) ||
             !UpdateInstaller.IsMissingServiceError(new System.ComponentModel.Win32Exception(1060)) ||
             !UpdateInstaller.IsMissingServiceError(new System.ComponentModel.Win32Exception(1072)) ||
             UpdateInstaller.IsMissingServiceError(new System.ComponentModel.Win32Exception(5)))

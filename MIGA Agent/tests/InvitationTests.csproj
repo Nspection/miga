@@ -3,6 +3,8 @@
   <Compile Include="../Services/UserPackageCodec.cs" Link="UserPackageCodec.cs" />
   <Compile Include="../Models/AccessInvitation.cs" Link="AccessInvitation.cs" />
   <Compile Include="../Updater/*.cs" Link="Updater/%(Filename)%(Extension)" />
+  <Compile Include="../Services/ILocalServiceManager.cs" Link="Services/ILocalServiceManager.cs" />
+  <Compile Include="../Services/LocalServiceManager.cs" Link="Services/LocalServiceManager.cs" />
   <Compile Include="../Models/RoutingListsDocument.cs" Link="RoutingListsDocument.cs" />
   <Compile Include="../Services/RoutingListsCompiler.cs" Link="RoutingListsCompiler.cs" />
   <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.11" />

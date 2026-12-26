@@ -112,13 +112,15 @@ namespace MIGA_Agent
                 var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
                 while (!activationStopping.IsCancellationRequested)
                 {
-                    report = UpdateRecovery.EvaluateAndApply(options);
+                    report = await Task.Run(() => UpdateRecovery.EvaluateAndApply(options), activationStopping.Token)
+                        .ConfigureAwait(false);
                     if (report != null) break;
                     if (!UpdateRecovery.IsRecoveryPending(options) || DateTimeOffset.UtcNow >= deadline) break;
                     await Task.Delay(2000).ConfigureAwait(false);
                 }
                 if (report == null && UpdateRecovery.IsRecoveryPending(options))
-                    report = UpdateRecovery.EvaluateAndApply(options);
+                    report = await Task.Run(() => UpdateRecovery.EvaluateAndApply(options), activationStopping.Token)
+                        .ConfigureAwait(false);
                 await PackageMaintenance.RecoverAsync(options, activationStopping.Token).ConfigureAwait(false);
                 if (report == null) return;
                 var kind = report.Outcome switch

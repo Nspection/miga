@@ -20,8 +20,11 @@ namespace MIGA_Agent.Updater
         [JsonPropertyName("app_sha256")] public string? AppSha256 { get; set; }
         [JsonPropertyName("service_sha256")] public string? ServiceSha256 { get; set; }
         [JsonPropertyName("windivert_sha256")] public string? WindivertSha256 { get; set; }
+        [JsonPropertyName("previous_service_sha256")] public string? PreviousServiceSha256 { get; set; }
+        [JsonPropertyName("previous_windivert_sha256")] public string? PreviousWindivertSha256 { get; set; }
         [JsonPropertyName("was_service_running")] public bool WasServiceRunning { get; set; }
         [JsonPropertyName("was_tunnel_active")] public bool WasTunnelActive { get; set; }
+        [JsonPropertyName("tunnel_state_captured")] public bool TunnelStateCaptured { get; set; }
         [JsonPropertyName("event")] public string? Event { get; set; }
         [JsonPropertyName("pid")] public int Pid { get; set; }
         [JsonPropertyName("operator_sid")] public string? OperatorSid { get; set; }
@@ -39,6 +42,8 @@ namespace MIGA_Agent.Updater
         [JsonPropertyName("service_missing")] public bool ServiceMissing { get; set; }
         [JsonPropertyName("boot_tick_ms")] public long? BootTickMs { get; set; }
         [JsonPropertyName("service_start_error")] public string? ServiceStartError { get; set; }
+        [JsonPropertyName("service_restarted")] public bool ServiceRestarted { get; set; }
+        [JsonPropertyName("legacy_service_restored")] public bool LegacyServiceRestored { get; set; }
         [JsonPropertyName("installer_exit_code")] public int? InstallerExitCode { get; set; }
         [JsonPropertyName("reboot_required")] public bool RebootRequired { get; set; }
         [JsonPropertyName("boot_time_utc")] public DateTimeOffset? BootTimeUtc { get; set; }
@@ -178,14 +183,12 @@ namespace MIGA_Agent.Updater
         }
 
         /// <summary>
-        /// D5: the retained marker describes a finished install that already replaced the files
-        /// but still needs a Windows restart (3010/1641 or a pending WinDivert replacement). The
-        /// flag is cleared by the recovery host once the new boot is observed, so the state is
-        /// reachable and ends by itself.
+        /// A retained restart request applies even if the target version will appear only
+        /// after reboot. A newer installation supersedes the request.
         /// </summary>
-        public static bool RebootPending(UpdateMarker? marker, string? installedVersion) =>
-            marker is { RebootRequired: true } && !string.IsNullOrEmpty(marker.To) &&
-            string.Equals(installedVersion, marker.To, StringComparison.Ordinal);
+        public static bool RebootPending(UpdateOptions options, UpdateMarker? marker, string? installedVersion) =>
+            marker != null && (marker.RebootRequired || marker.InstallerExitCode is 3010 or 1641) &&
+            !IsSuperseded(marker, installedVersion) && !UpdateRecovery.BootChanged(options, marker);
 
         /// <summary>User text for the retained attempt; the window adds the two actions.</summary>
         public static string RetryText(UpdateMarker marker)
@@ -220,6 +223,7 @@ namespace MIGA_Agent.Updater
                     reboot_required = marker.RebootRequired,
                     recovery_complete = marker.RecoveryComplete,
                     recovery_error = marker.RecoveryError,
+                    service_start_error = marker.ServiceStartError,
                     outcome,
                     detail,
                     reported_at = DateTimeOffset.UtcNow.ToString("O")

@@ -30,8 +30,7 @@ namespace MIGA_Agent.Updater
     /// path and SHA-256 (and the host executable's path/hash) are pinned in the marker
     /// and verified before launch. The script must prove that it can open and wait on
     /// the msiexec process and write recovery.ready before the GUI is allowed to close.
-    /// It never opens MIGA.exe, miga_client.exe or WinDivert64.sys, so MSI can replace
-    /// them without a pending rename caused by recovery.
+    /// It reads installed files only after the MSI process exits.
     /// </summary>
     public static class UpdateRecoveryHost
     {
@@ -559,6 +558,32 @@ public static class MigaRecoveryNative {
     private static extern bool GetExitCodeProcess(IntPtr handle, out uint code);
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr handle);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ServiceStatus {
+        public uint Type, State, Controls, Win32Exit, ServiceExit, Checkpoint, WaitHint, ProcessId, Flags;
+    }
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManager(string machine, string database, uint access);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenService(IntPtr manager, string name, uint access);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatusEx(IntPtr service, int level, out ServiceStatus status, int size, out int needed);
+    [DllImport("advapi32.dll")]
+    private static extern bool CloseServiceHandle(IntPtr service);
+    public static uint ServicePid() {
+        var manager = OpenSCManager(null, null, 1);
+        if (manager == IntPtr.Zero) return 0;
+        try {
+            var service = OpenService(manager, "MigaClient", 4);
+            if (service == IntPtr.Zero) return 0;
+            try {
+                ServiceStatus status;
+                int needed;
+                return QueryServiceStatusEx(service, 0, out status, Marshal.SizeOf(typeof(ServiceStatus)), out needed)
+                    && status.State == 4 ? status.ProcessId : 0;
+            } finally { CloseServiceHandle(service); }
+        } finally { CloseServiceHandle(manager); }
+    }
     public static IntPtr Open(int pid, out int error) {
         var handle = OpenProcess(Synchronize | QueryLimited, false, pid);
         error = handle == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
@@ -637,7 +662,19 @@ if ($wait -eq -1) {
 }
 $code = [MigaRecoveryNative]::ExitCode($handle)
 [MigaRecoveryNative]::Close($handle)
-$reboot = ($code -eq 3010 -or $code -eq 1641)
+function Test-InstallPendingRename {
+  $sessionManager = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+  $directory = [IO.Path]::GetFullPath($installDir).TrimEnd('\') + '\'
+  $driver = [IO.Path]::Combine($env:windir, 'System32\drivers\WinDivert64.sys')
+  foreach ($name in 'PendingFileRenameOperations', 'PendingFileRenameOperations2') {
+    foreach ($entry in (Get-ItemPropertyValue -LiteralPath $sessionManager -Name $name)) {
+      $path = ([string]$entry).TrimStart('!') -replace '^(\\\?\?\\|\\DosDevices\\)', ''
+      if ($path.StartsWith($directory, [StringComparison]::OrdinalIgnoreCase) -or $path -eq $driver) { return $true }
+    }
+  }
+  return $false
+}
+$reboot = ($code -eq 3010 -or $code -eq 1641 -or ($code -eq 0 -and (Test-InstallPendingRename)))
 Write-Log ('recovery: installer exit=' + $code + ' reboot=' + $reboot)
 $marker | Add-Member -NotePropertyName recovery_pid -NotePropertyValue $PID -Force
 $marker | Add-Member -NotePropertyName installer_exit_code -NotePropertyValue $code -Force
@@ -647,35 +684,92 @@ $marker | Add-Member -NotePropertyName boot_tick_ms -NotePropertyValue $tickMs -
 $marker | Add-Member -NotePropertyName boot_time_utc -NotePropertyValue ($bootUtc.ToString('o')) -Force
 $marker | Add-Member -NotePropertyName recovery_error -NotePropertyValue $null -Force
 Save-Marker
-if ($marker.was_service_running -and -not $reboot) {
-  $service = Get-Service -Name 'MigaClient' -ErrorAction SilentlyContinue
-  if (-not $service) {
-    $marker | Add-Member -NotePropertyName service_missing -NotePropertyValue $true -Force
-    $marker | Add-Member -NotePropertyName service_start_error -NotePropertyValue 'service_missing' -Force
-    Save-Marker
-  } else {
-    $deadline = (Get-Date).AddSeconds(60)
-    $delay = 500
-    $lastError = $null
-    do {
-      try { Start-Service -Name 'MigaClient' -ErrorAction Stop } catch { $lastError = $_ }
-      $service = Get-Service -Name 'MigaClient' -ErrorAction SilentlyContinue
-      if ($service -and $service.Status -eq 'Running') { break }
-      Start-Sleep -Milliseconds $delay
-      if ($delay -lt 2000) { $delay = $delay * 2 }
-    } while ((Get-Date) -lt $deadline)
-    if (-not $service -or $service.Status -ne 'Running') {
-      $native = 0
-      if ($lastError -and $lastError.Exception -and $lastError.Exception.InnerException) {
-        $native = [int]$lastError.Exception.InnerException.NativeErrorCode
-      }
-      $reason = if ($native -eq 5) { 'access_denied' } elseif ($native -eq 1060 -or $native -eq 1072) { 'service_missing' } else { 'start_failed' }
-      $marker | Add-Member -NotePropertyName service_start_error -NotePropertyValue $reason -Force
-      if ($reason -eq 'service_missing') { $marker | Add-Member -NotePropertyName service_missing -NotePropertyValue $true -Force }
-      Save-Marker
-      Write-Log ('recovery: MigaClient start failed: ' + $reason)
+function Test-ExpectedFile([string]$name, [string]$expectedHash) {
+  if (-not $expectedHash) { return $true }
+  try {
+    return (Get-FileHash -LiteralPath ([IO.Path]::Combine($installDir, $name)) -Algorithm SHA256 -ErrorAction Stop).Hash -eq $expectedHash
+  } catch { return $false }
+}
+function Restore-Tunnel {
+  $controlPath = 'HKLM:\SOFTWARE\MIGA\Tunnel'
+  $configPath = [IO.Path]::Combine($installDir, 'config.json')
+  $receiptPath = [IO.Path]::Combine($installDir, 'config.applied.sha256')
+  $expectedState = if ($marker.was_tunnel_active) { 4 } else { 1 }
+  $connectSent = $false
+  $reason = 'control_not_ready'
+  try {
+    $service = Get-Service -Name 'MigaClient' -ErrorAction Stop
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+      $service.Refresh()
+      if ($service.Status -eq 'Stopped') { $service.Start() }
+      $timer = [Diagnostics.Stopwatch]::StartNew()
+      do {
+        $servicePid = [MigaRecoveryNative]::ServicePid()
+        if ($servicePid -gt 0) {
+          $status = Get-ItemPropertyValue -LiteralPath $controlPath -Name Status
+          if ($code -ne 0 -and -not $status -and -not (Test-Path -LiteralPath $controlPath)) {
+            # A rolled-back release may predate the separate service/tunnel controls.
+            $marker | Add-Member -NotePropertyName legacy_service_restored -NotePropertyValue $true -Force
+            return $null
+          }
+          if ($status -match '^([0-9]+):([0-9]+):([1-4]):([0-9]+)$' -and
+              [uint32]$Matches[1] -eq $servicePid -and [uint64]$Matches[2] -gt 0) {
+            $state = [int]$Matches[3]
+            $tunnelError = [uint32]$Matches[4]
+            $reason = if ($tunnelError) { 'tunnel_error_' + $tunnelError } else { 'tunnel_not_ready' }
+            if ($state -eq $expectedState -and $tunnelError -eq 0) {
+              $confirmed = $expectedState -eq 1
+              if (-not $confirmed) {
+                $reason = 'config_not_applied'
+                try {
+                  $revision = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256 -ErrorAction Stop).Hash
+                  $receipt = [IO.File]::ReadAllText($receiptPath).Split("`n")
+                  $confirmed = $receipt.Length -ge 2 -and $receipt[0] -eq $revision -and
+                    $receipt[1] -match '^([0-9]+):([0-9]+)$' -and [uint32]$Matches[1] -eq $servicePid -and
+                    [uint64]$Matches[2] -gt 0
+                } catch { }
+              }
+              if ($confirmed -and [MigaRecoveryNative]::ServicePid() -eq $servicePid -and
+                  (Get-ItemPropertyValue -LiteralPath $controlPath -Name Status) -eq $status) { return $null }
+            }
+            if ($expectedState -eq 4 -and $state -eq 1 -and -not $connectSent) {
+              # Start only a previously active tunnel, once. A second service start
+              # can recover a failed service initialization or stale control receipt.
+              $connectSent = $true
+              $service.ExecuteCommand(129)
+            }
+          }
+        }
+        Start-Sleep -Milliseconds 250
+      } while ($timer.Elapsed.TotalSeconds -lt 12)
+      if ($attempt -eq 0 -and $reason -eq 'control_not_ready' -and $marker.was_tunnel_active) {
+        $service.Refresh()
+        if ($service.Status -eq 'Running') { $service.Stop() }
+        $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(8))
+      } else { break }
     }
+  } catch {
+    $errorDetail = $_.Exception
+    while ($errorDetail -and $errorDetail -isnot [ComponentModel.Win32Exception]) { $errorDetail = $errorDetail.InnerException }
+    if ($errorDetail.NativeErrorCode -in 1060, 1072) { return 'service_missing' }
+    if ($errorDetail.NativeErrorCode -eq 5) { return 'access_denied' }
+    Write-Log ('recovery: ' + $_.Exception.Message)
+    return 'start_failed'
   }
+  return $reason
+}
+if ($marker.was_service_running -and -not $reboot) {
+  $serviceHash = if ($code -eq 0) { $marker.service_sha256 } else { $marker.previous_service_sha256 }
+  $driverHash = if ($code -eq 0) { $marker.windivert_sha256 } else { $marker.previous_windivert_sha256 }
+  $reason = 'service_files_mismatch'
+  if ((Test-ExpectedFile 'miga_client.exe' $serviceHash) -and (Test-ExpectedFile 'WinDivert64.sys' $driverHash)) {
+    $reason = Restore-Tunnel
+  }
+  if ($reason) {
+    $marker | Add-Member -NotePropertyName service_start_error -NotePropertyValue $reason -Force
+    if ($reason -eq 'service_missing') { $marker | Add-Member -NotePropertyName service_missing -NotePropertyValue $true -Force }
+    Write-Log ('recovery: MigaClient not ready: ' + $reason)
+  } else { Write-Log 'recovery: MigaClient confirmed' }
 } elseif ($reboot) {
   Write-Log 'recovery: 3010/pending reboot, tunnel is not started'
 }

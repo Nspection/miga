@@ -1,9 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.ServiceProcess;
 using Microsoft.Win32;
+using MIGA_Agent.Updater;
 
 namespace MIGA_Agent.Services;
 
@@ -12,7 +14,7 @@ internal static class WindowsServiceControl
 {
     internal const string Switch = "--miga-windows-service";
     private const string Name = "MigaClient";
-    private const string Enable = "enable", Disable = "disable";
+    private const string Enable = "enable", Disable = "disable", Restart = "restart-after-update";
     private const uint Unchanged = uint.MaxValue;
 
     internal readonly record struct Snapshot(ServiceControllerStatus? Status, ServiceStartMode? Mode)
@@ -40,20 +42,28 @@ internal static class WindowsServiceControl
         return new(status, key?.GetValue("Start") is int value ? (ServiceStartMode)value : null);
     }
 
-    internal static async Task RequestAsync(bool enable)
+    internal static Task RequestAsync(bool enable) => RequestAsync(enable ? Enable : Disable);
+
+    internal static Task RequestRestartAsync() => RequestAsync(Restart);
+
+    private static async Task RequestAsync(string action)
     {
         var path = Environment.ProcessPath ?? throw new InvalidOperationException("Не найден файл MIGA.");
         var start = new ProcessStartInfo(path)
         {
             UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory,
-            ArgumentList = { Switch, enable ? Enable : Disable }
+            ArgumentList = { Switch, action }
         };
         using var child = Process.Start(start) ?? throw new InvalidOperationException("Не удалось открыть запрос администратора.");
         await child.WaitForExitAsync();
         if (child.ExitCode != 0)
-            throw new InvalidOperationException(child.ExitCode == 2
-                ? "Не удалось восстановить параметры службы. Проверьте состояние MigaClient в Windows."
-                : "Windows не подтвердила изменение службы MigaClient. Проверьте её состояние.");
+            throw new InvalidOperationException((action, child.ExitCode) switch
+            {
+                (Restart, 3) => "Состояние обновления или службы изменилось. Откройте окно обновления ещё раз и проверьте журнал.",
+                (Restart, _) => UpdateTexts.TunnelNotRestored,
+                (_, 2) => "Не удалось восстановить параметры службы. Проверьте состояние MigaClient в Windows.",
+                _ => "Windows не подтвердила изменение службы MigaClient. Проверьте её состояние."
+            });
     }
 
     [DllImport("advapi32.dll", EntryPoint = "ChangeServiceConfigW", SetLastError = true)]
@@ -70,12 +80,13 @@ internal static class WindowsServiceControl
 
     internal static int Run(string action)
     {
-        if (action is not (Enable or Disable)) return 1;
+        if (action is not (Enable or Disable or Restart)) return 1;
         try
         {
             using var identity = WindowsIdentity.GetCurrent();
             if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return 1;
             using var service = new ServiceController(Name);
+            if (action == Restart) return RestartAfterUpdate(ReadState, SetRunning);
             return Transition(action == Enable, ReadState, mode => Configure(service, mode), SetRunning);
 
             Snapshot ReadState()
@@ -92,7 +103,65 @@ internal static class WindowsServiceControl
                     TimeSpan.FromSeconds(30));
             }
         }
-        catch (Exception) { return 1; }
+        catch (Exception error)
+        {
+            if (action == Restart) UpdateLog.Error("service restart failed", error);
+            return 1;
+        }
+    }
+
+    private static int RestartAfterUpdate(Func<Snapshot> read, Action<bool> setRunning)
+    {
+        var options = new UpdateOptions();
+        UpdateLog.Configure(options.LogPath);
+        var marker = UpdateMarkerStore.Read(options);
+        if (marker == null || !UpdateRecovery.CanRestartService(options, marker, InstalledRelease.Read(options).ReleaseVersion))
+            return 3;
+        var before = read();
+        if (!before.CanChange || before.Mode == ServiceStartMode.Disabled) return 3;
+
+        var manager = new LocalServiceManager();
+        var config = Path.Combine(options.InstallDirectory, "config.json");
+        bool autoConnect = LocalServiceManager.TunnelStartsWithService();
+        bool currentlyOff = false;
+        try { currentlyOff = manager.IsReadyAfterUpdateAsync(config, false).GetAwaiter().GetResult(); }
+        catch (InvalidOperationException) { /* Missing status from a failed service initialization. */ }
+        var expectedTunnel = RestartTunnelState(marker, autoConnect, currentlyOff);
+        if (expectedTunnel is not { } active) return 3;
+
+        if (before.Running) setRunning(false);
+        setRunning(true);
+        var timer = Stopwatch.StartNew();
+        bool connectSent = false;
+        do
+        {
+            try
+            {
+                if (manager.IsReadyAfterUpdateAsync(config, active).GetAwaiter().GetResult())
+                {
+                    marker.ServiceRestarted = true;
+                    marker.ServiceStartError = null;
+                    if (marker.InstallerExitCode == 0 && !marker.RebootRequired) marker.Outcome = UpdateOutcomes.Success;
+                    return UpdateMarkerStore.TryWrite(options, marker, out _) ? 0 : 1;
+                }
+                if (active && !autoConnect && !connectSent && manager.GetStatus() == ServiceControllerStatus.Stopped)
+                {
+                    connectSent = true;
+                    manager.Start();
+                }
+            }
+            catch (InvalidOperationException) when (!connectSent) { /* Wait for the new PID's status. */ }
+            Thread.Sleep(250);
+        } while (timer.Elapsed < TimeSpan.FromSeconds(15));
+
+        UpdateLog.Warn("manual service restart: tunnel readiness not confirmed");
+        return 1;
+    }
+
+    internal static bool? RestartTunnelState(UpdateMarker marker, bool autoConnect, bool confirmedOff)
+    {
+        var active = (marker.TunnelStateCaptured ? marker.WasTunnelActive : autoConnect) && !confirmedOff;
+        return !active && autoConnect ? null : active;
     }
 
     internal static int Transition(bool enable, Func<Snapshot> read, Action<ServiceStartMode> configure, Action<bool> setRunning)
