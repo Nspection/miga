@@ -1,8 +1,9 @@
 // Immediate custom actions for the in-app update handshake (Stage 1).
 //
 // The GUI creates Global\MIGAUpdate-<pid>-<guid>, starts msiexec with
-// MIGA_WAIT_EVENT/MIGA_WAIT_PID/MIGA_WAIT_START, then closes after UpdateSignal.
-// UpdateWaitForGui waits for that PID and creation time before InstallValidate.
+// MIGA_WAIT_EVENT/MIGA_WAIT_PID/MIGA_WAIT_START before InstallValidate.
+// In the approval protocol the CA opens both wait handles before signaling readiness.
+// A process exit without the separate approval signal cancels installation.
 // Only the original user session can safely restart the GUI. Legacy relaunch
 // properties are deliberately ignored, even when the installer is elevated.
 #define WIN32_LEAN_AND_MEAN
@@ -24,6 +25,12 @@
 namespace {
 constexpr DWORD WaitTimeoutMs = 120000;
 constexpr wchar_t EventPrefix[] = L"Global\\MIGAUpdate-";
+constexpr wchar_t ApprovalSuffix[] = L"-approval";
+
+struct WaitHandle {
+    HANDLE value = nullptr;
+    ~WaitHandle() { if (value) CloseHandle(value); }
+};
 
 std::wstring PropertyValue(MSIHANDLE install, const wchar_t* name) {
     DWORD length = 0;
@@ -255,7 +262,7 @@ extern "C" __declspec(dllexport) UINT WINAPI WritePendingFileRename(MSIHANDLE in
     return ERROR_SUCCESS;
 }
 
-extern "C" __declspec(dllexport) UINT WINAPI UpdateSignal(MSIHANDLE install) {
+static UINT SignalWaitReady(MSIHANDLE install) {
     std::wstring eventName = PropertyValue(install, L"MIGA_WAIT_EVENT");
     if (eventName.empty()) eventName = PropertyValue(install, L"MIGA_UPDATE_EVENT"); // Stage 0 name
     if (eventName.empty()) return ERROR_SUCCESS;
@@ -271,21 +278,30 @@ extern "C" __declspec(dllexport) UINT WINAPI UpdateSignal(MSIHANDLE install) {
     return ERROR_SUCCESS;
 }
 
+extern "C" __declspec(dllexport) UINT WINAPI UpdateSignal(MSIHANDLE install) {
+    return PropertyValue(install, L"MIGA_WAIT_APPROVAL").empty() ? SignalWaitReady(install) : ERROR_SUCCESS;
+}
+
 extern "C" __declspec(dllexport) UINT WINAPI UpdateWaitForGui(MSIHANDLE install) {
+    const auto protocol = PropertyValue(install, L"MIGA_WAIT_APPROVAL");
+    const bool requireApproval = !protocol.empty();
+    if (requireApproval && protocol != L"1") return Fail(install, L"validate MIGA_WAIT_APPROVAL", ERROR_INVALID_DATA);
     const std::wstring pidText = PropertyValue(install, L"MIGA_WAIT_PID");
-    if (pidText.empty()) return ERROR_SUCCESS;
+    if (pidText.empty()) return requireApproval ? Fail(install, L"missing MIGA_WAIT_PID", ERROR_INVALID_DATA) : ERROR_SUCCESS;
     wchar_t* end = nullptr;
     const unsigned long parsed = wcstoul(pidText.c_str(), &end, 10);
-    if (end == pidText.c_str() || parsed < 5 || parsed > 0xFFFFFFF0UL)
+    if (end == pidText.c_str() || (requireApproval && *end != L'\0') || parsed < 5 || parsed > 0xFFFFFFF0UL)
         return Fail(install, L"validate MIGA_WAIT_PID", ERROR_INVALID_DATA);
     const DWORD pid = static_cast<DWORD>(parsed);
     const std::wstring startText = PropertyValue(install, L"MIGA_WAIT_START");
-    const ULONGLONG expectedStart = startText.empty() ? 0 : _wcstoui64(startText.c_str(), nullptr, 10);
+    const ULONGLONG expectedStart = startText.empty() ? 0 : _wcstoui64(startText.c_str(), &end, 10);
+    if (requireApproval && (expectedStart == 0 || *end != L'\0'))
+        return Fail(install, L"validate MIGA_WAIT_START", ERROR_INVALID_DATA);
 
-    HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process) {
+    const WaitHandle process{OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
+    if (!process.value) {
         const DWORD error = GetLastError();
-        if (error == ERROR_INVALID_PARAMETER) {
+        if (!requireApproval && error == ERROR_INVALID_PARAMETER) {
             Log(install, L"UpdateCA: GUI already exited before wait");
             return ERROR_SUCCESS;
         }
@@ -293,11 +309,8 @@ extern "C" __declspec(dllexport) UINT WINAPI UpdateWaitForGui(MSIHANDLE install)
     }
     if (expectedStart != 0) {
         FILETIME creation{}, exitTime{}, kernel{}, user{};
-        if (!GetProcessTimes(process, &creation, &exitTime, &kernel, &user)) {
-            const DWORD error = GetLastError();
-            CloseHandle(process);
-            return Fail(install, L"read GUI process times", error);
-        }
+        if (!GetProcessTimes(process.value, &creation, &exitTime, &kernel, &user))
+            return Fail(install, L"read GUI process times", GetLastError());
         ULARGE_INTEGER actual{};
         actual.LowPart = creation.dwLowDateTime;
         actual.HighPart = creation.dwHighDateTime;
@@ -305,15 +318,29 @@ extern "C" __declspec(dllexport) UINT WINAPI UpdateWaitForGui(MSIHANDLE install)
         constexpr ULONGLONG tolerance = 20000000ULL;
         const bool matches = actual.QuadPart > expectedStart ? actual.QuadPart - expectedStart <= tolerance
                                                              : expectedStart - actual.QuadPart <= tolerance;
-        if (!matches) {
-            CloseHandle(process);
-            return Fail(install, L"verify GUI process start time", ERROR_INVALID_DATA);
-        }
+        if (!matches) return Fail(install, L"verify GUI process start time", ERROR_INVALID_DATA);
+    }
+    WaitHandle approval;
+    if (requireApproval) {
+        const auto eventName = PropertyValue(install, L"MIGA_WAIT_EVENT");
+        if (eventName.compare(0, std::wcslen(EventPrefix), EventPrefix) != 0)
+            return Fail(install, L"validate approval event name", ERROR_INVALID_DATA);
+        const auto approvalName = eventName + ApprovalSuffix;
+        approval.value = OpenEventW(SYNCHRONIZE, FALSE, approvalName.c_str());
+        if (!approval.value) return Fail(install, L"open install approval event", GetLastError());
+        const DWORD pending = WaitForSingleObject(approval.value, 0);
+        if (pending != WAIT_TIMEOUT)
+            return Fail(install, L"validate unsignaled install approval", pending == WAIT_FAILED ? GetLastError() : ERROR_INVALID_STATE);
+        if (const auto signaled = SignalWaitReady(install); signaled != ERROR_SUCCESS) return signaled;
     }
     Log(install, L"UpdateCA: waiting for the old GUI to exit");
-    const DWORD wait = WaitForSingleObject(process, WaitTimeoutMs);
-    CloseHandle(process);
+    const DWORD wait = WaitForSingleObject(process.value, WaitTimeoutMs);
     if (wait == WAIT_OBJECT_0) {
+        if (requireApproval) {
+            const DWORD approved = WaitForSingleObject(approval.value, 0);
+            if (approved != WAIT_OBJECT_0)
+                return Fail(install, L"caller exited before approving installation", approved == WAIT_FAILED ? GetLastError() : ERROR_CANCELLED);
+        }
         Log(install, L"UpdateCA: old GUI exited; continuing installation");
         return ERROR_SUCCESS;
     }

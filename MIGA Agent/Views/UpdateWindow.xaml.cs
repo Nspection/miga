@@ -980,8 +980,33 @@ namespace MIGA_Agent.Views
                         }
                         return true;
                     });
-                    if (windowClosed) return;
-                    if (startResult.Started) { CloseForUpdate(); return; }
+                    if (windowClosed)
+                    {
+                        startResult.ShutdownAcknowledgement?.Dispose();
+                        return;
+                    }
+                    if (startResult.Started)
+                    {
+                        var elevatedApp = Application.Current as App;
+                        if (token.IsCancellationRequested || (startResult.ShutdownAcknowledgement != null && elevatedApp == null))
+                        {
+                            startResult.ShutdownAcknowledgement?.Dispose();
+                            FinishInstallFailure(selected, UpdateTexts.Cancelled(coordinator.Installed.ReleaseVersion));
+                            return;
+                        }
+                        try
+                        {
+                            elevatedApp?.SetElevatedAcknowledgementOnExit(startResult.ShutdownAcknowledgement);
+                            CloseForUpdate();
+                        }
+                        catch
+                        {
+                            elevatedApp?.SetElevatedAcknowledgementOnExit(null);
+                            startResult.ShutdownAcknowledgement?.Dispose();
+                            throw;
+                        }
+                        return;
+                    }
                     if (startResult.Reason == ElevatedFailureReason.RestartRequired)
                     {
                         restartRequired = true;
@@ -1022,7 +1047,8 @@ namespace MIGA_Agent.Views
             {
                 coordinator.BackupConfiguration(coordinator.Installed.ReleaseVersion, selected.Windows.ProductVersion);
                 result = await Task.Run(() =>
-                    coordinator.Installer.Install(downloaded, selected, coordinator.Installed));
+                    coordinator.Installer.Install(downloaded, selected, coordinator.Installed,
+                        () => !token.IsCancellationRequested));
             }
             catch (UpdateFailure failure)
             {
@@ -1037,7 +1063,11 @@ namespace MIGA_Agent.Views
                 return;
             }
 
-            if (windowClosed) return;
+            if (windowClosed)
+            {
+                if (result.Outcome == InstallLaunchOutcome.Handshake) await AbortWaitingInstallAsync(result);
+                return;
+            }
             if (result.Outcome == InstallLaunchOutcome.Handshake)
             {
                 // Recheck immediately before the GUI exits: another session or unsaved
@@ -1048,14 +1078,28 @@ namespace MIGA_Agent.Views
                 if (lateBlock != null)
                 {
                     UpdateLog.Warn($"late pre-close guard blocked: {lateBlock.LogSummary} cached=true");
-                    coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
-                    if (result.PreviousTunnel is { } previous)
-                        coordinator.Installer.RestoreTunnel(previous);
+                    await AbortWaitingInstallAsync(result);
                     RestoreBlockedInstallUi(selected, lateBlock, packageCached: true);
                     return;
                 }
+                if (token.IsCancellationRequested || Application.Current is not App app)
+                {
+                    await AbortWaitingInstallAsync(result);
+                    if (!windowClosed) FinishInstallFailure(selected, UpdateTexts.Cancelled(coordinator.Installed.ReleaseVersion));
+                    return;
+                }
                 UpdateLog.Info("handshake complete; closing the GUI for the installer");
-                CloseForUpdate();
+                try
+                {
+                    app.SetUpdateApprovalOnExit(result);
+                    CloseForUpdate();
+                }
+                catch
+                {
+                    app.SetUpdateApprovalOnExit(null);
+                    await AbortWaitingInstallAsync(result);
+                    throw;
+                }
                 return;
             }
 
@@ -1070,6 +1114,13 @@ namespace MIGA_Agent.Views
                 result.Failure?.UserText ?? UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion),
                 retryAvailable: !rebootRequired);
         }
+
+        private Task AbortWaitingInstallAsync(InstallLaunchResult result) => Task.Run(() =>
+        {
+            result.CloseApproval();
+            coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
+            if (result.PreviousTunnel is { } previous) coordinator.Installer.RestoreTunnel(previous);
+        });
 
         private void RestoreBlockedInstallUi(UpdateCandidate selected, UpdateBlockInfo blocker, bool packageCached)
         {

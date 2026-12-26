@@ -23,7 +23,7 @@
     <CustomAction Id="UpdateWaitForGui" BinaryRef="MigaUpdateCA" DllEntry="UpdateWaitForGui" Return="check" />
     <InstallExecuteSequence>
       <Custom Action="UpdateSignal" Before="InstallValidate" Condition="MIGA_WAIT_EVENT" />
-      <Custom Action="UpdateWaitForGui" After="UpdateSignal" Condition="MIGA_WAIT_PID" />
+      <Custom Action="UpdateWaitForGui" After="UpdateSignal" Condition="MIGA_WAIT_PID OR MIGA_WAIT_APPROVAL" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

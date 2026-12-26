@@ -17,6 +17,8 @@ namespace MIGA_Agent
         private static IHost? _host;
         private Mutex? instance;
         private bool ownsInstance;
+        private InstallLaunchResult? updateApprovalOnExit;
+        private ElevatedShutdownAcknowledgement? elevatedAcknowledgementOnExit;
 
         public static IServiceProvider Services => _host?.Services ?? throw new InvalidOperationException("Host is not built.");
 
@@ -166,8 +168,31 @@ namespace MIGA_Agent
                 });
         }
 
+        internal void SetUpdateApprovalOnExit(InstallLaunchResult? approval) => updateApprovalOnExit = approval;
+
+        internal void SetElevatedAcknowledgementOnExit(ElevatedShutdownAcknowledgement? acknowledgement) =>
+            elevatedAcknowledgementOnExit = acknowledgement;
+
         protected override async void OnExit(ExitEventArgs e)
         {
+            // The direct administrator path approves only a deliberate update exit.
+            // The MSI still holds our process handle and waits for it to terminate.
+            var approval = updateApprovalOnExit;
+            updateApprovalOnExit = null;
+            if (approval != null)
+            {
+                try { if (e.ApplicationExitCode == 0) approval.Approve(); }
+                catch (Exception error) { UpdateLog.Error("could not approve MSI during GUI shutdown", error); }
+                finally { approval.CloseApproval(); }
+            }
+            var acknowledgement = elevatedAcknowledgementOnExit;
+            elevatedAcknowledgementOnExit = null;
+            if (acknowledgement != null)
+            {
+                try { if (e.ApplicationExitCode == 0) acknowledgement.Acknowledge(); }
+                catch (Exception error) { UpdateLog.Error("could not acknowledge GUI shutdown to the installer helper", error); }
+                finally { acknowledgement.Dispose(); }
+            }
             activationStopping.Cancel();
             if (_host != null)
             {

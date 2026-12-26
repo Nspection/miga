@@ -36,7 +36,7 @@
            any file is validated/replaced. Manual installs pass no properties and
            keep the previous behaviour. -->
       <Custom Action="UpdateSignal" Before="InstallValidate" Condition="MIGA_WAIT_EVENT" />
-      <Custom Action="UpdateWaitForGui" After="UpdateSignal" Condition="MIGA_WAIT_PID" />
+      <Custom Action="UpdateWaitForGui" After="UpdateSignal" Condition="MIGA_WAIT_PID OR MIGA_WAIT_APPROVAL" />
       <Custom Action="CaptureMigaServiceState" Before="InstallValidate" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <Custom Action="RestoreOldMigaService" After="InstallInitialize" Condition="MigaPriorServiceState AND WIX_UPGRADE_DETECTED AND NOT Installed" />
       <InstallExecute Sequence="6500" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
@@ -54,6 +54,7 @@
                  Condition='CREATEDESKTOPSHORTCUT &lt;&gt; "1"' />
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
     <Property Id="MIGA_RECOVER_SERVICE" Secure="yes" />
+    <Property Id="MIGA_WAIT_APPROVAL" Secure="yes" />
     <Property Id="INSTALLFOLDER" Secure="yes">
       <ComponentSearch Id="InstalledMigaServiceDirectory" Guid="{E4C5364D-39C7-591B-8569-B3624AA4F584}" Type="file" />
     </Property>

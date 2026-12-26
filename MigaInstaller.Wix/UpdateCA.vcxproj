@@ -12,12 +12,14 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration">
-    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <ConfigurationType Condition="'$(MigaUpdateCAProtocolTest)' == 'true'">Application</ConfigurationType>
+    <ConfigurationType Condition="'$(MigaUpdateCAProtocolTest)' != 'true'">DynamicLibrary</ConfigurationType>
     <PlatformToolset>v145</PlatformToolset>
     <UseDebugLibraries>false</UseDebugLibraries>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
+    <TargetName Condition="'$(MigaUpdateCAProtocolTest)' == 'true'">UpdateCAProtocolTests</TargetName>
     <OutDir>$(MigaOutputRoot)UpdateCA\bin\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(MigaWorkRoot)UpdateCA\obj\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
@@ -35,7 +37,8 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="UpdateCA.cpp" />
+    <ClCompile Include="UpdateCA.cpp" Condition="'$(MigaUpdateCAProtocolTest)' != 'true'" />
+    <ClCompile Include="tests\UpdateCAProtocolTests.cpp" Condition="'$(MigaUpdateCAProtocolTest)' == 'true'" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

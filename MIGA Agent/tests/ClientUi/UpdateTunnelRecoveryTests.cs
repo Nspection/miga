@@ -1,4 +1,7 @@
 using System.IO;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.ServiceProcess;
 using MIGA_Agent.Services;
 using MIGA_Agent.Updater;
@@ -7,6 +10,29 @@ internal static class UpdateTunnelRecoveryTests
 {
     internal static void Run(string root)
     {
+        var caller = new SecurityIdentifier("S-1-5-21-11-22-33-1001");
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var security = UpdateInstaller.UpdateEventSecurity(caller, EventWaitHandleRights.Synchronize);
+        var rules = security.GetAccessRules(true, false, typeof(SecurityIdentifier)).Cast<EventWaitHandleAccessRule>().ToArray();
+        Assert(security.AreAccessRulesProtected && rules.Length == 2 &&
+            rules.Single(rule => rule.IdentityReference == system).EventWaitHandleRights == EventWaitHandleRights.Synchronize &&
+            rules.Single(rule => rule.IdentityReference == caller).EventWaitHandleRights == EventWaitHandleRights.FullControl,
+            "Only the caller may signal approval, and the Installer service may only wait for it");
+        using var approval = new EventWaitHandle(false, EventResetMode.ManualReset);
+        Assert(!approval.WaitOne(0), "An abandoned installation must leave the approval event unsignaled");
+        UpdateInstaller.Approve(approval);
+        Assert(approval.WaitOne(0), "A deliberate approval signals the manual-reset event");
+        using var cancelledAck = new MemoryStream();
+        new ElevatedShutdownAcknowledgement(cancelledAck).Dispose();
+        Assert(cancelledAck.ToArray().Length == 0, "Cancellation must send no positive acknowledgement");
+        using var acceptedAck = new MemoryStream();
+        using var acknowledgement = new ElevatedShutdownAcknowledgement(acceptedAck);
+        acknowledgement.Acknowledge();
+        acknowledgement.Acknowledge();
+        Assert(acceptedAck.ToArray().SequenceEqual(new byte[] { 1 }), "A clean exit acknowledges exactly once");
+        CheckShutdownPipe(approve: false);
+        CheckShutdownPipe(approve: true);
+
         foreach (bool tunnelActive in new[] { false, true })
         {
             var installer = new TestInstaller(tunnelActive, null);
@@ -32,6 +58,10 @@ internal static class UpdateTunnelRecoveryTests
         Assert(changed.Install(null!, null!, null!).Failure?.WireCode == "UPD_TUNNEL_STATE" &&
             changed.Aborts == 1 && changed.Stops == 0 && changed.Restores == 0,
             "A change in saved VPN mode during preparation cancels the waiting installer without touching the VPN");
+        var cancelled = new TestInstaller(true, null) { Handshake = true };
+        Assert(cancelled.Install(null!, null!, new InstalledProduct("1.4.15", null, "fixture"), () => false)
+                .Failure?.WireCode == "UPD_INSTALL_CANCELLED" && cancelled.Aborts == 1 && cancelled.Stops == 0,
+            "A cancelled request aborts the waiting installer without stopping the tunnel");
 
         foreach (bool cached in new[] { false, true })
         {
@@ -177,6 +207,24 @@ internal static class UpdateTunnelRecoveryTests
     private static void Assert(bool condition, string message)
     {
         if (!condition) throw new Exception(message);
+    }
+
+    private static void CheckShutdownPipe(bool approve)
+    {
+        var pipeName = "MIGA.ShutdownFixture." + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var server = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.In, PipeOptions.Asynchronous);
+        var waiting = server.WaitForConnectionAsync(timeout.Token);
+        client.ConnectAsync(timeout.Token).GetAwaiter().GetResult();
+        waiting.GetAwaiter().GetResult();
+        var data = new byte[1];
+        var received = client.ReadAsync(data.AsMemory(), timeout.Token).AsTask();
+        using var acknowledgement = new ElevatedShutdownAcknowledgement(server);
+        if (approve) acknowledgement.Acknowledge();
+        else acknowledgement.Dispose();
+        Assert(received.GetAwaiter().GetResult() == (approve ? 1 : 0) && (!approve || data[0] == 1),
+            "Anonymous shutdown must close the authenticated pipe without ACK, and clean shutdown must send the byte before closing");
     }
 
     private sealed class TestInstaller(bool active, int? code) : UpdateInstaller(new UpdateOptions(), new UpdatePreflight(new UpdateOptions()))

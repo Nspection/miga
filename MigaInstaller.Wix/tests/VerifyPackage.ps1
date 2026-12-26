@@ -284,6 +284,10 @@ if ((Get-ExtractedSha256 (Join-Path $extracted 'Binary\MigaUpdateCA')) -ne (Get-
 foreach ($action in 'ValidateUpdateSource','UpdateSignal','UpdateWaitForGui') {
     if (!$conditions.ContainsKey($action)) { throw "Missing update action $action" }
 }
+if ('MIGA_WAIT_APPROVAL' -notin ($secure -split ';') -or $conditions.UpdateWaitForGui -ne 'MIGA_WAIT_PID OR MIGA_WAIT_APPROVAL' -or
+    !($sequence.UpdateSignal -lt $sequence.UpdateWaitForGui -and $sequence.UpdateWaitForGui -lt $sequence.InstallValidate)) {
+    throw 'The in-app approval protocol must run before InstallValidate and reach the execute sequence.'
+}
 if ($conditions.ContainsKey('UpdateRelaunch')) {
     throw 'MSI must never relaunch the GUI, even for legacy updaters.'
 }

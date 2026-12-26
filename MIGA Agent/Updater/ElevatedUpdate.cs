@@ -36,7 +36,21 @@ internal readonly record struct ElevatedStartResult(
     bool Started,
     ElevatedFailureReason Reason = ElevatedFailureReason.None,
     int HelperPid = 0,
-    string? Detail = null);
+    string? Detail = null,
+    ElevatedShutdownAcknowledgement? ShutdownAcknowledgement = null);
+
+internal sealed class ElevatedShutdownAcknowledgement(Stream pipe) : IDisposable
+{
+    private Stream? channel = pipe;
+
+    internal void Acknowledge()
+    {
+        using var owned = Interlocked.Exchange(ref channel, null);
+        owned?.WriteByte(1);
+    }
+
+    public void Dispose() => Interlocked.Exchange(ref channel, null)?.Dispose();
+}
 
 // The GUI sends bytes, never a file name, MSI arguments, or a command to run.
 // Only the elevated process writes machine state and opens the staged package.
@@ -153,8 +167,11 @@ while ([DateTime]::UtcNow -lt $limit) {
             return new ElevatedStartResult(false, ElevatedFailureReason.InvalidArtifact);
         }
         string name = Guid.NewGuid().ToString("N");
-        using var pipe = new NamedPipeServerStream(Prefix + name, PipeDirection.InOut, 1,
+        var pipe = new NamedPipeServerStream(Prefix + name, PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var transferred = false;
+        try
+        {
         var info = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas" };
         info.ArgumentList.Add(Switch);
         info.ArgumentList.Add(name);
@@ -222,8 +239,16 @@ while ([DateTime]::UtcNow -lt $limit) {
             return new ElevatedStartResult(false, ElevatedFailureReason.WatchRecoveryFailed, child.Id,
                 DescribeFailure(ElevatedFailureReason.WatchRecoveryFailed));
         }
-        await pipe.WriteAsync(new byte[] { 1 }, token);
-        return new ElevatedStartResult(true, ElevatedFailureReason.None, child.Id);
+        // Keep the authenticated pipe until the GUI's actual shutdown. Closing it
+        // before the Exit callback is a refusal from the helper's point of view.
+        var acknowledgement = new ElevatedShutdownAcknowledgement(pipe);
+        transferred = true;
+        return new ElevatedStartResult(true, ElevatedFailureReason.None, child.Id, ShutdownAcknowledgement: acknowledgement);
+        }
+        finally
+        {
+            if (!transferred) pipe.Dispose();
+        }
     }
 
     private static async Task<byte[]> ReadBlock(Stream pipe, int limit, CancellationToken token)
@@ -340,7 +365,8 @@ while ([DateTime]::UtcNow -lt $limit) {
                     return 1;
                 }
                 coordinator.Installer.OperatorSid = sid;
-                var result = coordinator.Installer.Install(package, candidate, installed);
+                var result = coordinator.Installer.Install(package, candidate, installed,
+                    () => !token.IsCancellationRequested && !gui.HasExited);
                 // Early exits (including 3010/1641) have no recovery host. The
                 // verified user cache, not this private pipe copy, supplies retries.
                 if (result.Outcome != InstallLaunchOutcome.Handshake)
@@ -354,24 +380,33 @@ while ([DateTime]::UtcNow -lt $limit) {
                 }
                 launched = true;
                 bool accepted = false;
-                try
+                using (result.ApprovalEvent)
                 {
-                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                    await pipe.WriteAsync(new byte[] { 1, 0 }, token);
-                    var ack = new byte[1];
-                    await pipe.ReadExactlyAsync(ack, token);
-                    // MSI waits for this helper. Release it only after the GUI has closed its files.
-                    accepted = ack[0] == 1 && gui.WaitForExit(8000);
-                    if (!accepted)
-                        UpdateLog.Warn($"elevated helper aborting install: gui_ack={ack[0]}");
-                    return accepted ? 0 : 1;
-                }
-                finally
-                {
-                    if (!accepted)
+                    try
                     {
-                        coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
-                        if (result.PreviousTunnel is { } old) coordinator.Installer.RestoreTunnel(old);
+                        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                        await pipe.WriteAsync(new byte[] { 1, 0 }, token);
+                        var ack = new byte[1];
+                        await pipe.ReadExactlyAsync(ack, token);
+                        // Do not release the MSI merely by exiting this helper. The
+                        // original GUI must consent and close its files first.
+                        if (ack[0] == 1 && gui.WaitForExit(8000) && gui.ExitCode == 0)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            result.Approve();
+                            accepted = true;
+                            UpdateLog.Info("elevated helper: clean GUI shutdown acknowledged; MSI approved");
+                        }
+                        else UpdateLog.Warn($"elevated helper aborting install: gui_ack={ack[0]}");
+                        return accepted ? 0 : 1;
+                    }
+                    finally
+                    {
+                        if (!accepted)
+                        {
+                            coordinator.Installer.AbortPendingInstall(result.InstallerProcessId);
+                            if (result.PreviousTunnel is { } old) coordinator.Installer.RestoreTunnel(old);
+                        }
                     }
                 }
             }

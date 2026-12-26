@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.ServiceProcess;
 using System.Threading;
 using MIGA_Agent.Services;
@@ -23,7 +25,13 @@ namespace MIGA_Agent.Updater
         UpdateFailure? Failure,
         string? EventName,
         int InstallerProcessId,
-        TunnelServices? PreviousTunnel = null);
+        TunnelServices? PreviousTunnel = null)
+    {
+        internal EventWaitHandle? ApprovalEvent { get; init; }
+
+        internal void Approve() => UpdateInstaller.Approve(ApprovalEvent);
+        internal void CloseApproval() => ApprovalEvent?.Dispose();
+    }
 
     /// <summary>
     /// Checks the package and waits for the installer and recovery handshakes before
@@ -137,8 +145,11 @@ namespace MIGA_Agent.Updater
         /// The installer signals before InstallValidate and waits for this process to exit.
         /// Stop the tunnel only after the waiting installer and detached recovery are ready.
         /// </summary>
+        public InstallLaunchResult Install(DownloadedPackage package, UpdateCandidate candidate, InstalledProduct installed) =>
+            Install(package, candidate, installed, null);
+
         public InstallLaunchResult Install(DownloadedPackage package, UpdateCandidate candidate,
-            InstalledProduct installed)
+            InstalledProduct installed, Func<bool>? canStopTunnel)
         {
             var previous = CaptureTunnelState();
             InstallLaunchResult result;
@@ -160,12 +171,16 @@ namespace MIGA_Agent.Updater
             {
                 if (CaptureTunnelState() != previous)
                     throw new UpdateFailure("UPD_TUNNEL_STATE", UpdateTexts.TunnelChangedBeforeInstall, "tunnel state changed after installer launch");
+                if (canStopTunnel?.Invoke() == false)
+                    throw new UpdateFailure("UPD_INSTALL_CANCELLED", UpdateTexts.Cancelled(installed.ReleaseVersion),
+                        "update request was cancelled before stopping the tunnel");
                 stopStarted = true;
                 StopTunnel(previous);
                 return result with { PreviousTunnel = previous };
             }
             catch (Exception error)
             {
+                result.CloseApproval();
                 AbortPendingInstall(result.InstallerProcessId);
                 if (stopStarted) RestoreTunnel(previous);
                 UpdateLog.Error("installation cancelled before releasing the MSI wait", error);
@@ -268,7 +283,7 @@ namespace MIGA_Agent.Updater
         }
 
         public static string BuildArguments(string packagePath, string? logPath, bool patch, string eventName,
-            int waitPid, long waitStartFileTime, string serviceSha256)
+            int waitPid, long waitStartFileTime, string serviceSha256, bool requireApproval = false)
         {
             var switchName = patch ? "/p" : "/i";
             var arguments =
@@ -280,7 +295,35 @@ namespace MIGA_Agent.Updater
                 $" MIGA_WAIT_START={waitStartFileTime}" +
                 $" MIGA_SERVICE_SHA256={serviceSha256}" +
                 " MIGA_RECOVER_SERVICE=1";
+            if (requireApproval) arguments += " MIGA_WAIT_APPROVAL=1";
             return arguments;
+        }
+
+        internal static string ApprovalEventName(string handshakeName) => handshakeName + "-approval";
+
+        internal static void Approve(EventWaitHandle? approval)
+        {
+            if (approval == null || !approval.Set())
+                throw new InvalidOperationException("Не удалось передать установщику разрешение на продолжение.");
+        }
+
+        internal static EventWaitHandleSecurity UpdateEventSecurity(SecurityIdentifier caller, EventWaitHandleRights installerRights)
+        {
+            var security = new EventWaitHandleSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new EventWaitHandleAccessRule(caller, EventWaitHandleRights.FullControl, AccessControlType.Allow));
+            security.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                installerRights, AccessControlType.Allow));
+            return security;
+        }
+
+        private static EventWaitHandle CreateUpdateEvent(string eventName, SecurityIdentifier caller, EventWaitHandleRights installerRights)
+        {
+            var signal = EventWaitHandleAcl.Create(false, EventResetMode.ManualReset, eventName, out var created,
+                UpdateEventSecurity(caller, installerRights));
+            if (created) return signal;
+            signal.Dispose();
+            throw new IOException("The update event name is already in use.");
         }
 
         public virtual InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
@@ -290,16 +333,24 @@ namespace MIGA_Agent.Updater
                            $"installed={installed.ReleaseVersion}");
             var eventName = $"Global\\MIGAUpdate-{Environment.ProcessId}-{Guid.NewGuid():N}";
             EventWaitHandle? handshake = null;
+            EventWaitHandle? approval = null;
             try
             {
-                handshake = new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
+                using var identity = WindowsIdentity.GetCurrent();
+                var caller = identity.User ?? throw new UnauthorizedAccessException("No SID for the update process.");
+                handshake = CreateUpdateEvent(eventName, caller, EventWaitHandleRights.Modify);
+                approval = CreateUpdateEvent(ApprovalEventName(eventName), caller, EventWaitHandleRights.Synchronize);
             }
             catch (Exception error) when (error is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
             {
+                handshake?.Dispose();
+                approval?.Dispose();
                 return Fail("UPD_LAUNCH", UpdateTexts.InstallFailed(),
-                    "cannot create the Global handshake event: " + error.Message, null, eventName);
+                    "cannot create the update events: " + error.Message, null, eventName);
             }
 
+            try
+            {
             var logDirectory = options.UpdatesRoot;
             Directory.CreateDirectory(logDirectory);
             var logPath = Path.Combine(logDirectory, $"install-{Sanitize(candidate.Windows.ProductVersion)}.log");
@@ -367,7 +418,7 @@ namespace MIGA_Agent.Updater
             try { waitStart = Process.GetCurrentProcess().StartTime.ToUniversalTime().ToFileTimeUtc(); }
             catch { waitStart = 0; }
             var arguments = BuildArguments(package.Path, logPath, package.Kind == "msp", eventName,
-                Environment.ProcessId, waitStart, candidate.Windows.ServiceSha256);
+                Environment.ProcessId, waitStart, candidate.Windows.ServiceSha256, requireApproval: true);
             UpdateLog.Info("msiexec " + arguments);
 
             Process process;
@@ -429,7 +480,12 @@ namespace MIGA_Agent.Updater
                             return new InstallLaunchResult(InstallLaunchOutcome.ExitedEarly, code,
                                 ClassifyExitCode(code ?? -1, installed.ReleaseVersion), eventName, process.Id);
                         }
-                        return new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id);
+                        var result = new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id)
+                        {
+                            ApprovalEvent = approval
+                        };
+                        approval = null;
+                        return result;
                     }
                     if (process.HasExited) break;
                     if (DateTime.UtcNow >= busyDeadline)
@@ -502,6 +558,12 @@ namespace MIGA_Agent.Updater
             {
                 if (process.HasExited) process.Dispose();
             }
+            }
+            }
+            finally
+            {
+                handshake.Dispose();
+                approval?.Dispose();
             }
         }
 
