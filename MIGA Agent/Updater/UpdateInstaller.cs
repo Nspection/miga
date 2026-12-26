@@ -26,9 +26,8 @@ namespace MIGA_Agent.Updater
         TunnelServices? PreviousTunnel = null);
 
     /// <summary>
-    /// Stops MigaClient/WinDivert, writes the marker, starts msiexec as one quoted
-    /// argument line and waits for the CA handshake. The GUI closes only after the
-    /// handshake, so an early 1618/1602/1603 keeps the user in the app.
+    /// Checks the package and waits for the installer and recovery handshakes before
+    /// stopping MigaClient and WinDivert. An early installer exit leaves the tunnel running.
     /// </summary>
     public class UpdateInstaller
     {
@@ -47,17 +46,10 @@ namespace MIGA_Agent.Updater
 
         public virtual TunnelServices StopTunnel()
         {
-            var previous = preflight.ReadTunnelServices();
-            if (!previous.TunnelStateKnown || previous.DriverState == "Unknown")
-                throw new UpdateFailure("UPD_TUNNEL_STATE", UpdateTexts.WaitForTunnelBeforeInstall,
-                    $"cannot capture tunnel state: service={previous.ClientState}, driver={previous.DriverState}");
+            var previous = CaptureTunnelState();
             try
             {
-                StopService(options.ServiceName, allowMissing: true);
-                StopService(options.DriverServiceName, allowMissing: true);
-                // The SCM can report Stopped while the service image still holds its files;
-                // msiexec would then schedule a reboot (3010) instead of replacing them.
-                WaitForServiceExit(previous);
+                StopTunnel(previous);
                 return previous;
             }
             catch
@@ -69,37 +61,49 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        /// <summary>
-        /// Waits until the service process itself is gone, not only until the SCM state is
-        /// Stopped. A foreign process that keeps the file open (the 3010 acceptance holder)
-        /// does not block the installer: only our own service process does.
-        /// </summary>
-        private void WaitForServiceExit(TunnelServices previous)
+        protected virtual TunnelServices ReadTunnelServices() => preflight.ReadTunnelServices();
+
+        private TunnelServices CaptureTunnelState()
         {
-            if (!previous.ClientRunning && !previous.DriverRunning) return;
-            var name = Path.GetFileNameWithoutExtension(options.ServiceExecutableName);
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
-            while (DateTime.UtcNow < deadline)
+            var previous = ReadTunnelServices();
+            if (!previous.TunnelStateKnown || previous.DriverState is not ("Running" or "Stopped" or "NotFound"))
+                throw new UpdateFailure("UPD_TUNNEL_STATE", UpdateTexts.WaitForTunnelBeforeInstall,
+                    $"cannot capture tunnel state: service={previous.ClientState}, driver={previous.DriverState}");
+            return previous;
+        }
+
+        protected virtual void StopTunnel(TunnelServices previous)
+        {
+            using var serviceProcess = OpenServiceProcess(previous.ClientProcessId);
+            if (previous.ClientRunning) StopService(options.ServiceName, allowMissing: true);
+            // The SCM may report Stopped before this process releases its image.
+            if (serviceProcess != null && !serviceProcess.WaitForExit(15000))
+                UpdateLog.Warn($"service process {serviceProcess.Id} still alive after stop; continuing");
+            if (previous.DriverRunning) StopService(options.DriverServiceName, allowMissing: true);
+        }
+
+        private static Process? OpenServiceProcess(uint? id)
+        {
+            if (id is null or 0 || id > int.MaxValue) return null;
+            Process? process = null;
+            try
             {
-                try
-                {
-                    if (Process.GetProcessesByName(name).Length == 0) return;
-                }
-                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
-                {
-                    return;
-                }
-                Thread.Sleep(200);
+                process = Process.GetProcessById((int)id.Value);
+                _ = process.Handle;
+                return process;
             }
-            UpdateLog.Warn($"service process '{name}' is still alive after the stop; continuing");
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                process?.Dispose();
+                return null;
+            }
         }
 
         public virtual void RestoreTunnel(TunnelServices previous)
         {
             if (previous.ClientRunning)
             {
-                StartService(options.ServiceName);
-                if (previous.LegacyClient) return;
+                if (!StartService(options.ServiceName) || previous.LegacyClient) return;
                 var service = new LocalServiceManager();
                 var deadline = Stopwatch.StartNew();
                 bool connectAttempted = false;
@@ -130,14 +134,13 @@ namespace MIGA_Agent.Updater
         }
 
         /// <summary>
-        /// R4.5/round-1 recovery: runs the whole stop → launch sequence. Any exception or
-        /// unsuccessful launch restores the original service state before the GUI sees the
-        /// result; 3010/1641 keeps the tunnel stopped until reboot.
+        /// The installer signals before InstallValidate and waits for this process to exit.
+        /// Stop the tunnel only after the waiting installer and detached recovery are ready.
         /// </summary>
         public InstallLaunchResult Install(DownloadedPackage package, UpdateCandidate candidate,
             InstalledProduct installed)
         {
-            var previous = StopTunnel();
+            var previous = CaptureTunnelState();
             InstallLaunchResult result;
             try
             {
@@ -145,23 +148,32 @@ namespace MIGA_Agent.Updater
             }
             catch (Exception error)
             {
-                UpdateLog.Error("install launch threw; restoring the previous service state", error);
-                RestoreTunnel(previous);
+                UpdateLog.Error("install launch threw before stopping the tunnel", error);
                 return new InstallLaunchResult(InstallLaunchOutcome.LaunchFailed, null,
                     new UpdateFailure("UPD_LAUNCH", UpdateTexts.InstallFailed(), error.Message, error),
-                    null, 0, previous);
+                    null, 0);
             }
-            result = result with { PreviousTunnel = previous };
-            if (result.Outcome == InstallLaunchOutcome.Handshake) return result;
-            var reboot = result.ExitCode is 3010 or 1641 ||
-                         result.Failure?.WireCode == "UPD_INSTALL_REBOOT_REQUIRED";
-            if (reboot)
+            if (result.Outcome != InstallLaunchOutcome.Handshake) return result;
+
+            var stopStarted = false;
+            try
             {
-                UpdateLog.Info("3010: the tunnel is not restarted before the reboot");
-                return result;
+                if (CaptureTunnelState() != previous)
+                    throw new UpdateFailure("UPD_TUNNEL_STATE", UpdateTexts.TunnelChangedBeforeInstall, "tunnel state changed after installer launch");
+                stopStarted = true;
+                StopTunnel(previous);
+                return result with { PreviousTunnel = previous };
             }
-            RestoreTunnel(previous);
-            return result;
+            catch (Exception error)
+            {
+                AbortPendingInstall(result.InstallerProcessId);
+                if (stopStarted) RestoreTunnel(previous);
+                UpdateLog.Error("installation cancelled before releasing the MSI wait", error);
+                var failure = error as UpdateFailure ??
+                    new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), error.Message, error);
+                return new InstallLaunchResult(InstallLaunchOutcome.LaunchFailed, null, failure,
+                    result.EventName, result.InstallerProcessId);
+            }
         }
 
         private void StopService(string name, bool allowMissing)
@@ -170,7 +182,7 @@ namespace MIGA_Agent.Updater
             {
                 using var controller = new ServiceController(name);
                 if (controller.Status == ServiceControllerStatus.StartPending)
-                    controller.WaitForStatus(ServiceControllerStatus.Running, options.ServiceStopTimeout);
+                    throw new UpdateFailure("UPD_TUNNEL_STATE", UpdateTexts.TunnelChangedBeforeInstall, $"{name} started after the state check");
                 if (controller.Status is ServiceControllerStatus.Stopped or ServiceControllerStatus.StopPending)
                 {
                     if (controller.Status == ServiceControllerStatus.StopPending)
@@ -216,14 +228,14 @@ namespace MIGA_Agent.Updater
             (error is InvalidOperationException ? error.InnerException : error) is
                 System.ComponentModel.Win32Exception { NativeErrorCode: 1060 or 1072 };
 
-        private void StartService(string name)
+        private bool StartService(string name)
         {
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 try
                 {
                     using var controller = new ServiceController(name);
-                    if (controller.Status == ServiceControllerStatus.Running) return;
+                    if (controller.Status == ServiceControllerStatus.Running) return true;
                     if (controller.Status == ServiceControllerStatus.StopPending)
                         controller.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(10));
                     if (controller.Status == ServiceControllerStatus.Stopped)
@@ -232,17 +244,17 @@ namespace MIGA_Agent.Updater
                         controller.Start();
                     }
                     controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(10));
-                    return;
+                    return true;
                 }
                 catch (Exception error) when (IsMissingServiceError(error))
                 {
                     UpdateLog.Warn($"service {name} is missing and cannot be restored: {error.Message}");
-                    return;
+                    return false;
                 }
                 catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 5)
                 {
                     UpdateLog.Error($"service {name} cannot be started: access denied");
-                    return;
+                    return false;
                 }
                 catch (Exception error) when (error is InvalidOperationException or
                     System.ComponentModel.Win32Exception or System.TimeoutException or System.ServiceProcess.TimeoutException)
@@ -252,6 +264,7 @@ namespace MIGA_Agent.Updater
                 if (attempt == 0) Thread.Sleep(500);
             }
             UpdateLog.Error($"service {name} was not restored after two attempts");
+            return false;
         }
 
         public static string BuildArguments(string packagePath, string? logPath, bool patch, string eventName,
@@ -311,8 +324,7 @@ namespace MIGA_Agent.Updater
                 SessionId = UpdatePreflight.CurrentSessionId,
                 StartedAt = DateTimeOffset.UtcNow
             };
-            // A marker that cannot be flushed is not a reliable recovery record: do not
-            // stop the service or start msiexec in that case.
+            // The marker must survive the subsequent GUI shutdown.
             if (!UpdateMarkerStore.TryWrite(options, marker, out var markerError))
             {
                 handshake.Dispose();
@@ -393,6 +405,7 @@ namespace MIGA_Agent.Updater
                 {
                     if (handshake.WaitOne(100))
                     {
+                        if (process.HasExited) break;
                         UpdateLog.Info($"CA handshake received; msiexec pid={process.Id}");
                         // R4: the GUI is about to exit. A detached recovery host outside
                         // INSTALLFOLDER must prove it can wait for this msiexec and write
@@ -408,6 +421,14 @@ namespace MIGA_Agent.Updater
                                 "recovery cannot be started: " + recovery.Detail, null, eventName);
                         }
                         handshake.Dispose();
+                        if (process.HasExited)
+                        {
+                            // The watcher already owns the marker. An installer that has
+                            // exited can no longer be waiting for us to stop the tunnel.
+                            var code = SafeExitCode(process);
+                            return new InstallLaunchResult(InstallLaunchOutcome.ExitedEarly, code,
+                                ClassifyExitCode(code ?? -1, installed.ReleaseVersion), eventName, process.Id);
+                        }
                         return new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id);
                     }
                     if (process.HasExited) break;
@@ -485,8 +506,12 @@ namespace MIGA_Agent.Updater
         }
 
         /// <summary>Cancels an installation whose CA handshake already succeeded.</summary>
-        public void AbortPendingInstall(int installerProcessId)
+        public virtual void AbortPendingInstall(int installerProcessId)
         {
+            // Stop the watcher before releasing its installer wait. It must not try
+            // to restore the old snapshot when the operator changed the tunnel state.
+            var activeMarker = UpdateMarkerStore.Read(options);
+            UpdateRecoveryHost.Cleanup(options, activeMarker);
             try
             {
                 using var process = Process.GetProcessById(installerProcessId);
@@ -502,10 +527,6 @@ namespace MIGA_Agent.Updater
             {
                 UpdateLog.Warn("abort msiexec failed: " + error.Message);
             }
-            // The recovery watcher reads the marker after msiexec exits; remove the
-            // marker and its pinned recovery payload so a deliberate abort is a no-op.
-            var activeMarker = UpdateMarkerStore.Read(options);
-            UpdateRecoveryHost.Cleanup(options, activeMarker);
             UpdateMarkerStore.Delete(options);
         }
 

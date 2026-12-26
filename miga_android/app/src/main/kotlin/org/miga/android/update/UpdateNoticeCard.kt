@@ -142,7 +142,7 @@ internal object UpdateNoticePalette {
 internal object UpdateConfirmTexts {
     const val CACHED = "Пакет уже скачан."
     const val CLOSING = "MIGA закроется на время установки."
-    const val TUNNEL = "Туннель отключится."
+    const val TUNNEL = "Во время обновления VPN может временно отключиться."
     const val KEEP = "Настройки, правила и списки сохранятся."
     const val CANCEL = "Отмена"
 

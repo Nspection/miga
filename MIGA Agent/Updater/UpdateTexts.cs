@@ -98,18 +98,19 @@ namespace MIGA_Agent.Updater
         /// the cache the v2 text says so instead of promising a download. The warnings are
         /// identical in both branches.
         /// </summary>
-        public static string ConfirmMessage(long sizeBytes, bool tunnelActive, bool pendingReboot, bool packageCached = false)
+        public static string ConfirmMessage(long sizeBytes, bool pendingReboot, bool packageCached = false)
         {
             var text = (packageCached ? PackageAlreadyDownloaded : $"Скачается {FormatSize(sizeBytes)}.") + "\n" +
-                       "MIGA закроется на 1–2 минуты.\n";
-            if (tunnelActive) text += "Туннель прервётся.\n";
-            text += "Настройки, приглашения и маршруты сохранятся.";
+                       "MIGA закроется на 1–2 минуты.\n" +
+                       VpnUpdateWarning + "\n" +
+                       "Настройки, приглашения и маршруты сохранятся.";
             if (pendingReboot)
                 text += "\nWindows ожидает перезагрузки — после установки может потребоваться ещё одна.";
             return text;
         }
 
         public const string PackageAlreadyDownloaded = "Пакет уже скачан.";
+        public const string VpnUpdateWarning = "Во время обновления VPN может временно отключиться.";
         public const string ConfirmAccept = "Скачать и установить";
         public const string ConfirmAcceptCached = "Установить";
 
@@ -135,6 +136,7 @@ namespace MIGA_Agent.Updater
         public const string TunnelWasOff = "Туннель был отключён на время обновления.";
         public const string TunnelRestored = "Настройки и маршруты сохранены. Туннель восстановлен.";
         public const string WaitForTunnelBeforeInstall = "Не удалось определить состояние туннеля. Проверьте его на главном экране и повторите обновление.";
+        public const string TunnelChangedBeforeInstall = "Состояние VPN изменилось. Установка отменена. Проверьте подключение и повторите обновление.";
         public const string RebootRequired = "Обновление установлено. Для работы туннеля нужна перезагрузка.";
         public const string RebootInitiated = "Установщик уже инициировал перезагрузку Windows.";
         public const string RestartServiceButton = "Перезапустить службу";

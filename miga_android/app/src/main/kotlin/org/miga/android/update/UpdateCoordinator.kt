@@ -25,6 +25,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.miga.android.BuildConfig
@@ -614,6 +615,12 @@ internal class UpdateCoordinator(
     }
 
     init {
+        // The Activity can attach while MY_PACKAGE_REPLACED is still preparing
+        // the profile. A terminal failure must wake the single foreground retry.
+        scope.launch {
+            combine(VpnState.status, VpnState.applied) { status, applied -> status.phase to (applied != null) }
+                .collect { if (restorePending) restoreTunnel() }
+        }
         scope.launch {
             UpdateInstallEvents.events.collect { event ->
                 // Results are applied only to the session that produced them.
@@ -1397,9 +1404,13 @@ internal class UpdateCoordinator(
     private fun restoreTunnel() {
         if (!resumed || !restorePending) return
         val control = tunnel ?: return
+        val decision = foregroundRestore(
+            marker.read()?.vpnWasActive == true, control.isActive(), VpnState.applied.value != null,
+        )
+        if (decision == ForegroundRestore.WAIT) return
         restorePending = false
-        if (control.isActive()) {
-            if (VpnState.applied.value != null) marker.clear()
+        if (decision == ForegroundRestore.DONE) {
+            marker.clear()
             publish { it.copy(tunnelWasActive = false) }
             return
         }

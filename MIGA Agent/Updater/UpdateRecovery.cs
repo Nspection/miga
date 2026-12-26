@@ -18,6 +18,17 @@ namespace MIGA_Agent.Updater
 
     public sealed record PostLaunchReport(PostLaunchOutcome Outcome, string Title, string Message, string? TargetVersion);
 
+    internal enum ServiceRestartDecision
+    {
+        Ready = 0,
+        StateChanged = 3,
+        UnknownTunnelMode = 4,
+        TunnelOff = 5,
+        ConflictingTunnelMode = 6
+    }
+
+    internal readonly record struct ServiceRestartPlan(bool ServiceRunning, bool AutoConnect, bool RestoreTunnel);
+
     /// <summary>
     /// Success is proven by the installed version and file hashes, never by an exit
     /// code alone (ARCH-B-PRODUCT §2.2). Runs right after the new GUI starts.
@@ -118,9 +129,10 @@ namespace MIGA_Agent.Updater
                 outcome = PostLaunchOutcome.Failed;
                 title = "Не удалось восстановить туннель MIGA";
                 marker.ServiceStartError ??= "tunnel_not_ready";
-                message = CanRestartService(options, marker, installed.ReleaseVersion)
+                var restart = CheckServiceRestart(options, marker, installed.ReleaseVersion, out _);
+                message = restart == ServiceRestartDecision.Ready
                     ? UpdateTexts.TunnelNotRestored + " " + UpdateTexts.RestartServiceFromUpdates
-                    : UpdateTexts.TunnelNotRestored;
+                    : WithRestartReason(UpdateTexts.TunnelNotRestored, restart);
             }
             else if (versionMatches)
             {
@@ -237,37 +249,89 @@ namespace MIGA_Agent.Updater
         {
             if (marker?.InstallerExitCode == 1641) return UpdateTexts.RebootInitiated;
             if (marker is { InstallerExitCode: 3010, ServiceRestarted: true }) return UpdateTexts.ServiceRestartedRebootPending;
-            return CanRestartService(options, marker, installedVersion) ? UpdateTexts.RestartServiceBeforeReboot : UpdateTexts.RebootRequired;
+            var restart = CheckServiceRestart(options, marker, installedVersion, out _);
+            return restart == ServiceRestartDecision.Ready ? UpdateTexts.RestartServiceBeforeReboot :
+                WithRestartReason(UpdateTexts.RebootRequired, restart);
         }
 
-        internal static bool CanRestartService(UpdateOptions options, UpdateMarker? marker, string? installedVersion)
+        internal static string WithRestartReason(string message, ServiceRestartDecision decision) =>
+            decision is ServiceRestartDecision.Ready or ServiceRestartDecision.StateChanged
+                ? message : message + " " + RestartRejectionMessage(decision);
+
+        internal static string RestartRejectionMessage(ServiceRestartDecision decision) => decision switch
         {
+            ServiceRestartDecision.UnknownTunnelMode => "Не удалось определить режим VPN. Проверьте состояние VPN на главном экране.",
+            ServiceRestartDecision.TunnelOff => "VPN отключён. Чтобы снова использовать его, подключите VPN на главном экране.",
+            ServiceRestartDecision.ConflictingTunnelMode => "Текущий режим VPN отличается от режима до обновления. Проверьте его на главном экране.",
+            _ => "Состояние обновления или службы изменилось. Откройте окно обновления ещё раз и проверьте журнал."
+        };
+
+        internal static bool CanRestartService(UpdateOptions options, UpdateMarker? marker, string? installedVersion) =>
+            CheckServiceRestart(options, marker, installedVersion, out _) == ServiceRestartDecision.Ready;
+
+        internal static ServiceRestartDecision CheckServiceRestart(UpdateOptions options, UpdateMarker? marker,
+            string? installedVersion, out ServiceRestartPlan plan)
+        {
+            plan = default;
             if (marker is not { WasServiceRunning: true, ServiceMissing: false, ServiceRestarted: false } ||
                 marker.RecoveryError != null || (marker.RecoveryPath != null && !marker.RecoveryComplete) ||
                 !string.Equals(marker.To, installedVersion, StringComparison.Ordinal) ||
                 installedVersion == null || InstalledRelease.PendingRebootState(options) != false)
-                return false;
+                return ServiceRestartDecision.StateChanged;
             var restartPending = UpdateMarkerStore.RebootPending(options, marker, installedVersion);
-            if (restartPending && marker.InstallerExitCode != 3010)
-                return false;
+            if ((restartPending && marker.InstallerExitCode != 3010) ||
+                !MatchesInstalledFile(options.ExecutableName, marker.AppSha256) ||
+                !MatchesInstalledFile(options.ServiceExecutableName, marker.ServiceSha256) ||
+                !MatchesInstalledFile(options.DriverFileName, marker.WindivertSha256))
+                return ServiceRestartDecision.StateChanged;
             try
             {
-                var startupMode = options.ServiceStartModeOverride ?? LocalServiceManager.ReadWindowsServiceStartMode();
-                if (startupMode is not (ServiceStartMode.Automatic or ServiceStartMode.Manual)) return false;
+                var (status, startupMode, autoConnect, confirmedOff) =
+                    options.RestartServiceStateOverride?.Invoke() ?? ReadRestartServiceState(options);
+                if (startupMode is not (ServiceStartMode.Automatic or ServiceStartMode.Manual) ||
+                    status is not (ServiceControllerStatus.Running or ServiceControllerStatus.Stopped))
+                    return ServiceRestartDecision.StateChanged;
+                if (autoConnect is not { } connect) return ServiceRestartDecision.UnknownTunnelMode;
+                if (marker.TunnelStateCaptured && !marker.WasTunnelActive && connect)
+                    return ServiceRestartDecision.ConflictingTunnelMode;
+                if (marker.TunnelStateCaptured && marker.WasTunnelActive && confirmedOff && !connect)
+                    return ServiceRestartDecision.TunnelOff;
+                if (!restartPending && marker.ServiceStartError == null &&
+                    ServiceReady(options, marker, rolledBack: false, waitForService: false))
+                    return ServiceRestartDecision.StateChanged;
+                plan = new ServiceRestartPlan(status == ServiceControllerStatus.Running, connect,
+                    marker.TunnelStateCaptured ? marker.WasTunnelActive : connect);
+                return ServiceRestartDecision.Ready;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException
+                or System.ComponentModel.Win32Exception or OperationCanceledException)
             {
-                UpdateLog.Warn("could not read Windows service startup policy: " + error.Message);
-                return false;
+                UpdateLog.Warn("could not read service restart state: " + error.Message);
+                return ServiceRestartDecision.StateChanged;
             }
-            return MatchesInstalledFile(options.ExecutableName, marker.AppSha256) &&
-                MatchesInstalledFile(options.ServiceExecutableName, marker.ServiceSha256) &&
-                MatchesInstalledFile(options.DriverFileName, marker.WindivertSha256) &&
-                (restartPending || marker.ServiceStartError != null ||
-                    !ServiceReady(options, marker, rolledBack: false, waitForService: false));
 
             bool MatchesInstalledFile(string name, string? expected) => expected is { Length: 64 } &&
                 string.Equals(InstalledRelease.HashFile(Path.Combine(options.InstallDirectory, name)), expected, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static (ServiceControllerStatus? Status, ServiceStartMode? StartupMode, bool? AutoConnect, bool ConfirmedOff)
+            ReadRestartServiceState(UpdateOptions options)
+        {
+            var manager = new LocalServiceManager();
+            var status = manager.GetWindowsServiceStatus();
+            var mode = LocalServiceManager.ReadWindowsServiceStartMode();
+            var autoConnect = LocalServiceManager.ReadTunnelStartupMode();
+            var confirmedOff = false;
+            if (status == ServiceControllerStatus.Running && autoConnect == false)
+            {
+                try
+                {
+                    confirmedOff = manager.IsReadyAfterUpdateAsync(Path.Combine(options.InstallDirectory, "config.json"), false)
+                        .GetAwaiter().GetResult();
+                }
+                catch (InvalidOperationException) { /* No current receipt during failed service initialization. */ }
+            }
+            return (status, mode, autoConnect, confirmedOff);
         }
 
         private static bool IsRecoveryPending(UpdateMarker? marker)

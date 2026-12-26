@@ -11,15 +11,35 @@ internal static class UpdateTunnelRecoveryTests
         {
             var installer = new TestInstaller(tunnelActive, null);
             installer.Install(null!, null!, null!);
-            Assert(installer.Captured && installer.TunnelActive == tunnelActive && installer.Restores == 1,
-                "Busy installation must preserve the real tunnel state independently of SCM status");
+            Assert(installer.Captured && installer.TunnelActive == tunnelActive && installer.Stops == 0 && installer.Restores == 0,
+                "Busy installation records the real tunnel state without interrupting it");
         }
 
-        foreach (int exitCode in new[] { 3010, 1641 })
+        foreach (int exitCode in new[] { 1602, 1618, 3010, 1641 })
         {
             var installer = new TestInstaller(true, exitCode);
             installer.Install(null!, null!, null!);
-            Assert(installer.Restores == 0, $"MSI exit code {exitCode} must postpone tunnel restoration");
+            Assert(installer.Stops == 0 && installer.Restores == 0,
+                $"MSI exit code {exitCode} before the handshake must leave the tunnel alone");
+        }
+        var wrongPackage = new TestInstaller(true, null) { BadPackage = true };
+        Assert(wrongPackage.Install(null!, null!, null!).Failure?.WireCode == "UPD_HASH" && wrongPackage.Stops == 0,
+            "Reject bad package bytes before touching the tunnel");
+        var handedOff = new TestInstaller(true, null) { Handshake = true };
+        Assert(handedOff.Install(null!, null!, null!).PreviousTunnel?.TunnelActive == true && handedOff.Stops == 1,
+            "Stop once after the installer and recovery handshakes");
+        var changed = new TestInstaller(true, null) { Handshake = true, ChangedMode = true };
+        Assert(changed.Install(null!, null!, null!).Failure?.WireCode == "UPD_TUNNEL_STATE" &&
+            changed.Aborts == 1 && changed.Stops == 0 && changed.Restores == 0,
+            "A change in saved VPN mode during preparation cancels the waiting installer without touching the VPN");
+
+        foreach (bool cached in new[] { false, true })
+        {
+            var confirmation = UpdateTexts.ConfirmMessage(1024, pendingReboot: false, packageCached: cached);
+            Assert(confirmation.Contains("Во время обновления VPN может временно отключиться.", StringComparison.Ordinal),
+                "Both confirmation variants must warn about the pause in VPN protection");
+            Assert(cached == confirmation.StartsWith(UpdateTexts.PackageAlreadyDownloaded, StringComparison.Ordinal),
+                "A cached package keeps its original confirmation promise");
         }
 
         var options = Options(root, "matching", false, expected => expected == true);
@@ -79,14 +99,24 @@ internal static class UpdateTunnelRecoveryTests
         };
         Assert(UpdateRecovery.CanRestartService(restart, restartMarker, "1.4.16"),
             "Offer a service restart on 3010 when all installed binaries match and no MIGA replacement is pending");
-        Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: false, confirmedOff: false) == false,
+        Assert(UpdateRecovery.CheckServiceRestart(restart, restartMarker, "1.4.16", out var restartPlan) == ServiceRestartDecision.Ready &&
+            !restartPlan.RestoreTunnel,
             "A VPN disabled before update must stay off after an administrator restart");
-        Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: true, confirmedOff: false) == null,
+        Assert(UpdateRecovery.CheckServiceRestart(Options(root, "conflict", false, _ => true, autoConnect: true), restartMarker,
+                "1.4.16", out _) == ServiceRestartDecision.ConflictingTunnelMode,
             "Refuse the restart if the service would automatically enable the previously disabled VPN");
         restartMarker.WasTunnelActive = true;
-        Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: false, confirmedOff: true) == null,
-            "A clean stopped state cannot prove restoration of a previously active tunnel");
-        Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: true, confirmedOff: true) == true,
+        var explicitlyOff = Options(root, "confirmed-off", false, _ => true, confirmedOff: true);
+        Assert(UpdateRecovery.CheckServiceRestart(explicitlyOff, restartMarker, "1.4.16", out _) == ServiceRestartDecision.TunnelOff &&
+            !UpdateRecovery.CanRestartService(explicitlyOff, restartMarker, "1.4.16") &&
+            UpdateRecovery.RebootMessage(explicitlyOff, restartMarker, "1.4.16").Contains("VPN отключён.", StringComparison.Ordinal),
+            "A clean stopped state hides the restart action and explains why");
+        var unknown = Options(root, "unknown-mode", false, _ => true, autoConnect: null);
+        Assert(UpdateRecovery.CheckServiceRestart(unknown, restartMarker, "1.4.16", out _) == ServiceRestartDecision.UnknownTunnelMode &&
+            !UpdateRecovery.CanRestartService(unknown, restartMarker, "1.4.16"),
+            "An unknown VPN startup mode hides the restart action");
+        Assert(UpdateRecovery.CheckServiceRestart(Options(root, "auto", false, _ => true, autoConnect: true, confirmedOff: true),
+                restartMarker, "1.4.16", out restartPlan) == ServiceRestartDecision.Ready && restartPlan.RestoreTunnel,
             "A preserved active startup preference still requires running readiness");
         Assert(!UpdateRecovery.CanRestartService(Options(root, "service-disabled", false, _ => true,
                 startMode: ServiceStartMode.Disabled), restartMarker, "1.4.16"),
@@ -96,7 +126,8 @@ internal static class UpdateTunnelRecoveryTests
             "An old updater's was_tunnel_active cannot override a disabled VPN preference");
         Assert(UpdateRecovery.ExpectedTunnelAfterUpdate(restartMarker, true),
             "An old updater must wait for a VPN with a saved running preference");
-        Assert(WindowsServiceControl.RestartTunnelState(restartMarker, autoConnect: false, confirmedOff: false) == false,
+        Assert(UpdateRecovery.CheckServiceRestart(restart, restartMarker, "1.4.16", out restartPlan) == ServiceRestartDecision.Ready &&
+            !restartPlan.RestoreTunnel,
             "Administrative restart must preserve a disabled preference from an old updater");
         Assert(UpdateMarkerStore.RebootPending(restart, restartMarker, "1.4.16"),
             "Offering a restart must retain the native reboot request");
@@ -115,14 +146,15 @@ internal static class UpdateTunnelRecoveryTests
     }
 
     private static UpdateOptions Options(string root, string scenario, bool pendingRename, Func<bool?, bool> readiness,
-        string installed = "1.4.16", bool rebooted = false, ServiceStartMode startMode = ServiceStartMode.Automatic) => new()
+        string installed = "1.4.16", bool rebooted = false, ServiceStartMode startMode = ServiceStartMode.Automatic,
+        bool? autoConnect = false, bool confirmedOff = false) => new()
     {
         UpdatesRoot = Path.Combine(root, scenario),
         InstallDirectory = Path.Combine(root, "install"),
         InstalledVersionOverride = installed,
         PendingRebootOverride = pendingRename,
         CurrentTickOverride = rebooted ? 1000 : 10000,
-        ServiceStartModeOverride = startMode,
+        RestartServiceStateOverride = () => (ServiceControllerStatus.Running, startMode, autoConnect, confirmedOff),
         TunnelReadinessOverride = readiness
     };
 
@@ -152,14 +184,31 @@ internal static class UpdateTunnelRecoveryTests
         internal bool Captured;
         internal bool TunnelActive;
         internal int Restores;
+        internal int Stops;
+        internal int Aborts;
+        internal bool Handshake { get; init; }
+        internal bool BadPackage { get; init; }
+        internal bool ChangedMode { get; init; }
 
-        public override TunnelServices StopTunnel() => new(true, false, "Running", "Stopped", active);
+        protected override TunnelServices ReadTunnelServices() => new(true, false, "Running", "Stopped", active,
+            TunnelStartupMode: active && !(Captured && ChangedMode));
+
+        protected override void StopTunnel(TunnelServices previous)
+        {
+            Assert(Captured && Handshake && !BadPackage, "The installer handshake must precede the stop");
+            Stops++;
+        }
+
+        public override void AbortPendingInstall(int installerProcessId) => Aborts++;
 
         public override InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate, InstalledProduct installed,
             bool wasServiceRunning, bool wasTunnelActive)
         {
             Captured = wasServiceRunning;
             TunnelActive = wasTunnelActive;
+            if (BadPackage) return new InstallLaunchResult(InstallLaunchOutcome.LaunchFailed, null,
+                new UpdateFailure("UPD_HASH", "Package hash changed"), null, 0);
+            if (Handshake) return new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, null, 1);
             return new InstallLaunchResult(code == null ? InstallLaunchOutcome.Busy : InstallLaunchOutcome.ExitedEarly,
                 code, null, null, 0);
         }

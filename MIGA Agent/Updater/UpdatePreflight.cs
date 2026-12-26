@@ -16,7 +16,8 @@ namespace MIGA_Agent.Updater
     public sealed record OtherMigaInstance(int SessionId, int ProcessId, string? Path, string? User);
 
     public sealed record TunnelServices(bool ClientRunning, bool DriverRunning, string ClientState, string DriverState,
-        bool TunnelActive = false, bool TunnelStateKnown = true, bool LegacyClient = false);
+        bool TunnelActive = false, bool TunnelStateKnown = true, bool LegacyClient = false,
+        bool? TunnelStartupMode = null, ServiceStartMode? WindowsStartMode = null, uint? ClientProcessId = null);
 
     public sealed record FreeSpaceCheck(bool Ok, long Required, long Available, string? Detail);
 
@@ -156,27 +157,33 @@ namespace MIGA_Agent.Updater
         {
             var client = ReadServiceState(options.ServiceName);
             var driver = ReadServiceState(options.DriverServiceName);
-            if (!client.Running)
-                return new TunnelServices(false, driver.Running, client.State, driver.State,
-                    TunnelStateKnown: client.State is "Stopped" or "NotFound");
-
             var service = new LocalServiceManager();
             try
             {
+                var windowsStartMode = LocalServiceManager.ReadWindowsServiceStartMode();
+                var tunnelStartupMode = LocalServiceManager.ReadTunnelStartupMode();
+                if (!client.Running)
+                    return new TunnelServices(false, driver.Running, client.State, driver.State,
+                        TunnelStateKnown: client.State is "Stopped" or "NotFound",
+                        TunnelStartupMode: tunnelStartupMode, WindowsStartMode: windowsStartMode);
+
+                var processId = service.GetWindowsServiceProcessId();
                 // Releases preceding the control receipt had one tunnel per service process.
                 if (!LocalServiceManager.HasTunnelControls())
-                    return new TunnelServices(true, driver.Running, client.State, driver.State, true, LegacyClient: true);
+                    return new TunnelServices(true, driver.Running, client.State, driver.State, true, LegacyClient: true,
+                        TunnelStartupMode: tunnelStartupMode, WindowsStartMode: windowsStartMode, ClientProcessId: processId);
 
                 var tunnel = service.GetTunnelState();
                 return new TunnelServices(true, driver.Running, client.State, driver.State,
                     tunnel.State == ServiceControllerStatus.Running,
-                    !tunnel.CleanupPending && tunnel.State is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped);
+                    !tunnel.CleanupPending && tunnel.State is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped,
+                    TunnelStartupMode: tunnelStartupMode, WindowsStartMode: windowsStartMode, ClientProcessId: processId);
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
                 or UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {
                 UpdateLog.Warn("pre-install tunnel state unavailable: " + error.Message);
-                return new TunnelServices(true, driver.Running, client.State, driver.State, TunnelStateKnown: false);
+                return new TunnelServices(client.Running, driver.Running, client.State, driver.State, TunnelStateKnown: false);
             }
         }
 

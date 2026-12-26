@@ -248,7 +248,7 @@ internal fun UpdateSection(
                             Text(release.notesRu, style = MaterialTheme.typography.bodySmall)
                         }
                         if (tunnelActive) {
-                            Text("Туннель работает — он отключится во время установки.", style = MaterialTheme.typography.bodySmall)
+                            Text(UpdateConfirmTexts.TUNNEL, style = MaterialTheme.typography.bodySmall)
                         }
                         VariantPrimaryButton(
                             if (state.artifactReady) "Продолжить установку" else UpdateTexts.updateButton(release),
@@ -280,6 +280,7 @@ internal fun UpdateSection(
                     Text(if (permission) "Разрешите MIGA установку приложений в настройках Android."
                         else (state.release?.let { "MIGA ${it.versionName} · " }.orEmpty() + "Подпись и файл проверены."),
                         style = MaterialTheme.typography.bodyMedium)
+                    if (tunnelActive) Text(UpdateConfirmTexts.TUNNEL, style = MaterialTheme.typography.bodyMedium)
                     VariantPrimaryButton(if (permission) "Открыть настройки" else "Продолжить установку",
                         onClick = { coordinator.continueInstall() })
                     TextButton(onClick = { coordinator.discardPending() }) { Text("Отказаться от обновления") }

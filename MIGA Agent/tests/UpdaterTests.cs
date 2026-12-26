@@ -875,19 +875,13 @@ internal static class UpdaterTests
         var stopPackage = new DownloadedPackage(Path.Combine(stopProbeOptions.UpdatesRoot, "fake.msi"), "msi",
             "1.3.36", 1, new string('a', 64));
         var stopProbe = new RecoveryProbeInstaller(stopProbeOptions) { ThrowOnStop = true };
-        try
-        {
-            _ = stopProbe.Install(stopPackage, stopCandidate, fixture.Installed(stopProbeOptions));
-            throw new Exception("stop error did not abort the installation");
-        }
-        catch (UpdateFailure failure) when (failure.WireCode == "UPD_SERVICE")
-        {
-        }
-        fixture.Equal(0, stopProbe.LaunchCalls, "stop error must not launch msiexec");
+        var stopResult = stopProbe.Install(stopPackage, stopCandidate, fixture.Installed(stopProbeOptions));
+        fixture.Equal("UPD_SERVICE", stopResult.Failure?.WireCode, "stop error aborts the installation");
+        fixture.Equal(1, stopProbe.LaunchCalls, "the waiting installer was launched before the stop");
+        fixture.Equal(1, stopProbe.AbortCount, "stop error aborts the installer while it is still waiting");
         cases++;
 
-        // Round-1 recovery regression: an exception after StopTunnel restores the
-        // previous service state; replacing MIGA.exe is possible and no handle is held.
+        // A launch error happens before stopping the tunnel and releases the app file.
         var probeOptions = fixture.Options(fixture.NewRoot());
         Directory.CreateDirectory(probeOptions.InstallDirectory);
         var probeApp = Path.Combine(probeOptions.InstallDirectory, "MIGA.exe");
@@ -895,11 +889,11 @@ internal static class UpdaterTests
         var probeCandidate = fixture.Verify(fixture.Manifest(), probeOptions);
         var dummyPackage = new DownloadedPackage(Path.Combine(probeOptions.UpdatesRoot, "fake.msi"), "msi",
             "1.3.36", 1, new string('a', 64));
-        var throwingProbe = new RecoveryProbeInstaller(probeOptions) { ThrowAfterStop = true };
+        var throwingProbe = new RecoveryProbeInstaller(probeOptions) { ThrowOnLaunch = true };
         var throwingResult = throwingProbe.Install(dummyPackage, probeCandidate,
             fixture.Installed(probeOptions));
-        fixture.Equal(InstallLaunchOutcome.LaunchFailed, throwingResult.Outcome, "throw after stop outcome");
-        fixture.Equal(1, throwingProbe.RestoreCount, "throw after stop restores service");
+        fixture.Equal(InstallLaunchOutcome.LaunchFailed, throwingResult.Outcome, "throw during launch outcome");
+        fixture.Equal(0, throwingProbe.RestoreCount, "a launch error did not stop the service");
         if (!File.ReadAllText(probeApp).Contains("replacement", StringComparison.Ordinal))
             throw new Exception("MIGA.exe replacement did not happen");
         using (new FileStream(probeApp, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
@@ -920,7 +914,7 @@ internal static class UpdaterTests
                 UpdateInstaller.ClassifyExitCode(1603, "1.3.35"), null, 1)
         };
         _ = rollbackProbe.Install(dummyPackage, probeCandidate, fixture.Installed(probeOptions));
-        fixture.Equal(1, rollbackProbe.RestoreCount, "1603 restores the service");
+        fixture.Equal(0, rollbackProbe.RestoreCount, "1603 before the handshake leaves the service untouched");
 
         // P1: a live msiexec without the CA handshake means another installation holds the
         // installer mutex. It must be reported as busy (not as a GUI timeout), the marker must
@@ -2907,8 +2901,8 @@ internal static class UpdaterTests
         // ---- v2 confirmation text: cached package vs download, warnings preserved ----------
         {
             var confirmSize = 12_345_678L;
-            var textDownload = UpdateTexts.ConfirmMessage(confirmSize, tunnelActive: false, pendingReboot: false);
-            var textCached = UpdateTexts.ConfirmMessage(confirmSize, tunnelActive: false, pendingReboot: false, packageCached: true);
+            var textDownload = UpdateTexts.ConfirmMessage(confirmSize, pendingReboot: false);
+            var textCached = UpdateTexts.ConfirmMessage(confirmSize, pendingReboot: false, packageCached: true);
             Check(textDownload.StartsWith($"Скачается {UpdateTexts.FormatSize(confirmSize)}.\n", StringComparison.Ordinal) &&
                   !textDownload.Contains("Пакет уже скачан.", StringComparison.Ordinal),
                 "a missing package keeps the download promise and its size");
@@ -2920,9 +2914,9 @@ internal static class UpdaterTests
                   UpdateTexts.ConfirmAcceptFor(true) == UpdateTexts.ConfirmAcceptCached &&
                   UpdateTexts.ConfirmAcceptFor(true) == "Установить",
                 "the explicit action is «Установить» only for a cached package");
-            var textDownloadWarn = UpdateTexts.ConfirmMessage(confirmSize, tunnelActive: true, pendingReboot: true);
-            var textCachedWarn = UpdateTexts.ConfirmMessage(confirmSize, tunnelActive: true, pendingReboot: true, packageCached: true);
-            Check(textDownloadWarn.Contains("Туннель прервётся.\n", StringComparison.Ordinal) &&
+            var textDownloadWarn = UpdateTexts.ConfirmMessage(confirmSize, pendingReboot: true);
+            var textCachedWarn = UpdateTexts.ConfirmMessage(confirmSize, pendingReboot: true, packageCached: true);
+            Check(textDownloadWarn.Contains("Во время обновления VPN может временно отключиться.\n", StringComparison.Ordinal) &&
                   textDownloadWarn.Contains("Windows ожидает перезагрузки", StringComparison.Ordinal) &&
                   textCachedWarn.EndsWith(textDownloadWarn[(textDownloadWarn.IndexOf('\n') + 1)..], StringComparison.Ordinal),
                 "tunnel and pending-reboot warnings are identical in both confirmation branches");
@@ -3448,18 +3442,22 @@ internal static class UpdaterTests
 
         public int LaunchCalls { get; private set; }
 
-        public bool ThrowAfterStop { get; init; }
+        public int AbortCount { get; private set; }
+        public bool ThrowOnLaunch { get; init; }
 
         public bool ThrowOnStop { get; init; }
 
         public InstallLaunchResult? Result { get; init; }
 
-        public override TunnelServices StopTunnel()
+        protected override TunnelServices ReadTunnelServices() => new(true, false, "Running", "Stopped");
+
+        protected override void StopTunnel(TunnelServices previous)
         {
             if (ThrowOnStop)
                 throw new UpdateFailure("UPD_SERVICE", UpdateTexts.InstallFailed(), "access denied");
-            return new TunnelServices(true, false, "Running", "Stopped");
         }
+
+        public override void AbortPendingInstall(int installerProcessId) => AbortCount++;
 
         public override void RestoreTunnel(TunnelServices previous) => RestoreCount++;
 
@@ -3467,13 +3465,12 @@ internal static class UpdaterTests
             InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive)
         {
             LaunchCalls++;
-            if (ThrowAfterStop)
+            if (ThrowOnLaunch)
             {
                 File.WriteAllText(Path.Combine(options.InstallDirectory, options.ExecutableName), "replacement");
                 throw new IOException("MIGA.exe is being replaced by MSI");
             }
-            return Result ?? new InstallLaunchResult(InstallLaunchOutcome.LaunchFailed, null,
-                new UpdateFailure("UPD_TEST", "test"), null, 0);
+            return Result ?? new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, null, 1);
         }
     }
 

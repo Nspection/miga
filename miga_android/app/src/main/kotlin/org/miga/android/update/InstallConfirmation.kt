@@ -67,3 +67,11 @@ internal fun restoreAfterUpdate(
     previouslyActive: Boolean, success: Boolean, stoppedForInstall: Boolean,
     installed: Long?, target: Long,
 ): Boolean = previouslyActive && if (success) installed == target else stoppedForInstall
+
+internal enum class ForegroundRestore { WAIT, START, DONE }
+
+internal fun foregroundRestore(wanted: Boolean, busyOrActive: Boolean, applied: Boolean): ForegroundRestore = when {
+    !wanted || applied -> ForegroundRestore.DONE
+    busyOrActive -> ForegroundRestore.WAIT
+    else -> ForegroundRestore.START
+}

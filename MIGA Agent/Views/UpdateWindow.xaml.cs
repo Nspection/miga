@@ -242,10 +242,11 @@ namespace MIGA_Agent.Views
             else if (marker is { Outcome: UpdateOutcomes.Failed } &&
                      string.Equals(installed, marker.To, StringComparison.Ordinal))
             {
-                var canRestart = UpdateRecovery.CanRestartService(coordinator.Options, marker, installed);
+                var restart = UpdateRecovery.CheckServiceRestart(coordinator.Options, marker, installed, out _);
                 var text = marker.ServiceMissing ? UpdateTexts.ServiceMissing : marker.ServiceStartError != null
                     ? UpdateTexts.TunnelNotRestored : UpdateTexts.FilesMismatch;
-                ShowFailure(text, retryAvailable: false, serviceRestartAvailable: canRestart);
+                ShowFailure(UpdateRecovery.WithRestartReason(text, restart), retryAvailable: false,
+                    serviceRestartAvailable: restart == ServiceRestartDecision.Ready);
             }
             else if (UpdateRecovery.CanRestartService(coordinator.Options, marker, installed))
                 ShowFailure(UpdateTexts.TunnelNotRestored, retryAvailable: false, serviceRestartAvailable: true);
@@ -600,10 +601,9 @@ namespace MIGA_Agent.Views
                         return;
                     }
                     cachedConsent = packageCached;
-                    var tunnel = coordinator.Preflight.ReadTunnelServices();
                     var pendingReboot = InstalledRelease.PendingReboot(coordinator.Options);
                     if (!UpdateDialog.ConfirmInstall(this, UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
-                            UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot, packageCached),
+                            UpdateTexts.ConfirmMessage(selected.Artifact.Size, pendingReboot, packageCached),
                             UpdateTexts.ConfirmAcceptFor(packageCached), UpdateTexts.CancelButton))
                         return;
                     if (windowClosed) return;
@@ -681,11 +681,10 @@ namespace MIGA_Agent.Views
                             Progress.Visibility = Visibility.Collapsed;
                             CancelDownloadButton.Visibility = Visibility.Collapsed;
                             StatusText.Text = "";
-                            var tunnel = coordinator.Preflight.ReadTunnelServices();
                             var pendingReboot = InstalledRelease.PendingReboot(coordinator.Options);
                             var downloadAccepted = UpdateDialog.ConfirmInstall(this,
                                 UpdateTexts.ConfirmTitle(selected.Windows.ProductVersion),
-                                UpdateTexts.ConfirmMessage(selected.Artifact.Size, tunnel.TunnelActive, pendingReboot,
+                                UpdateTexts.ConfirmMessage(selected.Artifact.Size, pendingReboot,
                                     packageCached: false),
                                 UpdateTexts.ConfirmAccept, UpdateTexts.CancelButton);
                             if (!downloadAccepted)
@@ -1113,7 +1112,7 @@ namespace MIGA_Agent.Views
         private void ShowFailure(string message, bool retryAvailable = true, bool serviceRestartAvailable = false)
         {
             StatusText.Text = "";
-            ErrorText.Text = message;
+            ErrorText.Text = retryAvailable ? message + "\n" + UpdateTexts.VpnUpdateWarning : message;
             offersServiceRestart = serviceRestartAvailable;
             var actionText = serviceRestartAvailable ? UpdateTexts.RestartServiceButton : "Повторить обновление";
             RetryButton.Content = actionText;
@@ -1320,9 +1319,11 @@ namespace MIGA_Agent.Views
                 if (windowClosed) return;
                 var text = error is Win32Exception { NativeErrorCode: 1223 }
                     ? "Запрос прав администратора отменён." : error.Message;
-                var marker = UpdateMarkerStore.Read(coordinator.Options);
-                ShowFailure(text, retryAvailable: false, serviceRestartAvailable:
-                    UpdateRecovery.CanRestartService(coordinator.Options, marker, coordinator.Installed.ReleaseVersion));
+                var restart = error is WindowsServiceControl.RestartRejectedException ? ServiceRestartDecision.StateChanged :
+                    UpdateRecovery.CheckServiceRestart(coordinator.Options, UpdateMarkerStore.Read(coordinator.Options),
+                        coordinator.Installed.ReleaseVersion, out _);
+                ShowFailure(UpdateRecovery.WithRestartReason(text, restart), retryAvailable: false,
+                    serviceRestartAvailable: restart == ServiceRestartDecision.Ready);
             }
             finally
             {

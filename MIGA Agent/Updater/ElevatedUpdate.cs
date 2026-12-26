@@ -28,7 +28,8 @@ internal enum ElevatedFailureReason : byte
     WatchRecoveryFailed = 12,
     UnexpectedError = 13,
     RestartRequired = 14,
-    TunnelStateUnavailable = 15
+    TunnelStateUnavailable = 15,
+    TunnelStateChanged = 16
 }
 
 internal readonly record struct ElevatedStartResult(
@@ -136,6 +137,7 @@ while ([DateTime]::UtcNow -lt $limit) {
         ElevatedFailureReason.WatchRecoveryFailed => "Не удалось запустить наблюдение за восстановлением после установки.",
         ElevatedFailureReason.RestartRequired => UpdateTexts.RebootRequired,
         ElevatedFailureReason.TunnelStateUnavailable => UpdateTexts.WaitForTunnelBeforeInstall,
+        ElevatedFailureReason.TunnelStateChanged => UpdateTexts.TunnelChangedBeforeInstall,
         _ => string.IsNullOrWhiteSpace(detail)
             ? "Помощник установки не подтвердил запуск установщика."
             : detail
@@ -344,8 +346,10 @@ while ([DateTime]::UtcNow -lt $limit) {
                 if (result.Outcome != InstallLaunchOutcome.Handshake)
                 {
                     UpdateLog.Warn($"elevated helper install did not reach handshake outcome={result.Outcome} exit={result.ExitCode} code={result.Failure?.WireCode}");
-                    await SendStatusAsync(pipe, false, result.ExitCode is 3010 or 1641
-                        ? ElevatedFailureReason.RestartRequired : ElevatedFailureReason.InstallerFailed);
+                    var reason = result.ExitCode is 3010 or 1641 ? ElevatedFailureReason.RestartRequired :
+                        result.Failure?.WireCode == "UPD_TUNNEL_STATE" ? ElevatedFailureReason.TunnelStateChanged :
+                        ElevatedFailureReason.InstallerFailed;
+                    await SendStatusAsync(pipe, false, reason);
                     return 1;
                 }
                 launched = true;

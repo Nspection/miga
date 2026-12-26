@@ -44,6 +44,11 @@ internal static class WindowsServiceControl
 
     internal static Task RequestRestartAsync() => RequestAsync(Restart);
 
+    internal sealed class RestartRejectedException(ServiceRestartDecision decision)
+        : InvalidOperationException(UpdateRecovery.RestartRejectionMessage(decision))
+    {
+    }
+
     private static async Task RequestAsync(string action)
     {
         var path = Environment.ProcessPath ?? throw new InvalidOperationException("Не найден файл MIGA.");
@@ -54,10 +59,12 @@ internal static class WindowsServiceControl
         };
         using var child = Process.Start(start) ?? throw new InvalidOperationException("Не удалось открыть запрос администратора.");
         await child.WaitForExitAsync();
+        if (action == Restart && (ServiceRestartDecision)child.ExitCode is ServiceRestartDecision.StateChanged or
+            ServiceRestartDecision.UnknownTunnelMode or ServiceRestartDecision.TunnelOff or ServiceRestartDecision.ConflictingTunnelMode)
+            throw new RestartRejectedException((ServiceRestartDecision)child.ExitCode);
         if (child.ExitCode != 0)
             throw new InvalidOperationException((action, child.ExitCode) switch
             {
-                (Restart, 3) => "Состояние обновления или службы изменилось. Откройте окно обновления ещё раз и проверьте журнал.",
                 (Restart, _) => UpdateTexts.TunnelNotRestored,
                 (_, 2) => "Не удалось восстановить параметры службы. Проверьте состояние MigaClient в Windows.",
                 _ => "Windows не подтвердила изменение службы MigaClient. Проверьте её состояние."
@@ -84,7 +91,7 @@ internal static class WindowsServiceControl
             using var identity = WindowsIdentity.GetCurrent();
             if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return 1;
             using var service = new ServiceController(Name);
-            if (action == Restart) return RestartAfterUpdate(ReadState, SetRunning);
+            if (action == Restart) return RestartAfterUpdate(SetRunning);
             return Transition(action == Enable, ReadState, mode => Configure(service, mode), SetRunning);
 
             Snapshot ReadState()
@@ -108,26 +115,18 @@ internal static class WindowsServiceControl
         }
     }
 
-    private static int RestartAfterUpdate(Func<Snapshot> read, Action<bool> setRunning)
+    private static int RestartAfterUpdate(Action<bool> setRunning)
     {
         var options = new UpdateOptions();
         UpdateLog.Configure(options.LogPath);
         var marker = UpdateMarkerStore.Read(options);
-        if (marker == null || !UpdateRecovery.CanRestartService(options, marker, InstalledRelease.Read(options).ReleaseVersion))
-            return 3;
-        var before = read();
-        if (!before.CanChange || before.Mode == ServiceStartMode.Disabled) return 3;
+        if (marker == null) return (int)ServiceRestartDecision.StateChanged;
+        var decision = UpdateRecovery.CheckServiceRestart(options, marker, InstalledRelease.Read(options).ReleaseVersion, out var plan);
+        if (decision != ServiceRestartDecision.Ready) return (int)decision;
 
         var manager = new LocalServiceManager();
         var config = Path.Combine(options.InstallDirectory, "config.json");
-        if (LocalServiceManager.ReadTunnelStartupMode() is not { } autoConnect) return 3;
-        bool currentlyOff = false;
-        try { currentlyOff = manager.IsReadyAfterUpdateAsync(config, false).GetAwaiter().GetResult(); }
-        catch (InvalidOperationException) { /* Missing status from a failed service initialization. */ }
-        var expectedTunnel = RestartTunnelState(marker, autoConnect, currentlyOff);
-        if (expectedTunnel is not { } active) return 3;
-
-        if (before.Running) setRunning(false);
+        if (plan.ServiceRunning) setRunning(false);
         setRunning(true);
         var timer = Stopwatch.StartNew();
         bool connectSent = false;
@@ -135,14 +134,14 @@ internal static class WindowsServiceControl
         {
             try
             {
-                if (manager.IsReadyAfterUpdateAsync(config, active).GetAwaiter().GetResult())
+                if (manager.IsReadyAfterUpdateAsync(config, plan.RestoreTunnel).GetAwaiter().GetResult())
                 {
                     marker.ServiceRestarted = true;
                     marker.ServiceStartError = null;
                     if (marker.InstallerExitCode == 0 && !marker.RebootRequired) marker.Outcome = UpdateOutcomes.Success;
                     return UpdateMarkerStore.TryWrite(options, marker, out _) ? 0 : 1;
                 }
-                if (active && !autoConnect && !connectSent && manager.GetStatus() == ServiceControllerStatus.Stopped)
+                if (plan.RestoreTunnel && !plan.AutoConnect && !connectSent && manager.GetStatus() == ServiceControllerStatus.Stopped)
                 {
                     connectSent = true;
                     manager.Start();
@@ -154,14 +153,6 @@ internal static class WindowsServiceControl
 
         UpdateLog.Warn("manual service restart: tunnel readiness not confirmed");
         return 1;
-    }
-
-    internal static bool? RestartTunnelState(UpdateMarker marker, bool autoConnect, bool confirmedOff)
-    {
-        if (!marker.TunnelStateCaptured) return autoConnect;
-        if (!marker.WasTunnelActive && autoConnect) return null;
-        if (marker.WasTunnelActive && confirmedOff && !autoConnect) return null;
-        return marker.WasTunnelActive;
     }
 
     internal static int Transition(bool enable, Func<Snapshot> read, Action<ServiceStartMode> configure, Action<bool> setRunning)

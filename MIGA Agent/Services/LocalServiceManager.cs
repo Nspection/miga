@@ -91,6 +91,7 @@ namespace MIGA_Agent.Services
         }
 
         internal ServiceControllerStatus? GetWindowsServiceStatus() => QueryStatus()?.State;
+        internal uint? GetWindowsServiceProcessId() => QueryStatus()?.ProcessId;
 
         internal static ServiceStartMode? ReadWindowsServiceStartMode()
         {

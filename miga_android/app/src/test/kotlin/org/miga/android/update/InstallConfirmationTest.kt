@@ -7,6 +7,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 
 class InstallConfirmationTest {
+    @Test fun foregroundWaitsForBackgroundOutcomeAndHonorsManualStop() {
+        assertEquals(ForegroundRestore.WAIT, foregroundRestore(true, true, false))
+        assertEquals(ForegroundRestore.START, foregroundRestore(true, false, false))
+        assertEquals(ForegroundRestore.DONE, foregroundRestore(true, true, true))
+        assertEquals(ForegroundRestore.DONE, foregroundRestore(false, true, false))
+        assertEquals(ForegroundRestore.DONE, foregroundRestore(false, false, false))
+    }
+
     @Test fun clickDuringCleanupWaitsOnceAndRechecksAuthority() = runBlocking {
         val queue = InstallAfterCleanup(this)
         var launches = 0
