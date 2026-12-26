@@ -1,4 +1,5 @@
 #include "MirrorTransport.h"
+#include "ProtocolV2Session.h"
 #include <stdexcept>
 #include <iostream>
 
@@ -27,6 +28,23 @@ struct Session final : ClientSession {
 };
 
 int main() {
+    miga::v2::ReturnPathProbe probe;
+    using Action = miga::v2::ReturnPathProbe::Action;
+    miga::v2::Id token{};
+    auto tick = [&](int64_t now) {
+        return probe.Tick(now, token, [](uint8_t* value, size_t) { ++value[0]; });
+    };
+    probe.Reset(0);
+    if (tick(44999) != Action::Wait || tick(45000) != Action::Probe) return 11;
+    const auto first = token;
+    if (tick(50000) != Action::Probe) return 12;
+    probe.Reply(first, 51000);
+    if (tick(55000) != Action::Probe || tick(60000) != Action::Resume) return 13;
+    if (tick(105000) != Action::Probe) return 14;
+    probe.Reply(token, 106000);
+    if (tick(110000) != Action::Wait || tick(151000) != Action::Probe) return 15;
+    probe.Reset(152000);
+    if (tick(156000) != Action::Wait) return 16;
     constexpr uint32_t local = 0x0a000001;
     auto outer = std::make_shared<Session>(), inner = std::make_shared<Session>();
     inner->transient = true;

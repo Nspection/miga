@@ -28,6 +28,42 @@ constexpr int SOCKET_ERROR = -1;
 namespace miga::v2 {
 #ifdef _WIN32
 enum class LoginConfirmation { None, Challenge, LegacyUtc, Blocked };
+
+// Server counters only confirm the outbound direction.
+class ReturnPathProbe {
+    std::mutex lock_;
+    Id token_{};
+    int64_t due_ = 0;
+    unsigned outstanding_ = 0;
+public:
+    void Reset(int64_t now) {
+        std::lock_guard guard(lock_);
+        outstanding_ = 0;
+        due_ = now + 45000;
+    }
+    void Reply(const Id& token, int64_t now) {
+        std::lock_guard guard(lock_);
+        if (outstanding_ && token_ == token) {
+            outstanding_ = 0;
+            due_ = now + 45000;
+        }
+    }
+    enum class Action { Wait, Probe, Resume };
+    Action Tick(int64_t now, Id& token, void (*generate)(uint8_t*, size_t)) {
+        std::lock_guard guard(lock_);
+        if (now < due_) return Action::Wait;
+        if (outstanding_ == 3) {
+            outstanding_ = 0;
+            due_ = now + 45000;
+            return Action::Resume;
+        }
+        generate(token.data(), token.size());
+        token_ = token;
+        ++outstanding_;
+        due_ = now + 5000;
+        return Action::Probe;
+    }
+};
 #endif
 struct AndroidSendActivity {
     explicit AndroidSendActivity(int64_t connected) : connected(connected) {}
@@ -110,6 +146,7 @@ public:
                        int warmupCount = 0, int warmupSize = 1000, int warmupFill = 0,
                        int warmupPause = 150, int warmupContent = 0);
 #ifdef _WIN32
+    void ReceiveProbe(const Id& token);
     using LoginConfirmation = miga::v2::LoginConfirmation;
     using RememberLogin = std::function<bool(LoginConfirmation)>;
     void ConfigureLoginConfirmation(LoginConfirmation confirmation, RememberLogin remember);
@@ -215,6 +252,9 @@ private:
     std::unordered_set<uint32_t> warmedPaths_;
 #endif
     std::atomic<int64_t> lastActivity_{0};
+#ifdef _WIN32
+    ReturnPathProbe returnPath_;
+#endif
     std::atomic<uint64_t> sent_{0};
     std::atomic<uint16_t> refusalReason_{0};
     std::atomic<uint32_t> refusalRetryMs_{0};

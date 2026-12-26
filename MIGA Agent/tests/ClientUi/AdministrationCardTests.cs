@@ -890,7 +890,8 @@ internal static class AdministrationCardTests
     {
         int sends = 0;
         var current = "old";
-        var journal = new ServerAdminOperations();
+        var restartCard = new ServerAdministrationCard(null);
+        var journal = restartCard.Operations;
         var channel = new ServerAdminChannel("MIGA", "vpn:fixture", "server.example",
             Json("""{"management":1,"server_restart":true,"vpn_control":true}"""), (_, _, operation, _) =>
             {
@@ -927,6 +928,10 @@ internal static class AdministrationCardTests
         Require(journal.SelectedRestart == restart, "late response completed a different check");
         delayed.SetResult(channel);
         await Task.WhenAll(automatic, manual);
+        var confirmed = (await manual).Message;
+        restartCard.AccessNotice = confirmed;
+        Require(!AdminPanel.BeginDelayedRestartCheck(restartCard, restart) && restartCard.AccessNotice == confirmed,
+            "delayed restart handler overwrote manual confirmation");
         Require(!journal.HasPending && sends == 1, "restart was not confirmed by the new instance");
         try { await journal.ExecuteAsync(channel, Guid.NewGuid(), "server", "pause", null); }
         catch (ServerAdminOutcomeUnknownException) { }

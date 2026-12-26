@@ -1178,6 +1178,12 @@ int64_t ProtocolV2Session::SuspendedMillis() {
     return static_cast<int64_t>(GetTickCount64()) - static_cast<int64_t>(awake / 10000);
 }
 #endif
+#ifdef _WIN32
+void ProtocolV2Session::ReceiveProbe(const Id& token) {
+    returnPath_.Reply(token, NowMillis());
+}
+#endif
+
 void ProtocolV2Session::Run(uint32_t localAddress) {
     int64_t observedActivity = 0;
     int64_t keepaliveDeadline = 0;
@@ -1186,6 +1192,7 @@ void ProtocolV2Session::Run(uint32_t localAddress) {
     int64_t healthObservedAt = 0;
     uint64_t healthSent = 0, healthAccepted = 0, healthGeneration = 0, healthSessionGeneration = 0;
 #ifdef _WIN32
+    Id probedSession{};
     auto lastSuspended = suspendedMillis_();
     bool expiredDuringSleep = false;
     const auto observeSleep = [&] {
@@ -1382,6 +1389,22 @@ void ProtocolV2Session::Run(uint32_t localAddress) {
             resumeRequested_.store(false);
             recover(*current);
             continue;
+        }
+#endif
+#ifdef _WIN32
+        if (probedSession != current->session || healthSessionGeneration != current->generation) {
+            probedSession = current->session;
+            returnPath_.Reset(NowMillis());
+        }
+        if (current->dataProbeSupported) {
+            Id token;
+            const auto action = returnPath_.Tick(NowMillis(), token, Random);
+            if (action == ReturnPathProbe::Action::Resume) RequestResume();
+            if (action == ReturnPathProbe::Action::Probe) {
+                Bytes packet;
+                if (EncryptDataProbe(current->keys.dataC2S, current->keys.prefixC2S, token, false, packet))
+                    Send(reservation_, serverIp_, current->port, packet);
+            }
         }
 #endif
         if (healthSessionGeneration != current->generation) {

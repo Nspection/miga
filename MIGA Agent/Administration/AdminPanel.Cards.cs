@@ -1044,6 +1044,13 @@ public partial class AdminPanel
         }
     }
 
+    internal static bool BeginDelayedRestartCheck(ServerAdministrationCard card, Guid restart)
+    {
+        if (card.Operations.HasSeveralPending || card.Operations.SelectedRestart != restart) return false;
+        card.AccessNotice = "Перезапуск не подтверждён. После восстановления связи выберите «Проверить исход».";
+        return true;
+    }
+
     private async void RestartServer_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card }) return;
@@ -1058,9 +1065,7 @@ public partial class AdminPanel
             await card.Operations.ExecuteAsync(channel, restart, "server", "restart", null, initial);
             card.AccessNotice = "Запрошен перезапуск. Проверяем состояние…";
             await Task.Delay(TimeSpan.FromSeconds(4));
-            card.AccessNotice = "Перезапуск не подтверждён. После восстановления связи выберите «Проверить исход».";
-            if (!ReferenceEquals(VpsDetails.Content, card) || card.Operations.HasSeveralPending) return;
-            if (card.Operations.SelectedRestart != restart) return;
+            if (!ReferenceEquals(VpsDetails.Content, card) || !BeginDelayedRestartCheck(card, restart)) return;
             var selection = cardSelection;
             var result = await CheckRestartAsync(card, restart);
             if (selection != cardSelection) return;

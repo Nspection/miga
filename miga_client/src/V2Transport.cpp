@@ -178,12 +178,17 @@ const char* V2Transport::Send(uint8_t* work, size_t size, uint32_t local, runtim
 runtime::DecodedPacket V2Transport::Decode(const uint8_t* packet, size_t size, uint16_t port, bool adminOnly,
                                            Bytes& decoded, std::string& context) {
     const auto state = native.Snapshot();
-    if (adminOnly && (!state || !state->admin || size > MaxAdminDatagram))
+    if (adminOnly && (!state || (!state->admin && !state->dataProbeSupported) || size > MaxAdminDatagram))
         return {nullptr, 0, "full_routing_wrong_server"};
     if (size < 28) return {nullptr, 0, "invalid_tunnel_payload"};
     if (!state || port != state->port ||
         !DecryptData(state->keys.dataS2C, state->keys.prefixS2C, packet, size, decoded))
         return {nullptr, 0, "v2_invalid_payload"};
+    if (state->dataProbeSupported && !decoded.empty() && ClassifyDataRecord(decoded[0]) == DataRecordKind::ProbeReply) {
+        Id token;
+        if (ReadDataProbe(state->keys.dataS2C, decoded, true, token)) native.ReceiveProbe(token);
+        return {};
+    }
     if (native.ReceiveSessionAdmin(*state, decoded)) return {};
     if (adminOnly) return {nullptr, 0, "full_routing_wrong_server"};
     auto* inner = decoded.data();
