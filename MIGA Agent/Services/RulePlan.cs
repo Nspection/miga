@@ -15,6 +15,8 @@ internal sealed class RulePlan
     private const int MaxIpOverlapSources = 250_000;
 
     internal string? CompilationError { get; private set; }
+    internal ServerEntry BlockedRoutes { get; } = new();
+    internal bool HasBlocks => BlockedRoutes.RedirectProcesses.Count + BlockedRoutes.RedirectDomains.Count + BlockedRoutes.RedirectIps.Count > 0;
     internal bool HasSafeRoutes => CompilationError == null && UnsafeWarnings.Count == 0;
 
     internal static void Validate(ClientConfig config)
@@ -57,7 +59,19 @@ internal sealed class RulePlan
         var json = JsonSerializer.SerializeToNode(config, options)!;
         bool versionedPolicy = plan.RequiresPolicy || config.Choices != null;
         json["config_version"] = versionedPolicy ? 3 : 2;
-        if (versionedPolicy) json["routing_policy_version"] = 1;
+        if (versionedPolicy) json["routing_policy_version"] = plan.HasBlocks ? 2 : 1;
+        if (plan.HasBlocks)
+        {
+            var blocked = plan.BlockedRoutes;
+            if (new[] { blocked.RedirectProcesses, blocked.RedirectDomains, blocked.RedirectIps }.Any(rows => rows.Count > Limit))
+                throw new InvalidDataException("Слишком много заблокированных участков. Сократите исходные правила.");
+            json["blocked_routes"] = JsonSerializer.SerializeToNode(new
+            {
+                redirect_processes = blocked.RedirectProcesses,
+                redirect_domains = blocked.RedirectDomains,
+                redirect_ips = blocked.RedirectIps
+            });
+        }
         if (legacyAdministrationProfiles != null)
             json["legacy_administration_profiles"] = JsonSerializer.SerializeToNode(legacyAdministrationProfiles);
         for (int i = 0; i < config.Servers.Count; i++)
@@ -210,13 +224,18 @@ internal sealed class RulePlan
                 }
             }
         oldIps.Sort();
+        bool canBlock = config.Choices?.RetainWorkingRoutes == true;
+        const int block = -2;
+        if (canBlock && config.WorkingDomainBlocks != null)
+            foreach (var domain in config.WorkingDomainBlocks) oldDomains[domain] = block;
 
         foreach (var (app, sources) in apps.OrderBy(row => row.Key, StringComparer.Ordinal))
         {
             int owner = sources.Count == 1 ? sources[0].Server : Select("app", app, sources);
             if (owner < 0 && !oldApps.TryGetValue(app, out owner))
             {
-                plan.UnsafeWarnings.Add(app);
+                if (canBlock) plan.BlockedRoutes.RedirectProcesses.Add(app);
+                else plan.UnsafeWarnings.Add(app);
                 continue;
             }
             plan.Routes[owner].RedirectProcesses.Add(app);
@@ -249,16 +268,20 @@ internal sealed class RulePlan
                 var prior = oldDomains.ContainsKey(domain) ? domain : Parent(domain, oldDomains);
                 if (prior == null)
                 {
-                    plan.UnsafeWarnings.Add(domain);
-                    continue;
+                    if (!canBlock)
+                    {
+                        plan.UnsafeWarnings.Add(domain);
+                        continue;
+                    }
+                    owner = block;
                 }
-                owner = oldDomains[prior];
+                else owner = oldDomains[prior];
             }
             var broader = Parent(domain, emitted);
             if (broader != null && emitted[broader] == owner) continue;
             plan.RequiresPolicy |= broader != null;
             emitted[domain] = owner;
-            plan.Routes[owner].RedirectDomains.Add(domain);
+            (owner == block ? plan.BlockedRoutes : plan.Routes[owner]).RedirectDomains.Add(domain);
         }
 
         var current = new Dictionary<Origin, int>();
@@ -280,8 +303,11 @@ internal sealed class RulePlan
                         while (priorIndex < oldIps.Count && oldIps[priorIndex].Last < cursor) priorIndex++;
                         if (priorIndex == oldIps.Count || oldIps[priorIndex].First > cursor)
                         {
-                            plan.UnsafeWarnings.Add(Interval(cursor, point));
-                            break;
+                            var gapEnd = priorIndex == oldIps.Count ? point : BigInteger.Min(point, oldIps[priorIndex].First);
+                            if (canBlock) EmitIp(cursor, gapEnd, block);
+                            else plan.UnsafeWarnings.Add(Interval(cursor, gapEnd));
+                            cursor = gapEnd;
+                            continue;
                         }
                         var old = oldIps[priorIndex];
                         var end = BigInteger.Min(point, old.Last + 1);
@@ -300,7 +326,7 @@ internal sealed class RulePlan
             }
             previous = point;
         }
-        if (lastOwner >= 0) plan.Routes[lastOwner].RedirectIps.Add(Interval(runStart, runEnd));
+        if (lastOwner != -1) (lastOwner == block ? plan.BlockedRoutes : plan.Routes[lastOwner]).RedirectIps.Add(Interval(runStart, runEnd));
         return plan;
 
         void UpdateIpOwner(int owner, int delta)
@@ -314,7 +340,7 @@ internal sealed class RulePlan
         {
             if (lastOwner != owner || start != runEnd || (runStart > uint.MaxValue) != (start > uint.MaxValue))
             {
-                if (lastOwner >= 0) plan.Routes[lastOwner].RedirectIps.Add(Interval(runStart, runEnd));
+                if (lastOwner != -1) (lastOwner == block ? plan.BlockedRoutes : plan.Routes[lastOwner]).RedirectIps.Add(Interval(runStart, runEnd));
                 lastOwner = owner;
                 runStart = start;
             }

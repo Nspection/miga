@@ -57,7 +57,7 @@ bool ConfigManager::ParseProcessRules(const json& config, ServerConfig& server) 
     return true;
 }
 
-bool ConfigManager::ParseIPRules(const json& config, ServerConfig& server) {
+bool ConfigManager::ParseIPRules(const json& config, ServerConfig& server, bool blocked) {
     if (config.contains("redirect_ips") && config["redirect_ips"].is_array()) {
         for (const auto& ipJson : config["redirect_ips"]) {
             string ipStr = ipJson.get<string>();
@@ -119,6 +119,7 @@ bool ConfigManager::ParseIPRules(const json& config, ServerConfig& server) {
                 m_Logger->log(LOGGER_LEVEL_INFO, "ip_rule_loaded ip=" + LogValue(ipStr));
             }
 
+            if (blocked && range.startIP > range.endIP) return false;
             server.staticIPRule.ipRanges.push_back(range);
         }
     }
@@ -201,7 +202,15 @@ bool ConfigManager::Load(const string& configPath) {
         const auto legacyVersion = config.find("protocol");
         const bool resolvedPlan = version != config.end() && *version == 3 &&
             config.contains("routing_policy_version") && config.at("routing_policy_version").is_number_integer() &&
-            config.at("routing_policy_version") == 1;
+            (config.at("routing_policy_version") == 1 || config.at("routing_policy_version") == 2);
+        const bool blockedPolicy = resolvedPlan && config.at("routing_policy_version") == 2;
+        if (!ValidBlockedRoutes(config, blockedPolicy)) return false;
+        ServerConfig blocked;
+        if (blockedPolicy) {
+            const auto& rules = config.at("blocked_routes");
+            if (!ParseProcessRules(rules, blocked) || !ParseDomainRules(rules, blocked) ||
+                !ParseIPRules(rules, blocked, true)) return false;
+        }
         if ((version == config.end() && legacyVersion == config.end()) ||
             (version != config.end() && (!version->is_number_integer() || (*version != 2 && !resolvedPlan))) ||
             (legacyVersion != config.end() && (!legacyVersion->is_number_integer() || *legacyVersion != 2))) {
@@ -325,6 +334,7 @@ bool ConfigManager::Load(const string& configPath) {
         }
         m_LogLevel = logLevel;
         m_Servers = move(newServers);
+        m_BlockedRoutes = move(blocked);
         m_TunnelMaxMss = tunnelMaxMss;
         m_FullRoutingProfileId = std::move(fullProfileId);
         m_DnsResolverEnabled = dnsResolverEnabled && m_FullRoutingProfileId.empty() && !m_Servers.empty();

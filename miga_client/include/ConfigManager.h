@@ -33,6 +33,22 @@ struct IPRule {
 
 };
 
+inline bool ValidBlockedRoutes(const json& config, bool blockedPolicy) {
+    if (config.contains("blocked_routes") != blockedPolicy) return false;
+    if (!blockedPolicy) return true;
+    const auto& rules = config.at("blocked_routes");
+    if (!rules.is_object() || rules.size() != 3) return false;
+    size_t count = 0;
+    for (const auto* field : {"redirect_processes", "redirect_domains", "redirect_ips"}) {
+        const auto it = rules.find(field);
+        if (it == rules.end() || !it->is_array() || it->size() > 10000) return false;
+        for (const auto& value : *it)
+            if (!value.is_string() || value.get_ref<const std::string&>().empty()) return false;
+        count += it->size();
+    }
+    return count != 0 && config.value("routing_mode", std::string("split")) == "split";
+}
+
 struct ServerConfig {
     std::string serverIP;
     std::string profileId;
@@ -59,6 +75,7 @@ struct ServerConfig {
 class ConfigManager {
 private:
     std::vector<ServerConfig> m_Servers;
+    ServerConfig m_BlockedRoutes;
 
     Logger* m_Logger;
     std::function<bool(const std::string&, miga::runtime::ProfileEndpoint&)> loadProfile_;
@@ -71,7 +88,7 @@ private:
 
     bool ParseServer(const json& serverJson, ServerConfig& server);
     bool ParseProcessRules(const json& config, ServerConfig& server);
-    bool ParseIPRules(const json& config, ServerConfig& server);
+    bool ParseIPRules(const json& config, ServerConfig& server, bool blocked = false);
     bool ParseDomainRules(const json& config, ServerConfig& server);
 
 public:
@@ -80,6 +97,7 @@ public:
     bool Load(const std::string& configPath);
 
     const std::vector<ServerConfig>& GetServers() const;
+    const ServerConfig& GetBlockedRoutes() const { return m_BlockedRoutes; }
 
 
     int GetLogLevel() const;

@@ -25,6 +25,21 @@ struct Configuration {
     uint16_t mss = 1400;
     int logLevel = LOGGER_LEVEL_WARNING;
     std::vector<Server> servers;
+    ServerConfig blockedRoutes;
+    std::unordered_set<std::string> blockedProcesses;
+    bool hasBlocks = false;
+    bool HasBlocks() const { return hasBlocks; }
+    // A real address does not identify a name. Only legacy clients without
+    // synthetic resolution rely on the old shared DNS-to-address cache.
+    bool LegacyDnsMapping() const {
+        return !dnsResolverEnabled && !HasBlocks() &&
+            (servers.empty() || !servers.front().rules.explicitDomainPriority);
+    }
+    bool BlocksProcess(const std::string& name) const;
+    bool BlocksDomain(const std::string& name) const;
+    bool BlocksStatic(uint32_t ip) const { return blockedRoutes.staticIPRule.matches(ip); }
+    bool BlocksStatic(const Ip6& ip) const { return blockedRoutes.staticIPRule.matches6(ip); }
+    size_t DomainOwner(const std::string& name) const;
     std::unordered_map<std::string, size_t> processes;
     std::unordered_map<size_t, size_t> transports;
     std::unordered_map<uint16_t, size_t> inboundPorts;

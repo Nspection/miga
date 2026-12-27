@@ -152,12 +152,14 @@ namespace MIGA_Agent.Services
             if (config.Choices?.RetainWorkingRoutes == true && original != null)
                 config.WorkingRoutes = RulePlan.Create(original).HasSafeRoutes
                     ? original.WorkingRoutes : null;
+            if (config.Choices?.RetainWorkingRoutes == true && original != null)
+                config.WorkingDomainBlocks = config.WorkingRoutes != null ? original.WorkingDomainBlocks : null;
             byte[] data = RulePlan.Encode(config, SerializerOptions, frozen);
             if (string.Equals(path, installedPath, StringComparison.OrdinalIgnoreCase))
             {
                 using var document = JsonDocument.Parse(data);
                 if (document.RootElement.GetProperty("config_version").GetInt32() == 3)
-                    await EnsureRoutingPolicySupportAsync();
+                    await EnsureRoutingPolicySupportAsync(document.RootElement.TryGetProperty("blocked_routes", out _));
             }
 
             var verified = DecodeConfigBytes(data, out _, out var savedLegacyProfiles);
@@ -166,15 +168,14 @@ namespace MIGA_Agent.Services
             return await WriteBytesAsync(path, data, expected);
         }
 
-        private static async Task EnsureRoutingPolicySupportAsync()
+        private static async Task EnsureRoutingPolicySupportAsync(bool needsBlocks)
         {
             const string message = "Для новых назначений нужна совместимая локальная служба MIGA. Прежние маршруты сохранены.";
             try
             {
                 using var reply = await ProfileService.RequestAsync("""{"operation":"capabilities"}""",
                     TimeSpan.FromSeconds(5), CancellationToken.None, storage: true);
-                if (reply.RootElement.TryGetProperty("routing_policy_version", out var version) &&
-                    version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out int value) && value == 1) return;
+                if (SupportsRoutingPolicy(reply.RootElement, needsBlocks)) return;
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or JsonException)
             {
@@ -182,6 +183,13 @@ namespace MIGA_Agent.Services
             }
             throw new InvalidDataException(message);
         }
+        internal static bool SupportsRoutingPolicy(JsonElement reply, bool needsBlocks) =>
+            reply.ValueKind == JsonValueKind.Object &&
+            reply.TryGetProperty("routing_policy_version", out var version) &&
+            version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out int value) && value == 1 &&
+            (!needsBlocks || reply.TryGetProperty("blocked_routes_version", out var blocks) &&
+                blocks.ValueKind == JsonValueKind.Number && blocks.TryGetInt32(out int blockVersion) && blockVersion == 1);
+
         public Task<string?> TryRestoreAsync(ClientConfigSnapshot original, ClientConfigSnapshot written)
         {
             if (original.OriginalBytes is not { } bytes)

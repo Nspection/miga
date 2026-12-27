@@ -1,5 +1,6 @@
 #include <ws2tcpip.h>
 #include "ConfigManager.h"
+#include "runtime/RuntimeConfig.h"
 #include <cstdlib>
 #include <filesystem>
 #include <random>
@@ -52,6 +53,39 @@ int main() {
         invitation.host = id == "second" ? "192.0.2.2" : "192.0.2.1";
         return id == "first" || id == "second" || id == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     });
+    {
+        std::ofstream file(path);
+        file << R"({"config_version":3,"routing_policy_version":2,"servers":[{"protocol":2,"profile_id":"first"}],"blocked_routes":{"redirect_processes":["blocked.exe"],"redirect_domains":["*.example.test"],"redirect_ips":["192.0.2.32-192.0.2.63","2001:db8::42"]}})";
+    }
+    Require(config.Load(path) && config.GetServers().size() == 1, "blocked entries must not create a transport profile");
+    const auto& blocked = config.GetBlockedRoutes();
+    miga::runtime::Configuration combined;
+    combined.blockedRoutes = blocked;
+    combined.blockedRoutes.domainRules = {"lock.other.test"};
+    auto real = miga::runtime::Server{};
+    real.transport = std::make_shared<miga::runtime::Transport>();
+    real.rules.domainRules = {"allowed.example.test"};
+    real.rules.wildcardDomainSuffixes = {"other.test"};
+    combined.servers.push_back(std::move(real));
+    combined.Index();
+    Ip6 blockedV6{0x20, 1, 0xd, 0xb8};
+    blockedV6.back() = 0x42;
+    Require(combined.HasBlocks() && combined.BlocksProcess("BLOCKED.EXE") &&
+        !combined.BlocksProcess("other.exe") && combined.BlocksStatic(blockedV6) &&
+        combined.BlocksStatic(0xC0000220u) && !combined.BlocksStatic(0xC000021Fu), "bounded process and IP blocks");
+    Require(combined.BlocksDomain("child.example.test") && !combined.Domain("child.example.test") &&
+        !combined.BlocksDomain("allowed.example.test") && combined.Domain("allowed.example.test") &&
+        combined.BlocksDomain("LOCK.OTHER.TEST") && !combined.Domain("lock.other.test") &&
+        combined.Domain("neighbor.other.test"), "most specific block or VPN wins without changing adjacent names");
+    Require(blocked.processRules == std::vector<std::string>{"blocked.exe"} &&
+        blocked.IsDomainRedirect("child.example.test") && !blocked.IsDomainRedirect("other.test") &&
+        blocked.staticIPRule.matches(0xC0000220u) && !blocked.staticIPRule.matches(0xC000021Fu),
+        "versioned block payload preserves its bounded rules");
+    {
+        std::ofstream file(path);
+        file << R"({"config_version":3,"routing_policy_version":1,"servers":[],"blocked_routes":{"redirect_processes":["blocked.exe"],"redirect_domains":[],"redirect_ips":[]}})";
+    }
+    Require(!config.Load(path) && config.GetBlockedRoutes().processRules.size() == 1, "blocks must be versioned and rejected loads must preserve policy");
     writeFixture(false);
     Require(config.Load(path), "load fixture");
     Require(config.GetLogLevel() == LOGGER_LEVEL_WARNING, "warning configuration level");

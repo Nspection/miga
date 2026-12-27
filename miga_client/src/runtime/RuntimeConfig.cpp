@@ -6,6 +6,7 @@ Transport::~Transport() { if (session) session->Stop(); if (reservation != INVAL
 
 namespace {
 constexpr size_t ambiguous = size_t(-1);
+constexpr size_t blocked = size_t(-2);
 
 template<class Ranges>
 bool Compact(Ranges& ranges) {
@@ -59,6 +60,14 @@ void Configuration::Index() {
         inboundPorts.emplace(servers[i].transport->localPort, i);
         for (const auto& process : servers[i].rules.processRules) processes.emplace(Lower(process), i);
     }
+    blockedProcesses.clear();
+    for (const auto& process : blockedRoutes.processRules) blockedProcesses.insert(Lower(process));
+    for (const auto& name : blockedRoutes.domainRules) exact.insert_or_assign(name, blocked);
+    for (const auto& mask : blockedRoutes.wildcardDomainSuffixes) masks.insert_or_assign(mask, blocked);
+    const bool domainBlocks = !blockedRoutes.domainRules.empty() || !blockedRoutes.wildcardDomainSuffixes.empty();
+    hasBlocks = domainBlocks || !blockedProcesses.empty() ||
+        !blockedRoutes.staticIPRule.ipRanges.empty() || !blockedRoutes.staticIPRule.ranges6.empty();
+    hasDomainRules |= domainBlocks;
     soleV4Owner = ipv4.empty() ? ambiguous : ipv4.front().owner;
     for (const auto& row : ipv4) if (row.owner != soleV4Owner) { soleV4Owner = ambiguous; break; }
     overlapping4 = !Compact(ipv4);
@@ -68,7 +77,8 @@ void Configuration::Index() {
 bool Configuration::NeedsDirectLookup(const Server* domain) const {
     // A synthetic address identifies the name. No competing IP can override it.
     if (domain && (dnsResolverEnabled || domain->rules.explicitDomainPriority)) return false;
-    return !ipv4.empty() && (soleV4Owner >= servers.size() || &servers[soleV4Owner] != domain);
+    return !blockedRoutes.staticIPRule.ipRanges.empty() ||
+        (!ipv4.empty() && (soleV4Owner >= servers.size() || &servers[soleV4Owner] != domain));
 }
 
 // Legacy hand-written configurations may overlap. Keep their first-server priority.
@@ -121,24 +131,38 @@ const Server* Configuration::Process(const std::string& name) const {
     return found == processes.end() ? nullptr : &servers[found->second];
 }
 
-const Server* Configuration::Domain(const std::string& name) const {
+size_t Configuration::DomainOwner(const std::string& name) const {
     auto key = Lower(name);
     const auto found = exact.find(key);
     size_t owner = found == exact.end() ? servers.size() : found->second;
     // Only a resolved plan can represent a deliberate exception to a wider mask.
-    const bool resolved = !servers.empty() && servers.front().rules.explicitDomainPriority;
-    if (resolved && found != exact.end()) return owner < servers.size() ? &servers[owner] : nullptr;
+    const bool resolved = HasBlocks() || (!servers.empty() && servers.front().rules.explicitDomainPriority);
+    if (resolved && found != exact.end()) return owner;
     for (;;) {
         if (const auto mask = masks.find(key); mask != masks.end()) {
-            if (resolved) return mask->second < servers.size() ? &servers[mask->second] : nullptr;
-            if (owner != servers.size() && owner != mask->second) return nullptr;
+            if (resolved) return mask->second;
+            if (owner != servers.size() && owner != mask->second) return ambiguous;
             owner = mask->second;
         }
         const auto dot = key.find('.');
         if (dot == std::string::npos) break;
         key.erase(0, dot + 1);
     }
+    return owner;
+}
+
+const Server* Configuration::Domain(const std::string& name) const {
+    const auto owner = DomainOwner(name);
     return owner < servers.size() ? &servers[owner] : nullptr;
+}
+
+bool Configuration::BlocksDomain(const std::string& name) const {
+    return (!blockedRoutes.domainRules.empty() || !blockedRoutes.wildcardDomainSuffixes.empty()) &&
+        DomainOwner(name) == blocked;
+}
+
+bool Configuration::BlocksProcess(const std::string& name) const {
+    return !blockedProcesses.empty() && blockedProcesses.contains(Lower(name));
 }
 
 const Server* Configuration::ById(size_t id) const {

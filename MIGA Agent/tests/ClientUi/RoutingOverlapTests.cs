@@ -131,10 +131,32 @@ internal static class RoutingOverlapTests
         var reopened = ClientConfigCodec.Decode(Encoding.UTF8.GetString(RulePlan.Encode(config, new())), out _);
         Check(RulePlan.Create(reopened).UnsafeWarnings.Count == 0, "partial reopens with the same working rules");
         config.WorkingRoutes = null;
-        Check(RulePlan.Create(config).UnsafeWarnings.Count == 3, "no previous safe route available");
-        try { RulePlan.Encode(config, new()); }
-        catch (InvalidDataException) { return; }
-        throw new InvalidOperationException("unsafe plan was written");
+        var blocked = RulePlan.Create(config);
+        Check(blocked.HasSafeRoutes && blocked.BlockedRoutes.RedirectProcesses.SequenceEqual(["two.exe"]) &&
+            blocked.BlockedRoutes.RedirectDomains.SequenceEqual(["one.example.com"]) &&
+            blocked.BlockedRoutes.RedirectIps.SequenceEqual(["192.0.2.32-192.0.2.63"]), "unresolved areas are explicitly blocked");
+
+        using var oldService = JsonDocument.Parse("""{"routing_policy_version":1}""");
+        using var currentService = JsonDocument.Parse("""{"routing_policy_version":1,"blocked_routes_version":1}""");
+        Check(ClientConfigService.SupportsRoutingPolicy(oldService.RootElement, needsBlocks: false) &&
+            !ClientConfigService.SupportsRoutingPolicy(oldService.RootElement, needsBlocks: true) &&
+            ClientConfigService.SupportsRoutingPolicy(currentService.RootElement, needsBlocks: true),
+            "blocked plans require a separately advertised capability");
+
+        // The compiled broad VPN mask is not a previous safe route for its blocked exception.
+        byte[] bytes = RulePlan.Encode(config, new());
+        var blockedSnapshot = ClientConfigCodec.Decode(Encoding.UTF8.GetString(bytes), out _);
+        Check(RulePlan.Encode(blockedSnapshot, new()).SequenceEqual(bytes), "blocked domain exception survives reload");
+        using var json = JsonDocument.Parse(bytes);
+        Check(json.RootElement.GetProperty("routing_policy_version").GetInt32() == 2, "block policy rejects older services");
+
+        config.WorkingRoutes = [new(RulePlan.Target(config.Servers[0]), [], [], ["192.0.2.40-192.0.2.49"])];
+        var gap = RulePlan.Create(config);
+        Check(gap.BlockedRoutes.RedirectIps.SequenceEqual(["192.0.2.32-192.0.2.39", "192.0.2.50-192.0.2.63"]) &&
+            gap.Routes[0].RedirectIps.Contains("192.0.2.40-192.0.2.49"), "safe middle of contested range is preserved");
+        config.Choices = new(1, [], RetainWorkingRoutes: true);
+        Check(RulePlan.Create(config).BlockedRoutes.RedirectProcesses.SequenceEqual(["one.exe", "two.exe"]),
+            "clearing all choices cannot restore direct traffic");
     }
 
     private static void SourcesAndScopes()

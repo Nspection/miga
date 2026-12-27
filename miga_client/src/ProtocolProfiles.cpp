@@ -6,6 +6,7 @@
 #include <shlobj.h>
 #include <array>
 #include "ProtocolProfiles.h"
+#include "ConfigManager.h"
 #include "AccessProfile.h"
 #include "TunnelControl.h"
 #include "ProtocolCatalog.h"
@@ -406,7 +407,9 @@ bool SaveConfig(HANDLE pipe, const nlohmann::json& request, bool& conflict) {
     if (!config.is_object() || !config.contains("config_version") || !config["config_version"].is_number_integer() ||
         !config.contains("servers") || !config["servers"].is_array()) return false;
     const bool resolvedPlan = config["config_version"] == 3 && config.contains("routing_policy_version") &&
-        config["routing_policy_version"].is_number_integer() && config["routing_policy_version"] == 1;
+        config["routing_policy_version"].is_number_integer() &&
+        (config["routing_policy_version"] == 1 || config["routing_policy_version"] == 2);
+    if (!ValidBlockedRoutes(config, resolvedPlan && config["routing_policy_version"] == 2)) return false;
     if (config["config_version"] != 2 && !resolvedPlan) return false;
     struct File {
         HANDLE handle;
@@ -432,7 +435,8 @@ bool SaveConfig(HANDLE pipe, const nlohmann::json& request, bool& conflict) {
             if (!conflict) {
                 const auto prior = nlohmann::json::parse(current, nullptr, false);
                 if (!prior.is_object()) return false;
-                if (((resolvedPlan && prior.value("config_version", 0) != 3) || prior.contains("routing_lists") || !prior.contains("rule_lists") || !prior.contains("config_version"))
+                if (((resolvedPlan && (prior.value("config_version", 0) != 3 ||
+                    prior.value("routing_policy_version", 0) != config.at("routing_policy_version"))) || prior.contains("routing_lists") || !prior.contains("rule_lists") || !prior.contains("config_version"))
                     && !SnapshotConfig(current, hex)) return false;
             }
         }
@@ -476,7 +480,7 @@ void ProtocolProfiles::Serve(bool storage) {
                 const auto operation = request.value("operation", "");
                 if (operation == "capabilities") {
                     // Side-effect free, before an invitation consumes a remote device.
-                    response = {{"ok", true}, {"awg_activation_v1", true}, {"routing_policy_version", 1}};
+                    response = {{"ok", true}, {"awg_activation_v1", true}, {"routing_policy_version", 1}, {"blocked_routes_version", 1}};
                 } else if (storage && operation == "save_config") {
                     bool conflict = false;
                     const bool saved = SaveConfig(pipe, request, conflict);

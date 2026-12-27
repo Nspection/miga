@@ -367,6 +367,10 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
         packet.address.Loopback || (packet.view.tuple.remoteIp >> 24) == 127) return false;
     const auto normalized = NormalizeSyntheticDnsName(question->name);
     if (!normalized || !Qualified(*normalized)) return false;
+    if (!replyServer && config.BlocksDomain(*normalized)) {
+        FailClient(packet, buffers, outputs);
+        return true;
+    }
     const auto& tuple = packet.view.tuple;
     TunnelRouteCache::Ipv4Dns upstream{tuple.remoteIp, tuple.localIp, packet.address.Network.IfIdx};
     if (tuple.ipv6) {
@@ -434,7 +438,8 @@ void SyntheticDnsResolver::RecheckDirectTcp(uint32_t syntheticIp, uint32_t peer,
     if (!name || !config.dnsResolverEnabled || config.fullRoutingServerId) return;
     if (serverOverride) {
         if (*serverOverride) return;
-    } else if (config.Process(process) || (Public(peer) && config.Static(peer)) || config.Domain(*name)) {
+    } else if (config.BlocksProcess(process) || config.Process(process) || config.BlocksDomain(*name) ||
+        config.Domain(*name) || (Public(peer) && (config.BlocksStatic(peer) || config.Static(peer)))) {
         decision.reason = "synthetic_tcp_policy_changed";
         return;
     }
@@ -460,8 +465,12 @@ void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& conf
         server = config.ById(*serverOverride);
         if (!server) return;
     }
-    if (!server && !serverOverride) server = config.Process(process);
     if (!server && !serverOverride) {
+        if (config.BlocksProcess(process)) return;
+        server = config.Process(process);
+    }
+    if (!server && !serverOverride) {
+        if (config.BlocksDomain(*name)) return;
         const auto* domain = config.Domain(*name);
         if (!domain && config.NeedsDirectLookup(nullptr)) {
             const auto* direct = Resolve({*name, 0, upstream, packet.view.tuple.localIp, packet.address.Network.IfIdx},
@@ -471,6 +480,7 @@ void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& conf
             // in the answer just because its profile comes first.
             if (!direct->addresses.empty()) {
                 const auto address = direct->addresses[packet.view.tuple.localPort % direct->addresses.size()];
+                if (Public(address) && config.BlocksStatic(address)) return;
                 if (Public(address)) server = config.Static(address);
             }
         }

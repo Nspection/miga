@@ -49,6 +49,9 @@ namespace MIGA_Agent.Models
         [JsonIgnore]
         internal IReadOnlyList<WorkingRoute>? WorkingRoutes { get; set; }
 
+        [JsonIgnore]
+        internal List<string>? WorkingDomainBlocks { get; set; }
+
         // Input only. The migration consumes this document before any save.
         [JsonPropertyName("routing_lists")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

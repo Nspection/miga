@@ -54,8 +54,9 @@ public static class ClientConfigCodec
         bool hasLegacyVersion = root.TryGetProperty("protocol", out var protocol);
         int version = hasVersion ? ReadVersion(configVersion) : hasLegacyVersion ? ReadVersion(protocol) : 1;
         if (hasVersion && hasLegacyVersion && version != ReadVersion(protocol)) throw Invalid();
+        int routingPolicy = 0;
         if (version == 3 && (!root.TryGetProperty("routing_policy_version", out var policy) ||
-            policy.ValueKind != JsonValueKind.Number || !policy.TryGetInt32(out int routingPolicy) || routingPolicy != 1)) throw Invalid();
+            policy.ValueKind != JsonValueKind.Number || !policy.TryGetInt32(out routingPolicy) || routingPolicy is not (1 or 2))) throw Invalid();
         migrated = hasLegacyVersion || !hasVersion || version == 1;
         var config = new ClientConfig
         {
@@ -70,6 +71,16 @@ public static class ClientConfigCodec
         };
         if (root.TryGetProperty("routing_choices", out var choices))
             config.Choices = choices.Deserialize<RoutingChoices>() ?? throw Invalid();
+        bool hasBlocks = root.TryGetProperty("blocked_routes", out var blocked);
+        if (hasBlocks != (routingPolicy == 2)) throw Invalid();
+        if (hasBlocks)
+        {
+            Fields(blocked, ["redirect_processes", "redirect_domains", "redirect_ips"]);
+            config.WorkingDomainBlocks = ReadRules(blocked, "redirect_domains");
+            if (config.Choices?.RetainWorkingRoutes != true || config.RoutingMode != "split" ||
+                ReadRules(blocked, "redirect_processes").Count + ReadRules(blocked, "redirect_domains").Count +
+                ReadRules(blocked, "redirect_ips").Count == 0) throw Invalid();
+        }
         if (root.TryGetProperty("pending_package_routing", out var routing))
         {
             CheckObject(routing);

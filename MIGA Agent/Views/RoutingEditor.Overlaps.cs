@@ -236,7 +236,9 @@ public partial class RoutingEditor
                 initial = picks;
                 history.Clear();
                 Render();
-                message.Text = "Маршруты сохранены.";
+                message.Text = model.PlanLists().HasBlocks
+                    ? "Маршруты сохранены. Участки без безопасного маршрута заблокированы до назначения сервера."
+                    : "Маршруты сохранены.";
             }
             else message.Text = model.ApplyPreparedError;
         };
@@ -253,9 +255,13 @@ public partial class RoutingEditor
             var otherChanges = model.PendingChanges.Where(change => change.Key is not
                 ("routing-choices" or "rule-lists" or "routing-state") && !change.Key.StartsWith("rules:", StringComparison.Ordinal))
                 .Select(change => change.Text).ToArray();
-            return otherChanges.Length == 0 ? "" :
-                ("При применении также будут сохранены другие ожидающие изменения:" + Environment.NewLine +
-                string.Join(Environment.NewLine, otherChanges));
+            var notes = new List<string>();
+            if (!model.DnsResolverEnabled && conflicts.Any(row => row.Category == "domain"))
+                notes.Add("Для обязательных доменных правил нового формата нужен Fake IP. Пока он выключен, MIGA не выдаёт перехваченные ответы A и AAAA для этих доменов, если у приложения нет своего маршрута.");
+            if (otherChanges.Length > 0)
+                notes.Add("При применении также будут сохранены другие ожидающие изменения:" + Environment.NewLine +
+                    string.Join(Environment.NewLine, otherChanges));
+            return string.Join(Environment.NewLine, notes);
         }
 
         void SelectRows(IEnumerable<RulePlan.Conflict> rows)

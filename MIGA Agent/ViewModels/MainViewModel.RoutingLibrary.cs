@@ -102,6 +102,7 @@ public partial class MainViewModel
             config.RoutingState = _routingState;
             config.Choices = _routingChoices;
             config.WorkingRoutes = _effectiveConfig?.WorkingRoutes;
+            config.WorkingDomainBlocks = _effectiveConfig?.WorkingDomainBlocks;
         }
     }
 

@@ -379,6 +379,7 @@ internal static class UserPackageExchange
 
         var plan = RulePlan.Create(config);
         plan.EnsureUnambiguous();
+        if (plan.HasBlocks) throw new InvalidDataException("Формат miga-user не передаёт заблокированные участки.");
         var rows = new List<SharedServer>();
         foreach (var server in selected)
         {
@@ -457,8 +458,8 @@ internal static class UserPackageExchange
         bool includeRouting, bool includeSettings, string theme)
     {
         var selection = routes.ToArray();
-        if (selection.Length != 0 && RulePlan.Create(config).RequiresPolicy)
-            throw new InvalidDataException("Маршрутам нужен сохранённый приоритет доменов. Формат miga-user его не передаёт. Снимите выбор маршрутов, чтобы выгрузить профиль и настройки.");
+        if (selection.Length != 0 && RulePlan.Create(config) is { } plan && (plan.RequiresPolicy || plan.HasBlocks))
+            throw new InvalidDataException("Формат miga-user не передаёт приоритеты доменов и блокировки спорных участков. Снимите выбор маршрутов, чтобы выгрузить профиль и настройки.");
         var allowed = selection.Length == 0 ? [] : EffectiveRoutes(config).Where(r =>
             r.Kind != RedirectKind.Ip || !r.Value.Contains(':')).ToHashSet();
         var rules = selection.Where(allowed.Contains).ToLookup(route => route.Server);

@@ -30,7 +30,7 @@ cl /nologo /MD /EHsc /std:c++20 /W4 /WX /I miga_client\include /I Shared miga_cl
 if not "%errorlevel%"=="0" exit /b 1
 Build\tests\process-identity-tests.exe
 if not "%errorlevel%"=="0" exit /b 1
-cl /nologo /MD /EHsc /std:c++20 /W3 /I miga_client\include /I Shared %V2INCLUDES% miga_client\tests\RoutingIndexTests.cpp miga_client\src\TunnelDatagram.cpp miga_client\src\TunnelRouteCache.cpp %V2SOURCES% Shared\LogFormat.cpp Shared\LogTime.cpp Shared\Logger.cpp miga_client\src\ConfigManager.cpp /FoBuild\tests\ /FeBuild\tests\routing-index-tests.exe /link ws2_32.lib iphlpapi.lib %V2LIBS%
+cl /nologo /MD /EHsc /std:c++20 /W3 /I miga_client\include /I Shared %V2INCLUDES% miga_client\tests\RoutingIndexTests.cpp miga_client\src\runtime\RuntimeConfig.cpp miga_client\src\TunnelDatagram.cpp miga_client\src\TunnelRouteCache.cpp %V2SOURCES% Shared\LogFormat.cpp Shared\LogTime.cpp Shared\Logger.cpp miga_client\src\ConfigManager.cpp /FoBuild\tests\ /FeBuild\tests\routing-index-tests.exe /link ws2_32.lib iphlpapi.lib %V2LIBS%
 if not "%errorlevel%"=="0" exit /b 1
 Build\tests\routing-index-tests.exe
 if not "%errorlevel%"=="0" exit /b 1

@@ -327,6 +327,7 @@ public partial class MainViewModel
         var desired = CaptureClientConfig();
         var priorPlan = RulePlan.Create(previous.Config);
         desired.WorkingRoutes = priorPlan.HasSafeRoutes ? previous.Config.WorkingRoutes : null;
+        desired.WorkingDomainBlocks = priorPlan.HasSafeRoutes ? previous.Config.WorkingDomainBlocks : null;
         var plan = RulePlan.Create(desired);
         if (!plan.HasSafeRoutes)
         {
@@ -426,6 +427,7 @@ public partial class MainViewModel
 
             committed = true;
             ClearRoutingDraft();
+            desired.WorkingDomainBlocks = plan.BlockedRoutes.RedirectDomains;
             desired.WorkingRoutes = plan.Routes.Select((route, index) => new WorkingRoute(
                 RulePlan.Target(desired.Servers[index]), route.RedirectProcesses.ToArray(),
                 route.RedirectDomains.ToArray(), route.RedirectIps.ToArray())).ToArray();
