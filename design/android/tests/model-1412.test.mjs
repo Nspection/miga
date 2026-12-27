@@ -310,3 +310,34 @@ test('miga-user v2 checks endpoint, versions, route-only invitations and rule ow
   assert.deepEqual(planned.next, before);
   assert.deepEqual(old, before);
 });
+
+
+test('MIGA-47: all 7 AutoRestoreFailureReason and reboot WAITING/RUNNING scenarios are valid', () => {
+  const reasons = [
+    ['reboot-no-profile', 'NO_PROFILE', 'Нет активного сервера для подключения'],
+    ['reboot-invitation-required', 'INVITATION_REQUIRED', 'обновить приглашение MIGA'],
+    ['reboot-invalid-routing', 'INVALID_ROUTING', 'Проверьте правила маршрутизации'],
+    ['reboot-permission-revoked', 'PERMISSION_REVOKED', 'Разрешение VPN было отозвано'],
+    ['reboot-other-vpn', 'OTHER_VPN_ACTIVE', 'Сейчас активен другой VPN'],
+    ['reboot-bg-restricted', 'BACKGROUND_START_RESTRICTED', 'ограничила автозапуск MIGA в фоне'],
+    ['reboot-start-failed', 'START_FAILED', 'Не удалось автоматически запустить VPN']
+  ];
+  for (const [id, reason, fragment] of reasons) {
+    const sc = model.scenario(id);
+    assert.equal(sc.ui.page, 'tunnel');
+    assert.equal(sc.state.autoRestoreFailure, reason);
+    assert.equal(model.autoRestoreReason(sc.state), reason);
+    assert.equal(model.tunnelOn(sc.state.status.phase), false);
+    assert.ok(model.AUTO_RESTORE_REASONS[reason].message.includes(fragment), reason);
+  }
+  const waiting = model.scenario('reboot-waiting');
+  assert.equal(waiting.state.status.phase, 'WAITING');
+  assert.equal(model.tunnelOn(waiting.state.status.phase), true);
+  assert.equal(waiting.state.autoRestoreFailure, null);
+  const running = model.scenario('reboot-running');
+  assert.equal(running.state.status.phase, 'RUNNING');
+  assert.equal(model.tunnelOn(running.state.status.phase), true);
+  assert.equal(running.state.autoRestoreFailure, null);
+  assert.equal(running.state.settings.full.enabled, false);
+  assert.ok(model.hasRoutingRules(running.state.settings, true));
+});

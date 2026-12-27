@@ -233,7 +233,9 @@
       lifecycle: {},
       siteTmp: {},
       routingFault: null,
-      routingPresent: true
+      routingPresent: true,
+      autoRestoreFailure: null,
+      otherVpnActive: false
     };
   }
 
@@ -405,6 +407,71 @@
       c.legacy = true; c.supportsBundle = true; c.serviceVersion = '1.4.2'; c.capabilities = {}; c.serviceActive = true; c.serviceStopped = false;
       if (base.admins[c.id] && base.admins[c.id].vpn) base.admins[c.id].vpn.version = '1.4.2';
       ui = { page: 'vps', sshVpsId: c.id };
+    } else if (id === 'reboot-no-profile') {
+      pFin.enabled = false; pGer.enabled = false; pNl.enabled = false;
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'NO_PROFILE';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-invitation-required') {
+      pFin.requiresInvitation = true; pGer.enabled = false; pNl.enabled = false;
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'INVITATION_REQUIRED';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-invalid-routing') {
+      settings.assignments = {}; settings.ipv4Rules = []; settings.domainRules = [];
+      settings.library.assignments = {};
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'INVALID_ROUTING';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-permission-revoked') {
+      base.prefs.vpnPermission = null;
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'PERMISSION_REVOKED';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-other-vpn') {
+      base.prefs.vpnPermission = 'allowed';
+      base.otherVpnActive = true;
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'OTHER_VPN_ACTIVE';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-bg-restricted') {
+      base.prefs.vpnPermission = 'allowed';
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'BACKGROUND_START_RESTRICTED';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-start-failed') {
+      base.prefs.vpnPermission = 'allowed';
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'START_FAILED';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-waiting') {
+      base.prefs.vpnPermission = 'allowed';
+      base.appliedSettings = clone(settings);
+      base.autoRestoreFailure = null;
+      base.status = idleStatus();
+      base.status.phase = 'WAITING';
+      base.status.message = 'Нет сети · ожидание подключения';
+      base.status.servers = {
+        [P.fin]: { state: 'WAITING_NETWORK', revision: 30, stats: { sent: 0, received: 0, lastReplyMillis: 0 }, noResponse: false, refusalReason: 0, retryAfterMs: 0 },
+        [P.ger]: { state: 'WAITING_NETWORK', revision: 30, stats: { sent: 0, received: 0, lastReplyMillis: 0 }, noResponse: false, refusalReason: 0, retryAfterMs: 0 }
+      };
+      base.journal.lines = ['2026-12-27T05:00:01Z  WAITING'];
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-running') {
+      base.prefs.vpnPermission = 'allowed';
+      pFin.access37 = { protocol: 'MIGA 3.0', pinned: true };
+      base.appliedSettings = clone(settings);
+      base.autoRestoreFailure = null;
+      base.status = activeStatus('RUNNING');
+      base.journal.lines = ['2026-12-27T05:00:02Z  RUNNING'];
+      ui = { page: 'tunnel' };
     }
     return { state: base, ui };
   }
@@ -741,6 +808,49 @@
     return null;
   }
   const validRuleSource = (text) => { try { const u = new URL(text); return text.length <= 1024 && u.protocol === 'https:' && !!u.host && !u.username && !u.password && !u.search && !u.hash && text.split('?')[0].split('#')[0].length === text.length; } catch (_) { return false; } };
+  const AUTO_RESTORE_REASONS = {
+    NO_PROFILE: {
+      reason: 'NO_PROFILE',
+      message: 'Нет активного сервера для подключения. Выберите или добавьте сервер и включите VPN.',
+      actions: ['servers', 'dismiss']
+    },
+    INVITATION_REQUIRED: {
+      reason: 'INVITATION_REQUIRED',
+      message: 'Для выбранного сервера требуется обновить приглашение MIGA.',
+      actions: ['servers', 'dismiss']
+    },
+    INVALID_ROUTING: {
+      reason: 'INVALID_ROUTING',
+      message: 'Проверьте правила маршрутизации: нет активных правил, есть конфликт или выбранные приложения не установлены.',
+      actions: ['routes', 'dismiss']
+    },
+    PERMISSION_REVOKED: {
+      reason: 'PERMISSION_REVOKED',
+      message: 'Разрешение VPN было отозвано. Нажмите «Включить VPN», чтобы выдать разрешение системе.',
+      actions: ['enable', 'dismiss']
+    },
+    OTHER_VPN_ACTIVE: {
+      reason: 'OTHER_VPN_ACTIVE',
+      message: 'Сейчас активен другой VPN. Отключите его в настройках системы или включите MIGA вручную.',
+      actions: ['enable', 'vpnSettings', 'dismiss']
+    },
+    BACKGROUND_START_RESTRICTED: {
+      reason: 'BACKGROUND_START_RESTRICTED',
+      message: 'Система ограничила автозапуск MIGA в фоне. Включите VPN вручную или разрешите фоновую работу в настройках батареи.',
+      actions: ['enable', 'dismiss']
+    },
+    START_FAILED: {
+      reason: 'START_FAILED',
+      message: 'Не удалось автоматически запустить VPN. Попробуйте включить его вручную.',
+      actions: ['enable', 'dismiss']
+    }
+  };
+  const autoRestoreReason = (s) => {
+    const raw = s && s.autoRestoreFailure;
+    if (!raw) return null;
+    const code = typeof raw === 'string' ? raw : raw.reason;
+    return AUTO_RESTORE_REASONS[code] ? code : null;
+  };
   const formatters = {
     dateRu: (epoch) => { try { return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(epoch * 1000)); } catch (_) { return ''; } },
     mb: (bytes) => Math.ceil((bytes || 0) / 1048576) + ' МБ',
@@ -748,5 +858,5 @@
     iso: (now) => new Date((now || Date.now()) * 1000).toISOString()
   };
 
-  M.model = { SHA, PREVIOUS_SHA, VERSION, VERSION_CODE, P, L, APP_CATALOG, FILE_SAMPLES, DEFAULT_RULE_SOURCE, OFFICIAL_UPDATE_ORIGIN, DEMO_PACKAGE, catalogItems, clone, same, esc, nowSec, uuid, rand, stripTrail, baseSettings, emptySettings, idleStatus, activeStatus, releaseA, freshAdmins, freshSite, makeBase, scenario, routeProfiles, enabledVpnProfiles, primaryProfile, profileById, manualList, activeLists, listCount, routingCounter, routingLabel, hasRoutingRules, parseIPv4, ipnum, ipv4IntToText, validIpRule, canonicalIp, validDomainPattern, normDomain, domainOverlap, serverLabels, routePlan, listConflictSummary, usedProfileIds, sameRoutes, checkWrite, ordinaryRoutes, compileRoutes, switchRoutes, ruleTransfers, transferDescription, routingRows, statusPhaseLabel, connectionLabel, busyDescription, warmupLabel, themeLabel, protocolLabel, activePhase, tunnelOn, editsLocked, normalizeUpdateOrigin, updateOriginError, validRuleSource, formatters };
+  M.model = { SHA, PREVIOUS_SHA, VERSION, VERSION_CODE, P, L, APP_CATALOG, FILE_SAMPLES, DEFAULT_RULE_SOURCE, OFFICIAL_UPDATE_ORIGIN, DEMO_PACKAGE, AUTO_RESTORE_REASONS, autoRestoreReason, catalogItems, clone, same, esc, nowSec, uuid, rand, stripTrail, baseSettings, emptySettings, idleStatus, activeStatus, releaseA, freshAdmins, freshSite, makeBase, scenario, routeProfiles, enabledVpnProfiles, primaryProfile, profileById, manualList, activeLists, listCount, routingCounter, routingLabel, hasRoutingRules, parseIPv4, ipnum, ipv4IntToText, validIpRule, canonicalIp, validDomainPattern, normDomain, domainOverlap, serverLabels, routePlan, listConflictSummary, usedProfileIds, sameRoutes, checkWrite, ordinaryRoutes, compileRoutes, switchRoutes, ruleTransfers, transferDescription, routingRows, statusPhaseLabel, connectionLabel, busyDescription, warmupLabel, themeLabel, protocolLabel, activePhase, tunnelOn, editsLocked, normalizeUpdateOrigin, updateOriginError, validRuleSource, formatters };
 })(window);

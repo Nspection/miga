@@ -2557,6 +2557,13 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
 .removal45-note { margin:8px 0; overflow-wrap:anywhere }
 .removal45-editor-note { padding:0 12px }
 
+.tunnel-page .notice-card + .notice-card{margin-top:8px}
+.restore-failure-card{background:color-mix(in srgb,var(--error-container) 62%,var(--surface));border-color:color-mix(in srgb,var(--error) 45%,var(--outline-variant));color:var(--on-surface);gap:8px;padding:10px 12px}
+#phone-frame[data-dark=&quot;true&quot;] .restore-failure-card{background:color-mix(in srgb,var(--error-container) 34%,var(--surface-variant));border-color:color-mix(in srgb,var(--error) 55%,var(--outline-variant));color:var(--on-surface)}
+.restore-failure-icon{color:var(--error);display:inline-flex;align-items:center;justify-content:center;flex:none;margin-top:1px}
+.restore-failure-body{color:var(--on-surface-variant);line-height:1.4}
+.restore-failure-actions{padding-left:28px;gap:6px}
+
 .vpn-diagnostics &gt; div,
 .page-pad:has([data-act=&quot;exportButton&quot;]) &gt; .fs14,
 .update-details .fs16 {
@@ -3951,7 +3958,9 @@ window.recovery39 = (() =&gt; {
       lifecycle: {},
       siteTmp: {},
       routingFault: null,
-      routingPresent: true
+      routingPresent: true,
+      autoRestoreFailure: null,
+      otherVpnActive: false
     };
   }
 
@@ -4123,6 +4132,71 @@ window.recovery39 = (() =&gt; {
       c.legacy = true; c.supportsBundle = true; c.serviceVersion = '1.4.2'; c.capabilities = {}; c.serviceActive = true; c.serviceStopped = false;
       if (base.admins[c.id] &amp;&amp; base.admins[c.id].vpn) base.admins[c.id].vpn.version = '1.4.2';
       ui = { page: 'vps', sshVpsId: c.id };
+    } else if (id === 'reboot-no-profile') {
+      pFin.enabled = false; pGer.enabled = false; pNl.enabled = false;
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'NO_PROFILE';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-invitation-required') {
+      pFin.requiresInvitation = true; pGer.enabled = false; pNl.enabled = false;
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'INVITATION_REQUIRED';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-invalid-routing') {
+      settings.assignments = {}; settings.ipv4Rules = []; settings.domainRules = [];
+      settings.library.assignments = {};
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'INVALID_ROUTING';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-permission-revoked') {
+      base.prefs.vpnPermission = null;
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'PERMISSION_REVOKED';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-other-vpn') {
+      base.prefs.vpnPermission = 'allowed';
+      base.otherVpnActive = true;
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'OTHER_VPN_ACTIVE';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-bg-restricted') {
+      base.prefs.vpnPermission = 'allowed';
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'BACKGROUND_START_RESTRICTED';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-start-failed') {
+      base.prefs.vpnPermission = 'allowed';
+      base.appliedSettings = clone(settings);
+      base.status = idleStatus();
+      base.autoRestoreFailure = 'START_FAILED';
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-waiting') {
+      base.prefs.vpnPermission = 'allowed';
+      base.appliedSettings = clone(settings);
+      base.autoRestoreFailure = null;
+      base.status = idleStatus();
+      base.status.phase = 'WAITING';
+      base.status.message = 'Нет сети · ожидание подключения';
+      base.status.servers = {
+        [P.fin]: { state: 'WAITING_NETWORK', revision: 30, stats: { sent: 0, received: 0, lastReplyMillis: 0 }, noResponse: false, refusalReason: 0, retryAfterMs: 0 },
+        [P.ger]: { state: 'WAITING_NETWORK', revision: 30, stats: { sent: 0, received: 0, lastReplyMillis: 0 }, noResponse: false, refusalReason: 0, retryAfterMs: 0 }
+      };
+      base.journal.lines = ['2026-12-27T05:00:01Z  WAITING'];
+      ui = { page: 'tunnel' };
+    } else if (id === 'reboot-running') {
+      base.prefs.vpnPermission = 'allowed';
+      pFin.access37 = { protocol: 'MIGA 3.0', pinned: true };
+      base.appliedSettings = clone(settings);
+      base.autoRestoreFailure = null;
+      base.status = activeStatus('RUNNING');
+      base.journal.lines = ['2026-12-27T05:00:02Z  RUNNING'];
+      ui = { page: 'tunnel' };
     }
     return { state: base, ui };
   }
@@ -4459,6 +4533,49 @@ window.recovery39 = (() =&gt; {
     return null;
   }
   const validRuleSource = (text) =&gt; { try { const u = new URL(text); return text.length &lt;= 1024 &amp;&amp; u.protocol === 'https:' &amp;&amp; !!u.host &amp;&amp; !u.username &amp;&amp; !u.password &amp;&amp; !u.search &amp;&amp; !u.hash &amp;&amp; text.split('?')[0].split('#')[0].length === text.length; } catch (_) { return false; } };
+  const AUTO_RESTORE_REASONS = {
+    NO_PROFILE: {
+      reason: 'NO_PROFILE',
+      message: 'Нет активного сервера для подключения. Выберите или добавьте сервер и включите VPN.',
+      actions: ['servers', 'dismiss']
+    },
+    INVITATION_REQUIRED: {
+      reason: 'INVITATION_REQUIRED',
+      message: 'Для выбранного сервера требуется обновить приглашение MIGA.',
+      actions: ['servers', 'dismiss']
+    },
+    INVALID_ROUTING: {
+      reason: 'INVALID_ROUTING',
+      message: 'Проверьте правила маршрутизации: нет активных правил, есть конфликт или выбранные приложения не установлены.',
+      actions: ['routes', 'dismiss']
+    },
+    PERMISSION_REVOKED: {
+      reason: 'PERMISSION_REVOKED',
+      message: 'Разрешение VPN было отозвано. Нажмите «Включить VPN», чтобы выдать разрешение системе.',
+      actions: ['enable', 'dismiss']
+    },
+    OTHER_VPN_ACTIVE: {
+      reason: 'OTHER_VPN_ACTIVE',
+      message: 'Сейчас активен другой VPN. Отключите его в настройках системы или включите MIGA вручную.',
+      actions: ['enable', 'vpnSettings', 'dismiss']
+    },
+    BACKGROUND_START_RESTRICTED: {
+      reason: 'BACKGROUND_START_RESTRICTED',
+      message: 'Система ограничила автозапуск MIGA в фоне. Включите VPN вручную или разрешите фоновую работу в настройках батареи.',
+      actions: ['enable', 'dismiss']
+    },
+    START_FAILED: {
+      reason: 'START_FAILED',
+      message: 'Не удалось автоматически запустить VPN. Попробуйте включить его вручную.',
+      actions: ['enable', 'dismiss']
+    }
+  };
+  const autoRestoreReason = (s) =&gt; {
+    const raw = s &amp;&amp; s.autoRestoreFailure;
+    if (!raw) return null;
+    const code = typeof raw === 'string' ? raw : raw.reason;
+    return AUTO_RESTORE_REASONS[code] ? code : null;
+  };
   const formatters = {
     dateRu: (epoch) =&gt; { try { return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(epoch * 1000)); } catch (_) { return ''; } },
     mb: (bytes) =&gt; Math.ceil((bytes || 0) / 1048576) + ' МБ',
@@ -4466,7 +4583,7 @@ window.recovery39 = (() =&gt; {
     iso: (now) =&gt; new Date((now || Date.now()) * 1000).toISOString()
   };
 
-  M.model = { SHA, PREVIOUS_SHA, VERSION, VERSION_CODE, P, L, APP_CATALOG, FILE_SAMPLES, DEFAULT_RULE_SOURCE, OFFICIAL_UPDATE_ORIGIN, DEMO_PACKAGE, catalogItems, clone, same, esc, nowSec, uuid, rand, stripTrail, baseSettings, emptySettings, idleStatus, activeStatus, releaseA, freshAdmins, freshSite, makeBase, scenario, routeProfiles, enabledVpnProfiles, primaryProfile, profileById, manualList, activeLists, listCount, routingCounter, routingLabel, hasRoutingRules, parseIPv4, ipnum, ipv4IntToText, validIpRule, canonicalIp, validDomainPattern, normDomain, domainOverlap, serverLabels, routePlan, listConflictSummary, usedProfileIds, sameRoutes, checkWrite, ordinaryRoutes, compileRoutes, switchRoutes, ruleTransfers, transferDescription, routingRows, statusPhaseLabel, connectionLabel, busyDescription, warmupLabel, themeLabel, protocolLabel, activePhase, tunnelOn, editsLocked, normalizeUpdateOrigin, updateOriginError, validRuleSource, formatters };
+  M.model = { SHA, PREVIOUS_SHA, VERSION, VERSION_CODE, P, L, APP_CATALOG, FILE_SAMPLES, DEFAULT_RULE_SOURCE, OFFICIAL_UPDATE_ORIGIN, DEMO_PACKAGE, AUTO_RESTORE_REASONS, autoRestoreReason, catalogItems, clone, same, esc, nowSec, uuid, rand, stripTrail, baseSettings, emptySettings, idleStatus, activeStatus, releaseA, freshAdmins, freshSite, makeBase, scenario, routeProfiles, enabledVpnProfiles, primaryProfile, profileById, manualList, activeLists, listCount, routingCounter, routingLabel, hasRoutingRules, parseIPv4, ipnum, ipv4IntToText, validIpRule, canonicalIp, validDomainPattern, normDomain, domainOverlap, serverLabels, routePlan, listConflictSummary, usedProfileIds, sameRoutes, checkWrite, ordinaryRoutes, compileRoutes, switchRoutes, ruleTransfers, transferDescription, routingRows, statusPhaseLabel, connectionLabel, busyDescription, warmupLabel, themeLabel, protocolLabel, activePhase, tunnelOn, editsLocked, normalizeUpdateOrigin, updateOriginError, validRuleSource, formatters };
 })(window);
 
 
@@ -4910,6 +5027,8 @@ window.recovery39 = (() =&gt; {
     A.state.manualActivation ??= {};
     A.state.theme.committedChoice ??= A.state.theme.choice;
     A.state.journal.savedWarmup ??= clone(A.state.journal.warmup);
+    if (!('autoRestoreFailure' in A.state)) A.state.autoRestoreFailure = null;
+    if (!('otherVpnActive' in A.state)) A.state.otherVpnActive = false;
   };
   A.dirty = () =&gt; !M.model.same(draftProjection(A.state.settings), draftProjection(A.state.savedSettings)) ||
     !M.model.same(A.state.journal.warmup, A.state.journal.savedWarmup);
@@ -5046,6 +5165,10 @@ window.recovery39 = (() =&gt; {
     if (prev !== phase) A.appendJournal(phase);
     if (opts.servers) A.state.status.servers = opts.servers;
     if (opts.readyCount != null) A.state.status.readyCount = opts.readyCount;
+    if (M.model.tunnelOn(phase) &amp;&amp; phase !== 'WAITING' &amp;&amp; phase !== 'NETWORK_LOST') {
+      A.state.autoRestoreFailure = null;
+      A.state.otherVpnActive = false;
+    }
   };
 })(window);
 
@@ -5960,6 +6083,26 @@ window.recovery39 = (() =&gt; {
     return '';
   };
 
+  S.autoRestoreNotice = function () {
+    const s = A.state, phase = s.status.phase;
+    const reason = model.autoRestoreReason(s);
+    if (!reason || model.tunnelOn(phase) || A.ui.exitPrompt || A.ui.splitPrompt || A.ui.conflictPrompt) return '';
+    const spec = model.AUTO_RESTORE_REASONS[reason];
+    if (!spec) return '';
+    const busy = A.ui.applying || ['PREPARING', 'STARTING', 'STOPPING'].includes(phase);
+    const buttons = spec.actions.map((kind) =&gt; {
+      if (kind === 'servers') return '&lt;button type=&quot;button&quot; class=&quot;btn filled small&quot; data-act=&quot;autoRestoreGoServers&quot;' + (A.ui.applying ? ' disabled' : '') + '&gt;К серверам&lt;/button&gt;';
+      if (kind === 'routes') return '&lt;button type=&quot;button&quot; class=&quot;btn filled small&quot; data-act=&quot;autoRestoreGoRoutes&quot;' + (A.ui.applying ? ' disabled' : '') + '&gt;К маршрутам&lt;/button&gt;';
+      if (kind === 'enable') return '&lt;button type=&quot;button&quot; class=&quot;btn filled small&quot; data-act=&quot;autoRestoreEnableVpn&quot;' + (busy ? ' disabled' : '') + '&gt;Включить VPN&lt;/button&gt;';
+      if (kind === 'vpnSettings') return '&lt;button type=&quot;button&quot; class=&quot;btn outlined small&quot; data-act=&quot;openSystemVpnSettings&quot;' + (A.ui.applying ? ' disabled' : '') + '&gt;Настройки VPN&lt;/button&gt;';
+      return '&lt;button type=&quot;button&quot; class=&quot;textbtn small&quot; data-act=&quot;dismissAutoRestoreFailure&quot;&gt;Скрыть&lt;/button&gt;';
+    }).join('');
+    return '&lt;div class=&quot;notice-card restore-failure-card&quot; role=&quot;region&quot; aria-label=&quot;VPN не восстановился после перезагрузки&quot; data-testid=&quot;auto-restore-failure-card&quot; data-reason=&quot;' + esc(reason) + '&quot;&gt;' +
+      '&lt;div class=&quot;row gap8&quot; style=&quot;align-items:flex-start&quot;&gt;&lt;span class=&quot;restore-failure-icon&quot; aria-hidden=&quot;true&quot;&gt;' + C.icon('warn', 20) + '&lt;/span&gt;' +
+      '&lt;div class=&quot;grow stack gap4&quot;&gt;&lt;div class=&quot;notice-title&quot;&gt;VPN не восстановился после перезагрузки&lt;/div&gt;&lt;div class=&quot;fs13 restore-failure-body&quot;&gt;' + esc(spec.message) + '&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;' +
+      '&lt;div class=&quot;row wrap restore-failure-actions&quot;&gt;' + buttons + '&lt;/div&gt;&lt;/div&gt;';
+  };
+
   function serverStateText(profile) {
     if (!profile.enabled) return 'Отключён';
     if (profile.requiresInvitation) return 'Требуется приглашение miga2';
@@ -5990,6 +6133,7 @@ window.recovery39 = (() =&gt; {
     let inner = '';
     inner += C.header('MIGA', { settings: true });
     inner += S.updateNotice();
+    inner += S.autoRestoreNotice();
     if (incompatible &amp;&amp; !changedProtocol) {
       inner += '&lt;div class=&quot;fs14&quot;&gt;Сервер не поддерживает 3.0. В настройках выберите «Автоматически» и подключитесь снова.&lt;/div&gt;' + C.textbtn('Открыть настройки', 'openSettingsForProtocol');
     }
@@ -6455,6 +6599,28 @@ window.recovery39 = (() =&gt; {
   MR.warmup = () =&gt; { const m = A.ui.modal; const body = '&lt;div class=&quot;fs14&quot;&gt;Пакетов перед BIND&lt;/div&gt;&lt;div class=&quot;row&quot;&gt;' + [0, 1, 6].map((v) =&gt; '&lt;button type=&quot;button&quot; class=&quot;option-row&quot; style=&quot;flex:1&quot; data-act=&quot;setWarmupCount&quot; data-value=&quot;' + v + '&quot;&gt;' + C.radioHtml(Number(m.count) === v, 'noop') + '&lt;span&gt;' + v + '&lt;/span&gt;&lt;/button&gt;').join('') + '&lt;/div&gt;' + C.vpsInput('Размер, байт (1–1400)', m.size, 'ui.modal.size') + C.vpsInput('Заполнение, hex 00–FF', m.fill, 'ui.modal.fill') + '&lt;div class=&quot;fs12 ' + (String(m.fill).toLowerCase() === '00' ? 'muted' : 'error-text') + '&quot;&gt;Подтверждены только нули 0x00; другое содержимое ломает эффект (6/120).&lt;/div&gt;' + (Number(m.count) &gt; 1 ? C.vpsInput('Пауза между пакетами, мс', m.pause, 'ui.modal.pause') : '') + '&lt;div class=&quot;fs14&quot;&gt;Содержимое&lt;/div&gt;&lt;div class=&quot;row&quot;&gt;&lt;button type=&quot;button&quot; class=&quot;option-row&quot; style=&quot;flex:1&quot; data-act=&quot;setWarmupContent&quot; data-value=&quot;0&quot;&gt;' + C.radioHtml(!m.handshake, 'noop') + '&lt;span&gt;Нули 0x00&lt;/span&gt;&lt;/button&gt;&lt;button type=&quot;button&quot; class=&quot;option-row&quot; style=&quot;flex:1&quot; data-act=&quot;setWarmupContent&quot; data-value=&quot;1&quot;&gt;' + C.radioHtml(m.handshake, 'noop') + '&lt;span&gt;Handshake&lt;/span&gt;&lt;/button&gt;&lt;/div&gt;'; return C.dialog('Подготовка UDP-пути (LTE)', '&lt;div class=&quot;stack gap8&quot;&gt;' + body + '&lt;/div&gt;', C.textbtn('Отмена', 'closeModal') + C.textbtn('Сохранить', 'saveWarmup'), { cls: 'wide' }); };
   MR.journal = () =&gt; C.dialog('Журнал VPN', '&lt;div class=&quot;pre fs13 mono&quot;&gt;' + esc(A.ui.modal.content) + '&lt;/div&gt;', C.textbtn('Закрыть', 'closeModal'));
   MR.externalGithub = () =&gt; C.dialog('Открыть GitHub?', '&lt;div&gt;Внешний браузер: &lt;span class=&quot;mono break&quot;&gt;' + esc(A.ui.modal.url) + '&lt;/span&gt;. Переход имитируется; сетевой запрос не выполняется.&lt;/div&gt;', C.textbtn('Отмена', 'closeModal') + C.textbtn('Открыть', 'githubSimulatedOpen'));
+  ACT.dismissAutoRestoreFailure = () =&gt; { A.state.autoRestoreFailure = null; };
+  ACT.autoRestoreGoServers = () =&gt; { ACT.navPage({ page: 'servers' }); };
+  ACT.autoRestoreGoRoutes = () =&gt; { ACT.navPage({ page: 'routes' }); };
+  ACT.autoRestoreEnableVpn = () =&gt; { ACT.requestStart(); };
+  ACT.openSystemVpnSettings = () =&gt; { A.openModal({ kind: 'systemVpnSettings' }); };
+  ACT.disableOtherVpnSim = () =&gt; { A.state.otherVpnActive = false; A.toast('Сторонний VPN отключён (имитация)'); };
+  ACT.systemVpnConnectMiga = () =&gt; { A.state.otherVpnActive = false; A.closeModal(); ACT.requestStart(); };
+  MR.systemVpnSettings = () =&gt; {
+    const otherOn = !!A.state.otherVpnActive;
+    const body = '&lt;div class=&quot;stack gap8&quot;&gt;' +
+      '&lt;div class=&quot;fs13 muted&quot;&gt;Системный экран Android (Настройки → Сеть и интернет → VPN) · имитация.&lt;/div&gt;' +
+      '&lt;div class=&quot;variant-panel&quot;&gt;' +
+      '&lt;div class=&quot;variant-row&quot;&gt;&lt;div class=&quot;grow stack gap4&quot;&gt;&lt;div class=&quot;vr-label&quot;&gt;Сторонний VPN&lt;/div&gt;&lt;div class=&quot;vr-detail&quot;&gt;' + (otherOn ? 'Активен · блокирует автозапуск MIGA' : 'Отключён') + '&lt;/div&gt;&lt;/div&gt;' +
+      (otherOn ? '&lt;button type=&quot;button&quot; class=&quot;btn outlined small&quot; data-act=&quot;disableOtherVpnSim&quot;&gt;Отключить&lt;/button&gt;' : '&lt;span class=&quot;fs12 muted&quot;&gt;Выкл&lt;/span&gt;') + '&lt;/div&gt;' +
+      C.divider +
+      '&lt;div class=&quot;variant-row&quot;&gt;&lt;div class=&quot;grow stack gap4&quot;&gt;&lt;div class=&quot;vr-label&quot;&gt;MIGA&lt;/div&gt;&lt;div class=&quot;vr-detail&quot;&gt;Готов к подключению вручную&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;' +
+      '&lt;/div&gt;&lt;/div&gt;';
+    return C.dialog('Настройки VPN системы', body,
+      C.textbtn('Закрыть', 'closeModal') + C.btn('Включить MIGA', 'systemVpnConnectMiga', {}, { cls: 'filled small' }),
+      { cls: 'wide' });
+  };
+
   ACT.githubSimulatedOpen = () =&gt; { A.closeModal(); A.toast('Внешний браузер: github.com/exzod-ik/miga'); };
 })(window);
 
@@ -8860,7 +9026,8 @@ window.recovery39 = (() =&gt; {
     const val = (id, v) =&gt; 'id=&quot;' + id + '&quot;';
     const opts = (arr, cur) =&gt; arr.map(([v, l]) =&gt; '&lt;option value=&quot;' + esc(v) + '&quot; ' + (String(cur) === String(v) ? 'selected' : '') + '&gt;' + esc(l) + '&lt;/option&gt;').join('');
     const pageOptions = [['tunnel', 'Туннель'], ['primaryServer', 'Основной сервер'], ['servers', 'Серверы'], ['serverDetails', 'Настройки сервера'], ['vps', 'Администрирование'], ['transfer', 'Импорт / Экспорт'], ['routes', 'Маршрутизация'], ['settings', 'Настройки'], ['diagnostics', 'Диагностика'], ['about', 'О приложении'], ['updates', 'Обновления'], ['updateSource', 'Источник обновлений']];
-    const scenarios = [['work', 'Рабочий набор (3 сервера)'], ['clean', 'Чистая установка'], ['migration', 'Миграция 1.3 · требуется miga2'], ['full', 'Полный режим · строгий'], ['conflict', 'Конфликт маршрутов'], ['tunnel', 'Туннель подтверждён'], ['servers-errors', 'Серверы: лимиты и нет ответа'], ['admin', 'VPS · SSH владельца'], ['admin-miga', 'VPS · администрирование по MIGA'], ['admin-server', 'Управление сервером · приглашения'], ['site', 'Сайт загрузок'], ['site-first', 'Сайт с нуля · первый владелец'], ['site-sync', 'Сайт · неизвестный исход sync'], ['site-legacy-sync', 'Сайт · legacy-синхронизация'], ['vps-multi-ssh', 'VPS · несколько SSH-endpoint'], ['vps-unknown', 'VPS · неизвестный исход службы'], ['vps-legacy', 'VPS · legacy-служба 1.4.2'], ['updates', 'Обновление 1.4.13 доступно'], ['update-download', 'Обновление · загрузка'], ['update-permission', 'Обновление · нужно разрешение'], ['update-cached', 'Обновление · проверенный пакет уже скачан'], ['update-error', 'Обновление · ошибка проверки'], ['update-success', 'Обновление · успех'], ['routing-manual', 'Маршруты · ручные правила сервера'], ['routing-advanced', 'Маршруты · расширенный экран'], ['routing-lists-empty', 'Маршруты · библиотека списков пуста'], ['routing-lists-conflict', 'Маршруты · конфликт списков при LISTS'], ['routing-unavailable', 'Маршруты · повреждённая библиотека (unavailable)'], ['routing-unavailable-one', 'Маршруты · повреждённая библиотека · 1 профиль'], ['routing-unavailable-empty', 'Маршруты · повреждённая библиотека · 0 профилей'], ['routing-ip-domain-conflict', 'Маршруты · IP и доменные пересечения'], ['routing-legacy-flat', 'Маршруты · legacy без routing-документа'], ['rule-editor', 'Редактор списка правил'], ['catalog', 'Каталог списков'], ['transfer', 'Импорт / Экспорт'], ['updates-source', 'Источник обновлений'], ['diagnostics', 'Диагностика · нет ответа'], ['settings', 'Настройки · параметры соединения'], ['about', 'О приложении'], ['tools', 'Только приложения (DIRECT недоступен)']];
+    const scenarios = [['work', 'Рабочий набор (3 сервера)'], ['clean', 'Чистая установка'], ['migration', 'Миграция 1.3 · требуется miga2'], ['full', 'Полный режим · строгий'], ['conflict', 'Конфликт маршрутов'], ['tunnel', 'Туннель подтверждён'], ['reboot-no-profile', 'MIGA-47 · Перезагрузка: NO_PROFILE'], ['reboot-invitation-required', 'MIGA-47 · Перезагрузка: INVITATION_REQUIRED'], ['reboot-invalid-routing', 'MIGA-47 · Перезагрузка: INVALID_ROUTING'], ['reboot-permission-revoked', 'MIGA-47 · Перезагрузка: PERMISSION_REVOKED'], ['reboot-other-vpn', 'MIGA-47 · Перезагрузка: OTHER_VPN_ACTIVE'], ['reboot-bg-restricted', 'MIGA-47 · Перезагрузка: BACKGROUND_START_RESTRICTED'], ['reboot-start-failed', 'MIGA-47 · Перезагрузка: START_FAILED'], ['reboot-waiting', 'MIGA-47 · После перезагрузки: WAITING'], ['reboot-running', 'MIGA-47 · После перезагрузки: RUNNING'], ['servers-errors', 'Серверы: лимиты и нет ответа'], ['admin', 'VPS · SSH владельца'], ['admin-miga', 'VPS · администрирование по MIGA'], ['admin-server', 'Управление сервером · приглашения'], ['site', 'Сайт загрузок'], ['site-first', 'Сайт с нуля · первый владелец'], ['site-sync', 'Сайт · неизвестный исход sync'], ['site-legacy-sync', 'Сайт · legacy-синхронизация'], ['vps-multi-ssh', 'VPS · несколько SSH-endpoint'], ['vps-unknown', 'VPS · неизвестный исход службы'], ['vps-legacy', 'VPS · legacy-служба 1.4.2'], ['updates', 'Обновление 1.4.13 доступно'], ['update-download', 'Обновление · загрузка'], ['update-permission', 'Обновление · нужно разрешение'], ['update-cached', 'Обновление · проверенный пакет уже скачан'], ['update-error', 'Обновление · ошибка проверки'], ['update-success', 'Обновление · успех'], ['routing-manual', 'Маршруты · ручные правила сервера'], ['routing-advanced', 'Маршруты · расширенный экран'], ['routing-lists-empty', 'Маршруты · библиотека списков пуста'], ['routing-lists-conflict', 'Маршруты · конфликт списков при LISTS'], ['routing-unavailable', 'Маршруты · повреждённая библиотека (unavailable)'], ['routing-unavailable-one', 'Маршруты · повреждённая библиотека · 1 профиль'], ['routing-unavailable-empty', 'Маршруты · повреждённая библиотека · 0 профилей'], ['routing-ip-domain-conflict', 'Маршруты · IP и доменные пересечения'], ['routing-legacy-flat', 'Маршруты · legacy без routing-документа'], ['rule-editor', 'Редактор списка правил'], ['catalog', 'Каталог списков'], ['transfer', 'Импорт / Экспорт'], ['updates-source', 'Источник обновлений'], ['diagnostics', 'Диагностика · нет ответа'], ['settings', 'Настройки · параметры соединения'], ['about', 'О приложении'], ['tools', 'Только приложения (DIRECT недоступен)']];
+    const miga47Scenarios = [['reboot-no-profile', 'NO_PROFILE'], ['reboot-invitation-required', 'INVITATION_REQUIRED'], ['reboot-invalid-routing', 'INVALID_ROUTING'], ['reboot-permission-revoked', 'PERMISSION_REVOKED'], ['reboot-other-vpn', 'OTHER_VPN_ACTIVE'], ['reboot-bg-restricted', 'BG_RESTRICTED'], ['reboot-start-failed', 'START_FAILED'], ['reboot-waiting', 'WAITING (сеть)'], ['reboot-running', 'RUNNING (восст.)']];
     const checks = [['updateCheckFail', 'Обновление: ошибка проверки сети'], ['updateNeedPermission', 'Обновление: нужно разрешение'], ['updateVerifyFail', 'Обновление: подпись не подтверждена'], ['updateSignerFail', 'Обновление: другой ключ подписи'], ['updateInstallFail', 'Обновление: сбой установки'], ['allowLocalSource', 'Показывать локальные файлы стенда'], ['applyErrorSim', 'Применение: ошибка'], ['ruleSaveFail', 'Сохранение списка: ошибка записи'], ['externalOpenFail', 'Внешняя ссылка: ошибка'], ['cameraUnavailable', 'Камера недоступна'], ['administrationUnavailable', 'Хранилище администрирования: ошибка чтения'], ['administrationWriteFail', 'Хранилище администрирования: ошибка записи'], ['invitationUnknownOnce', 'Приглашение: неизвестный исход активации'], ['invitationProofConfirmed', 'Приглашение: подтверждён ранее выданный доступ'], ['invitationRecordUnavailable', 'Приглашение: запись журнала недоступна'], ['invitationSaveFail', 'Приглашение: ошибка сохранения'], ['metadataSaveFail', 'Имя сервера: ошибка записи'], ['siteOwnerFailOnce', 'Сайт: сбой создания владельца (один раз)'], ['siteOwnerTaken', 'Сайт: логин владельца занят'], ['siteSyncUnknownOnce', 'Сайт: sync → неизвестный исход (один раз)'], ['siteRecoverError', 'Сайт: recovery → ошибка по коду'], ['vpsOutcomeUnknownOnce', 'VPS: неизвестный исход действия (один раз)'], ['vpsRecoverError', 'VPS: recovery → ошибка по коду']];
     const serverErrors = [['', 'Нет'], ['revision_conflict', 'revision_conflict'], ['invalid_dns_server', 'invalid_dns_server'], ['dns_apply_failed', 'dns_apply_failed'], ['admin_timeout', 'admin_timeout'], ['control_ports_busy', 'control_ports_busy'], ['client_revoked', 'client_revoked'], ['probe_busy', 'probe_busy'], ['admin_retry_mismatch', 'admin_retry_mismatch'], ['permission_denied', 'permission_denied']];
     const updateErrors = [['', 'Нет'], ['UPD_TLS', 'UPD_TLS'], ['UPD_FETCH', 'UPD_FETCH'], ['UPD_NO_MANIFEST', 'UPD_NO_MANIFEST'], ['UPD_SOURCE_UNREACHABLE', 'UPD_SOURCE_UNREACHABLE'], ['UPD_STORAGE', 'UPD_STORAGE'], ['UPD_REVOKED', 'UPD_REVOKED'], ['UPD_KEY_REVOKED', 'UPD_KEY_REVOKED'], ['UPD_REVOKED_OFFERED', 'UPD_REVOKED_OFFERED'], ['UPD_VERIFICATION_STALE', 'UPD_VERIFICATION_STALE'], ['UPD_SEQUENCE_CONFLICT', 'UPD_SEQUENCE_CONFLICT'], ['UPD_SEQUENCE', 'UPD_SEQUENCE'], ['UPD_APPLICABILITY', 'UPD_APPLICABILITY'], ['UPD_DOWNGRADE', 'UPD_DOWNGRADE'], ['UPD_PLATFORM', 'UPD_PLATFORM'], ['UPD_APK_IDENTITY', 'UPD_APK_IDENTITY'], ['UPD_ENVELOPE', 'UPD_ENVELOPE'], ['UPD_SIG_INVALID', 'UPD_SIG_INVALID'], ['UPD_KEY_UNKNOWN', 'UPD_KEY_UNKNOWN'], ['UPD_MISSING_APK', 'UPD_MISSING_APK'], ['UPD_HASH', 'UPD_HASH'], ['UPD_SIZE', 'UPD_SIZE'], ['UPD_EXPIRED', 'UPD_EXPIRED'], ['UPD_NOT_YET', 'UPD_NOT_YET'], ['UPD_CHANNEL', 'UPD_CHANNEL'], ['UPD_STATE', 'UPD_STATE'], ['UPD_APK_SIGNER', 'UPD_APK_SIGNER'], ['UPD_INSTALL', 'UPD_INSTALL'], ['UPD_INSTALL_BUSY', 'UPD_INSTALL_BUSY']];
@@ -8870,6 +9037,7 @@ window.recovery39 = (() =&gt; {
       '&lt;div class=&quot;h-grid&quot;&gt;&lt;div class=&quot;h-field&quot;&gt;&lt;span&gt;Страница&lt;/span&gt;&lt;select id=&quot;h-page&quot;&gt;' + opts(pageOptions, A.ui.page) + '&lt;/select&gt;&lt;/div&gt;&lt;div class=&quot;h-field&quot;&gt;&lt;span&gt;Ширина окна&lt;/span&gt;&lt;select id=&quot;h-width&quot;&gt;' + opts([['320', '320 dp'], ['360', '360 dp'], ['375','375 dp'], ['412', '412 dp'], ['480', '480 dp']], A.cfg.width) + '&lt;/select&gt;&lt;/div&gt;&lt;/div&gt;' +
       '&lt;div class=&quot;h-grid&quot;&gt;&lt;div class=&quot;h-field&quot;&gt;&lt;span&gt;fontScale&lt;/span&gt;&lt;select id=&quot;h-scale&quot;&gt;' + opts([['1', '1.0'], ['1.15', '1.15'], ['1.3', '1.30'], ['1.5', '1.50']], A.cfg.fontScale) + '&lt;/select&gt;&lt;/div&gt;&lt;div class=&quot;h-field&quot;&gt;&lt;span&gt;Тема приложения&lt;/span&gt;&lt;select id=&quot;h-theme&quot;&gt;' + opts([['SYSTEM', 'Системная'], ['LIGHT', 'Светлая'], ['DARK', 'Тёмная']], A.state.theme.choice) + '&lt;/select&gt;&lt;/div&gt;&lt;/div&gt;' +
       '&lt;div class=&quot;h-grid&quot;&gt;&lt;div class=&quot;h-field&quot;&gt;&lt;span&gt;Системная тема&lt;/span&gt;&lt;select id=&quot;h-system-dark&quot;&gt;' + opts([['0', 'Светлая'], ['1', 'Тёмная']], A.state.theme.systemDark ? '1' : '0') + '&lt;/select&gt;&lt;/div&gt;&lt;div class=&quot;h-field&quot;&gt;&lt;span&gt;Палитра Android&lt;/span&gt;&lt;select id=&quot;h-palette&quot;&gt;' + opts([['brand', 'MIGA brand'], ['mint', 'Material You · mint'], ['lavender', 'Material You · lavender']], A.state.theme.palette) + '&lt;/select&gt;&lt;/div&gt;&lt;/div&gt;' +
+      '&lt;div class=&quot;h-field&quot; data-testid=&quot;harness-miga47&quot;&gt;&lt;span&gt;MIGA-47 · Автовосстановление после перезагрузки&lt;/span&gt;&lt;div class=&quot;h-actions&quot;&gt;' + miga47Scenarios.map(([id, lbl]) =&gt; '&lt;button type=&quot;button&quot; class=&quot;h-btn' + (A.state.meta.scenario === id ? ' primary' : '') + '&quot; data-harness=&quot;scenario&quot; data-value=&quot;' + id + '&quot; data-testid=&quot;miga47-' + id + '&quot;&gt;' + esc(lbl) + '&lt;/button&gt;').join('') + '&lt;/div&gt;&lt;/div&gt;' +
       '&lt;div class=&quot;h-field&quot;&gt;&lt;span&gt;Быстрый вход во вложенный экран&lt;/span&gt;&lt;div class=&quot;h-actions&quot;&gt;&lt;button class=&quot;h-btn&quot; data-harness=&quot;nested&quot; data-value=&quot;admin&quot;&gt;Управление VPS&lt;/button&gt;&lt;button class=&quot;h-btn&quot; data-harness=&quot;nested&quot; data-value=&quot;serverAdmin&quot;&gt;Сервер: приглашения&lt;/button&gt;&lt;button class=&quot;h-btn&quot; data-harness=&quot;nested&quot; data-value=&quot;site&quot;&gt;Сайт загрузок&lt;/button&gt;&lt;button class=&quot;h-btn&quot; data-harness=&quot;nested&quot; data-value=&quot;ruleEditor&quot;&gt;Редактор списка&lt;/button&gt;&lt;button class=&quot;h-btn&quot; data-harness=&quot;nested&quot; data-value=&quot;catalog&quot;&gt;Каталог&lt;/button&gt;&lt;button class=&quot;h-btn&quot; data-harness=&quot;nested&quot; data-value=&quot;importText&quot;&gt;Ввод приглашения&lt;/button&gt;&lt;/div&gt;&lt;/div&gt;' +
       '&lt;div class=&quot;h-checks&quot;&gt;&lt;label&gt;&lt;input type=&quot;checkbox&quot; id=&quot;h-direct&quot; ' + (A.state.flags.directAvailable ? 'checked' : '') + '&gt; DIRECT доступен (IP и домены)&lt;/label&gt;' + checks.map(([k, l]) =&gt; '&lt;label&gt;&lt;input type=&quot;checkbox&quot; data-flag=&quot;' + k + '&quot; ' + (A.state.flags[k] ? 'checked' : '') + '&gt; ' + esc(l) + '&lt;/label&gt;').join('') + '&lt;/div&gt;' +
       '&lt;div class=&quot;h-grid&quot;&gt;&lt;div class=&quot;h-field&quot;&gt;&lt;span&gt;Сервер: следующая ошибка&lt;/span&gt;&lt;select id=&quot;h-server-error&quot; data-testid=&quot;harness-server-error&quot;&gt;' + opts(serverErrors, A.state.flags.serverErrorNext) + '&lt;/select&gt;&lt;/div&gt;&lt;div class=&quot;h-field&quot;&gt;&lt;span&gt;Манифест: следующая ошибка (CHECK)&lt;/span&gt;&lt;select id=&quot;h-update-error&quot; data-testid=&quot;harness-update-error&quot;&gt;' + opts(updateErrors, A.state.flags.updateErrorNext) + '&lt;/select&gt;&lt;/div&gt;&lt;/div&gt;' +
@@ -8946,7 +9114,7 @@ window.recovery39 = (() =&gt; {
   }
   document.addEventListener('click', (e) =&gt; {
     const toggle = e.target.closest('#harnessToggle'); if (toggle) { A.cfg.harnessOpen = !A.cfg.harnessOpen; rootEl.querySelector('#harness').classList.toggle('open', A.cfg.harnessOpen); return; }
-    const hbtn = e.target.closest('[data-harness]'); if (hbtn) { const kind = hbtn.dataset.harness; if (kind === 'reset') { api.setScenario(A.state.meta.scenario); return; } if (kind === 'resetStorage') { api.setScenario('work'); try { localStorage.removeItem(A.storeKey); } catch (_) {} A.persist(); return; } if (kind === 'clipboard') { A.clipboard = 'miga2:demo-sweden-2026'; A.toast('Буфер обмена: приглашение Miga-демо'); return; } if (kind === 'back') { doBack(); return; } if (kind === 'nested') { api.openNested(hbtn.dataset.value); return; } }
+    const hbtn = e.target.closest('[data-harness]'); if (hbtn) { const kind = hbtn.dataset.harness; if (kind === 'reset') { api.setScenario(A.state.meta.scenario); return; } if (kind === 'resetStorage') { api.setScenario('work'); try { localStorage.removeItem(A.storeKey); } catch (_) {} A.persist(); return; } if (kind === 'clipboard') { A.clipboard = 'miga2:demo-sweden-2026'; A.toast('Буфер обмена: приглашение Miga-демо'); return; } if (kind === 'back') { doBack(); return; } if (kind === 'nested') { api.openNested(hbtn.dataset.value); return; } if (kind === 'scenario') { api.setScenario(hbtn.dataset.value); return; } }
     const target = e.target.closest('[data-act]'); if (!target || target.disabled) return;
     if (target.closest('.menu-layer') === null &amp;&amp; target.closest('.menu-pop') === null &amp;&amp; A.ui.menu) A.ui.menu = null;
     dispatchAction(target.dataset.act, normaliseData(target), target, e);

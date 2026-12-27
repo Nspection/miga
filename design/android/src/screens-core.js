@@ -13,6 +13,26 @@
     return '';
   };
 
+  S.autoRestoreNotice = function () {
+    const s = A.state, phase = s.status.phase;
+    const reason = model.autoRestoreReason(s);
+    if (!reason || model.tunnelOn(phase) || A.ui.exitPrompt || A.ui.splitPrompt || A.ui.conflictPrompt) return '';
+    const spec = model.AUTO_RESTORE_REASONS[reason];
+    if (!spec) return '';
+    const busy = A.ui.applying || ['PREPARING', 'STARTING', 'STOPPING'].includes(phase);
+    const buttons = spec.actions.map((kind) => {
+      if (kind === 'servers') return '<button type="button" class="btn filled small" data-act="autoRestoreGoServers"' + (A.ui.applying ? ' disabled' : '') + '>К серверам</button>';
+      if (kind === 'routes') return '<button type="button" class="btn filled small" data-act="autoRestoreGoRoutes"' + (A.ui.applying ? ' disabled' : '') + '>К маршрутам</button>';
+      if (kind === 'enable') return '<button type="button" class="btn filled small" data-act="autoRestoreEnableVpn"' + (busy ? ' disabled' : '') + '>Включить VPN</button>';
+      if (kind === 'vpnSettings') return '<button type="button" class="btn outlined small" data-act="openSystemVpnSettings"' + (A.ui.applying ? ' disabled' : '') + '>Настройки VPN</button>';
+      return '<button type="button" class="textbtn small" data-act="dismissAutoRestoreFailure">Скрыть</button>';
+    }).join('');
+    return '<div class="notice-card restore-failure-card" role="region" aria-label="VPN не восстановился после перезагрузки" data-testid="auto-restore-failure-card" data-reason="' + esc(reason) + '">' +
+      '<div class="row gap8" style="align-items:flex-start"><span class="restore-failure-icon" aria-hidden="true">' + C.icon('warn', 20) + '</span>' +
+      '<div class="grow stack gap4"><div class="notice-title">VPN не восстановился после перезагрузки</div><div class="fs13 restore-failure-body">' + esc(spec.message) + '</div></div></div>' +
+      '<div class="row wrap restore-failure-actions">' + buttons + '</div></div>';
+  };
+
   function serverStateText(profile) {
     if (!profile.enabled) return 'Отключён';
     if (profile.requiresInvitation) return 'Требуется приглашение miga2';
@@ -43,6 +63,7 @@
     let inner = '';
     inner += C.header('MIGA', { settings: true });
     inner += S.updateNotice();
+    inner += S.autoRestoreNotice();
     if (incompatible && !changedProtocol) {
       inner += '<div class="fs14">Сервер не поддерживает 3.0. В настройках выберите «Автоматически» и подключитесь снова.</div>' + C.textbtn('Открыть настройки', 'openSettingsForProtocol');
     }
@@ -508,5 +529,27 @@
   MR.warmup = () => { const m = A.ui.modal; const body = '<div class="fs14">Пакетов перед BIND</div><div class="row">' + [0, 1, 6].map((v) => '<button type="button" class="option-row" style="flex:1" data-act="setWarmupCount" data-value="' + v + '">' + C.radioHtml(Number(m.count) === v, 'noop') + '<span>' + v + '</span></button>').join('') + '</div>' + C.vpsInput('Размер, байт (1–1400)', m.size, 'ui.modal.size') + C.vpsInput('Заполнение, hex 00–FF', m.fill, 'ui.modal.fill') + '<div class="fs12 ' + (String(m.fill).toLowerCase() === '00' ? 'muted' : 'error-text') + '">Подтверждены только нули 0x00; другое содержимое ломает эффект (6/120).</div>' + (Number(m.count) > 1 ? C.vpsInput('Пауза между пакетами, мс', m.pause, 'ui.modal.pause') : '') + '<div class="fs14">Содержимое</div><div class="row"><button type="button" class="option-row" style="flex:1" data-act="setWarmupContent" data-value="0">' + C.radioHtml(!m.handshake, 'noop') + '<span>Нули 0x00</span></button><button type="button" class="option-row" style="flex:1" data-act="setWarmupContent" data-value="1">' + C.radioHtml(m.handshake, 'noop') + '<span>Handshake</span></button></div>'; return C.dialog('Подготовка UDP-пути (LTE)', '<div class="stack gap8">' + body + '</div>', C.textbtn('Отмена', 'closeModal') + C.textbtn('Сохранить', 'saveWarmup'), { cls: 'wide' }); };
   MR.journal = () => C.dialog('Журнал VPN', '<div class="pre fs13 mono">' + esc(A.ui.modal.content) + '</div>', C.textbtn('Закрыть', 'closeModal'));
   MR.externalGithub = () => C.dialog('Открыть GitHub?', '<div>Внешний браузер: <span class="mono break">' + esc(A.ui.modal.url) + '</span>. Переход имитируется; сетевой запрос не выполняется.</div>', C.textbtn('Отмена', 'closeModal') + C.textbtn('Открыть', 'githubSimulatedOpen'));
+  ACT.dismissAutoRestoreFailure = () => { A.state.autoRestoreFailure = null; };
+  ACT.autoRestoreGoServers = () => { ACT.navPage({ page: 'servers' }); };
+  ACT.autoRestoreGoRoutes = () => { ACT.navPage({ page: 'routes' }); };
+  ACT.autoRestoreEnableVpn = () => { ACT.requestStart(); };
+  ACT.openSystemVpnSettings = () => { A.openModal({ kind: 'systemVpnSettings' }); };
+  ACT.disableOtherVpnSim = () => { A.state.otherVpnActive = false; A.toast('Сторонний VPN отключён (имитация)'); };
+  ACT.systemVpnConnectMiga = () => { A.state.otherVpnActive = false; A.closeModal(); ACT.requestStart(); };
+  MR.systemVpnSettings = () => {
+    const otherOn = !!A.state.otherVpnActive;
+    const body = '<div class="stack gap8">' +
+      '<div class="fs13 muted">Системный экран Android (Настройки → Сеть и интернет → VPN) · имитация.</div>' +
+      '<div class="variant-panel">' +
+      '<div class="variant-row"><div class="grow stack gap4"><div class="vr-label">Сторонний VPN</div><div class="vr-detail">' + (otherOn ? 'Активен · блокирует автозапуск MIGA' : 'Отключён') + '</div></div>' +
+      (otherOn ? '<button type="button" class="btn outlined small" data-act="disableOtherVpnSim">Отключить</button>' : '<span class="fs12 muted">Выкл</span>') + '</div>' +
+      C.divider +
+      '<div class="variant-row"><div class="grow stack gap4"><div class="vr-label">MIGA</div><div class="vr-detail">Готов к подключению вручную</div></div></div>' +
+      '</div></div>';
+    return C.dialog('Настройки VPN системы', body,
+      C.textbtn('Закрыть', 'closeModal') + C.btn('Включить MIGA', 'systemVpnConnectMiga', {}, { cls: 'filled small' }),
+      { cls: 'wide' });
+  };
+
   ACT.githubSimulatedOpen = () => { A.closeModal(); A.toast('Внешний браузер: github.com/exzod-ik/miga'); };
 })(window);

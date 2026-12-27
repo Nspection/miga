@@ -468,3 +468,10 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
 .access37-qr svg {display:block;width:100%;height:auto}
 .removal45-note { margin:8px 0; overflow-wrap:anywhere }
 .removal45-editor-note { padding:0 12px }
+
+.tunnel-page .notice-card + .notice-card{margin-top:8px}
+.restore-failure-card{background:color-mix(in srgb,var(--error-container) 62%,var(--surface));border-color:color-mix(in srgb,var(--error) 45%,var(--outline-variant));color:var(--on-surface);gap:8px;padding:10px 12px}
+#phone-frame[data-dark="true"] .restore-failure-card{background:color-mix(in srgb,var(--error-container) 34%,var(--surface-variant));border-color:color-mix(in srgb,var(--error) 55%,var(--outline-variant));color:var(--on-surface)}
+.restore-failure-icon{color:var(--error);display:inline-flex;align-items:center;justify-content:center;flex:none;margin-top:1px}
+.restore-failure-body{color:var(--on-surface-variant);line-height:1.4}
+.restore-failure-actions{padding-left:28px;gap:6px}

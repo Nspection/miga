@@ -817,6 +817,78 @@ await test('MIGA-31: failed SSH credential edit or removal leaves stored login a
   await click('[data-act="vpsCredentialsOpen"]'); eq((await ui()).modal.login, before.user); eq((await ui()).modal.keep, true); assert(await page.eval('document.querySelector("[data-bind=\\"ui.modal.password\\"]").placeholder === "••••••••"')); errorsFresh();
 });
 
+await test('MIGA-47: reboot auto-restore failure cards, transitions, dismiss, WAITING and RUNNING', async () => {
+  await scenario('work');
+  const checkCard = async (btnId, reason, textFragment, expectedButtons) => {
+    await click(`[data-testid="${btnId}"]`);
+    await sleep(160);
+    const card = await page.eval(`(() => {
+      const el = document.querySelector('[data-testid="auto-restore-failure-card"]');
+      if (!el) return null;
+      return {
+        reason: el.getAttribute('data-reason'),
+        text: el.innerText,
+        buttons: [...el.querySelectorAll('button')].map(b => b.innerText.trim())
+      };
+    })()`);
+    assert(card, 'failure card missing for ' + reason);
+    eq(card.reason, reason);
+    assert(card.text.includes('VPN не восстановился после перезагрузки'), 'missing card title for ' + reason);
+    assert(card.text.includes(textFragment), 'missing text fragment for ' + reason);
+    eq(card.buttons, expectedButtons, 'buttons mismatch for ' + reason);
+  };
+
+  await checkCard('miga47-reboot-no-profile', 'NO_PROFILE', 'Нет активного сервера для подключения. Выберите или добавьте сервер и включите VPN.', ['К серверам', 'Скрыть']);
+  await click('[data-act="autoRestoreGoServers"]'); eq((await ui()).page, 'servers');
+
+  await checkCard('miga47-reboot-invitation-required', 'INVITATION_REQUIRED', 'Для выбранного сервера требуется обновить приглашение MIGA.', ['К серверам', 'Скрыть']);
+  await click('[data-act="autoRestoreGoServers"]'); eq((await ui()).page, 'servers');
+
+  await checkCard('miga47-reboot-invalid-routing', 'INVALID_ROUTING', 'Проверьте правила маршрутизации: нет активных правил, есть конфликт или выбранные приложения не установлены.', ['К маршрутам', 'Скрыть']);
+  await click('[data-act="autoRestoreGoRoutes"]'); eq((await ui()).page, 'routes');
+
+  await checkCard('miga47-reboot-permission-revoked', 'PERMISSION_REVOKED', 'Разрешение VPN было отозвано. Нажмите «Включить VPN», чтобы выдать разрешение системе.', ['Включить VPN', 'Скрыть']);
+  await click('[data-act="autoRestoreEnableVpn"]'); await sleep(380);
+  eq((await ui()).modal.kind, 'vpnPermission');
+  await click('[data-act="vpnPermissionAllow"]');
+  await wait('MigaDesign.api.getState().status.phase === "REPLIED"', 5000);
+  eq(await page.eval('!!document.querySelector("[data-testid=auto-restore-failure-card]")'), false);
+  eq((await state()).autoRestoreFailure, null);
+
+  await checkCard('miga47-reboot-other-vpn', 'OTHER_VPN_ACTIVE', 'Сейчас активен другой VPN. Отключите его в настройках системы или включите MIGA вручную.', ['Включить VPN', 'Настройки VPN', 'Скрыть']);
+  await click('[data-act="openSystemVpnSettings"]');
+  eq((await ui()).modal.kind, 'systemVpnSettings');
+  await click('[data-act="disableOtherVpnSim"]');
+  assert(!(await state()).otherVpnActive);
+  await click('[data-act="closeModal"]');
+  await click('[data-act="dismissAutoRestoreFailure"]');
+  eq(await page.eval('!!document.querySelector("[data-testid=auto-restore-failure-card]")'), false);
+
+  await checkCard('miga47-reboot-bg-restricted', 'BACKGROUND_START_RESTRICTED', 'Система ограничила автозапуск MIGA в фоне. Включите VPN вручную или разрешите фоновую работу в настройках батареи.', ['Включить VPN', 'Скрыть']);
+  await click('[data-act="autoRestoreEnableVpn"]');
+  await wait('MigaDesign.api.getState().status.phase === "REPLIED"', 5000);
+  eq(await page.eval('!!document.querySelector("[data-testid=auto-restore-failure-card]")'), false);
+
+  await checkCard('miga47-reboot-start-failed', 'START_FAILED', 'Не удалось автоматически запустить VPN. Попробуйте включить его вручную.', ['Включить VPN', 'Скрыть']);
+  await click('[data-act="dismissAutoRestoreFailure"]');
+  eq(await page.eval('!!document.querySelector("[data-testid=auto-restore-failure-card]")'), false);
+
+  // WAITING after reboot: no failure card, stop goes to IDLE
+  await click('[data-testid="miga47-reboot-waiting"]'); await sleep(160);
+  eq((await state()).status.phase, 'WAITING');
+  eq(await page.eval('!!document.querySelector("[data-testid=auto-restore-failure-card]")'), false);
+  assert((await text()).includes('Нет сети · ожидание подключения'));
+  await click('[data-act="tunnelButton"]');
+  await wait('MigaDesign.api.getState().status.phase === "IDLE"', 2500);
+
+  // RUNNING after reboot: no failure card, settings preserved
+  await click('[data-testid="miga47-reboot-running"]'); await sleep(160);
+  eq((await state()).status.phase, 'RUNNING');
+  eq(await page.eval('!!document.querySelector("[data-testid=auto-restore-failure-card]")'), false);
+  assert((await state()).settings.profiles.some((p) => p.enabled && p.access37 && p.access37.pinned));
+  errorsFresh();
+});
+
 await test('standalone copy works inside an iframe at 480x800 without network', async () => {
   const host = path.join(here, 'iframe-host.html');
   const html = [

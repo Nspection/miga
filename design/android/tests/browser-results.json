@@ -1,5 +1,5 @@
 {
-  "when": "2026-12-22T13:04:55.467Z",
+  "when": "2026-12-27T05:53:32.314Z",
   "browser": "Chrome headless, isolated profile",
   "results": [
     {
@@ -237,6 +237,10 @@
     },
     {
       "name": "MIGA-31: failed SSH credential edit or removal leaves stored login and remembered password intact",
+      "ok": true
+    },
+    {
+      "name": "MIGA-47: reboot auto-restore failure cards, transitions, dismiss, WAITING and RUNNING",
       "ok": true
     },
     {

@@ -32,6 +32,8 @@
     A.state.manualActivation ??= {};
     A.state.theme.committedChoice ??= A.state.theme.choice;
     A.state.journal.savedWarmup ??= clone(A.state.journal.warmup);
+    if (!('autoRestoreFailure' in A.state)) A.state.autoRestoreFailure = null;
+    if (!('otherVpnActive' in A.state)) A.state.otherVpnActive = false;
   };
   A.dirty = () => !M.model.same(draftProjection(A.state.settings), draftProjection(A.state.savedSettings)) ||
     !M.model.same(A.state.journal.warmup, A.state.journal.savedWarmup);
@@ -168,5 +170,9 @@
     if (prev !== phase) A.appendJournal(phase);
     if (opts.servers) A.state.status.servers = opts.servers;
     if (opts.readyCount != null) A.state.status.readyCount = opts.readyCount;
+    if (M.model.tunnelOn(phase) && phase !== 'WAITING' && phase !== 'NETWORK_LOST') {
+      A.state.autoRestoreFailure = null;
+      A.state.otherVpnActive = false;
+    }
   };
 })(window);
