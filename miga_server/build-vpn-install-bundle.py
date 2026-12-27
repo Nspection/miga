@@ -1,6 +1,7 @@
 """Build the deterministic Linux VPN installation asset consumed by Android."""
 
 import argparse
+import ast
 import gzip
 import hashlib
 import io
@@ -42,6 +43,23 @@ def canonical_text(data):
     return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
 
 
+def access_source():
+    """Bundle the helpers without changing the installed access file inventory."""
+    access = canonical_text((SERVER / "miga_access.py").read_bytes()).decode()
+    controller = canonical_text((SERVER / "miga_transport.py").read_bytes()).decode().strip()
+    state = canonical_text((SERVER / "miga_transport_state.py").read_bytes()).decode()
+    state_import = "from miga_transport import MODES\n"
+    access_imports = ("from miga_transport import MODES, RouteTransport\n"
+                      "from miga_transport_state import TransportConflict, TransportState\n")
+    if access.count(access_imports) != 1 or state.count(state_import) != 1:
+        raise ValueError("Unexpected access transport imports")
+    state = state.replace(state_import, "", 1).strip()
+    embedded = f"\n# MIGA access transport contract 2\n{controller}\n\n{state}\n"
+    source = access.replace(access_imports, embedded, 1)
+    ast.parse(source, filename="miga_access.py", feature_version=(3, 9))
+    return source.encode("utf-8")
+
+
 def dependency_license(dependency, member):
     filename = dependency["archive"]
     archive = (DEPENDENCIES / filename).read_bytes()
@@ -78,6 +96,7 @@ def build(server):
     paths["LICENSE.txt"] = ROOT / "LICENSE.txt"
     paths["OpenSSL-LICENSE.txt"] = ROOT / "MigaInstaller.Wix" / "OpenSSL-LICENSE.txt"
     files = {name: canonical_text(path.read_bytes()) for name, path in paths.items()}
+    files["miga_access.py"] = access_source()
     manifest = json.loads((DEPENDENCIES / "manifest.json").read_text(encoding="utf-8-sig"))
     files["Noise-C-LICENSE.txt"] = dependency_license(manifest["noise_c"], "COPYING")
     files["libsodium-LICENSE.txt"] = dependency_license(manifest["libsodium"], "LICENSE")

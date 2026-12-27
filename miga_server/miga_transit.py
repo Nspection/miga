@@ -188,7 +188,9 @@ def install(mode, config, peer_pem, root=ROOT):
 
 def _tls(c, target):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if target else ssl.PROTOCOL_TLS_CLIENT)
-    if "state" in c:
+    if c.get("transport_plane") is not None:
+        ctx.set_alpn_protocols(["miga-service/1"])
+    elif "state" in c:
         ctx.set_alpn_protocols(["miga-access/2", "miga-access/1"])
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.check_hostname = False  # exact, individually provisioned DER pin checked as well
@@ -207,6 +209,9 @@ class Transit:
     def __init__(self, config, mode):
         _validate(config, mode)
         self.config = dict(config)
+        self.plane = config.get("transport_plane")
+        if self.plane is not None:
+            self.plane.attach(self)
         self.target = mode == "target"
         self.miga = config["protocol"] == "miga"
         self.context = _tls(config, self.target)
@@ -255,8 +260,17 @@ class Transit:
                 and (not end or end > time.time()))
 
     def _ready(self):
-        return bool(self._allowed() and self.writer and self.local_ready and self.remote_ready
+        return bool((self.plane is None or self.plane.ready())
+                    and self._allowed() and self.writer and self.local_ready and self.remote_ready
                     and time.monotonic() - self.last < TIMEOUT)
+
+    def legacy_authenticated(self):
+        # A timeout or an unknown ALPN is not evidence of a legacy peer.
+        if not self._ready() or self.writer.is_closing():
+            return False
+        channel = self.writer.get_extra_info("ssl_object")
+        return bool(channel and channel.selected_alpn_protocol() in ("miga-access/1", "miga-access/2")
+                    and channel.getpeercert(True) == self.pin)
 
     def stats(self):
         ready = self._ready()
@@ -385,7 +399,13 @@ class Transit:
         if not self.writable():
             self.drops += 1
             return
-        self.writer.write(FRAME.pack(flow, port, len(data)) + data)
+        frame = FRAME.pack(flow, port, len(data)) + data
+        if flow and self.plane is not None:
+            if not self._ready() or not self.plane.send(frame):
+                self.drops += 1
+                return
+        else:
+            self.writer.write(frame)
         if flow:
             self.tx += len(data)
 
@@ -512,7 +532,7 @@ class Transit:
         self.flows[flow] = (addr, time.monotonic())
         self._send(flow, port, data)
 
-    async def _route(self, flow, port, data):
+    async def _route(self, flow, port, data, origin=None):
         if not self._ready():
             return
         if not self.target:
@@ -541,7 +561,8 @@ class Transit:
 
             sock, _ = await asyncio.get_running_loop().create_datagram_endpoint(
                     lambda: _UDP(reply), local_addr=(self.config["source_ip"], 0), family=socket.AF_INET)
-            if not self._ready() or port not in self.ports:
+            if (not self._ready() or port not in self.ports or
+                    (origin is not None and self.plane.current is not origin)):
                 sock.close()
                 return
         else:
@@ -569,6 +590,8 @@ class Transit:
                 try:
                     if not self.target:
                         if out.get_extra_info("ssl_object").getpeercert(True) != self.pin:
+                            return
+                        if self.plane is not None and out.get_extra_info("ssl_object").selected_alpn_protocol() != "miga-service/1":
                             return
                         out.write(b"A" + self.ident)
                         if await asyncio.wait_for(remote.readexactly(len(self.ident)), TIMEOUT) != self.ident:
@@ -608,6 +631,9 @@ class Transit:
         try:
             if self.closed or writer.get_extra_info("ssl_object").getpeercert(True) != self.pin:
                 return
+            protocol = writer.get_extra_info("ssl_object").selected_alpn_protocol()
+            if self.plane is not None and protocol != "miga-service/1":
+                return
             if self.target:
                 hello = await asyncio.wait_for(reader.readexactly(len(self.ident)+1), TIMEOUT)
                 if hello[1:] != self.ident or hello[:1] not in (b"A", b"D"):
@@ -624,8 +650,7 @@ class Transit:
                 return
             if not self.target and "contacted" in self.config:
                 self.config["contacted"]()
-            protocol = writer.get_extra_info("ssl_object").selected_alpn_protocol()
-            self.extended = protocol == "miga-access/2"
+            self.extended = protocol in ("miga-access/2", "miga-service/1")
             self.recovery = self.extended or protocol == "miga-access/1"
             self.limit_mode = None
             self.peer_issued = False
@@ -639,7 +664,13 @@ class Transit:
                 if not 0 < size <= MAX_PACKET:
                     break
                 data = await reader.readexactly(size)
+                # The event loop may resume with old HEALTH and D frames already
+                # queued, before the periodic timeout task gets a turn.
+                if time.monotonic() - self.last >= TIMEOUT:
+                    break
                 if flow:
+                    if self.plane is not None:
+                        break  # No implicit TLS fallback on a control socket.
                     await self._route(flow, port, data)
                 elif port == 7 and size == 3 and self.recovery:
                     flags, self.peer_limit = struct.unpack("!BH", data)
@@ -718,6 +749,8 @@ class Transit:
 
     async def close(self):
         self.closed = True
+        if self.plane is not None:
+            self.plane.close()
         if self.listener:
             self.listener.close()
             await self.listener.wait_closed()

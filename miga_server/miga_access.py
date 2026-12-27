@@ -24,6 +24,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import miga_awg as awg
 import miga_transit as transit
+from miga_transport import MODES, RouteTransport
+from miga_transport_state import TransportConflict, TransportState
 
 VERSIONS = {"awg2": "2.0", "awg31": "3.1"}
 PORTS = range(24000, 25000)
@@ -133,6 +135,8 @@ class Access:
             self.sql("""UPDATE clients SET route_secret=secret,secret=randomblob(32)
                         WHERE ingress=0 AND disabled<>0 AND route_secret IS NULL""")
         self.links = {}
+        self.transports = {}
+        self.transport_state = TransportState(self.db)
         self.engines = {}
         self.counters = {}
         self.active = {}
@@ -175,6 +179,11 @@ class Access:
         if route["issued"]:
             return True
         return self.authorize(route["actor"])
+
+    def transport_policy(self, rid, mode):
+        r = self.route(rid, mode)
+        allowed = valid(r) and r["issued"] and not r["pending"] and not self.status()["paused"]
+        return r["revision"], allowed, r["expires_at"]
 
     def dependencies(self, params):
         require(set(params) == {"client_id"})
@@ -237,6 +246,9 @@ class Access:
             raise Error("receipt_mismatch") from exc
 
     def save(self, r):
+        controller = self.transports.get(r["id"])
+        if controller and (r["revoked"] or r["disabled"]):
+            controller.deny("revoked" if r["revoked"] else "route_disabled", revoked=bool(r["revoked"]))
         if r["revoked"] and "delete_revision" not in r:
             r.setdefault("cleanup_pending", True)
         self.record_proof(r)
@@ -638,6 +650,8 @@ class Access:
     async def link(self, r):
         rid, mode = r["id"], r["mode"]
         if rid not in self.links:
+            setting = self.transport_state.setting(rid)
+            require(setting["mode"] in ("tls", "auto"), "transport_unavailable")
             closing = bool(r["revoked"] or r.get("retired") or
                            (mode == "mirror" and r["expires_at"] and r["expires_at"] <= time.time()))
             c = dict(route_id=rid, protocol=r["protocol"], target_ip=r["target_ip"],
@@ -651,6 +665,15 @@ class Access:
                     port = self.engine(r).port
                     c["ports"] = [[port, port]]
             c = transit.install(mode, c, pem(r["peer"]), self.root)
+            controller = RouteTransport(rid, self.boot, setting["mode"], setting["revision"],
+                                        generation=setting["generation"])
+            previous = self.transports.get(rid)
+            if previous:
+                previous.fence("link_replaced")
+            self.transports[rid] = controller
+            c["transport"] = controller
+            c["transport_state"] = self.transport_state
+            c["transport_policy"] = lambda: self.transport_policy(rid, mode)
             c["authorize"] = lambda: not closing and self.transport_allowed(self.route(rid, mode))
             c["status"] = self.status
             c["state"] = lambda: self.route_state(rid, mode)
@@ -699,11 +722,13 @@ class Access:
         return dict(ok=True, effective_limit=limit, server_time=int(time.time()),
                     max_sessions=status["max_sessions"])
 
-    def prepare(self, rid, actor, p, status):
+    def prepare(self, rid, actor, p, status, *, transport_mode=None):
         require(set(p) <= {"name", "protocol", "limit", "expires_at", "role", "mirror_ip"})
         if self.sql("SELECT 1 FROM access_routes WHERE id=?", (rid,)).fetchone():
             r = self.route(rid)
             require(r["actor"] == actor and valid(r), "client_revoked")
+            if transport_mode is not None:
+                require(self.transport_state.setting(rid)["mode"] == transport_mode, "request_conflict")
             return r
         r = self.new(rid, "target", actor, p)
         r.update(name=name(p["name"]), role=p.get("role", "user"), target_ip=status["ip"])
@@ -721,11 +746,23 @@ class Access:
             require(source, "route_limit")
             port = self.port()
             r.update(mirror_ip=mirror, source_ip=source, local_port=port, target_port=port)
+        if transport_mode is not None:
+            r["transport_draft"] = True
         with self.db:
             self.save(r)
+            if transport_mode is not None:
+                self.transport_state.set_initial(rid, transport_mode)
         return r
 
-    async def reserve(self, actor, p, status):
+    def mirror_offer(self, r, status):
+        rid = r["id"]
+        cert = certificate(rid, self.root)
+        check_peer(rid, cert)
+        return dict(route_id=rid, target_ip=r["target_ip"], target_port=r["target_port"],
+                    protocol=r["protocol"], limit=r.get("effective_limit") or r["limit"] or status["max_sessions"],
+                    expires_at=r["expires_at"], cert=cert, management=r["role"] == "admin")
+
+    async def reserve(self, actor, p, status, *, transport_mode=None):
         require(set(p) - {"management"} == {"route_id", "target_ip", "target_port", "protocol", "limit", "expires_at", "cert"})
         require(type(p.get("management", False)) is bool)
         rid = identifier(p["route_id"])
@@ -735,6 +772,8 @@ class Access:
         if self.sql("SELECT 1 FROM access_routes WHERE id=?", (rid,)).fetchone():
             r = self.route(rid, "mirror")
             require(r["actor"] == actor and r["offer"] == p and valid(r), "request_conflict")
+            if transport_mode is not None:
+                require(self.transport_state.setting(rid)["mode"] == transport_mode, "request_conflict")
         else:
             r = self.new(rid, "mirror", actor, p)
             require(1 <= r["limit"] <= status["max_sessions"], "mirror_limit")
@@ -743,19 +782,21 @@ class Access:
                      entry_ip=status["ip"], entry_port=port, local_port=port, receipt=secrets.token_hex(32))
             with self.db:
                 self.save(r)
+                if transport_mode is not None:
+                    self.transport_state.set_initial(rid, transport_mode)
         try:
             await self.link(r)
             result = dict(route_id=rid, entry_ip=r["entry_ip"], entry_port=r["entry_port"],
                           cert=certificate(rid, self.root))
         except (Error,) + FAILURES:
-            if not r["issued"]:
+            if transport_mode is None and not r["issued"]:
                 await self.abort_setup(r)
             raise
         if r.get("receipt"):
             result["cleanup_hash"] = hashlib.sha256(bytes.fromhex(r["receipt"])).hexdigest()
         return result
 
-    async def commit(self, actor, p, request):
+    def bind_mirror(self, actor, p):
         require(set(p) - {"cleanup_hash"} == {"route_id", "entry_ip", "entry_port", "cert"})
         if "cleanup_hash" in p:
             require(re.fullmatch("[0-9a-f]{64}", p["cleanup_hash"]))
@@ -765,6 +806,11 @@ class Access:
         require("peer" not in r or (r["peer"], r["entry_port"]) == (p["cert"], p["entry_port"]), "request_conflict")
         require("cleanup_hash" not in r or r["cleanup_hash"] == p.get("cleanup_hash"), "request_conflict")
         r.update(peer=p["cert"], entry_port=p["entry_port"], cleanup_hash=p.get("cleanup_hash"))
+        return r
+
+    async def commit(self, actor, p, request):
+        r = self.bind_mirror(actor, p)
+        require(not r.get("transport_draft") and not r.get("transport_issue"), "transport_version_required")
         with self.db:
             self.save(r)
         try:
@@ -960,6 +1006,9 @@ class Access:
         self.sampled[rid] = time.monotonic()
 
     async def cleanup(self, rid):
+        controller = self.transports.pop(rid, None)
+        if controller:
+            controller.deny("route_removed", revoked=True)
         if rid in self.links:
             await self.links.pop(rid).close()
         try:
@@ -1042,6 +1091,25 @@ class Access:
             pass
         finally:
             self.deliveries.pop(rid, None)
+
+    @staticmethod
+    def legacy_transport(link):
+        return bool(link and link.legacy_authenticated() and not link.stats()["paused"])
+
+    async def advance_transport_issue(self, r, link):
+        if not valid(r) or not self.legacy_transport(link) or link.peer_revoked:
+            return r
+        if not r["issued"]:
+            if link.recovery and (not link.peer_limit or link.config["limit"] > link.peer_limit):
+                return r
+            await self.issue(r, r["transport_issue"])
+            r = self.route(r["id"])
+            link.report_state()
+        if not r.get("transport_peer_issued") and link.peer_issued:
+            r["transport_peer_issued"] = True
+            with self.db:
+                self.save(r)
+        return r
 
     async def reconcile(self, foreground=None):
         while self.interrupted:
@@ -1151,6 +1219,11 @@ class Access:
                             link._drop_slots()
                             link.report_state()
                             continue
+                        if r.get("transport_issue") and not r.get("transport_peer_issued"):
+                            try:
+                                r = await self.advance_transport_issue(r, link)
+                            except (Error,) + FAILURES:
+                                self.engine_errors[rid] = "transport_issue_pending"
                     if (r["mode"] == "mirror" and not r["issued"] and link.writer
                             and not link.recovery and link.stats()["ready"]):
                         r["issued"] = True
@@ -1530,6 +1603,151 @@ class Access:
             return dict(result, device_id=d["id"], kind=d["kind"], address=d["address"],
                         state="revoked" if d["revoked"] or r["revoked"] else "issued", **self.endpoint(r))
 
+    def transport_capabilities(self, p):
+        require(not p)
+        return dict(version=2, modes=list(MODES), available_modes=["tls"], selection=False,
+                    legacy_compatible=True, automatic_intent=True, issue_status=True)
+
+    def transport_route(self, rid):
+        row = self.sql("SELECT mode FROM access_routes WHERE id=?", (identifier(rid),)).fetchone()
+        require(row, "access_not_found")
+        r = self.route(rid, row["mode"])
+        require(r.get("mirror_ip") or r["mode"] == "mirror", "not_a_mirror_route")
+        return r
+
+    def transport_detail(self, rid):
+        r = self.transport_route(rid)
+        setting = self.transport_state.setting(rid)
+        controller = self.transports.get(rid)
+        result = controller.inspect() if controller else dict(path=None, state="no_data", reason="no_data",
+                                                               measurements={})
+        result.update(id=rid, version=2, mode=setting["mode"], revision=setting["revision"],
+                      generation=setting["generation"] or None, policy_version=r["revision"],
+                      pending=bool(self.transport_state.pending(rid)), https_reason="https_not_configured")
+        link = self.links.get(rid)
+        if valid(r) and self.legacy_transport(link) and result["path"] is None and setting["mode"] in ("auto", "tls"):
+            stats = link.stats()
+            result.update(path="tls", state="fallback" if setting["mode"] == "auto" else "ready",
+                          reason="legacy_tls" if setting["mode"] == "auto" else None,
+                          peer_contract="legacy_tls", data={k: stats[k] for k in ("tx_bytes", "rx_bytes", "drops")})
+        elif not valid(r):
+            result.update(path=None, state="blocked", reason="policy_denied")
+        return result
+
+    @staticmethod
+    def transport_switch_status(operation):
+        phase = operation["phase"]
+        changed = operation["setting_change"] and phase in ("legacy_committed", "committed", "peer_committed")
+        return dict(version=2, id=operation["route"], request_id=operation["request"],
+                    phase=phase, mode=operation["mode"], revision=operation["base_revision"] + int(changed),
+                    generation=operation["generation"] or None, updated=operation["updated"],
+                    local_barrier=bool(operation["local_barrier"]), peer_barrier=bool(operation["peer_barrier"]),
+                    peer_committed=phase == "peer_committed")
+
+    async def transport_issue_status(self, rid, actor, *, recover=False):
+        r = self.transport_route(rid)
+        require(r["actor"] == actor or (actor == "owner" and not recover), "permission_denied")
+        phase = ("revoked" if r["revoked"] else
+                 "peer_issued" if r.get("transport_peer_issued") else
+                 "issued" if r["issued"] else
+                 "commit_pending" if r.get("transport_issue") else
+                 "reserved" if r["mode"] == "mirror" else "created")
+        result = dict(version=2, id=rid, phase=phase, request_id=r.get("transport_issue"))
+        if recover and phase == "peer_issued":
+            require(r["mode"] == "target" and valid(r) and not r["pending"], "access_unavailable")
+            link = self.links.get(rid)
+            require(self.legacy_transport(link) and link.peer_issued and not link.peer_revoked, "mirror_unavailable")
+            result.update(await self.issue(r, r["transport_issue"]))
+        return result
+
+    def transport_request(self, request, actor, params):
+        fingerprint = hashlib.sha256(dump(["transport_v2", params]).encode()).hexdigest()
+        with self.db:
+            self.sql("INSERT INTO access_ops VALUES(?,?,?,NULL) ON CONFLICT(request) DO NOTHING",
+                     (request, actor, fingerprint))
+            prev = self.sql("SELECT * FROM access_ops WHERE request=?", (request,)).fetchone()
+            require(prev["actor"] == actor and prev["fingerprint"] == fingerprint, "request_conflict")
+        return prev
+
+    async def transport_rpc(self, p, actor, request):
+        require(type(p.get("version")) is int and p["version"] == 2, "transport_version_unsupported")
+        action = p.get("action")
+        fields = set(p) - {"version", "action"}
+        if action == "inspect":
+            require(fields == {"id"})
+            return self.transport_detail(p["id"])
+        if action == "status":
+            require(fields in ({"id"}, {"id", "request"}, {"id", "recover"}))
+            rid = self.transport_route(p["id"])["id"]
+            if "request" in p:
+                operation = self.transport_state.get(identifier(p["request"]))
+                if operation:
+                    require(operation["route"] == rid and operation["actor"] == actor, "access_not_found")
+                    return self.transport_switch_status(operation)
+                result = await self.transport_issue_status(rid, actor)
+                return result if result["request_id"] == p["request"] else dict(version=2, id=rid, phase="unknown")
+            require(type(p.get("recover", False)) is bool)
+            return await self.transport_issue_status(rid, actor, recover=p.get("recover", False))
+        if action == "set_mode":
+            require(fields == {"id", "mode", "revision"} and type(p["revision"]) is int and p["revision"] >= 0)
+            r = self.transport_route(p["id"])
+            require(r["mode"] == "target", "permission_denied")
+            require(p["mode"] in ("auto", "tls"), "transport_unavailable")
+            if self.transport_state.get(request) is None:
+                require(valid(r) and r["issued"] and not r["pending"], "access_unavailable")
+                require(not r.get("transport_issue") or r.get("transport_peer_issued"), "access_unavailable")
+                require(self.legacy_transport(self.links.get(r["id"])), "transport_compatibility_unknown")
+            self.transport_request(request, actor, p)
+            operation = self.transport_state.legacy_mode(r["id"], request, actor, p["revision"], p["mode"])
+            controller = self.transports.get(r["id"])
+            if controller:
+                setting = self.transport_state.setting(r["id"])
+                controller.setting(setting["mode"], setting["revision"])
+            return self.transport_switch_status(operation)
+        if action == "cancel":
+            require(fields == {"id", "phase"} and p["phase"] in ("created", "reserved", "commit_pending"))
+            r = self.transport_route(p["id"])
+            require(r["actor"] == actor, "permission_denied")
+            previous = self.transport_request(request, actor, p)
+            if previous["result"]:
+                return json.loads(previous["result"])
+            current = await self.transport_issue_status(r["id"], actor)
+            require(current["phase"] == p["phase"], "revision_conflict")
+            result = dict(version=2, id=r["id"], request_id=request, phase="cancelled")
+            with self.db:
+                r.update(revoked=1, pending=int(bool(r.get("peer") and r["mode"] == "target")))
+                self.save(r)
+                self.sql("UPDATE access_ops SET result=? WHERE request=?", (dump(result), request))
+            return result
+        require(action in ("create", "reserve", "commit"), "unknown_operation")
+        require(fields in ({"params"}, {"params", "mode"}) and isinstance(p["params"], dict))
+        params = p["params"]
+        if action == "commit":
+            require(fields == {"params"})
+            self.transport_request(request, actor, p)
+            r = self.bind_mirror(actor, params)
+            require(r.get("transport_issue", request) == request and (not r["issued"] or r.get("transport_issue")),
+                    "request_conflict")
+            check_peer(r["id"], params["cert"])
+            if not r.get("transport_issue"):
+                r["transport_issue"] = request
+                with self.db:
+                    self.save(r)
+            return await self.transport_issue_status(r["id"], actor)
+        mode = p.get("mode", "auto")
+        require(mode in ("auto", "tls"), "transport_unavailable")
+        status = self.status()
+        require(not status["paused"], "vpn_paused")
+        self.transport_request(request, actor, p)
+        if action == "reserve":
+            result = await self.reserve(actor, params, status, transport_mode=mode)
+            return dict(version=2, phase="reserved", mode=mode, reservation=result)
+        require("mirror_ip" in params)
+        r = self.prepare(request, actor, params, status, transport_mode=mode)
+        if r["protocol"] in VERSIONS:
+            self.engine(r)
+        return dict(version=2, phase="created", mode=mode, offer=self.mirror_offer(r, status))
+
     def listing(self, op, p, maximum, actor="owner"):
         if op == "inspect":
             if set(p) == {"client_id"}:
@@ -1682,6 +1900,13 @@ class Access:
             require(op == "device" and actor[7:] == p["id"], "permission_denied")
         maximum = req["maximum"]
         require(isinstance(p, dict))
+        if op == "transport_capabilities":
+            return self.transport_capabilities(p)
+        if op == "transport_v2":
+            try:
+                return await self.transport_rpc(p, actor, request)
+            except TransportConflict as exc:
+                raise Error(str(exc)) from exc
         if op == "router_status":
             return self.router_status(p, actor)
         if op == "dependencies":
@@ -1776,11 +2001,7 @@ class Access:
                 if r["protocol"] in VERSIONS:
                     self.engine(r)
                 if "mirror_ip" in r:
-                    cert = certificate(request, self.root)
-                    check_peer(request, cert)
-                    return dict(route_id=request, target_ip=r["target_ip"], target_port=r["target_port"],
-                                protocol=r["protocol"], limit=r.get("effective_limit") or r["limit"] or status["max_sessions"],
-                                expires_at=r["expires_at"], cert=cert, management=r["role"] == "admin")
+                    return self.mirror_offer(r, status)
                 return await self.issue(r, request)
             except (Error,) + FAILURES:
                 if not r["issued"]:

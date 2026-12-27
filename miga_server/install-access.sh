@@ -27,10 +27,38 @@ discard() {
     for name in "${modules[@]}" "$marker"; do rm -f -- "$1/$name"; done
     rmdir -- "$1"
 }
+legacy_rollback_allowed() {
+    if grep -qx '# MIGA access transport contract 2' "$old/miga_access.py"; then return 0; fi
+    local database=/var/lib/miga/clients.sqlite3
+    [[ ! -L $database ]] || return 1
+    [[ -e $database ]] || return 0
+    python3 -B - "$database" <<'PY'
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import sys
+
+with closing(sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='access_transport_settings'").fetchone():
+        sys.exit(0)
+    unsafe = db.execute("""
+        SELECT 1 FROM access_routes r LEFT JOIN access_transport_settings s ON s.route=r.id
+        WHERE (r.revoked=0 OR r.pending<>0) AND (
+            s.mode NOT IN ('auto','tls') OR s.generation>0 OR EXISTS (
+                SELECT 1 FROM access_transport_switches o WHERE o.route=r.id AND (
+                    o.phase IN ('prepared','barrier','committed') OR
+                    (o.phase='cancelled' AND (o.local_barrier<>0 OR o.peer_barrier<>0)))))
+        LIMIT 1
+    """).fetchone()
+    if unsafe:
+        sys.exit("transport_rollback_requires_reconciliation")
+PY
+}
 restore() {
     [[ ! -L $unit && ! -L $old && ! -L $target ]] || return 1
     if [[ -e $old ]]; then
         owned "$old" || return 1
+        legacy_rollback_allowed || return 1
         if [[ -e $target ]]; then discard "$target"; fi
         mv -T "$old" "$target"
         install -m 0644 "$target/$marker" "$unit"

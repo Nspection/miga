@@ -136,6 +136,18 @@ class Relay(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.TimeoutError):
             await asyncio.wait_for(self.packets.get(), .15)
 
+    async def test_queued_health_cannot_reopen_expired_link(self):
+        await self.start()
+        writer = self.target.writer
+        self.target.timer.cancel()
+        self.target.last = time.monotonic() - tr.TIMEOUT - .1
+        self.mirror._report()
+        self.mirror._send(1, self.ports[0], b"stale")
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(self.packets.get(), .25)
+        self.assertIsNot(writer, self.target.writer)
+        self.assertFalse(self.target.stats()["ready"])
+
     async def test_miga(self):
         await self.start()
         self.assertEqual(await self.exchange(), await self.exchange(1))
