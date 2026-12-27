@@ -416,6 +416,23 @@ void DnsTests() {
         assert(resolved.Domain("mail.example.com") == resolved.ById(1));
         assert(resolved.Domain("example.com") == resolved.ById(1));
         assert(resolved.Static(0xcb0071fe) == resolved.ById(2));
+        {
+            // Without Fake IP even a resolved domain cannot override a literal
+            // IP or process. Only otherwise unassigned IPs inherit DNS.
+            DnsClassifier ordinary;
+            auto answers = ordinary.Query(DnsPacket(5557, false), resolved, {}, pool, now);
+            assert(!answers.empty() && answers.front().ticket && answers.front().route.serverId == 1);
+            assert(ordinary.Response(DnsPacket(answers.front().ticket->id, true, {0xcb0071fe, 0xcb007110}), 1, resolved, now));
+            assert(ordinary.Select(resolved, "chrome.exe", 0xcb0071fe, now) == resolved.ById(1));
+            assert(ordinary.Select(resolved, {}, 0xcb0071fe, now) == resolved.ById(2));
+            assert(ordinary.Select(resolved, {}, 0xcb007110, now) == resolved.ById(1));
+            auto partial = resolved;
+            ++partial.version;
+            partial.blockedRoutes.processRules = {"other-blocked.exe"};
+            partial.Index();
+            assert(partial.HasBlocks() && ordinary.Select(partial, {}, 0xcb007110, now) == partial.ById(1));
+        }
+        resolved.dnsResolverEnabled = true;
         DnsClassifier scoped;
         auto request = scoped.Query(DnsPacket(5557, false), resolved, {}, pool, now);
         assert(request.size() == 1 && !request.front().ticket && !request.front().route.serverId);
@@ -466,6 +483,7 @@ void DnsTests() {
         // A reload must also retire pre-existing leases for literal IPv4/IPv6.
         auto policy = config;
         ++policy.version;
+        policy.dnsResolverEnabled = true;
         for (auto& server : policy.servers) server.rules.explicitDomainPriority = true;
         policy.servers[0].rules.domainRules = {"txample.com"};
         policy.Index();

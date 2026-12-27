@@ -29,12 +29,8 @@ struct Configuration {
     std::unordered_set<std::string> blockedProcesses;
     bool hasBlocks = false;
     bool HasBlocks() const { return hasBlocks; }
-    // A real address does not identify a name. Only legacy clients without
-    // synthetic resolution rely on the old shared DNS-to-address cache.
-    bool LegacyDnsMapping() const {
-        return !dnsResolverEnabled && !HasBlocks() &&
-            (servers.empty() || !servers.front().rules.explicitDomainPriority);
-    }
+    // Without Fake IP, all policy versions use process > IP > observed DNS.
+    bool LegacyDnsMapping() const { return !dnsResolverEnabled; }
     bool BlocksProcess(const std::string& name) const;
     bool BlocksDomain(const std::string& name) const;
     bool BlocksStatic(uint32_t ip) const { return blockedRoutes.staticIPRule.matches(ip); }
