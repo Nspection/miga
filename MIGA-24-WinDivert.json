@@ -1,0 +1,556 @@
+{
+  "runs": [
+    {
+      "case": "new",
+      "sha": true,
+      "fake": 4,
+      "echo": 4,
+      "exit": 0,
+      "phases": [
+        {
+          "phase": 1.0,
+          "sec": 9.07,
+          "Mbps": 99.4,
+          "clientPct": 1.98,
+          "guestPct": 52.5,
+          "cpu_ms_GB": 3189.0
+        },
+        {
+          "phase": 2.0,
+          "sec": 9.07,
+          "Mbps": 99.41,
+          "clientPct": 0.95,
+          "guestPct": 52.59,
+          "cpu_ms_GB": 1525.0
+        }
+      ],
+      "udp": [
+        {
+          "n": 1715.0,
+          "txus": 2004183.0,
+          "rxus": 1999886.0,
+          "count": 1715.0,
+          "dup": 0.0,
+          "order": 174.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.584,
+          "rx": 9.584,
+          "loss": 0.0
+        },
+        {
+          "n": 1724.0,
+          "txus": 2000033.0,
+          "rxus": 2002078.0,
+          "count": 1724.0,
+          "dup": 0.0,
+          "order": 154.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.654,
+          "rx": 9.644,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1999872.0,
+          "rxus": 1997465.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 167.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.997,
+          "rx": 9.996,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1999268.0,
+          "rxus": 2000155.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 145.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 10.0,
+          "rx": 9.995,
+          "loss": 0.0
+        }
+      ],
+      "v3": false,
+      "complete": true
+    },
+    {
+      "case": "old",
+      "sha": true,
+      "fake": 4,
+      "echo": 4,
+      "exit": 0,
+      "phases": [
+        {
+          "phase": 1.0,
+          "sec": 9.14,
+          "Mbps": 98.62,
+          "clientPct": 1.97,
+          "guestPct": 58.21,
+          "cpu_ms_GB": 3188.0
+        },
+        {
+          "phase": 2.0,
+          "sec": 9.08,
+          "Mbps": 99.33,
+          "clientPct": 1.81,
+          "guestPct": 48.62,
+          "cpu_ms_GB": 2911.0
+        }
+      ],
+      "udp": [
+        {
+          "n": 1785.0,
+          "txus": 1999635.0,
+          "rxus": 1998467.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 158.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.998,
+          "rx": 9.996,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1998938.0,
+          "rxus": 1997276.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 177.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 10.001,
+          "rx": 9.996,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1998763.0,
+          "rxus": 1985900.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 163.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 10.002,
+          "rx": 9.996,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 2000178.0,
+          "rxus": 2000099.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 169.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.995,
+          "rx": 9.995,
+          "loss": 0.0
+        }
+      ],
+      "v3": false,
+      "complete": true
+    },
+    {
+      "case": "old",
+      "sha": true,
+      "fake": 4,
+      "echo": 4,
+      "exit": 0,
+      "phases": [
+        {
+          "phase": 1.0,
+          "sec": 9.08,
+          "Mbps": 99.3,
+          "clientPct": 1.8,
+          "guestPct": 54.98,
+          "cpu_ms_GB": 2911.0
+        },
+        {
+          "phase": 2.0,
+          "sec": 9.08,
+          "Mbps": 99.29,
+          "clientPct": 2.07,
+          "guestPct": 49.31,
+          "cpu_ms_GB": 3327.0
+        }
+      ],
+      "udp": [
+        {
+          "n": 1785.0,
+          "txus": 1999552.0,
+          "rxus": 1998795.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 152.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.998,
+          "rx": 9.996,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1999478.0,
+          "rxus": 1999711.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 187.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.999,
+          "rx": 9.996,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 2000907.0,
+          "rxus": 2001880.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 184.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.991,
+          "rx": 9.987,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 2000005.0,
+          "rxus": 1999138.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 147.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.996,
+          "rx": 9.996,
+          "loss": 0.0
+        }
+      ],
+      "v3": false,
+      "complete": true
+    },
+    {
+      "case": "new",
+      "sha": true,
+      "fake": 4,
+      "echo": 4,
+      "exit": 0,
+      "phases": [
+        {
+          "phase": 1.0,
+          "sec": 9.09,
+          "Mbps": 99.2,
+          "clientPct": 2.23,
+          "guestPct": 52.23,
+          "cpu_ms_GB": 3606.0
+        },
+        {
+          "phase": 2.0,
+          "sec": 9.06,
+          "Mbps": 99.54,
+          "clientPct": 1.81,
+          "guestPct": 43.53,
+          "cpu_ms_GB": 2911.0
+        }
+      ],
+      "udp": [
+        {
+          "n": 1757.0,
+          "txus": 2001966.0,
+          "rxus": 1997649.0,
+          "count": 1757.0,
+          "dup": 0.0,
+          "order": 177.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.83,
+          "rx": 9.83,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 2000437.0,
+          "rxus": 1999780.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 159.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.994,
+          "rx": 9.994,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1999171.0,
+          "rxus": 2000567.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 148.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 10.0,
+          "rx": 9.993,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1999142.0,
+          "rxus": 1999495.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 145.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 10.0,
+          "rx": 9.996,
+          "loss": 0.0
+        }
+      ],
+      "v3": false,
+      "complete": true
+    },
+    {
+      "case": "v3",
+      "sha": true,
+      "fake": 4,
+      "echo": 4,
+      "exit": 0,
+      "phases": [
+        {
+          "phase": 1.0,
+          "sec": 9.08,
+          "Mbps": 99.25,
+          "clientPct": 2.41,
+          "guestPct": 50.09,
+          "cpu_ms_GB": 3882.0
+        },
+        {
+          "phase": 2.0,
+          "sec": 9.08,
+          "Mbps": 99.27,
+          "clientPct": 2.07,
+          "guestPct": 41.39,
+          "cpu_ms_GB": 3330.0
+        }
+      ],
+      "udp": [
+        {
+          "n": 1784.0,
+          "txus": 2001375.0,
+          "rxus": 1999752.0,
+          "count": 1784.0,
+          "dup": 0.0,
+          "order": 158.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.984,
+          "rx": 9.984,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1999443.0,
+          "rxus": 1999335.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 169.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.999,
+          "rx": 9.996,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1998759.0,
+          "rxus": 1998500.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 146.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 10.002,
+          "rx": 9.996,
+          "loss": 0.0
+        },
+        {
+          "n": 1785.0,
+          "txus": 1999477.0,
+          "rxus": 2000040.0,
+          "count": 1785.0,
+          "dup": 0.0,
+          "order": 154.0,
+          "late443": 0.0,
+          "lateOther": 0.0,
+          "bad": 0.0,
+          "errors": 0.0,
+          "tx": 9.999,
+          "rx": 9.996,
+          "loss": 0.0
+        }
+      ],
+      "v3": true,
+      "complete": true
+    }
+  ],
+  "summary": {
+    "old": {
+      "Mbps": {
+        "mean": 99.135,
+        "median": 99.295,
+        "low": 98.62,
+        "high": 99.33
+      },
+      "clientPct": {
+        "mean": 1.9125,
+        "median": 1.89,
+        "low": 1.8,
+        "high": 2.07
+      },
+      "guestPct": {
+        "mean": 52.78,
+        "median": 52.145,
+        "low": 48.62,
+        "high": 58.21
+      },
+      "cpu_ms_GB": {
+        "mean": 3084.25,
+        "median": 3049.5,
+        "low": 2911.0,
+        "high": 3327.0
+      },
+      "n": 14280,
+      "count": 14280,
+      "bad": 0,
+      "dup": 0,
+      "order": 1337,
+      "late443": 0,
+      "lateOther": 0,
+      "errors": 0,
+      "lost": 0
+    },
+    "new": {
+      "Mbps": {
+        "mean": 99.3875,
+        "median": 99.405,
+        "low": 99.2,
+        "high": 99.54
+      },
+      "clientPct": {
+        "mean": 1.7425,
+        "median": 1.895,
+        "low": 0.95,
+        "high": 2.23
+      },
+      "guestPct": {
+        "mean": 50.2125,
+        "median": 52.365,
+        "low": 43.53,
+        "high": 52.59
+      },
+      "cpu_ms_GB": {
+        "mean": 2807.75,
+        "median": 3050.0,
+        "low": 1525.0,
+        "high": 3606.0
+      },
+      "n": 14121,
+      "count": 14121,
+      "bad": 0,
+      "dup": 0,
+      "order": 1269,
+      "late443": 0,
+      "lateOther": 0,
+      "errors": 0,
+      "lost": 0
+    },
+    "v3": {
+      "Mbps": {
+        "mean": 99.26,
+        "median": 99.26,
+        "low": 99.25,
+        "high": 99.27
+      },
+      "clientPct": {
+        "mean": 2.24,
+        "median": 2.24,
+        "low": 2.07,
+        "high": 2.41
+      },
+      "guestPct": {
+        "mean": 45.74,
+        "median": 45.74,
+        "low": 41.39,
+        "high": 50.09
+      },
+      "cpu_ms_GB": {
+        "mean": 3606.0,
+        "median": 3606.0,
+        "low": 3330.0,
+        "high": 3882.0
+      },
+      "n": 7139,
+      "count": 7139,
+      "bad": 0,
+      "dup": 0,
+      "order": 627,
+      "late443": 0,
+      "lateOther": 0,
+      "errors": 0,
+      "lost": 0
+    }
+  }
+}
