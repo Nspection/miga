@@ -24,6 +24,39 @@ class RouteDecisionsTest {
         Ipv4Interval.parse(it.expression).overlaps(Ipv4Interval.parse("11.0.0.$host"))
     }?.profileId
 
+    @Test fun mixedOutcomesFollowThePlanAcrossResetUndoAndReload() {
+        val withThird = mixed.copy(domainRules = mixed.domainRules + rule(b, "login.google.com"))
+        val initial = withThird.withPreviousRoutes(base.copy(domainRules = emptyList()))
+        val chosen = initial.choose(RoutePlan(initial).sections.single { it.value == "login.google.com" }, b.id)
+        val rows = RoutePlan(chosen).sections
+        val reset = rows.single { it.value == "login.google.com" }
+        val blocked = rows.single { it.value == "accounts.google.com" }
+        val previous = rows.single { it.tab == RouteTab.IP }
+        val labels = mapOf(a.id to "A", b.id to "B")
+        val draft = RouteDraft()
+        draft.reconcile(rows)
+        assertEquals("Сохранится прежний маршрут · A", draft.outcomeText(previous, labels))
+        assertEquals("Заблокирован до назначения сервера", draft.outcomeText(blocked, labels))
+        assertEquals("B", draft.outcomeText(reset, labels))
+        draft.assign(listOf(reset), "")
+        assertEquals("Будет заблокирован", draft.outcomeText(reset, labels))
+        assertEquals("Сохранится прежний маршрут · 1\nЗаблокирован до назначения сервера · 1\nБудет заблокирован · 1",
+            draft.summary(rows))
+        draft.undo()
+        assertEquals("B", draft.outcomeText(reset, labels))
+        assertFalse(draft.summary(rows).contains("Будет заблокирован"))
+        draft.assign(listOf(reset), "")
+        draft.assign(listOf(blocked), a.id)
+        val saved = chosen.copy(library = chosen.library.copy(decisions = chosen.library.decisions + draft.edits))
+            .withPreviousRoutes(chosen)
+        val reopened = RoutePlan(SettingsCodec.decode(SettingsCodec.encode(saved))).sections
+        draft.submitted()
+        draft.reconcile(reopened)
+        assertEquals("Заблокирован до назначения сервера", draft.outcomeText(reopened.single { it.key == reset.key }, labels))
+        assertEquals("A", draft.outcomeText(reopened.single { it.key == blocked.key }, labels))
+        assertEquals("Сохранится прежний маршрут · A", draft.outcomeText(reopened.single { it.key == previous.key }, labels))
+    }
+
     @Test fun nestedSubnetsAndPartialDecisionSurviveReload() {
         val settings = mixed.withPreviousRoutes(base)
         val plan = RoutePlan(settings)

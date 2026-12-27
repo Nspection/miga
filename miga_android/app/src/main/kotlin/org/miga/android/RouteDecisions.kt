@@ -18,6 +18,12 @@ private fun RoutePrimaryButton(onClick: () -> Unit, enabled: Boolean, modifier: 
     VpsButton(onClick, enabled = enabled, modifier = modifier, primary = enabled, compact = compact, content = content)
 }
 
+internal enum class UnassignedRoute(val label: String) {
+    PREVIOUS("Сохранится прежний маршрут"),
+    BLOCKED("Заблокирован до назначения сервера"),
+    RESET("Будет заблокирован")
+}
+
 internal class RouteDraft {
     private var revision: Map<String, String> = emptyMap()
     private val history = ArrayDeque<Map<String, RouteDecision>>()
@@ -42,6 +48,28 @@ internal class RouteDraft {
     fun destination(row: RouteSection) = edits[row.key]?.let {
         if (it.signature == row.signature) it.destination.orEmpty() else null
     } ?: row.selected.orEmpty()
+
+    fun outcome(row: RouteSection): UnassignedRoute? =
+        if (destination(row).isEmpty()) withoutChoice(row) else null
+
+    private fun withoutChoice(row: RouteSection) = when {
+        row.previous != null -> UnassignedRoute.PREVIOUS
+        row.selected != null -> UnassignedRoute.RESET
+        else -> UnassignedRoute.BLOCKED
+    }
+
+    fun outcomeText(row: RouteSection, labels: Map<String, String>): String =
+        labels[destination(row)] ?: withoutChoiceText(row, labels)
+
+    fun withoutChoiceText(row: RouteSection, labels: Map<String, String>): String =
+        withoutChoice(row).label + (row.previous?.let { " · " + labels.getValue(it) } ?: "")
+
+    fun summary(rows: List<RouteSection>): String {
+        val counts = IntArray(UnassignedRoute.entries.size)
+        rows.forEach { row -> outcome(row)?.let { counts[it.ordinal]++ } }
+        return UnassignedRoute.entries.filter { counts[it.ordinal] > 0 }
+            .joinToString("\n") { "${it.label} · ${counts[it.ordinal]}" }
+    }
 
     fun assign(rows: List<RouteSection>, server: String) {
         require(rows.all { revision[it.key] == it.signature && (server.isEmpty() || server in it.candidates) }) {
@@ -75,7 +103,8 @@ private fun List<RouteSection>.ruleCount() = flatMap { row ->
 @Composable
 internal fun RouteNotice(plan: RoutePlan, draft: RouteDraft, locked: Boolean, open: (Boolean) -> Unit) {
     val count = plan.sections.size
-    val left = plan.conflicts.size
+    val left = remember(plan, draft.edits) { plan.sections.count { draft.destination(it).isEmpty() } }
+    val summary = remember(plan, draft.edits) { draft.summary(plan.sections) }
     val rules = remember(plan) { plan.sections.ruleCount() }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(if (left == 0) "Пересечения" else "Пересечения маршрутов", style = MaterialTheme.typography.titleMedium)
@@ -87,7 +116,7 @@ internal fun RouteNotice(plan: RoutePlan, draft: RouteDraft, locked: Boolean, op
             }
             VpsButton({ open(false) }, enabled = !locked, compact = true, modifier = Modifier.weight(1f)) { Text("Открыть все ($count)") }
         }
-        if (left > 0) Text("Можно применять по одному участку. Для остальных сохранятся прежние безопасные маршруты.",
+        if (left > 0) Text("Можно применять по одному участку.\n$summary",
             style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -132,6 +161,7 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
                 Text("Исходных правил ${current.sources.size}")
                 if (current.stale) Text("Выбор устарел. Состав правил или доступ изменились.", color = MaterialTheme.colorScheme.error)
                 current.selected?.let { Text("Применено · ${labels[it]}") }
+                if (draft.destination(current).isEmpty()) Text(draft.outcomeText(current, labels))
                 Text("Через какой сервер направить трафик?")
             }
             items(current.sources.groupBy { it.server }.entries.toList()) { (id, sources) ->
@@ -156,7 +186,9 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
                 }
                 neighbors.forEach { (value, owner) -> Text("$value → ${labels[owner]}") }
                 Text("Выбор действует только для этого участка. Остальные назначения и исходные правила сохраняются.")
-                current.previous?.let { Text("Без выбора · ${labels[it]}") }
+                if (draft.destination(current).isNotEmpty()) {
+                    Text("При сбросе · ${draft.withoutChoiceText(current, labels)}")
+                }
             }
         }
         return
@@ -210,7 +242,7 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
     if (complete) Text("Маршруты сохранены. Решено ${rows.size} из ${rows.size}. Исходные правила не изменены.")
     LazyColumn(state = scroll, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (expanded) items(rows) { row ->
-            Text("${row.value} → ${labels[draft.destination(row)] ?: "Прежний безопасный маршрут"}")
+            Text("${row.value} → ${draft.outcomeText(row, labels)}")
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -270,6 +302,7 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
                         else -> ""
                     }
                     Text(state + "Исходных правил ${row.sources.size}", style = MaterialTheme.typography.bodySmall)
+                    if (destination.isEmpty()) Text(draft.outcomeText(row, labels), style = MaterialTheme.typography.bodySmall)
                 }
             }
             RoutePicker(destination, mapOf("" to "Не назначен") + options.filterKeys { it in row.candidates },
