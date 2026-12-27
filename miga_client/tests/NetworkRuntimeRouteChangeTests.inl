@@ -136,7 +136,8 @@
 
     static void RouteChangeFakeIpTests(Logger& logger, ConfigManager& source) {
         auto runtime = Fixture(logger, source);
-        SyntheticDnsResolverTestAccess::StartResolver(runtime->syntheticDns);
+        // Only the resolver's readiness is needed for the preloaded Fake IP routes.
+        SyntheticDnsResolverTestAccess::SetMockPort(runtime->syntheticDns, 59901);
         runtime->config->dnsResolverEnabled = true;
         runtime->config->dnsResolverReserveRange = true;
         runtime->config->servers[0].rules.domainRules = {"moved.example", "steady.example"};

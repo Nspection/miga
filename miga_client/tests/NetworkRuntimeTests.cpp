@@ -587,6 +587,9 @@ struct SyntheticDnsResolverTestAccess {
     static void StartResolver(SyntheticDnsResolver& resolver) {
         assert(resolver.Preflight(true) == 0xc613ffffu);
     }
+    static void SetMockPort(SyntheticDnsResolver& resolver, uint16_t port) {
+        resolver.port_.store(port, std::memory_order_relaxed);
+    }
 };
 }
 
