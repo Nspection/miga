@@ -21,6 +21,10 @@ const state = async (screen, left) => {
   assert.equal(await read('f.scrollWidth<=f.clientWidth+1'),true,screen+' horizontal overflow');
   assert.deepEqual(await read('Array.from(f.querySelectorAll(".rscroll,.rhead,.rfoot,.rpanel,button")).filter(e=>e.scrollWidth>e.clientWidth+2).map(e=>e.className)'),[],screen+' clipped content');
 };
+async function noConflictActions(){
+  assert.ok(await read('!f.querySelector("[data-r24=open],[data-r24=apply],[data-r24=to-apply],[data-r24=summary]")'));
+  assert.doesNotMatch(await read('f.innerText'),/Проверить выбор|Все пересечения решены/);
+}
 const click = async key => {
   const sel = selector(key);
   const hit = await page.eval('(()=>{const e=document.querySelector('+js(sel)+');if(!e||e.disabled)return false;'+
@@ -81,7 +85,7 @@ try {
     await click('open');
     await state('list',3);
     assert.equal(await read('Number(r.dataset.rules)'),7);
-    assert.ok(await read('r.querySelector("[data-r24=to-apply]").disabled'));
+    assert.ok(await read('f.querySelector("[data-r24=apply]").disabled && !f.querySelector("[data-r24=to-apply]")'));
     await capture(platform+'-list');
     await selected(0);
     await click('check-0');
@@ -103,12 +107,11 @@ try {
     await choose('bulk-server','a');
     await capture(platform+'-marked');
     await click('fill');
-    await state('preview',2);
-    await click('cancel');
+    await state('list',0);
+    await click('undo');
     await state('list',2);
-    await selected(2);
+    await click('unassigned');
     await fill('a');
-    await click('confirm');
     await state('list',0);
     await selected(0);
     assert.deepEqual(await Promise.all([0,1,2].map(i=>value('server-'+i))),['a','b','a']);
@@ -127,23 +130,13 @@ try {
     assert.match(await read('f.innerText'),/accounts\.google\.com/);
     assert.match(await read('f.innerText'),/\*\.google\.com/);
     await capture(platform+'-choice');
-    await click('b');
-    await state('preview',3);
     assert.match(await read('f.innerText'),/mail\.google\.com/);
-    await click('cancel');
-    await state('list',3);
-    assert.equal(await read('f.querySelector("#r24-search").value'),'google.com');
-    await click('row-0');
     await click('b');
-    await click('confirm');
     await state('list',2);
-    await click('summary');
-    await state('summary',2);
+    assert.equal(await value('server-0'),'b');
+    assert.equal(await read('f.querySelector("#r24-search").value'),'google.com');
     assert.doesNotMatch(await read('f.innerText'),/undefined|null/);
-    assert.match(await read('f.innerText'),/Сервер не выбран/);
     assert.ok(await read('r.querySelector("[data-r24=apply]").disabled'));
-    await click('back');
-    await state('list',2);
     await click('back');
     await state('home',2);
     await click('plain');
@@ -161,11 +154,18 @@ try {
     await click('back');
     await click('all');
     await fill('a');
-    await click('confirm');
     await state('list',0);
-    await click('summary');
-    await state('summary',0);
+    assert.equal(await read('f.querySelectorAll("[data-r24=apply]:enabled").length'),1);
+    await capture(platform+'-ready');
+    await page.click('#r24 .rdraft summary');
+    assert.equal(await read('f.querySelectorAll(".rdraft[open] .ritem").length'),3);
     await capture(platform+'-summary');
+    await page.click('#r24 .rdraft summary');
+    await click('back');
+    await state('home',0);
+    assert.ok(await read('!f.querySelector("[data-r24=apply]")'));
+    await click('open');
+    await state('list',0);
     await click('fail');
     await click('apply');
     await state('waiting');
@@ -173,19 +173,18 @@ try {
     await capture(platform+'-error');
     await click('retry');
     await state('success');
+    await click('done');
+    await state('home',0);
+    await noConflictActions();
+    await capture(platform+'-applied');
     for (const count of [99,100,101,150]) {
       await setCase(String(count));
       await click('open');
       await state('list',count);
       await click(count>100?'visible':'all');
       await selected(Math.min(count,100));
+      if(count===101) await capture(platform+'-bulk');
       await fill('a');
-      await state('preview',count);
-      if(count===101) {
-        assert.match(await read('f.innerText'),/100 из 101/);
-        await capture(platform+'-bulk');
-      }
-      await click('confirm');
       await state('list',Math.max(0,count-100));
     }
     await setCase('101');
@@ -200,14 +199,11 @@ try {
     await selected(100);
     await click('all');
     await fill('b');
-    await state('preview',101);
-    await click('confirm');
     await state('list',0);
     await click('change');
     await state('list',1);
     await click('row-0');
     await click('b');
-    await click('confirm');
     await state('list',0);
     await click('republish');
     await state('list',1);
@@ -216,16 +212,17 @@ try {
     await setCase('101');
     await click('open');
     await click('all');
-    await fill('b');
+    await choose('bulk-server','b');
     await click('change');
     await state('list',102);
+    await selected(0);
     await capture(platform+'-updated');
     await click('all');
     await fill('b');
-    await click('confirm');
     await state('list',0);
     await setCase('empty');
     await state('home',0);
+    await noConflictActions();
     await setCase('stale');
     await state('home',1);
     await click('open');
@@ -236,7 +233,7 @@ try {
     await setCase('format');
     await state('home',0);
     assert.match(await read('f.innerText'),/Оригинал сохранён/);
-    assert.ok(await read('!f.querySelector("[data-r24=to-apply]:enabled")'));
+    assert.ok(await read('!f.querySelector("[data-r24=apply]:enabled")'));
     await setCase('base');
     await click('theme');
     await click('open');
@@ -254,8 +251,6 @@ try {
       await capture('android-narrow-list');
       await click('row-0');
       await click('a');
-      await state('preview',3);
-      await click('confirm');
       await state('list',2);
       await click('back');
       await state('home',2);

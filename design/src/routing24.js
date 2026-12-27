@@ -6,8 +6,8 @@
   const servers = {a:'Nord · Хельсинки', b:'Nord · Берлин'};
   const modes = {lists:'Правила из списков',plain:'Обычные правила'};
   const address = {a:'fi-01.example',b:'de-02.example'};
-  const titles = {home:'Маршрутизация',list:'Пересечения',choice:'Выбор сервера',preview:'Просмотр',summary:'Что ожидает применения',waiting:'Применение…',error:'Не удалось применить',success:'Изменения применены'};
-  let screen, mode, datasets, fixture, timer, scope, target, notice, search, filter, page, fail, phone, navWin, navPhone, titleWin;
+  const titles = {home:'Маршрутизация',list:'Пересечения',choice:'Выбор сервера',waiting:'Применение…',error:'Не удалось применить',success:'Изменения применены'};
+  let screen, mode, datasets, fixture, timer, detail, notice, search, filter, page, fail, phone, navWin, navPhone, titleWin;
   let theme = 'dark';
   const data = () => datasets[mode];
   const left = () => data().rows.filter(r => !r.to).length;
@@ -25,7 +25,7 @@
       rows[0].stale='Цель профиля изменилась. Прежний выбор «Nord · Берлин» снят.';
       rows[1].to='a'; rows[2].to='b';
     }
-    return {rows,version:1,applied:false};
+    return {rows,version:1,applied:false,undo:[]};
   }
   function restart(value='base'){
     clearTimeout(timer);
@@ -52,22 +52,22 @@
   const total = () => data().rows.length;
   const counts = ()=>`<b>${left()?'Не решено '+left():'Решено '+total()} из ${total()}</b> · Исходных правил ${rules(data().rows)}`;
   function controls(){
-    const canRefresh=mode==='lists' && total() && ['list','home','preview'].includes(screen);
+    const canRefresh=mode==='lists' && total() && ['list','home'].includes(screen);
     return `<div class="rlab">
       ${group('<strong>Пересечения маршрутов</strong>',hint('Макет MIGA-24 · тестовые данные и имитация сети'),'<a href="#all">Все макеты</a>')}
       ${group(btn('windows','Windows',phone?'':'primary'),btn('android','Android',phone?'primary':''),
         `<select aria-label="Пример" id="r24-case">${['base','99','100','101','150','empty','stale','format'].map(c=>`<option value="${c}" ${fixture===c?'selected':''}>${cases[c]}</option>`).join('')}</select>`,
         btn('theme',theme==='light'?'Тёмная тема':'Светлая тема'),btn('restart','Начать заново'),
-        canRefresh?btn('change',screen==='preview'?'Изменить состав':'Обновить список')+btn('republish','Переиздать список'):'',
-        screen==='summary'?btn('fail',fail?'✓ Сбой включён':'Сбой применения',fail?'primary':''):'')}
+        canRefresh?btn('change',selected.size?'Изменить состав':'Обновить список')+btn('republish','Переиздать список'):'',
+        screen==='list'?btn('fail',fail?'✓ Сбой включён':'Сбой применения',fail?'primary':''):'')}
     </div>`;
   }
   const message = ()=> notice?warning(notice):'';
   function home(){
     const incompatible=fixture==='format';
     const intro=incompatible?warning('Формат правил не поддерживается. Оригинал сохранён. Откройте его в совместимой версии MIGA. Рабочие маршруты не изменены.'):
-      total()?`<div class="rnotice ${left()?'':'resolved'}">${group(`<div class="rgrow"><b>${left()?'Пересечения маршрутов':'Все пересечения решены'}</b>${hint(counts())}</div>`,btn('open',left()?'Выбрать серверы':'Проверить выбор','primary'))}
-      ${left()?hint('До применения выберите сервер для каждого участка. Действуют прежние маршруты.'):''}</div>`:panel('Пересечений нет. Для каждого участка задан один сервер.');
+      total()&&!data().applied?`<div class="rnotice ${left()?'':'resolved'}">${group(`<div class="rgrow"><b>${left()?'Пересечения маршрутов':'Все пересечения решены'}</b>${hint(counts())}</div>`,btn('open',left()?'Выбрать серверы':'Открыть черновик','primary'))}
+      ${left()?hint('До применения выберите сервер для каждого участка. Действуют прежние маршруты.'):''}</div>`:'';
     return message()+group(`<b class="rgrow">${modes[mode]}</b>`,mode==='lists'?btn('plain','Перейти к обычным правилам','secondary'):btn('lists','Вернуться к спискам','secondary'))+
       intro+(incompatible?'':panel(`<div class="rline"><input id="r24-home-search" type="search" placeholder="Название или правило" aria-label="Поиск" class="rgrow"><select id="r24-server" aria-label="Показать"><option value="">Все серверы</option><option value="a">Хельсинки</option><option value="b">Берлин</option></select></div>
       <div id="r24-sources">${homeRows()}</div>`));
@@ -82,11 +82,11 @@
   }
   // Selection is a set of rows, independent of each row's draft destination.
   const selected = new Set();
-  let bulkServer='', bulkPreview=false;
+  let bulkServer='';
   function clearSelection(){
     selected.clear();
     bulkServer='';
-    bulkPreview=false;
+
   }
   function serverPicker(row){
     const key=row?'server-'+row.id:'bulk-server';
@@ -133,7 +133,7 @@
     ${found.length>100?group(btn('prev','Назад', '',!page),hint((page+1)+'–'+(page+rows.length)+' из '+found.length),btn('next','Далее','',page+100>=found.length)):''}`;
   }
   function list(){
-    return message()+`<div class="rcounts">${counts()}</div>`+panel(`<div class="rline rsearch">
+    return message()+panel(`<div class="rline rsearch">
       <label for="r24-search">Поиск</label>
       <input id="r24-search" class="rgrow" type="search" placeholder="Правило или источник" aria-label="Правило или источник">
       <label for="r24-filter">Показать</label>
@@ -143,6 +143,8 @@
   function updateSelection(){
     root.dataset.selected=selected.size;
     q('#r24-marked').textContent=selectionText();
+    const changeButton=q('[data-r24=change]');
+    if(changeButton)changeButton.textContent=selected.size?'Изменить состав':'Обновить список';
     q('[data-r24=none]').disabled=!selected.size;
     q('[data-r24=fill]').disabled=!selected.size||!bulkServer;
     root.querySelectorAll('.rassign input').forEach(box=>{
@@ -159,31 +161,24 @@
     if(r.name.startsWith('11.'))return 'Соседние адреса 11.0.0.95 и 11.0.0.100 по-прежнему идут через Хельсинки.';
     return 'Остальные назначения сохранятся.';
   }
-  function coverage(rows,changes=false){
-    const destination=row=>servers[row.to]||'Сервер не выбран';
-    if(changes&&rows.length<=5)return rows.map(r=>`<div class="ritem"><b>${r.name}</b> → ${destination(r)}</div>`).join('');
-    return `<details class="ritem"><summary>Участков ${rows.length} из ${total()} · Исходных правил ${rules(rows)}</summary>${rows.map(r=>`<div class="ritem"><b>${r.name}</b>${changes?hint(destination(r)):''}${['a','b'].map(k=>hint(r[k].join(', ')+' · '+source(r,k)+' · '+servers[k])).join('')}</div>`).join('')}</details>`;
-  }
   function choose(){
-    const single=scope.length===1, r=scope[0], preview=screen==='preview';
-    const item=single?`<div><b class="rname">${r.name}</b>${hint('Исходных правил '+rules(scope)+(r.to?' · Сейчас '+servers[r.to]:''))}</div>`:coverage(scope);
-    const old=scope.filter(r=>r.to && r.to!==target).length;
-    const options=['a','b'].map(k=>btn(k,`<span class="rgrow"><b>${servers[k]}</b>${hint(address[k])}${single?r[k].map(rule=>`<div class="rrule">${rule}</div>`).join(''):''}${hint(source(r,k))}</span><span class="rpick">${single&&r.to===k?'✓ Выбрано':'Выбрать'}</span>`,'rrow')).join('');
-    const remaining=left()-scope.filter(row=>!row.to).length;
-    return (bulkPreview&&outsidePage()?warning('Включены строки с других страниц · '+outsidePage()):'')+item+(single&&r.stale?warning(r.stale):'')+
-      (preview&&!single?hint(remaining?'Останется без решения '+remaining+' из '+total()+'.':'После подтверждения можно применить все решения.'):'')+
-      (preview?panel(`<b>${single?r.name:'Все выбранные участки'} → ${servers[target]}</b>${hint(address[target]+' · Ваш выбор для '+(single?'этого участка':'этих участков')+' имеет приоритет.')}${single?hint('Совпадение · '+r[target].join(', ')+' · '+source(r,target)):''}`)+(old?warning('Будут заменены прежние решения · '+old):''):
-        `<div>${single?'Через какой сервер направить трафик?':'Выберите сервер для всех выбранных участков'}</div>`+`<div class="roptions">${options}</div>`)+
-      hint((single?neighbor(r)+' ':'')+(mode==='lists'?'Списки не перемещаются. ':'')+'Исходные правила сохраняются.');
+    const r=detail;
+    const options=['a','b'].map(k=>btn(k,`<span class="rgrow"><b>${servers[k]}</b>${hint(address[k])}${r[k].map(rule=>`<div class="rrule">${rule}</div>`).join('')}${hint(source(r,k))}</span><span class="rpick">${r.to===k?'✓ Выбрано':'Выбрать'}</span>`,'rrow')).join('');
+    return `<div><b class="rname">${r.name}</b>${hint('Исходных правил '+rules([r])+(r.to?' · Сейчас '+servers[r.to]:''))}</div>`+
+      (r.stale?warning(r.stale):'')+
+      `<div>Через какой сервер направить трафик?</div><div class="roptions">${options}</div>`+
+      hint(neighbor(r)+' '+(mode==='lists'?'Списки не перемещаются. ':'')+'Исходные правила сохраняются.');
+  }
+  function localActions(){
+    const details=`<details class="rdraft"><summary>${counts()}</summary>
+      <div class="rchanges">${data().rows.map(row=>`<div class="ritem"><b>${row.name}</b> → ${servers[row.to]||'Не назначен'}</div>`).join('')}</div></details>`;
+    return `<div class="rcounts">${details}${btn('apply','Применить','primary',!!left())}</div>`;
   }
   function content(){
     switch(screen){
       case 'home':return home();
       case 'list':return list();
-      case 'choice':case 'preview':return choose();
-      case 'summary':return panel(`<b>Маршрутизация · ${modes[mode]}</b>${hint(counts())}${coverage(data().rows,true)}`)+
-        (left()?warning('Сначала решите все пересечения.'):'Черновик заменит рабочие маршруты после успешного применения. VPN останется выключенным.')+
-        (fail?warning('Макет · при следующей попытке произойдёт сбой.'):'' );
+      case 'choice':return choose();
       case 'waiting':return '<progress aria-label="Применение"></progress>Проверяем маршруты. VPN выключен.';
       case 'error':return warning('Не удалось сохранить маршруты. Рабочая конфигурация сохранена, VPN выключен. Повторите попытку или вернитесь к черновику.');
       case 'success':return panel(`<b>Маршруты сохранены</b>${hint(modes[mode]+' · Решено '+total()+' из '+total())}${hint('VPN выключен. Новые маршруты вступят в силу при подключении.')}`);
@@ -192,23 +187,18 @@
   function actions(){
     const cancel=btn('cancel','Отмена','secondary');
     switch(screen){
-      case 'choice':return (scope.some(r=>r.to)?btn('reset','Сбросить выбор'):'')+cancel;
-      case 'preview':return cancel+btn('confirm','Подтвердить','primary');
-      case 'summary':return cancel+btn('apply','Применить','primary',!!left());
+      case 'choice':return (detail.to?btn('reset','Сбросить выбор'):'')+cancel;
       case 'error':return btn('retry','Повторить','primary');
       case 'success':return btn('done','Готово','primary');
       default:return '';
     }
   }
   function body(){
-    const back=['list','choice','preview','summary','error'].includes(screen);
+    const back=['list','choice','error'].includes(screen);
     const footer=actions();
-    return `<div class="rcontent"><div class="rhead">${back?btn('back',phone?'‹ Назад':'← Назад','secondary'):''}<h2 tabindex="-1">${titles[screen]}</h2></div>
+    return `<div class="rcontent"><div class="rhead">${back?btn('back',phone?'‹ Назад':'← Назад','secondary'):''}<h2 tabindex="-1">${titles[screen]}</h2>${screen==='list'&&data().undo.length?btn('undo','Отменить','secondary'):''}</div>
+      ${screen==='list'?localActions():''}
       <div class="rscroll">${content()}</div>${footer?`<div class="rfoot">${footer}</div>`:''}</div>`;
-  }
-  function pending(){
-    if(!['home','list'].includes(screen)||!total()||data().applied) return '';
-    return `<div class="rpending">${btn('summary','Что ожидает применения','secondary')+btn('to-apply','Применить','primary',!!left())}</div>`;
   }
   // Use the common viewer's navigation and icons. Keep its event handlers on the original nodes.
   function navCopy(node,attr){
@@ -226,13 +216,13 @@
   }
   function shell(){
     const app=body();
-    if(phone)return `<div data-r24-frame class="rphone" data-theme="${theme}">${app}${pending()}${navPhone}</div>`;
+    if(phone)return `<div data-r24-frame class="rphone" data-theme="${theme}">${app}${navPhone}</div>`;
     return `<div data-r24-frame class="w1412-app" data-theme="${theme}"><div class="w1412-window">${titleWin}
-      <div class="w1412-body"><aside class="w1412-sidebar">${navWin}<div class="w1412-side-footer"><div class="w1412-version">Версия 1.4.19</div>${pending()}</div></aside>${app}</div></div></div>`;
+      <div class="w1412-body"><aside class="w1412-sidebar">${navWin}<div class="w1412-side-footer"><div class="w1412-version">Версия 1.4.19</div></div></aside>${app}</div></div></div>`;
   }
   let listScroll=0;
   function render(focus=''){
-    if(root.dataset.screen==='list'&&['choice','preview','summary'].includes(screen))listScroll=q('.rscroll').scrollTop;
+    if(root.dataset.screen==='list'&&screen==='choice')listScroll=q('.rscroll').scrollTop;
     if(phone&&screen!=='home'&&!history.state?.nested24)history.pushState({nested24:true},'',location.href);
     const scroll=q('.rscroll')?.scrollTop||0;
     Object.assign(root.dataset,{screen,mode,selected:selected.size,left:left(),total:total(),rules:rules(data().rows)});
@@ -254,21 +244,31 @@
   }
   function back(){
     if(screen==='waiting'||screen==='home')return;
+    if(screen==='list')clearSelection();
     const previous=screen;
-    screen=({list:'home',choice:'list',preview:bulkPreview?'list':'choice',summary:total()?'list':'home',error:'list',success:'home'})[screen];
-    render(previous==='choice'?'row-'+scope[0].id:previous==='preview'?(bulkPreview?'fill':target):previous==='list'?'open':'');
+    screen=({list:'home',choice:'list',error:'list',success:'home'})[screen];
+    render(previous==='choice'?'row-'+detail.id:previous==='list'?'open':'');
+  }
+  function assign(rows,to){
+    const changed=rows.filter(row=>(row.to||null)!==to);
+    if(!changed.length)return;
+    data().undo.push(changed.map(row=>({row,to:row.to,stale:row.stale})));
+    for(const row of changed){row.to=to;row.stale=''}
+    data().applied=false;notice='';
+    reconcileSelection();
   }
   function apply(){
     if(left()||!total())return;
-    screen='waiting'; render();
+    clearSelection();screen='waiting'; render();
     timer=setTimeout(()=>{
-      screen=fail?'error':'success'; data().applied=!fail; fail=false; render();
+      screen=fail?'error':'success'; data().applied=!fail; if(!fail)data().undo=[]; fail=false; render();
     },900);
   }
   function change(action){
     const d=data(), first=d.rows[0];
     d.applied=false;
-    if(action==='change'&&screen==='preview'){
+    d.undo=[];
+    if(action==='change'&&selected.size){
       d.rows.push(generated(total())); clearSearch();
       notice='Состав изменился. Участков теперь '+total()+'. Выберите охват и сервер заново.';
     }else{
@@ -301,24 +301,25 @@
       marked.forEach(row=>selected.add(row));
       updateSelection();return;
     }else if(action==='fill'){
-      scope=matches().filter(row=>selected.has(row));
+      const scope=matches().filter(row=>selected.has(row));
       if(!scope.length||!bulkServer)return;
-      bulkPreview=true;target=bulkServer;screen='preview';notice='';
+      assign(scope,bulkServer);
+      clearSelection();listScroll=0;
     }else if(action.startsWith('row-')){
-      scope=[data().rows[Number(action.slice(4))]];
-      bulkPreview=false;screen='choice';notice='';
-    }else if(action==='a'||action==='b'){target=action;screen='preview'}
-    else if(action==='cancel'||action==='confirm'||action==='reset'){
-      if(action!=='cancel'){
-        for(const r of scope){
-          r.to=action==='reset'?null:target; r.stale='';
-        }
-        data().applied=false;
-        if(bulkPreview){clearSelection();listScroll=0}else reconcileSelection();
-      }
+      detail=data().rows[Number(action.slice(4))];
+      screen='choice';notice='';
+    }else if(action==='a'||action==='b'||action==='reset'){
+      assign([detail],action==='reset'?null:action);
       screen='list';
-    }else if(action==='summary'||action==='to-apply'){bulkPreview=false;screen='summary';notice=''}
-    else if(action==='done'||action==='nav-routes'){screen='home';notice=''}
+      return render('row-'+detail.id);
+    }else if(action==='cancel')return back();
+    else if(action==='undo'){
+      const previous=data().undo.pop();
+      if(!previous)return;
+      previous.forEach(({row,to,stale})=>Object.assign(row,{to,stale}));
+      clearSelection();reconcileSelection();listScroll=0;
+    }
+    else if(action==='done'||action==='nav-routes'){screen='home';notice='';clearSelection()}
     else if(action.startsWith('nav-')||action==='editor'){
       const key=action==='editor'?'routes':action.slice(4);
       document.getElementById(phone?'platformAndroid':'platformWindows').click();
@@ -336,7 +337,7 @@
     if(el.id==='r24-search'||el.id==='r24-filter'){
       search=q('#r24-search').value;filter=q('#r24-filter').value;page=0;
       clearSelection();root.dataset.selected=0;listScroll=0;
-      q('#r24-results').innerHTML=results();
+      q('#r24-results').innerHTML=results();updateSelection();
     }else if(el.id==='r24-home-search'||el.id==='r24-server'){
       q('#r24-sources').innerHTML=homeRows(q('#r24-home-search').value,q('#r24-server').value);
     }
@@ -352,9 +353,7 @@
       updateSelection();
     }else if(key.startsWith('server-')){
       const row=data().rows[Number(key.slice(7))];
-      row.to=el.value||null;
-      row.stale='';notice='';data().applied=false;
-      reconcileSelection();
+      assign([row],el.value||null);
       listScroll=q('.rscroll').scrollTop;
       render(key);
     }

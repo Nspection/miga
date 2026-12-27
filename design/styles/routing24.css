@@ -44,7 +44,12 @@ body:not(.focus24) #r24{margin-bottom:12px}
 #r24 .rrow:hover :is(.rstate,.rpick){border-color:var(--link)}
 #r24 #r24-results>.rline{padding:10px 0}
 #r24 #r24-results>.rline .rsub{margin-right:auto}
-#r24 .rpending{display:flex;flex-direction:column;gap:4px}
+#r24 .rcounts{display:flex;gap:8px;align-items:flex-start;flex:none;margin-bottom:9px}
+#r24 .rdraft{flex:1;min-width:0}
+#r24 .rdraft summary{min-height:36px;align-content:center}
+#r24 .rchanges{max-height:150px;overflow:auto;padding:6px 10px;border:1px solid var(--line);background:var(--panel);border-radius:8px}
+#r24 [data-r24=undo]{margin-left:auto}
+#r24 .rcounts [data-r24=apply]{min-width:120px}
 #r24 .rphone{display:flex;flex-direction:column;width:min(100%,392px);height:798px;font:16px/1.43 Roboto,Arial,sans-serif;--ink:#102137;--sub:#486079;--button:#f4f7fb;--line:#cedbe9;--panel:#f9fbfe;--fill:#faf9fd;--blue:#0875c4;--link:#006aba;--tint:#add4f3;background:var(--fill);color:var(--ink);box-shadow:0 6px 22px #28233d22;border-radius:16px;overflow:hidden}
 #r24 .rphone[data-theme=dark]{--ink:#fafafa;--sub:#c4d3e4;--line:#36485d;--panel:#1e2b3a;--button:#233347;--fill:#121316;--link:#55c6ff;--tint:#2b4678}
 #r24 .rphone .rcontent{padding:8px 13px}
@@ -72,7 +77,10 @@ body:not(.focus24) #r24{margin-bottom:12px}
 #r24 .rphone .rrow{font-size:15px;padding-inline:0;gap:6px}
 #r24 .rphone .rpanel,#r24 .rphone .rnotice{padding:13px;border-radius:12px}
 #r24 .rphone .rstate{max-width:155px}
-#r24 .rphone .rpending{border-top:1px solid var(--line);padding:6px 12px;gap:6px}
+#r24 .rphone .rdraft summary{min-height:48px;font-size:13px}
+#r24 .rphone .rcounts [data-r24=apply]{min-width:96px}
+#r24 .rphone .rchanges{font-size:13px}
+#r24 .rphone .rcounts{margin-bottom:6px}
 #r24 .navrow{display:flex;padding:2px 6px;gap:3px;border-top:1px solid var(--line)}
 #r24 .navitem{flex:1;min-width:0;min-height:54px;border:0;border-radius:10px;background:transparent;color:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:3px;text-align:center;font-size:11px;line-height:16px}
 #r24 .navitem.selected{background:var(--tint);font-weight:500}
