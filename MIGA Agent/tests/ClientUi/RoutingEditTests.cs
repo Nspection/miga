@@ -107,6 +107,91 @@ internal static class RoutingEditTests
         Console.WriteLine("MIGA-24 Windows embedded overlap screen passed");
     }
 
+    internal static async Task CheckDisjointOverlapSelectionAsync(string directory)
+    {
+        string thirdId = new('c', 32);
+        string fourthId = new('d', 32);
+        var settings = new ClientConfigService(Path.Combine(directory, "overlap-disjoint-ui.json"));
+        await settings.SaveAsync(new ClientConfig
+        {
+            PrimaryProfileId = FirstId,
+            Servers =
+            [
+                new() { ProfileId = FirstId, ConnectionName = "Хельсинки", ServerIp = "192.0.2.18", RedirectProcesses = ["browser.exe"] },
+                new() { ProfileId = SecondId, ConnectionName = "Берлин", ServerIp = "192.0.2.41" },
+                new() { ProfileId = thirdId, ConnectionName = "Прага", ServerIp = "192.0.2.62", RedirectProcesses = ["editor.exe"] },
+                new() { ProfileId = fourthId, ConnectionName = "Варшава", ServerIp = "192.0.2.83" }
+            ]
+        });
+        var dialogs = DispatchProxy.Create<IDialogService, Dialogs>();
+        var model = await OpenAsync(new Runtime(ServiceControllerStatus.Stopped, settings), settings, dialogs);
+        Stage(SecondId, "browser.exe");
+        Stage(fourthId, "editor.exe");
+
+        var shell = new MainWindow(model, new NotificationCenter(), dialogs);
+        try
+        {
+            shell.Show();
+            await Layout(shell);
+            Click((RadioButton)shell.FindName("NavRoutes"));
+            var editor = (RoutingEditor)shell.FindName("RoutesPanel");
+            Click((Button)editor.FindName("ManualNewOverlaps"));
+            await Layout(shell);
+            var overlaps = (Panel)editor.FindName("OverlapView");
+            var destinations = Program.VisualDescendants(overlaps).OfType<ComboBox>().Single(box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == "Сервер для отмеченных участков");
+            var fill = Program.VisualDescendants(overlaps).OfType<Button>().Single(button => Equals(button.Content, "Заполнить"));
+            var first = Marker("browser.exe");
+            var second = Marker("editor.exe");
+            Check(!ShowHelp(), "empty selection must not show the disjoint warning");
+            first.IsChecked = true;
+            Check(destinations.IsEnabled && destinations.Items.Count == 3, "first row should offer its two servers");
+            destinations.SelectedIndex = 1;
+            Check(fill.IsEnabled, "selected server should enable mass assignment");
+            second.IsChecked = true;
+            await Layout(shell);
+            Check(ShowHelp() && !destinations.IsEnabled && destinations.Items.Count == 1 && !fill.IsEnabled &&
+                first.IsChecked == true && second.IsChecked == true,
+                "disjoint selection should explain why mass assignment is unavailable and preserve the marked rows");
+            await InBothThemesAsync(shell, theme =>
+            {
+                UnifiedServersTests.Capture(shell, $"windows-overlaps-no-common-server-{theme}.png");
+                return Task.CompletedTask;
+            });
+
+            first.IsChecked = false;
+            Check(!ShowHelp() && destinations.IsEnabled && destinations.Items.Count == 3 && !fill.IsEnabled,
+                "narrowing the selection should restore the available servers without choosing one");
+            destinations.SelectedIndex = 1;
+            Click(fill);
+            await Layout(shell);
+            var filter = Program.VisualDescendants(overlaps).OfType<ComboBox>().Single(box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == "Статус");
+            filter.SelectedIndex = 0;
+            var editorPicker = Program.VisualDescendants(overlaps).OfType<ComboBox>().Single(box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == "Сервер для editor.exe");
+            var browserPicker = Program.VisualDescendants(overlaps).OfType<ComboBox>().Single(box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == "Сервер для browser.exe");
+            Check(editorPicker.SelectedIndex > 0 && browserPicker.SelectedIndex == 0,
+                "filling the narrowed selection must change only its marked area");
+
+            CheckBox Marker(string area) => Program.VisualDescendants(overlaps).OfType<CheckBox>().Single(box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == $"Отметить {area}");
+            bool ShowHelp() => Program.VisualDescendants(overlaps).OfType<TextBlock>().Any(text => text.IsVisible &&
+                text.Text.StartsWith("Нет общего сервера для выбранных участков", StringComparison.Ordinal));
+        }
+        finally { shell.Close(); }
+        Console.WriteLine("MIGA-24 Windows disjoint bulk selection passed");
+
+        void Stage(string profileId, string process)
+        {
+            var profile = model.RouteClientProfiles.Single(server => server.ProfileId == profileId);
+            Check(model.AssignRoutingRules(RedirectKind.Process, profile, [], process,
+                (_, _) => throw new InvalidOperationException("staging a conflict must not ask to transfer a rule"),
+                out _, allowOverlaps: true), $"failed to stage {process}");
+        }
+    }
+
     internal static async Task CheckRoutingLibraryAsync(string directory)
     {
         var settings = new ClientConfigService(Path.Combine(directory, "routing-library.json"));

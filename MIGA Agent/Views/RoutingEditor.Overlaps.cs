@@ -134,6 +134,10 @@ public partial class RoutingEditor
         controls.Children.Add(actions);
         var bulk = new WrapPanel();
         controls.Children.Add(bulk);
+        var bulkHelp = LabelText("Нет общего сервера для выбранных участков. Снимите отметки с части участков или назначьте серверы по одному.");
+        bulkHelp.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(bulkHelp, AutomationLiveSetting.Polite);
+        controls.Children.Add(bulkHelp);
         var status = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
         var apply = ActionButton("Применить");
         apply.Style = (Style)FindResource("PrimaryRuleAction");
@@ -279,6 +283,8 @@ public partial class RoutingEditor
             var placeholder = new Destination("Выберите сервер", null);
             destinations.ItemsSource = new[] { placeholder }.Concat(options);
             destinations.SelectedItem = options.FirstOrDefault(option => option == prior) ?? placeholder;
+            destinations.IsEnabled = options.Length > 0;
+            bulkHelp.Visibility = rows.Length > 0 && options.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             fill.IsEnabled = destinations.SelectedItem is Destination { Profile: not null };
         }
 
