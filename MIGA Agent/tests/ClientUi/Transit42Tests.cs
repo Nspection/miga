@@ -56,6 +56,7 @@ internal static class Transit42Tests
         await MixedPreferenceAsync();
         await ModeConfirmationAsync();
         await DirectFormSpacingAsync();
+        MirrorEditorScrollbarSpacing();
     }
 
     private static async Task IssuanceAsync()
@@ -314,6 +315,39 @@ internal static class Transit42Tests
         await (Task)type.GetMethod("RefreshClientsOnlyAsync", flags)!.Invoke(view, null)!;
         Field<ListBox>("clients").SelectedIndex = 0;
         Check("Direct edit");
+        view.Close();
+    }
+
+    private static void MirrorEditorScrollbarSpacing()
+    {
+        var mirror = new MirrorOption("finland", "Finland", "192.0.2.42");
+        var view = new ServerClientsWindow((_, _, _, _) => throw new InvalidOperationException("Unexpected route request"),
+            _ => Task.CompletedTask, server: "NewYork") { Mirrors = [mirror] };
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(ServerClientsWindow);
+        T Field<T>(string key) => (T)type.GetField(key, flags)!.GetValue(view)!;
+        var scroll = Field<ScrollViewer>("transitScroll");
+        var editor = Field<StackPanel>("transitEditor");
+        var transport = Field<StackPanel>("transitFields");
+
+        void Check(double height, Visibility bar, double margin)
+        {
+            scroll.Measure(new Size(840, height));
+            scroll.Arrange(new Rect(0, 0, 840, height));
+            scroll.UpdateLayout();
+            Assert(scroll.ComputedVerticalScrollBarVisibility == bar && editor.Margin == new Thickness(0, 0, margin, 0),
+                $"Editor gutter must follow the actual scrollbar only when transport is visible (height {height})");
+        }
+
+        Field<Action>("showNew")();
+        Field<Expander>("extra").IsExpanded = true;
+        Assert(transport.Visibility == Visibility.Collapsed, "Direct editor starts with transport hidden");
+        Check(100, Visibility.Visible, 0);
+        Field<MirrorPicker>("via").Configure([mirror], mirror.Id);
+        type.GetMethod("UpdateTransitPicker", flags)!.Invoke(view, null);
+        Assert(transport.Visibility == Visibility.Visible, "Mirror selection shows transport controls");
+        Check(100, Visibility.Visible, SystemParameters.VerticalScrollBarWidth);
+        Check(1000, Visibility.Collapsed, 0);
         view.Close();
     }
 

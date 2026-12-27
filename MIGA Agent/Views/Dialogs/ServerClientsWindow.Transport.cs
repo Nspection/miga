@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Threading;
 using MIGA_Agent.Services;
 
@@ -86,6 +87,14 @@ public sealed partial class ServerClientsWindow
         transitHeading.Visibility = Visibility.Collapsed;
         transitScroll = scroll;
         transitEditor = fields;
+        var editorStyle = new Style(typeof(StackPanel), fields.Style);
+        var avoidOverlay = new MultiDataTrigger();
+        avoidOverlay.Conditions.Add(new Condition(new Binding(nameof(UIElement.Visibility)) { Source = transitFields }, Visibility.Visible));
+        avoidOverlay.Conditions.Add(new Condition(
+            new Binding(nameof(ScrollViewer.ComputedVerticalScrollBarVisibility)) { Source = scroll }, Visibility.Visible));
+        avoidOverlay.Setters.Add(new Setter(MarginProperty, new Thickness(0, 0, SystemParameters.VerticalScrollBarWidth, 0)));
+        editorStyle.Triggers.Add(avoidOverlay);
+        fields.Style = editorStyle;
         transitDetailsPage = new StackPanel();
         var title = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
         var back = AddButton("‹ К приглашению", () =>
