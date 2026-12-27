@@ -16,13 +16,16 @@ import java.text.NumberFormat
 import java.util.Date
 
 @Composable
-internal fun TransitModePicker(mode: TransitMode, mirror: String, target: String,
-                               enabled: Boolean, editing: Boolean, change: (TransitMode) -> Unit) {
+internal fun TransitModePicker(mode: TransitMode?, mirror: String, target: String,
+                               enabled: Boolean, editing: Boolean, checking: Boolean = false,
+                               change: (TransitMode) -> Unit) {
     var choosing by remember { mutableStateOf(false) }
     VpsTitle("Протокол между серверами")
     VpsHint("Зеркало $mirror → Сервер $target")
     Box {
-        VpsButton({ choosing = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(mode.title + " ▾") }
+        VpsButton({ choosing = true }, enabled = enabled && mode != null, modifier = Modifier.fillMaxWidth()) {
+            Text(mode?.let { it.title + " ▾" } ?: if (checking) "Проверяем…" else "Режим не подтверждён")
+        }
         DropdownMenu(choosing, { choosing = false }) {
             TransitMode.entries.forEach { candidate ->
                 DropdownMenuItem(text = { Text(candidate.title) }, onClick = {
@@ -32,7 +35,7 @@ internal fun TransitModePicker(mode: TransitMode, mirror: String, target: String
             }
         }
     }
-    VpsHint(when (mode) {
+    if (mode != null) VpsHint(when (mode) {
         TransitMode.AUTO -> "Сначала MIGA 3.0, затем HTTPS (MASQUE), затем TLS 1.3."
         TransitMode.HTTPS -> "Сначала H3. Если он недоступен, используется H2."
         else -> "При обрыве повторяем подключение в выбранном режиме."

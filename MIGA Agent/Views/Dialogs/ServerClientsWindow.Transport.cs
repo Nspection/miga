@@ -32,9 +32,10 @@ public sealed partial class ServerClientsWindow
     private (MirrorTransport.Capabilities? Target, MirrorTransport.Capabilities? Mirror)? transitCreateCapabilities;
     private string? transitRouteId;
     private string? transitChangePhase;
-    private bool transitLegacy, transitLoading, transitStatusLoading, transitPaused, transitConflict;
+    private bool transitLegacy, transitLoading, transitStatusLoading, transitPaused, transitConflict, transitModeUnconfirmed;
     private int transitView;
-    private string SelectedTransitMode => (transitPicker.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
+    private string? ChosenTransitMode => (transitPicker.SelectedItem as ComboBoxItem)?.Tag as string;
+    private string SelectedTransitMode => ChosenTransitMode ?? "auto";
     private bool HasTransitDraft => clients.SelectedItem is ClientRow { Route: not null } &&
         transitPicker.IsEnabled && transitSnapshot?.Mode is { } mode && SelectedTransitMode != mode;
 
@@ -129,7 +130,7 @@ public sealed partial class ServerClientsWindow
         transitScroll.ScrollToVerticalOffset(transitEditorOffset);
     }
 
-    private void SelectTransitMode(string mode) =>
+    private void SelectTransitMode(string? mode) =>
         transitPicker.SelectedItem = transitPicker.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, mode));
 
     private void ConfigureTransitEditor(ClientRow? row)
@@ -143,14 +144,15 @@ public sealed partial class ServerClientsWindow
         transitCapabilities = null;
         transitLegacyPeerChannel = null;
         transitLegacy = transitLoading = transitStatusLoading = transitConflict = false;
+        transitModeUnconfirmed = false;
         transitPaused = false;
         transitDetails.Tag = null;
         transitNotice.Text = "";
         transitRouteId = row?.Route is { EntryIp: not null } route ? route.Id : null;
-        SelectTransitMode(row == null ? attempt?.Draft.TransportMode ?? (attempt?.Draft.MirrorId == null ? "auto" : "tls") : "tls");
-        UpdateTransitPicker();
+        SelectTransitMode(row == null ? attempt?.Draft.TransportMode ?? (attempt?.Draft.MirrorId == null ? "auto" : "tls") : null);
         if (transitRouteId is { } id)
             _ = LoadTransitEditorAsync(id, transitView);
+        else UpdateTransitPicker();
     }
 
     private void LeaveTransitEditor()
@@ -164,9 +166,16 @@ public sealed partial class ServerClientsWindow
     {
         if (transitLoading && !force) return;
         transitLoading = true;
+        transitDetails.Tag = null;
         UpdateTransitPicker();
         try
         {
+            var pending = GetTransitChange(id);
+            if (pending != null)
+            {
+                SelectTransitMode(pending.Mode);
+                SetTransitNotice(MirrorTransport.CheckResult);
+            }
             var capabilities = await MirrorTransport.DiscoverAsync(request, id);
             var snapshot = capabilities == null ? null : await ReadTransitDetailAsync(id);
             MirrorTransport.Detail? peerSnapshot = null;
@@ -191,17 +200,18 @@ public sealed partial class ServerClientsWindow
             transitLegacyPeerChannel = capabilities == null ? peer : null;
             transitPeerSnapshot = peerSnapshot;
             transitSnapshot = snapshot ?? peerSnapshot;
-            var pending = GetTransitChange(id);
-            SelectTransitMode(pending?.Mode ?? transitSnapshot?.Mode ?? "tls");
-            if (pending != null) SetTransitNotice(MirrorTransport.CheckResult);
+            transitModeUnconfirmed = false;
+            SelectTransitMode(pending?.Mode ?? transitSnapshot?.Mode ?? (transitLegacy ? "tls" : null));
             TryRenderTransitDetails();
         }
         catch (Exception error) when (Recoverable(error) || error is UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
             if (closed || view != transitView) return;
+            transitModeUnconfirmed = true;
+            if (PeekTransitChange(id) == null && ChosenTransitMode == transitSnapshot?.Mode) SelectTransitMode(null);
             SetTransitNotice(error is SshCommandFailure { ServerErrorCode: "permission_denied" }
                 ? "Изменение доступно администратору."
-                : "Сервер не подтвердил настройки маршрута. Обновите данные перед изменением.");
+                : "Повторите проверку кнопкой «Обновить данные».");
             transitConflict = true;
         }
         finally
@@ -210,6 +220,7 @@ public sealed partial class ServerClientsWindow
             {
                 transitLoading = false;
                 UpdateTransitPicker();
+                TryRenderTransitDetails();
             }
         }
     }
@@ -231,10 +242,13 @@ public sealed partial class ServerClientsWindow
         transitDetailsButton.Visibility = editingRoute ? Visibility.Visible : Visibility.Collapsed;
         var change = transitRouteId == null ? null : PeekTransitChange(transitRouteId);
         bool editable = route is { EntryIp: not null, Target: null, Issued: true, Revoked: false, Pending: false };
+        bool checkingMode = editingRoute && (transitLoading || transitModeUnconfirmed);
+        transitPicker.Visibility = checkingMode && change == null ? Visibility.Collapsed : Visibility.Visible;
         transitPicker.IsEnabled = creating ? attempt == null : editable && !transitLegacy && !transitLoading && !transitConflict &&
             change == null && transitSnapshot is { Pending: false, Mode: not "unknown" };
         bool refresh = transitConflict || change == null && transitSnapshot?.Pending == true;
-        transitRetry.Visibility = editable && (change != null || refresh) ? Visibility.Visible : Visibility.Collapsed;
+        transitRetry.Visibility = (editable && (change != null || refresh) || editingRoute && transitModeUnconfirmed) && !transitLoading
+            ? Visibility.Visible : Visibility.Collapsed;
         transitCancel.Visibility = editable && change is { Cancel: null } &&
             transitChangePhase is "selecting" or "prepared" or "barrier" ? Visibility.Visible : Visibility.Collapsed;
         transitRetry.Content = refresh ? "Обновить данные" : "Проверить результат";
@@ -245,7 +259,7 @@ public sealed partial class ServerClientsWindow
                 ? transitCapabilities?.Managed.Contains(mode) == true
                 : mode is "auto" or "tls" || transitCapabilities is { Upgrade: true } capabilities && capabilities.Managed.Contains(mode));
         }
-        transitExplanation.Text = !creating && !editable ? "Изменение доступно администратору целевого сервера." : SelectedTransitMode switch
+        transitExplanation.Text = checkingMode ? "" : !creating && !editable ? "Изменение доступно администратору целевого сервера." : SelectedTransitMode switch
         {
             "auto" => "Сначала MIGA 3.0, затем HTTPS (MASQUE), затем TLS 1.3.",
             "https" => "Сначала H3. Если он недоступен, используется H2.",
@@ -253,7 +267,8 @@ public sealed partial class ServerClientsWindow
         };
         transitPreserves.Visibility = editable ? Visibility.Visible : Visibility.Collapsed;
         transitHint.Text = creating ? CreationModeHint(SelectedTransitMode) ?? "" :
-            transitLoading ? "Проверяем настройки маршрута…" :
+            transitLoading ? "Проверяем…" :
+            transitModeUnconfirmed ? "Режим не подтверждён" :
             transitSnapshot is { Managed: false } targetMode && transitPeerSnapshot is { Mode: not "unknown" } peerMode &&
                 peerMode.Mode != targetMode.Mode
             ? $"Серверы хранят разные настройки. Зеркало — {MirrorTransport.Label(peerMode.Mode)}. Сервер — {MirrorTransport.Label(targetMode.Mode)}."
@@ -284,6 +299,7 @@ public sealed partial class ServerClientsWindow
         var data = await MirrorTransport.ReadAsync(channel ?? request, "inspect", id);
         var snapshot = new MirrorTransport.Detail(data, started);
         _ = snapshot.Revision;
+        if (snapshot.Mode == "unknown") throw new InvalidDataException();
         return snapshot;
     }
 
@@ -324,17 +340,20 @@ public sealed partial class ServerClientsWindow
     private void RenderTransitDetails()
     {
         if (clients.SelectedItem is not ClientRow { Route: { EntryIp: not null } route } row) return;
-        var snapshot = transitDetails.Tag as MirrorTransport.Detail ?? transitSnapshot;
+        bool checkingMode = transitLoading || transitModeUnconfirmed;
+        var snapshot = transitDetails.Tag as MirrorTransport.Detail ?? (checkingMode ? null : transitSnapshot);
         string? mirror = route.Target == null ? route.Mirror : serverName ?? route.EntryIp;
         string? server = route.Target == null ? serverName ?? observedChannel?.Host
             : Mirrors.FirstOrDefault(option => option.Host == route.Target)?.Name ?? route.Target;
         bool blocked = route.Revoked || route.Disabled || row.ExpiresAt > 0 && row.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var hops = snapshot?.Diagnostics(blocked, transitPaused) ??
-            [blocked ? "Доступ закрыт" : transitPaused ? "VPN на паузе" : "Нет данных", transitLegacy ? "TLS 1.3" : "—",
+            [blocked ? "Доступ закрыт" : transitPaused ? "VPN на паузе" : "Нет данных", transitLegacy && !checkingMode ? "TLS 1.3" : "—",
              "—", "—", "—", "Нет свежих данных", "—", transitLegacy ? "Эта версия сервера не передаёт сведения о связи." : "—"];
         if (snapshot is { Managed: false } targetMode && transitPeerSnapshot is { Mode: not "unknown" } peerMode &&
             peerMode.Mode != targetMode.Mode)
             hops[1] += $" на сервере · {MirrorTransport.Label(peerMode.Mode)} на зеркале";
+        if (snapshot == null && checkingMode)
+            hops[1] = transitLoading ? "Проверяем…" : "Режим не подтверждён";
         transitDetails.Children.Clear();
         transitDetailsName.Text = row.Name;
         AddTransitHop("Устройство → Зеркало", mirror, blocked ? "Доступ закрыт" : transitPaused ? "VPN на паузе" : "Нет данных",

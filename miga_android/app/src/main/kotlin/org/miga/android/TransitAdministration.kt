@@ -24,6 +24,10 @@ internal fun refreshTransitEditor(detail: JSONObject, choice: TransitMode, edite
     else TransitEditorRefresh(choice, editedRevision != revision)
 }
 
+internal fun displayTransitEditorMode(current: TransitMode, confirmed: Boolean,
+                                      pending: TransitChange?, editedRevision: Long?): TransitMode? =
+    pending?.mode ?: current.takeIf { confirmed || editedRevision != null }
+
 internal fun UUID.accessId() = toString().replace("-", "")
 
 internal data class TransitCapabilities(val modern: Boolean, val modes: Set<TransitMode>, val upgrade: Boolean = false)

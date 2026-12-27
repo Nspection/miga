@@ -58,11 +58,11 @@ public sealed partial class ServerClientsWindow
         if (transitRouteId is not { } id) return;
         if (transitConflict || PeekTransitChange(id) == null && transitSnapshot?.Pending == true)
         {
-            var requested = SelectedTransitMode;
+            var requested = ChosenTransitMode != transitSnapshot?.Mode ? ChosenTransitMode : null;
             transitConflict = false;
             SetTransitNotice("");
             await LoadTransitEditorAsync(id, transitView, force: true);
-            if (!transitConflict && transitSnapshot is { } latest && PeekTransitChange(id) == null)
+            if (!transitConflict && requested != null && transitSnapshot is { } latest && PeekTransitChange(id) == null)
             {
                 SelectTransitMode(requested);
                 SetTransitNotice($"Серверы сверены. Текущий режим — {MirrorTransport.Label(latest.Mode)}. Проверьте выбор и сохраните ещё раз.");

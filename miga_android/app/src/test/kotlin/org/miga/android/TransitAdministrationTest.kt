@@ -149,6 +149,20 @@ class TransitAdministrationTest {
     }
 
     @Test
+    fun anUnconfirmedEditorDoesNotDisplayAnAssumedMode() {
+        assertNull(displayTransitEditorMode(TransitMode.AUTO, false, null, null))
+        assertNull(displayTransitEditorMode(TransitMode.TLS, false, null, null))
+    }
+
+    @Test
+    fun editorShowsConfirmedModePendingOperationOrExplicitDraft() {
+        assertEquals(TransitMode.TLS, displayTransitEditorMode(TransitMode.TLS, true, null, null))
+        assertEquals(TransitMode.HTTPS, displayTransitEditorMode(TransitMode.HTTPS, false, null, 4))
+        val pending = TransitChange(id, "initiator", TransitMode.MIGA, 3, commit, false)
+        assertEquals(TransitMode.MIGA, displayTransitEditorMode(TransitMode.TLS, false, pending, null))
+    }
+
+    @Test
     fun countersComeFromActivePathAndExpire() {
         val https = JSONObject().put("age_ms", 200).put("samples", 20).put("window_seconds", 25)
             .put("p50_ms", 42).put("loss", 0.15)

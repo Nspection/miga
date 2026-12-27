@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Windows;
 using System.Windows.Controls;
 using MIGA_Agent.Controls;
 using MIGA_Agent.Models;
@@ -53,6 +54,7 @@ internal static class Transit42Tests
         await IssuanceAsync();
         await ChangeAsync();
         await MixedPreferenceAsync();
+        await ModeConfirmationAsync();
     }
 
     private static async Task IssuanceAsync()
@@ -224,6 +226,60 @@ internal static class Transit42Tests
         await (Task)type.GetMethod("RetryTransitChangeAsync", flags)!.Invoke(reopened, null)!;
         Assert(Mode(reopened) == "miga" && Notice(reopened).Contains("HTTPS (MASQUE)"), "Conflict restores draft against confirmed mode");
         reopened.Close();
+    }
+
+    private static async Task ModeConfirmationAsync()
+    {
+        const string id = "abcdefabcdef01234567890123456789";
+        const string entry = "192.0.2.15";
+        var firstInspect = new TaskCompletionSource<JsonElement>();
+        bool legacy = false;
+        ServerAdminRequest handle = (_, scope, op, _) => (scope, op) switch
+        {
+            ("client", "list") => Reply(Array.Empty<object>()),
+            ("access", "status") => Reply(new { max_sessions = 16 }),
+            ("access", "list") => Reply(new
+            {
+                rows = new[] { new { id, protocol = "miga", name = "Work", role = "user", disabled = 0,
+                    issued = true, pending = 0, mirror_ip = entry, entry_port = 24123, revision = 5, limit = 1, expires_at = 0 } },
+                next = (string?)null
+            }),
+            ("access", "transport_capabilities") => legacy ? throw new SshCommandFailure("""{"error":"unknown_operation"}""")
+                : Reply(new { version = 2, managed_modes = MirrorTransport.Modes }),
+            ("access", "transport_v2") => !firstInspect.Task.IsCompleted ? firstInspect.Task
+                : Reply(new { version = 2, id, mode = "tls", path = "tls", state = "ready", managed = true, revision = 3 }),
+            _ => throw new InvalidOperationException(op)
+        };
+        var view = new ServerClientsWindow(handle, _ => Task.CompletedTask, server: "NewYork")
+            { Mirrors = [new("finland", "Finland", entry)] };
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(ServerClientsWindow);
+        T Field<T>(string key) => (T)type.GetField(key, flags)!.GetValue(view)!;
+        type.GetField("supportsAccess", flags)!.SetValue(view, true);
+        await (Task)type.GetMethod("RefreshClientsOnlyAsync", flags)!.Invoke(view, null)!;
+        var routes = Field<ListBox>("clients");
+        var picker = Field<ComboBox>("transitPicker");
+        var hint = Field<TextBlock>("transitHint");
+        var retry = Field<Button>("transitRetry");
+        routes.SelectedIndex = 0;
+        Assert(hint.Text == "Проверяем…" && picker.Visibility == Visibility.Collapsed && picker.SelectedItem == null,
+            "No TLS selection before inspect reply");
+        firstInspect.SetException(new TimeoutException());
+        await Task.Yield();
+        Assert(hint.Text == "Режим не подтверждён" && picker.SelectedItem == null &&
+            Equals(retry.Content, "Обновить данные") && retry.Visibility == Visibility.Visible, "Failed inspect can be retried");
+        await (Task)type.GetMethod("RetryTransitChangeAsync", flags)!.Invoke(view, null)!;
+        bool TlsSelected() => picker.SelectedItem is ComboBoxItem { Tag: "tls" };
+        Assert(TlsSelected() && picker.Visibility == Visibility.Visible, "Confirmed TLS selected after retry");
+        Field<Button>("transitDetailsButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert((bool)type.GetProperty("TransitDetailsOpen", flags)!.GetValue(view)!, "Opened details for TLS");
+        type.GetMethod("CloseTransitDetails", flags)!.Invoke(view, null);
+        Assert(TlsSelected() && picker.Visibility == Visibility.Visible, "Returning from details preserves confirmed TLS");
+        legacy = true;
+        routes.SelectedIndex = -1;
+        routes.SelectedIndex = 0;
+        Assert(TlsSelected() && hint.Text.Contains("поддерживает TLS 1.3"), "Explicitly confirmed legacy TLS remains visible");
+        view.Close();
     }
 
     private static async Task MixedPreferenceAsync()

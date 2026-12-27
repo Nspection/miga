@@ -1085,19 +1085,21 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     if (selectedRoute != null) {
                         VpsButton({ form.showTransitDetails = true }, enabled = !busy) { Text("Сведения о маршруте") }
                     }
-                    var loadingTransport by remember(routeId) { mutableStateOf(false) }
+                    val canReadTransport = routeId != null && !transit && !revoked && !incomplete && !expired
+                    var loadingTransport by remember(routeId) { mutableStateOf(canReadTransport) }
                     var readFailed by remember(routeId) { mutableStateOf(false) }
                     var reloadTransport by remember(routeId) { mutableIntStateOf(0) }
                     LaunchedEffect(routeId, access.route?.initiator, reloadTransport) {
-                        if (routeId == null || transit || revoked || incomplete || expired) return@LaunchedEffect
+                        if (!canReadTransport || routeId == null) return@LaunchedEffect
                         loadingTransport = true
                         try {
                             val saved = withContext(Dispatchers.IO) { transportJournal(routeId).load() }
                             form.transitChange = saved?.toString()?.let(TransitChange::decode)
                             val latest = readTransport(checkNotNull(selectedRoute))
-                            form.transitDetail = latest
                             val localMode = checkNotNull(TransitMode.read(latest.getString("mode")))
                             val editor = refreshTransitEditor(latest, form.transitMode, form.transitEditedRevision)
+                            form.transitDetail = latest
+                            form.transitLegacyConfirmed = false
                             val pendingChange = form.transitChange
                             form.transitMode = pendingChange?.mode ?: editor.mode
                             if (editor.conflict && pendingChange == null) {
@@ -1121,11 +1123,13 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         catch (problem: Exception) {
                             val unsupported = (problem as? AdministrationError)?.code == "unknown_operation"
                             form.transitDetail = null
+                            form.transitLegacyConfirmed = false
                             readFailed = !unsupported || form.transitEditedRevision != null
                             val remoteMode = if (unsupported) readRemoteTransport(checkNotNull(selectedRoute))
                                 ?.optString("mode")?.let(TransitMode::read) else null
-                            form.transitMode = form.transitChange?.mode
-                                ?: if (form.transitEditedRevision != null) form.transitMode else remoteMode ?: TransitMode.TLS
+                            if (form.transitChange == null && form.transitEditedRevision == null && unsupported)
+                                form.transitMode = remoteMode ?: TransitMode.TLS
+                            form.transitLegacyConfirmed = unsupported
                             form.transitNotice = when {
                                 remoteMode != null -> "Режим сохранён на зеркале. Целевой сервер поддерживает только TLS 1.3."
                                 unsupported -> adminMessage(AdministrationError("transport_unsupported"))
@@ -1141,10 +1145,12 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     } else if (editingTransport) {
                         val ip = checkNotNull(selectedRoute?.peerIp)
                         val mirror = cards.firstOrNull { it.address == ip }?.name ?: ip
-                        TransitModePicker(form.transitMode, mirror, card.name,
+                        val displayMode = displayTransitEditorMode(form.transitMode,
+                            form.transitDetail != null || form.transitLegacyConfirmed, form.transitChange, form.transitEditedRevision)
+                        TransitModePicker(displayMode, mirror, card.name,
                             !locked && !expired && !loadingTransport && form.transitDetail != null &&
                                 form.transitChange == null && !form.transitConflict,
-                            true) { mode ->
+                            editing = true, checking = loadingTransport) { mode ->
                             val detail = checkNotNull(form.transitDetail)
                             form.transitEditedRevision = detail.getLong("revision").takeIf { detail.getString("mode") != mode.wire }
                             form.transitMode = mode

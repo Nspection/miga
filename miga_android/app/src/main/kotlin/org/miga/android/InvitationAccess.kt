@@ -70,6 +70,7 @@ internal class AccessDraft {
     var transitMode by mutableStateOf(TransitMode.AUTO)
     var transitEditedRevision by mutableStateOf<Long?>(null)
     var transitDetail by mutableStateOf<JSONObject?>(null)
+    var transitLegacyConfirmed by mutableStateOf(false)
     var transitChange by mutableStateOf<TransitChange?>(null)
     var transitConflict by mutableStateOf(false)
     var transitNotice by mutableStateOf("")
