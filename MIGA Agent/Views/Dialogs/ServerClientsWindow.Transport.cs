@@ -41,8 +41,12 @@ public sealed partial class ServerClientsWindow
     private int transitView;
     private string? ChosenTransitMode => (transitPicker.SelectedItem as ComboBoxItem)?.Tag as string;
     private string SelectedTransitMode => ChosenTransitMode ?? "auto";
-    private bool HasTransitDraft => clients.SelectedItem is ClientRow { Route: not null } &&
-        transitPicker.IsEnabled && transitSnapshot is { } snapshot &&
+    private bool CanEditTransitMode => clients.SelectedItem is ClientRow
+        { Route: { EntryIp: not null, Target: null, Issued: true, Revoked: false, Pending: false } } &&
+        !transitLegacy && !transitLoading && !transitConflict &&
+        transitRouteId is { } id && PeekTransitChange(id) == null &&
+        transitSnapshot is { Pending: false, Mode: not "unknown" };
+    private bool HasTransitDraft => CanEditTransitMode && transitSnapshot is { } snapshot &&
         (SelectedTransitMode != snapshot.Mode ||
          transitAutoConfirmed && SelectedTransitMode == "auto" && CanUpgradeTransitMode(snapshot, "auto"));
 
@@ -284,8 +288,7 @@ public sealed partial class ServerClientsWindow
         bool editable = route is { EntryIp: not null, Target: null, Issued: true, Revoked: false, Pending: false };
         bool checkingMode = editingRoute && (transitLoading || transitModeUnconfirmed);
         transitPicker.Visibility = checkingMode && change == null ? Visibility.Collapsed : Visibility.Visible;
-        transitPicker.IsEnabled = creating ? attempt == null : editable && !transitLegacy && !transitLoading && !transitConflict &&
-            change == null && transitSnapshot is { Pending: false, Mode: not "unknown" };
+        transitPicker.IsEnabled = creating ? attempt == null : CanEditTransitMode;
         bool refresh = transitConflict || change == null && transitSnapshot?.Pending == true;
         transitRetry.Visibility = (editable && (change != null || refresh) || editingRoute && transitModeUnconfirmed) && !transitLoading
             ? Visibility.Visible : Visibility.Collapsed;
