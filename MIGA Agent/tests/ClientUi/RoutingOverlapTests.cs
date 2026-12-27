@@ -43,19 +43,26 @@ internal static class RoutingOverlapTests
         {
             for (int trial = 1; trial <= 3; trial++)
             {
-                long initial = GC.GetTotalMemory(forceFullCollection: true);
-                long allocated = GC.GetAllocatedBytesForCurrentThread();
-                var timer = System.Diagnostics.Stopwatch.StartNew();
-                var plan = RulePlan.Create(config);
-                timer.Stop();
-                allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
-                long retained = GC.GetTotalMemory(forceFullCollection: true) - initial;
-                Console.WriteLine($"{name} {trial}: {timer.Elapsed.TotalMilliseconds:F1} ms, {allocated / 1048576.0:F1} MiB allocated, {retained / 1048576.0:F1} MiB retained");
-                GC.KeepAlive(plan);
+                var (elapsed, allocated, retained) = CompileSample(config);
+                Console.WriteLine($"{name} {trial}: {elapsed.TotalMilliseconds:F1} ms, {allocated / 1048576.0:F1} MiB allocated, {retained / 1048576.0:F1} MiB retained");
             }
         }
 
         static string Ip(int offset) => $"192.0.{offset / 256}.{offset % 256}";
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (TimeSpan Time, long Allocated, long Retained) CompileSample(ClientConfig config)
+    {
+        long initial = GC.GetTotalMemory(forceFullCollection: true);
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var plan = RulePlan.Create(config);
+        timer.Stop();
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        long retained = GC.GetTotalMemory(forceFullCollection: true) - initial;
+        GC.KeepAlive(plan);
+        return (timer.Elapsed, allocated, retained);
     }
 
     private static ClientConfig Config() => new()

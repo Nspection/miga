@@ -181,7 +181,7 @@ internal sealed class RulePlan
 
         foreach (var (app, sources) in apps.OrderBy(row => row.Key, StringComparer.Ordinal))
         {
-            int owner = Select("app", app, sources);
+            int owner = sources.Count == 1 ? sources[0].Server : Select("app", app, sources);
             if (owner < 0 && !oldApps.TryGetValue(app, out owner))
             {
                 plan.UnsafeWarnings.Add(app);
@@ -237,7 +237,8 @@ internal sealed class RulePlan
         {
             if (current.Count > 0)
             {
-                int owner = Select(previous > uint.MaxValue ? "ipv6" : "ipv4", Interval(previous, point), current.Keys);
+                int owner = current.Count == 1 ? current.Keys.First().Server :
+                    Select(previous > uint.MaxValue ? "ipv6" : "ipv4", Interval(previous, point), current.Keys);
                 if (owner >= 0) EmitIp(previous, point, owner);
                 else
                 {
@@ -282,8 +283,10 @@ internal sealed class RulePlan
         int Select(string category, string value, IEnumerable<Origin> matched, List<string>? exclusions = null)
         {
             var origins = matched.Distinct().ToArray();
+            if (origins.Length == 1) return origins[0].Server;
             var candidates = origins.Select(o => o.Server).Distinct()
-                .DistinctBy(index => targetIds[index]).Order().ToArray();
+                .DistinctBy(index => config.Servers[index].ProfileId == null ? $"anonymous/{index}" : targetIds[index])
+                .Order().ToArray();
             if (candidates.Length == 1) return candidates[0];
             bool lists = config.RoutingState?.Enabled ?? config.RuleLists.Count > 0;
             var stamp = Digest(new

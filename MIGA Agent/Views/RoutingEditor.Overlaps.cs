@@ -254,20 +254,28 @@ public partial class RoutingEditor
             int outside = selected.Count - visible.Count(row => selected.Contains(row.Key));
             count.Text = $"Выбрано {selected.Count} из {found.Length}" + (outside == 0 ? "" : $" · На других страницах {outside}");
             var rows = found.Where(row => selected.Contains(row.Key)).ToArray();
-            var allowed = new HashSet<int>();
+            var allowed = rows.FirstOrDefault()?.Candidates.ToHashSet() ?? [];
             foreach (var row in rows)
             {
-                var candidates = Options(row.Candidates).Select(option => option.Profile).ToHashSet();
-                if (row == rows[0]) allowed.UnionWith(row.Candidates);
-                allowed.RemoveWhere(i => !row.Candidates.Contains(i) || !candidates.Contains(snapshot.Servers[i].ProfileId));
+                allowed.IntersectWith(row.Candidates);
                 if (allowed.Count == 0) break;
             }
+            allowed.RemoveWhere(index => snapshot.Servers[index].ProfileId is not { } profile ||
+                rows.Any(row => HasDuplicateProfile(row, profile)));
             var prior = destinations.SelectedItem as Destination;
             var options = Options(allowed.Order()).ToArray();
             var placeholder = new Destination("Выберите сервер", null);
             destinations.ItemsSource = new[] { placeholder }.Concat(options);
             destinations.SelectedItem = options.FirstOrDefault(option => option == prior) ?? placeholder;
             fill.IsEnabled = destinations.SelectedItem is Destination { Profile: not null };
+        }
+
+        bool HasDuplicateProfile(RulePlan.Conflict row, string profile)
+        {
+            int matches = 0;
+            foreach (int index in row.Candidates)
+                if (snapshot.Servers[index].ProfileId == profile && ++matches > 1) return true;
+            return false;
         }
 
         void Render()
