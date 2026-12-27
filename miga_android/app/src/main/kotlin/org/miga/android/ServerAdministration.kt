@@ -651,7 +651,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     form.transitConflict = true
                     throw AdministrationError("transport_revision_conflict")
                 }
-                if (current != confirmed || (if (upgrade) !detail.flag("managed") else detail.getString("mode") != wanted.wire))
+                if (current != confirmed || ((upgrade || change.requiresManaged) && !detail.flag("managed")) ||
+                    (!upgrade && detail.getString("mode") != wanted.wire))
                     throw TransitPending(true)
             }
             if (result.getString("phase") == "cancelled") {
