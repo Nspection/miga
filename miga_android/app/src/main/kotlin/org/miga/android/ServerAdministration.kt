@@ -581,6 +581,9 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         val remote = readRemoteTransport(row)
         form.transitDetail = local
         form.transitConflict = remote == null && !local.flag("managed")
+        if (!form.transitConflict && form.transitEditedRevision != null) {
+            form.transitEditedRevision = local.getLong("revision").takeIf { local.getString("mode") != form.transitMode.wire }
+        }
         val localMode = TransitMode.read(local.optString("mode"))?.title ?: "—"
         val remoteMode = remote?.optString("mode")?.let(TransitMode::read)?.title
         val label = peer?.name ?: row.peerIp
@@ -645,10 +648,14 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
             }
             clearChange()
             if (result.getString("phase") == "cancelled") {
+                form.transitEditedRevision = null
                 form.transitMode = checkNotNull(TransitMode.read(detail.getString("mode")))
                 throw AdministrationError("setup_cancelled")
             }
-            if (!upgrade) return
+            if (!upgrade) {
+                form.transitEditedRevision = null
+                return
+            }
             wanted = change.mode
         }
     }
@@ -1090,9 +1097,15 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             val latest = readTransport(checkNotNull(selectedRoute))
                             form.transitDetail = latest
                             val localMode = checkNotNull(TransitMode.read(latest.getString("mode")))
-                            form.transitMode = form.transitChange?.mode ?: localMode
-                            form.transitNotice = ""
-                            form.transitConflict = false
+                            val editor = refreshTransitEditor(latest, form.transitMode, form.transitEditedRevision)
+                            val pendingChange = form.transitChange
+                            form.transitMode = pendingChange?.mode ?: editor.mode
+                            if (editor.conflict && pendingChange == null) {
+                                form.transitConflict = true
+                                form.transitNotice = adminMessage(AdministrationError("transport_revision_conflict"))
+                            } else if (!form.transitConflict) {
+                                form.transitNotice = ""
+                            }
                             readFailed = false
                             if (!latest.flag("managed") && form.transitChange == null) {
                                 val remoteMode = readRemoteTransport(checkNotNull(selectedRoute))
@@ -1108,10 +1121,11 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         catch (problem: Exception) {
                             val unsupported = (problem as? AdministrationError)?.code == "unknown_operation"
                             form.transitDetail = null
-                            readFailed = !unsupported
+                            readFailed = !unsupported || form.transitEditedRevision != null
                             val remoteMode = if (unsupported) readRemoteTransport(checkNotNull(selectedRoute))
                                 ?.optString("mode")?.let(TransitMode::read) else null
-                            form.transitMode = form.transitChange?.mode ?: remoteMode ?: TransitMode.TLS
+                            form.transitMode = form.transitChange?.mode
+                                ?: if (form.transitEditedRevision != null) form.transitMode else remoteMode ?: TransitMode.TLS
                             form.transitNotice = when {
                                 remoteMode != null -> "Режим сохранён на зеркале. Целевой сервер поддерживает только TLS 1.3."
                                 unsupported -> adminMessage(AdministrationError("transport_unsupported"))
@@ -1128,8 +1142,14 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         val ip = checkNotNull(selectedRoute?.peerIp)
                         val mirror = cards.firstOrNull { it.address == ip }?.name ?: ip
                         TransitModePicker(form.transitMode, mirror, card.name,
-                            !locked && !expired && form.transitDetail != null && form.transitChange == null && !form.transitConflict,
-                            true) { form.transitMode = it; error = "" }
+                            !locked && !expired && !loadingTransport && form.transitDetail != null &&
+                                form.transitChange == null && !form.transitConflict,
+                            true) { mode ->
+                            val detail = checkNotNull(form.transitDetail)
+                            form.transitEditedRevision = detail.getLong("revision").takeIf { detail.getString("mode") != mode.wire }
+                            form.transitMode = mode
+                            error = ""
+                        }
                         if (loadingTransport) VpsHint("Проверяем связь и настройки серверов…")
                         if (form.transitNotice.isNotEmpty()) VpsHint(form.transitNotice)
                         if (form.transitConflict || readFailed) VpsButton({
@@ -1235,7 +1255,9 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         selected = null
                         loadClients()
                     } }, primary = true, modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy && !loadingTransport && !removingSelected && invitationNameError(name) == null && (form.mirror == null || entries.any { it.id == form.mirror }) &&
+                        enabled = !busy && !loadingTransport && !removingSelected &&
+                            (form.transitEditedRevision == null || form.transitDetail != null) &&
+                            invitationNameError(name) == null && (form.mirror == null || entries.any { it.id == form.mirror }) &&
                             (!admin || selected != null || access.adminClaim)) {
                         Text(when {
                             selected != null -> "Сохранить"

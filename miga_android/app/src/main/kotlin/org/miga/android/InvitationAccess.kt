@@ -68,6 +68,7 @@ internal class AccessDraft {
     var protocol by mutableStateOf("miga")
     var mirror by mutableStateOf<String?>(null)
     var transitMode by mutableStateOf(TransitMode.AUTO)
+    var transitEditedRevision by mutableStateOf<Long?>(null)
     var transitDetail by mutableStateOf<JSONObject?>(null)
     var transitChange by mutableStateOf<TransitChange?>(null)
     var transitConflict by mutableStateOf(false)

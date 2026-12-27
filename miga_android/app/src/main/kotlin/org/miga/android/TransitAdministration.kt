@@ -15,6 +15,15 @@ internal enum class TransitMode(val wire: String, val title: String) {
     }
 }
 
+internal data class TransitEditorRefresh(val mode: TransitMode, val conflict: Boolean)
+
+internal fun refreshTransitEditor(detail: JSONObject, choice: TransitMode, editedRevision: Long?): TransitEditorRefresh {
+    val saved = checkNotNull(TransitMode.read(detail.getString("mode")))
+    val revision = detail.getLong("revision")
+    return if (editedRevision == null) TransitEditorRefresh(saved, false)
+    else TransitEditorRefresh(choice, editedRevision != revision)
+}
+
 internal fun UUID.accessId() = toString().replace("-", "")
 
 internal data class TransitCapabilities(val modern: Boolean, val modes: Set<TransitMode>, val upgrade: Boolean = false)

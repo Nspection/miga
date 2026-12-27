@@ -135,6 +135,20 @@ class TransitAdministrationTest {
     }
 
     @Test
+    fun refreshingTheSameRevisionKeepsTheUnsavedMode() {
+        val detail = JSONObject().put("mode", "auto").put("revision", 4)
+        assertEquals(TransitEditorRefresh(TransitMode.TLS, false), refreshTransitEditor(detail, TransitMode.TLS, 4))
+        assertEquals(TransitEditorRefresh(TransitMode.AUTO, false), refreshTransitEditor(detail, TransitMode.TLS, null))
+    }
+
+    @Test
+    fun newerRevisionKeepsTheDraftButRequiresReconciliation() {
+        val detail = JSONObject().put("mode", "miga").put("revision", 5)
+        assertEquals(TransitEditorRefresh(TransitMode.TLS, true), refreshTransitEditor(detail, TransitMode.TLS, 4))
+        assertEquals(TransitEditorRefresh(TransitMode.MIGA, false), refreshTransitEditor(detail, TransitMode.TLS, null))
+    }
+
+    @Test
     fun countersComeFromActivePathAndExpire() {
         val https = JSONObject().put("age_ms", 200).put("samples", 20).put("window_seconds", 25)
             .put("p50_ms", 42).put("loss", 0.15)
