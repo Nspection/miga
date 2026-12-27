@@ -143,6 +143,9 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
     DeleteFileW(appliedConfig);
     CaptureLease owner;
     CaptureSession capture;
+    // The legacy-address guard reads the Tunnel key's last-write time.
+    // Writing CaptureBoot first would disable Fake IP even on a clean reboot.
+    m_NetworkRuntime.EnableServiceHistory();
     if (!capture.Initialize()) return ERROR_WRITE_FAULT;
     bool filter = false;
     ProtocolProfiles storage;
@@ -152,7 +155,6 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
             [&] { return m_NetworkRuntime.CaptureReceiving(); },
             [&] { return m_NetworkRuntime.CaptureSending(); }).dump();
     };
-    m_NetworkRuntime.EnableServiceHistory();
     storage.StartStorage();
     unsigned long long sequence = 0;
     auto publish = [&](DWORD state, DWORD error = ERROR_SUCCESS) {

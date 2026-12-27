@@ -15,6 +15,7 @@ std::string events;
 std::atomic<bool> running{false};
 std::atomic<bool> failed{false};
 bool driverReady = false;
+bool historyInitialized = false;
 bool configured = false;
 bool flushOk = true;
 int transientFailures = 0;
@@ -42,6 +43,8 @@ std::wstring TestRead(const wchar_t* name) {
 }
 DWORD TestWrite(const wchar_t* name, const std::wstring& value) {
     std::lock_guard lock(gate);
+    if (std::wstring(name) == L"CaptureBoot")
+        Check(historyInitialized, "capture boot timestamp invalidated legacy Fake IP history");
     if (std::wstring(name) == L"Mode") {
         if (!writeOk) return ERROR_ACCESS_DENIED;
         mode = value;
@@ -69,7 +72,7 @@ int ConfigManager::GetLogLevel() const { return 0; }
 struct NetworkRuntime::Impl {};
 NetworkRuntime::NetworkRuntime(ConfigManager*, Logger*) {}
 NetworkRuntime::~NetworkRuntime() = default;
-void NetworkRuntime::EnableServiceHistory() {}
+void NetworkRuntime::EnableServiceHistory() { historyInitialized = true; }
 bool NetworkRuntime::Start() { return false; }
 bool NetworkRuntime::StartFromConfig(bool filter) { events += filter ? "filter " : "start "; running = true; return true; }
 const char* NetworkRuntime::ProbeCapture() { return driverReady ? "ready" : "missing"; }
