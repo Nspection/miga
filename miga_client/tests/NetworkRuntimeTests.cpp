@@ -2917,6 +2917,7 @@ int main(int argc, char** argv) {
     }
     if (option == "--winpk-io") {
         WinpkIoTests();
+        WinpkBatchTests();
         std::cout << "Winpk packet I/O fixtures passed\n";
         return 0;
     }

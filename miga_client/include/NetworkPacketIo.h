@@ -48,6 +48,7 @@ public:
         bool received = false;
         const auto ok = winpk.Read(std::forward<decltype(packet)>(packet), received);
         if (received) RecordReceive();
+        RecordWinpkSend();
         if (!ok) Fail();
         return ok;
     }
@@ -61,12 +62,19 @@ public:
     bool SendDirect(const uint8_t* bytes, size_t size, const PacketContext& context,
         const AsyncTunnelSender::Timing* timing = nullptr) {
         if (!enabled_) return WinDivertPacketIo::SendDirect(bytes, size, context, timing);
-        return SendWinpk(bytes, size, &context, 1, timing, {});
+        if (timing) return SendWinpk(bytes, size, &context, 1, timing, {});
+        return QueueWinpk(bytes, size, context);
+    }
+
+    bool SendDirectConfirmed(const uint8_t* bytes, size_t size, const PacketContext& context) {
+        if (!enabled_) return WinDivertPacketIo::SendDirect(bytes, size, context);
+        return SendWinpk(bytes, size, &context, 1, nullptr, {});
     }
 
     bool Reinject(const uint8_t* bytes, size_t size, const PacketContext* contexts, size_t count,
         const AsyncTunnelSender::Timing* timing = nullptr, bool direct = false) {
         if (!enabled_) return WinDivertPacketIo::Reinject(bytes, size, contexts, count, timing, direct);
+        if (!timing && count == 1) return QueueWinpk(bytes, size, contexts[0]);
         return SendWinpk(bytes, size, contexts, count, timing, {});
     }
 
@@ -95,17 +103,28 @@ public:
     AsyncTunnelSender::Submission winpkOutbound, winpkInbound;
 
 private:
+    void RecordWinpkSend() {
+        if (sentWinpkOnce_ || !winpk.Sent()) return;
+        sentWinpkOnce_ = true;
+        sending_.store(true, std::memory_order_release);
+    }
+
+    bool QueueWinpk(const uint8_t* bytes, size_t size, const PacketContext& context) {
+        if (Failed()) return false;
+        const auto result = winpk.Queue(bytes, size, context);
+        if (result != WinpkPacketIo::SendResult::Queued) RecordWinpkSend();
+        if (result == WinpkPacketIo::SendResult::Failed) Fail();
+        return result == WinpkPacketIo::SendResult::Queued || result == WinpkPacketIo::SendResult::Sent;
+    }
+
     bool SendWinpk(const uint8_t* bytes, size_t size, const PacketContext* contexts, size_t count,
         const AsyncTunnelSender::Timing* timing, AsyncTunnelSender::Completion completion, bool tunnel = false) {
         auto result = WinpkPacketIo::SendResult::Rejected;
         if (!Failed()) {
             AsyncTunnelSender::Clock::time_point began{};
             result = winpk.Send(bytes, size, contexts, count, timing ? &began : nullptr);
+            RecordWinpkSend();
             if (result == WinpkPacketIo::SendResult::Sent) {
-                if (!sentWinpkOnce_) {
-                    sentWinpkOnce_ = true;
-                    sending_.store(true, std::memory_order_release);
-                }
                 if (timing) {
                     auto& submission = tunnel ? winpkOutbound : winpkInbound;
                     if (submission) submission({timing, 1}, began);

@@ -89,6 +89,7 @@ public:
         api.close(std::exchange(driver_, nullptr));
         if (ready_) CloseHandle(std::exchange(ready_, nullptr));
         frames_.reset();
+        sent_ = false;
         binding_ = {};
         activated_ = readRetry_ = false;
         path_ = {};
@@ -109,6 +110,7 @@ public:
         return !std::strcmp(Discover(current), "ready") && current == binding_;
     }
     HANDLE Event() const { return ready_; }
+    bool Sent() const { return sent_; }
 
     // Capture and submit run on the network worker. Read views are valid
     // only until the next read and never escape the routing callback.
@@ -117,9 +119,13 @@ public:
         Request request(binding_.adapter, Capacity);
         for (DWORD i = 0; i < Capacity; ++i) request.packets[i].Buffer = &frames_->receive[i];
         if (!ResetEvent(ready_)) return false;
+        SetLastError(ERROR_SUCCESS);
         if (!api.read(driver_, request.Native())) {
+            const auto error = GetLastError();
+            if (error == ERROR_INVALID_HANDLE || error == ERROR_DEVICE_NOT_CONNECTED ||
+                error == ERROR_NOT_READY || error == ERROR_ACCESS_DENIED) return false;
             DWORD queued = 0;
-            if (!api.queueSize(driver_, binding_.adapter, &queued) || !Healthy()) return false;
+            if (!api.queueSize(driver_, binding_.adapter, &queued)) return false;
             if (!queued) {
                 readRetry_ = false;
                 return true;
@@ -132,7 +138,49 @@ public:
         const auto count = request.success;
         if (count > Capacity) return false;
         if (count == Capacity && !SetEvent(ready_)) return false;
+        struct ReadScope {
+            WinpkPacketIo& owner;
+            ~ReadScope() {
+                owner.reading_ = false;
+                owner.activeFrame_ = nullptr;
+                owner.activeLength_ = 0;
+                owner.sendCount_ = 0;
+            }
+        } scope{*this};
+        reading_ = true;
         const auto observed = Clock::now();
+        bool stopped = false;
+        const bool valid = VisitFrames(count, observed, dispatch, received, stopped);
+        // Preserve the prefix already accepted by routing. A stop discards
+        // the pending tail, and a failed submission is never replayed.
+        return (stopped || Flush()) && valid;
+    }
+
+    void InvalidatePath() { path_ = {}; }
+    enum class SendResult { Sent, Queued, Rejected, Failed };
+
+    SendResult Queue(const uint8_t* bytes, size_t size, const PacketContext& context) {
+        if (!reading_) return Send(bytes, size, &context, 1);
+        auto* frame = activeFrame_;
+        const bool borrow = frame && frame->m_IBuffer + 14 == bytes && activeLength_ == size &&
+            context.link.valid && context.link.outbound == context.Outbound &&
+            (!context.Network.IfIdx || context.Network.IfIdx == binding_.index) &&
+            SameDestination(bytes, context);
+        if (!borrow && (!size || Ipv4BatchPacketLength(bytes, size, 0) != size))
+            return SendResult::Rejected;
+        if (size > binding_.mtu) return Send(bytes, size, &context, 1);
+        if (!MakeRoom(context.Outbound)) return SendResult::Failed;
+        if (borrow) PrepareFrame(*frame, size, context.Outbound);
+        else {
+            frame = &frames_->send[sendCount_];
+            if (!Materialize(*frame, bytes, size, context, context.Outbound)) return SendResult::Rejected;
+        }
+        pendingSend_[sendCount_++] = frame;
+        return SendResult::Queued;
+    }
+
+private:
+    bool VisitFrames(DWORD count, Clock::time_point observed, auto& dispatch, bool& received, bool& stopped) {
         for (DWORD i = 0; i < count; ++i) {
             auto& frame = frames_->receive[i];
             if (frame.m_Length < 14 || frame.m_Length > sizeof(frame.m_IBuffer) || frame.m_8021q ||
@@ -145,7 +193,7 @@ public:
             const bool ipv6 = type == 0x86dd;
             const bool outbound = frame.m_dwDeviceFlags == PACKET_FLAG_ON_SEND;
             if (type != 0x0800 && !ipv6) {
-                if (!SendFrame(frame, outbound)) return false;
+                if (!QueueFrame(frame, outbound)) return false;
                 continue;
             }
             if (available < (ipv6 ? 40u : 20u) || (ip[0] >> 4) != (ipv6 ? 6 : 4)) return false;
@@ -156,7 +204,7 @@ public:
             // Neighbor discovery remains on link. Echo and all application
             // traffic are still subject to the shared IP routing policy.
             if (ipv6 && length >= 48 && ip[6] == 58 && ip[7] == 255 && ip[40] >= 133 && ip[40] <= 137) {
-                if (!SendFrame(frame, outbound)) return false;
+                if (!QueueFrame(frame, outbound)) return false;
                 continue;
             }
             if (!ipv6 && length && ip[9] == IPPROTO_UDP && !(v2::Get16(ip + 6) & 0x3fff)) {
@@ -166,7 +214,7 @@ public:
                     const auto destination = v2::Get16(ip + header + 2);
                     if ((source == 68 && destination == 67) || (source == 67 && destination == 68)) {
                         if (outbound && !CalculateChecksums(ip, length)) return false;
-                        if (!SendFrame(frame, outbound)) return false;
+                        if (!QueueFrame(frame, outbound)) return false;
                         continue;
                     }
                 }
@@ -185,7 +233,6 @@ public:
             const bool fragmented = !ipv6 && (v2::Get16(ip + 6) & 0x3fff);
             if (lso || length > binding_.mtu) {
                 if (!outbound || fragmented) return false;
-                bool stopped = false;
                 if (!SegmentTcp(ip, lso ? available : length, context, observed, dispatch, stopped)) return false;
                 received = true;
                 if (stopped) return true;
@@ -193,16 +240,24 @@ public:
             }
             if (outbound && !CalculateChecksums(ip, length, &context) && !fragmented) return false;
             received = true;
-            if (!dispatch(ip, length, context, observed)) return true;
+            activeFrame_ = &frame;
+            activeLength_ = length;
+            const auto keepReading = dispatch(ip, length, context, observed);
+            activeFrame_ = nullptr;
+            activeLength_ = 0;
+            if (!keepReading) {
+                stopped = true;
+                return true;
+            }
         }
         return true;
     }
 
-    void InvalidatePath() { path_ = {}; }
-    enum class SendResult { Sent, Rejected, Failed };
+public:
     SendResult Send(const uint8_t* bytes, size_t size, const PacketContext* contexts, size_t count,
         Clock::time_point* submitted = nullptr) {
         if (!frames_ || !count || count > Capacity) return SendResult::Rejected;
+        if (!Flush()) return SendResult::Failed;
         if (count == 1 && size > binding_.mtu) {
             if (contexts[0].IPv6) return SendResult::Rejected;
             std::vector<v2::Bytes> parts;
@@ -266,6 +321,11 @@ private:
     bool modeAttempted_ = false, modeOwned_ = false, eventOwned_ = false;
     bool activated_ = false, readRetry_ = false;
     std::unique_ptr<Buffers> frames_;
+    std::array<PINTERMEDIATE_BUFFER, Capacity> pendingSend_;
+    DWORD sendCount_ = 0;
+    bool reading_ = false, sendOutbound_ = false, sent_ = false;
+    INTERMEDIATE_BUFFER* activeFrame_ = nullptr;
+    size_t activeLength_ = 0;
 
     bool SegmentTcp(const uint8_t* ip, size_t length, PacketContext context, Clock::time_point observed,
         auto& dispatch, bool& stopped) {
@@ -380,10 +440,8 @@ private:
             (context.Network.IfIdx && context.Network.IfIdx != binding_.index)) return false;
         const bool ipv6 = (ip[0] >> 4) == 6;
         const bool sameLink = context.link.valid && context.link.outbound == outbound;
-        uint32_t destination = 0;
-        if (!ipv6) std::memcpy(&destination, ip + 16, sizeof(destination));
         auto* ethernet = frame.m_IBuffer;
-        if (outbound && !(sameLink && (ipv6 || destination == context.link.destination))) {
+        if (outbound && !(sameLink && SameDestination(ip, context))) {
             if (ipv6 || !RouteMac(ip, ethernet)) return false;
             std::copy(binding_.mac.begin(), binding_.mac.end(), ethernet + 6);
         } else if (sameLink) {
@@ -399,23 +457,50 @@ private:
         ethernet[12] = ipv6 ? 0x86 : 0x08;
         ethernet[13] = ipv6 ? 0xdd : 0;
         std::copy_n(ip, length, ethernet + 14);
+        PrepareFrame(frame, length, outbound);
+        return true;
+    }
+
+    static bool SameDestination(const uint8_t* ip, const PacketContext& context) {
+        if ((ip[0] >> 4) == 6) return context.IPv6;
+        uint32_t destination;
+        std::memcpy(&destination, ip + 16, sizeof(destination));
+        return !context.IPv6 && destination == context.link.destination;
+    }
+
+    void PrepareFrame(INTERMEDIATE_BUFFER& frame, size_t length, bool outbound) const {
         frame.m_hAdapter = binding_.adapter;
         frame.m_Length = static_cast<DWORD>(14 + length);
         frame.m_dwDeviceFlags = outbound ? PACKET_FLAG_ON_SEND : PACKET_FLAG_ON_RECEIVE;
         frame.m_Flags = frame.m_8021q = frame.m_FilterID = 0;
+        std::fill(std::begin(frame.m_Reserved), std::end(frame.m_Reserved), 0);
+    }
+
+    bool MakeRoom(bool outbound) {
+        if (sendCount_ && (sendCount_ == Capacity || sendOutbound_ != outbound) && !Flush()) return false;
+        sendOutbound_ = outbound;
         return true;
     }
 
-    bool SendFrame(INTERMEDIATE_BUFFER& frame, bool outbound) {
+    bool QueueFrame(INTERMEDIATE_BUFFER& frame, bool outbound) {
+        if (!MakeRoom(outbound)) return false;
         frame.m_hAdapter = binding_.adapter;
-        auto* packet = &frame;
-        return Submit(&packet, 1, outbound);
+        pendingSend_[sendCount_++] = &frame;
+        return true;
     }
+
+    bool Flush() {
+        const auto count = std::exchange(sendCount_, 0);
+        return !count || Submit(pendingSend_.data(), count, sendOutbound_);
+    }
+
     bool Submit(PINTERMEDIATE_BUFFER* packets, DWORD count, bool outbound, Clock::time_point* submitted = nullptr) {
         const auto fn = outbound ? api.send : api.receive;
         DWORD completed = 0;
         if (submitted) *submitted = Clock::now();
-        return fn(driver_, packets, count, &completed) && completed == count;
+        const bool success = fn(driver_, packets, count, &completed) && completed == count;
+        if (success) sent_ = true;
+        return success;
     }
 };
 }

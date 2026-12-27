@@ -697,7 +697,7 @@ void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
         auto bytes = packet.bytes->data();
         CalculateChecksums(bytes, packet.view.length, &address);
         if ((!item.ticket->networkRevision || item.ticket->networkRevision == windowsRoutes.Revision()) &&
-            packetIo.SendDirect(bytes, packet.view.length, address, nullptr)) return;
+            packetIo.SendDirectConfirmed(bytes, packet.view.length, address)) return;
     } else if (auto server = config->ById(route.serverId); !systemDns && server && server->transport->ReadyForDns()) {
         auto ready = routes.find(route.serverId);
         if (ready != routes.end() && ready->second.mtu && ready->second.revision == windowsRoutes.Revision()) {
@@ -2289,7 +2289,9 @@ void NetworkRuntime::Impl::NetworkLoop() {
         for (size_t i = 0; i < 32 && networkCommands.Pop(command); ++i) {command(); command = {};}
         ApplyPrepared();
         if (!prepared) {
-            if (const auto tick = Clock::now(); tick >= rankAfter) RankAcks(tick);
+            if (!useWinpk) {
+                if (const auto tick = Clock::now(); tick >= rankAfter) RankAcks(tick);
+            }
             const auto retryCount = (std::min)(classificationRetries.size(), size_t(32));
             for (size_t i = 0; i < retryCount; ++i) {
                 const auto key = classificationRetries.front(); classificationRetries.pop_front();
@@ -2307,7 +2309,7 @@ void NetworkRuntime::Impl::NetworkLoop() {
                     packetIo.Fail();
                     break;
                 }
-                packetIo.winpk.InvalidatePath();
+                if (routeRevision != observedRoute) packetIo.winpk.InvalidatePath();
                 observedRoute = routeRevision;
                 checkWinpk = now + std::chrono::milliseconds(500);
             }
