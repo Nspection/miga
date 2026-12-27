@@ -11,7 +11,7 @@ internal class ActivationConflict(
     val trim: SavedSettings?,
     val preview: List<String>,
     private val original: RuleLibrary,
-    private val proposed: SavedSettings
+    val proposed: SavedSettings
 ) {
     val involved = listOf(target to list) + peers.flatMap { (server, lists) -> lists.map { server to it.list } }
     val anchors = involved.filter { (server, rule) -> server.id == rule.id }.mapTo(mutableSetOf()) { it.first.id }
@@ -44,7 +44,7 @@ internal class ManualConflict(val original: SavedSettings, val conflict: Activat
 internal fun SavedSettings.checkManualChange(before: SavedSettings, serverId: String): SavedSettings {
     val server = routeProfiles.find { it.id == serverId } ?: return this
     activationConflict(library, serverId, server)?.let { throw ManualConflict(before, it) }
-    return requireConflictFree()
+    return this
 }
 
 internal class PeerOverlap(

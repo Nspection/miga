@@ -65,7 +65,7 @@ internal fun CatalogDialog(saved: SavedSettings, before: RuleList?, dismiss: () 
                     saved.prepareCatalog(source, ids, before != null) { id ->
                         // Preview never requests a receipt or starts device attribution.
                         val item = RuleCatalog.load(browser, source, id = id, importing = false).singleOrNull()
-                        requireNotNull(item) { "Список недоступен" }
+                        requireNotNull(item) { "Публикация недоступна. Локальная копия и назначения сохранены." }
                         withContext(Dispatchers.Main) { progress++ }
                         item
                     }

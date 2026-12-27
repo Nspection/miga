@@ -20,8 +20,8 @@ internal fun assignedUidProfiles(assignments: Map<String, String>, installed: Ma
 
 // A package can appear between preparing the session and establishing the TUN.
 // Keep the saved policy even while the required server is still being opened.
-internal fun SessionSettings.captureAssignments(): Map<String, String> =
-    if (captureMode == CaptureMode.PUBLIC_IPV4_RULES && source != null) RoutePlan(source).apps
+internal fun SessionSettings.captureAssignments(packageUids: Map<String, Int> = emptyMap()): Map<String, String> =
+    if (captureMode == CaptureMode.PUBLIC_IPV4_RULES && source != null) RoutePlan(source, packageUids).apps
     else assignments
 
 class SessionSettings(

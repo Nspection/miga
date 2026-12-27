@@ -184,8 +184,10 @@ internal suspend fun planImport(old: SavedSettings, pack: UserPackage, replace: 
         for (expr in s.ipv4) {
             val interval = Ipv4Interval.parse(expr)
             if ((interval to id) in intervals) continue
-            if (intervals.any { (v, owner) -> owner != id && v.overlaps(interval) }) conflict(expr)
+            if (intervals.any { (v, owner) -> owner != id && v == interval }) conflict(expr)
             else {
+                if (intervals.any { (v, owner) -> owner != id && v.overlaps(interval) })
+                    changes += "Пересечение IPv4 $expr — выберите сервер в маршрутизации"
                 ip += SavedIpv4Rule(newId(), id, expr)
                 intervals += interval to id
                 changes += "Добавить $expr → $targetName"
@@ -193,8 +195,13 @@ internal suspend fun planImport(old: SavedSettings, pack: UserPackage, replace: 
         }
         for (pattern in s.domains) {
             if (domains.any { it.pattern == pattern && it.profileId == id }) continue
-            if (domains.any { it.profileId != id && DomainNames.overlap(it.pattern, pattern) }) conflict(pattern)
-            else { domains += SavedDomainRule(newId(), id, pattern); changes += "Добавить $pattern → $targetName" }
+            if (domains.any { it.profileId != id && it.pattern == pattern }) conflict(pattern)
+            else {
+                if (domains.any { it.profileId != id && DomainNames.overlap(it.pattern, pattern) })
+                    changes += "Пересечение домена $pattern — выберите сервер в маршрутизации"
+                domains += SavedDomainRule(newId(), id, pattern)
+                changes += "Добавить $pattern → $targetName"
+            }
         }
     }
     var full = old.full
@@ -215,7 +222,7 @@ internal suspend fun planImport(old: SavedSettings, pack: UserPackage, replace: 
         }
     }
     val result = old.copy(profiles = profiles, assignments = apps, ipv4Rules = ip, domainRules = domains,
-        activeProfileId = active, full = full)
+        activeProfileId = active, full = full).withPreviousRoutes(old)
     SettingsCodec.validate(result)
     return PackagePreview(old, result, changes, secrets, replacedRefs)
 }

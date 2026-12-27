@@ -59,7 +59,8 @@ data class RuleLibrary(
     val mode: RoutesMode? = null,
     val seeded: Boolean = false,
     val dormantIpv6: Map<String, List<String>> = emptyMap(),
-    val unboundEnabled: Set<String> = emptySet()
+    val unboundEnabled: Set<String> = emptySet(),
+    val decisions: Map<String, RouteDecision> = emptyMap()
 ) {
     fun localCopy(source: String, remoteId: Long): RuleList? {
         if (remoteId <= 0 || source.isEmpty()) return null
@@ -158,6 +159,17 @@ data class RuleLibrary(
             out.writeInt(dormantIpv6.size)
             dormantIpv6.forEach { (id, values) -> out.writeUTF(id); strings(values) }
         }
+        if (decisions.isNotEmpty()) {
+            out.writeUTF("route-decisions/1")
+            out.writeInt(decisions.size)
+            for ((key, row) in decisions.toSortedMap()) {
+                out.writeUTF(key)
+                out.writeUTF(row.signature)
+                out.writeUTF(row.destination.orEmpty())
+                out.writeUTF(row.previous.orEmpty())
+                out.writeBoolean(row.stale)
+            }
+        }
     }
 
     companion object {
@@ -177,13 +189,26 @@ data class RuleLibrary(
             }
             val library = RuleLibrary(lists, refs, strings().toSet())
             if (input.available() == 0) return library
-            require(input.readUTF() == "nspection/1")
-            val mode = RoutesMode.valueOf(input.readUTF())
-            val seeded = input.readBoolean()
-            val unbound = strings().toSet()
-            val dormant = mutableMapOf<String, List<String>>()
-            repeat(count()) { require(dormant.put(input.readUTF(), strings()) == null) }
-            return library.copy(mode = mode, seeded = seeded, unboundEnabled = unbound, dormantIpv6 = dormant)
+            var result = library
+            var extension = input.readUTF()
+            if (extension == "nspection/1") {
+                val mode = RoutesMode.valueOf(input.readUTF())
+                val seeded = input.readBoolean()
+                val unbound = strings().toSet()
+                val dormant = mutableMapOf<String, List<String>>()
+                repeat(count()) { require(dormant.put(input.readUTF(), strings()) == null) }
+                result = library.copy(mode = mode, seeded = seeded, unboundEnabled = unbound, dormantIpv6 = dormant)
+                if (input.available() == 0) return result
+                extension = input.readUTF()
+            }
+            require(extension == "route-decisions/1")
+            val decisions = mutableMapOf<String, RouteDecision>()
+            repeat(input.readInt().also { require(it in 1..input.available() / 8) }) {
+                val key = input.readUTF()
+                val row = RouteDecision(input.readUTF(), input.readUTF().ifEmpty { null }, input.readUTF().ifEmpty { null }, input.readBoolean())
+                require(decisions.put(key, row) == null)
+            }
+            return result.copy(decisions = decisions)
         }
     }
 }
@@ -228,67 +253,4 @@ internal fun SavedSettings.routingCounter(): RoutingCounter {
         servers = withRules.size,
         active = withRules.count { profile -> activeLists(profile).any { it.count > 0 } },
     )
-}
-
-internal class RoutePlan(saved: SavedSettings) {
-    val conflicts = mutableListOf<String>()
-    val apps = mutableMapOf<String, String>()
-    val ips = mutableListOf<SavedIpv4Rule>()
-    val domains = mutableListOf<SavedDomainRule>()
-
-    fun noRouteAfterConflicts(directAvailable: Boolean) = conflicts.isNotEmpty() && apps.isEmpty() &&
-        (!directAvailable || ips.isEmpty() && domains.isEmpty())
-
-    init {
-        val names = serverLabels(saved.profiles)
-        fun warn(value: String, owners: Collection<String>) {
-            if (conflicts.size < 100) conflicts.add(value + " · " + owners.joinToString { names.getValue(it) })
-            else if (conflicts.size == 100) conflicts.add("Есть и другие пересечения")
-        }
-        val manualDomains = saved.domainRules.associateBy { it.profileId to it.pattern }
-        val manualIps = saved.ipv4Rules.associateBy { it.profileId to Ipv4Interval.parse(it.expression) }
-        val packages = mutableMapOf<String, MutableSet<String>>()
-        val patterns = mutableMapOf<String, MutableSet<String>>()
-        val points = sortedMapOf<java.math.BigInteger, MutableList<Pair<String, Int>>>()
-        saved.routeProfiles.forEach { profile ->
-            val id = profile.id
-            saved.activeLists(profile).forEach { list ->
-                list.apps.forEach { packages.getOrPut(it) { mutableSetOf() }.add(id) }
-                list.domains.forEach { patterns.getOrPut(it) { mutableSetOf() }.add(id) }
-                list.ips.map(Ipv4Interval::parse).forEach { ip ->
-                    points.getOrPut(ip.first) { mutableListOf() }.add(id to 1)
-                    points.getOrPut(ip.last + java.math.BigInteger.ONE) { mutableListOf() }.add(id to -1)
-                }
-            }
-        }
-        packages.forEach { (app, owners) -> if (owners.size == 1) apps[app] = owners.single() else warn(app, owners) }
-        patterns.forEach { (name, owners) ->
-            owners.forEach { domains.add(manualDomains[it to name] ?: SavedDomainRule("domain-" + domains.size, it, name)) }
-            val matches = owners.toMutableSet()
-            var suffix = name.removePrefix("*.")
-            while ('.' in suffix) {
-                patterns["*." + suffix]?.let(matches::addAll)
-                suffix = suffix.substringAfter('.')
-            }
-            if (matches.size > 1) warn(name, matches)
-        }
-        val current = mutableMapOf<String, Int>()
-        var start = java.math.BigInteger.ZERO
-        points.forEach { (point, changes) ->
-            if (current.isNotEmpty()) {
-                val interval = Ipv4Interval(start, point - java.math.BigInteger.ONE)
-                val range = Ipv4Interval.canonical(interval)
-                if (current.size == 1) {
-                    val owner = current.keys.single()
-                    ips.add(manualIps[owner to interval] ?: SavedIpv4Rule("ip-" + ips.size, owner, range))
-                }
-                else warn(range, current.keys)
-            }
-            changes.forEach { (id, delta) ->
-                val n = current.getOrDefault(id, 0) + delta
-                if (n == 0) current.remove(id) else current[id] = n
-            }
-            start = point
-        }
-    }
 }

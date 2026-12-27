@@ -30,7 +30,11 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             Phase.NO_RESPONSE, Phase.REPLIED, Phase.LEGACY_REPLY, Phase.NETWORK_LOST, Phase.WAITING, Phase.RETRYING, Phase.BUSY, Phase.STOPPING)
     }
     private val editor = SettingsEditor(secretStore)
-    private val repository = SettingsRepository(editor, editor) { false }
+    private val repository = SettingsRepository(editor, editor) { false }.also { it.installedUids = ::installedUids }
+    internal suspend fun installedUids() = withContext(Dispatchers.IO) {
+        getApplication<Application>().packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }
+    }
+    internal val routeDrafts = mutableMapOf<RoutesMode?, RouteDraft>()
     // MIGA-32 §3.4: durable access journal (operationId/credentialRef/state, never secrets).
     private val accessJournal = SharedPreferencesAccessJournal(application.getSharedPreferences("access_operations", 0))
     private val invitationImports = InvitationImportJournal(application)
@@ -1043,6 +1047,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             editLock.withLock {
                 editor.discard()
+                routeDrafts.clear()
                 repository.resetActivationOverrides()
                 discardUdpWarmupDraft()
                 catalogImports.discard()
@@ -1067,10 +1072,6 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val changes = editor.changes()
             val draft = editor.read()
-            if (!changes.after.full.enabled) {
-                val conflicts = RoutePlan(changes.after).conflicts
-                require(conflicts.isEmpty()) { "Устраните конфликты маршрутов. " + conflicts.take(3).joinToString() }
-            }
             withContext(Dispatchers.IO) {
                 changes.after.checkMirrorChangesFrom(changes.before, legacyAdministration::sshMirrorUsers)
                 for (profile in changes.after.profiles.filter { it.awg }) {
@@ -1123,7 +1124,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal fun committedSettings(): SavedSettings = routingDefaults(editor.original)
 
     suspend fun snapshot(availablePackages: Set<String>, source: SavedSettings? = null,
-                         committed: Boolean = false): SessionSettings =
-        (if (committed) persistent else repository).snapshot(availablePackages, directAvailable, source)
+                         committed: Boolean = false, packageUids: Map<String, Int> = emptyMap()): SessionSettings =
+        (if (committed) persistent else repository).snapshot(availablePackages, directAvailable, source, packageUids)
     fun report(ex: Exception) { mutableMessage.value = safeMessage(ex) }
 }

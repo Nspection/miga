@@ -3,7 +3,7 @@ package org.miga.core
 import java.net.IDN
 import java.util.Locale
 
-data class DomainRule(val id: String, val profileId: String, val pattern: String)
+data class DomainRule(val id: String, val profileId: String, val pattern: String, val partitioned: Boolean = false)
 
 object DomainNames {
     fun normalize(input: String): String {
@@ -41,6 +41,7 @@ object DomainNames {
 class DomainRuleSet(rules: List<DomainRule>, skipConflicts: Boolean = false) {
     private val exact = HashMap<String, String>()
     private val masks = HashMap<String, String>()
+    private val partitioned = rules.isNotEmpty() && rules.all { it.partitioned }
     private val ambiguous = HashSet<String>()
     fun isNotEmpty() = exact.isNotEmpty() || masks.isNotEmpty()
 
@@ -57,7 +58,7 @@ class DomainRuleSet(rules: List<DomainRule>, skipConflicts: Boolean = false) {
             val table = if (pattern.startsWith("*.")) masks else exact
             val inherited = owner(name)
             if (inherited == rule.profileId) continue
-            require(skipConflicts || inherited == null) { "Domain rules for different profiles overlap" }
+            require(partitioned || skipConflicts || inherited == null) { "Domain rules for different profiles overlap" }
             if (table.put(name, rule.profileId) != null) ambiguous.add(pattern)
         }
     }
@@ -67,9 +68,11 @@ class DomainRuleSet(rules: List<DomainRule>, skipConflicts: Boolean = false) {
     private fun owner(name: String): String? {
         if (name in ambiguous) return null
         var owner = exact[name]
+        if (partitioned && owner != null) return owner.ifEmpty { null }
         var suffix = name
         while (true) {
             masks[suffix]?.let {
+                if (partitioned) return it.ifEmpty { null }
                 if (owner != null && owner != it || ambiguous.isNotEmpty() && "*.$suffix" in ambiguous) return null
                 owner = it
             }

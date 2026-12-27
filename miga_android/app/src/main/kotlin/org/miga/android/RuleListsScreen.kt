@@ -69,7 +69,7 @@ internal fun serverLabels(profiles: List<ServerProfile>): Map<String, String> {
 
 @Composable
 internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog: AppCatalogState, locked: Boolean, direct: Boolean,
-    filter: String, setFilter: (String) -> Unit, manual: (String) -> Unit, add: () -> Unit) {
+    filter: String, setFilter: (String) -> Unit, manual: (String) -> Unit, add: () -> Unit, applyRoutes: () -> Unit) {
     val lib = saved.library
     val profiles = saved.routeProfiles
     val labels = remember(saved.profiles) { serverLabels(saved.profiles) }
@@ -90,7 +90,24 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
     var updatingId by rememberSaveable { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<RuleAction?>(null) }
     var resolution by remember { mutableStateOf<PendingResolution?>(null) }
-    val plan = remember(saved) { RoutePlan(saved) }
+    val planState by produceState<RoutePlan?>(null, saved, catalog.apps) {
+        value = null
+        val uids = if (saved.assignments.isNotEmpty() || lib.lists.any { it.apps.isNotEmpty() })
+            model.installedUids() else emptyMap()
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { RoutePlan(saved, uids) }
+    }
+    val plan = planState
+    val draft = model.routeDrafts.getOrPut(lib.mode) { RouteDraft() }
+    var onlyNew by rememberSaveable(lib.mode) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(plan) { if (plan != null) draft.reconcile(plan.sections) }
+    if (onlyNew != null && plan == null) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
+    }
+    if (onlyNew != null && plan != null && plan.sections.isNotEmpty()) {
+        RouteDecisions(saved, plan, draft, onlyNew == true, locked, model, applyRoutes) { onlyNew = null }
+        return
+    }
     val rows = remember(saved) { saved.routingRows() }
     val matched = remember(rows, selected, search) { rows.filter { it.matches(selected, search.trim()) } }
     val visible = remember(matched, hide) { if (hide) matched.filterNot { it.disabled } else matched }
@@ -168,6 +185,9 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
                     }
                 }, enabled = !locked) { Text(if (mode == RoutesMode.LISTS) "Перейти к обычным правилам" else "Вернуться к спискам") }
             }
+            if (plan != null && plan.sections.isNotEmpty()) {
+                RouteNotice(plan, draft, locked) { onlyNew = it }
+            }
             if (profiles.isEmpty()) {
                 Text("Добавьте сервер, чтобы назначить списки.")
                 Button(add, enabled = !locked) { Text("Добавить подключение") }
@@ -183,14 +203,6 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ editor.draft = RuleListDraft(RuleList(), lib) }, enabled = !locked) { Text("＋ Создать") }
                 Button({ updatingId = null; browse = true }, enabled = !locked) { Text("Из каталога…") }
-            }
-            if (plan.conflicts.isNotEmpty()) {
-                Text("Конфликты маршрутов · ${plan.conflicts.size}", color = MaterialTheme.colorScheme.error)
-                Text(plan.conflicts.first())
-                TextButton({ confirm = RuleAction(plan.conflicts.joinToString("\n") +
-                    "\n\nИзмените правила или отключите лишние назначения перед запуском раздельного режима.", "Закрыть") }) {
-                    Text("Показать конфликты")
-                }
             }
             if (visible.isEmpty()) {
                 Text("Ничего не найдено")
@@ -345,7 +357,9 @@ internal fun ResolveActivation(request: PendingResolution, close: () -> Unit) {
             }
         }
     }, confirmButton = {
-        if (result != null) Button({ close(); request.save(result) }) {
+        if (result == null && !selecting) Button({ close(); request.save(issue.proposed) }) {
+            Text("Сохранить оба правила")
+        } else if (result != null) Button({ close(); request.save(result) }) {
             Text(if (selecting) "Подтвердить перенос" else "Удалить и включить")
         } else if (selecting) Button({
             try { selected = issue.moveTo(destination) }

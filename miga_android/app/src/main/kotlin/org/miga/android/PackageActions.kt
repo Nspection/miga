@@ -327,6 +327,8 @@ internal fun PackageActions(saved: SavedSettings, locked: Boolean, model: MigaVi
         } else {
             val plan = remember(saved) { RoutePlan(saved) }
             if (plan.conflicts.isNotEmpty()) Text("Перед экспортом устраните конфликты маршрутов.", color = MaterialTheme.colorScheme.error)
+            if (plan.sections.isNotEmpty() || saved.library.decisions.isNotEmpty())
+                Text("Выбор серверов для пересечений хранится только на этом устройстве. В miga-user войдут рабочие правила. При импорте пересечения нужно будет проверить заново.")
             if (plan.ips.any { ':' in it.expression } || saved.library.dormantIpv6.isNotEmpty())
                 Text("IPv6 не войдут в совместимый файл miga-user. Исходные правила останутся на устройстве.")
             if (saved.library.lists.isNotEmpty() || model.routing.collectAsState().value.draft.routing != null)

@@ -135,10 +135,10 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun prepareSnapshot(source: SavedSettings, committed: Boolean = false): SessionSettings {
         val installed = withContext(Dispatchers.IO) {
-            if (source.full.enabled || source.assignments.isEmpty() && source.library.lists.none { it.apps.isNotEmpty() }) emptySet()
-            else packageManager.getInstalledApplications(0).mapTo(HashSet()) { it.packageName }
+            if (source.full.enabled || source.assignments.isEmpty() && source.library.lists.none { it.apps.isNotEmpty() }) emptyMap()
+            else packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }
         }
-        return model.snapshot(installed, source, committed)
+        return model.snapshot(installed.keys, source, committed, installed)
     }
 
     private fun applySettings(exit: Boolean) {
@@ -160,8 +160,8 @@ class MainActivity : ComponentActivity() {
             return null
         }
         if (!requiresVpnUpdate(live, next)) return null
-        if (next.enabledVpnProfiles.isEmpty() || !next.full.enabled &&
-            RoutePlan(next).noRouteAfterConflicts(DirectSupport.available(this))) {
+        // An incomplete plan must fail preparation before touching the running tunnel.
+        if (next.enabledVpnProfiles.isEmpty()) {
             stopRequested()
             val stopped = kotlinx.coroutines.withTimeoutOrNull(15000) { VpnState.status.first { !editsLocked(it.phase) } }
             check(stopped?.phase == Phase.STOPPED) { "Остановка VPN не подтверждена." }

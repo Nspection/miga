@@ -27,6 +27,10 @@ internal data class UserPackage(val servers: List<SharedServer>, val platform: S
     }
 }
 
+private class UnsupportedChildrenRule : IllegalArgumentException(
+    "Android не поддерживает /children для процессов Windows. Исходный файл не изменён."
+)
+
 internal object UserPackageCodec {
     const val MAX_BYTES = 1_048_576
 
@@ -99,6 +103,7 @@ internal object UserPackageCodec {
                 invitation?.let { val qr = checkedInvitation(it)
                     require(qr.address == host && qr.firstPort == first && qr.lastPort == last) }
                 val apps = row.strings("apps")
+                if (apps.any { it.contains("/children", ignoreCase = true) }) throw UnsupportedChildrenRule()
                 require(apps.all { it.isNotBlank() && it.length <= 255 && it.none(Char::isISOControl) })
                 val routesOnly = row.has("routes_only") && row.boolean("routes_only")
                 require(!routesOnly || invitation == null)
@@ -123,6 +128,8 @@ internal object UserPackageCodec {
                 SharedRouting(it.string("primary"), it["split"].asBoolean).also { r -> require(servers.any { it.id == r.primary }) }
             }
             return UserPackage(servers, platform, routing, settings = settings)
+        } catch (error: UnsupportedChildrenRule) {
+            throw error
         } catch (_: Exception) {
             throw IllegalArgumentException("Некорректный или неподдерживаемый пользовательский пакет MIGA")
         }

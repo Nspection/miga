@@ -90,9 +90,12 @@ class SettingsRepositoryTest {
         store.afterCommit = { commits++ }
         repo.commitRoutes(before, result)
         assertThrows(IllegalArgumentException::class.java) { runBlocking { repo.commitRoutes(before, before) } }
-        assertThrows(IllegalArgumentException::class.java) { runBlocking { repo.setServerEnabled(b, true) } }
-        assertEquals(1, commits)
-        assertEquals(result, repo.load())
+        val enabled = repo.setServerEnabled(b, true)
+        assertEquals(2, commits)
+        assertEquals(enabled, repo.load())
+        assertEquals(result.library.lists, enabled.library.lists)
+        assertEquals(1, RoutePlan(enabled).conflicts.size)
+        assertTrue(RoutePlan(enabled).apps.isEmpty())
     }
 
     @Test fun exactTransfersAreConfirmedAtomicallyAndSurviveReopen() = runBlocking {
@@ -496,9 +499,11 @@ class SettingsRepositoryTest {
         assertEquals(first.secretRef, repository.load().profiles.first().secretRef)
         assertEquals(second.secretRef, repository.load().profiles.last().secretRef)
         assertThrows(IllegalArgumentException::class.java) { runBlocking { repository.deleteProfile(second.id) } }
-        assertThrows(SettingsCorrupt::class.java) {
+        val conflict = assertThrows(ManualConflict::class.java) {
             runBlocking { repository.saveIpv4Rule(null, first.id, "8.8.9.255") }
         }
+        assertEquals(2, conflict.conflict.proposed.ipv4Rules.size)
+        assertEquals(listOf(rule), repository.load().ipv4Rules)
         assertEquals(second.id, repository.selectDnsProfile(second.id).dnsProfileId)
         repository.assignPackage("org.example.app", first.id)
         assertEquals(setOf(first.id), repository.snapshot(setOf("org.example.app"), false).profiles.keys)

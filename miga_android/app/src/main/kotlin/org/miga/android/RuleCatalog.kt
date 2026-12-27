@@ -55,6 +55,9 @@ internal object RuleCatalog {
                 require(items.length() <= 1000)
                 List(items.length()) { items.getString(it) }
             }
+            if (row.has("apps")) require(strings("apps").none { it.contains("/children", ignoreCase = true) }) {
+                "Правило /children для процессов Windows не поддерживается на Android. Список не изменён."
+            }
             if (platform == "universal" && row.has("apps")) require(row.getJSONArray("apps").length() == 0) {
                 "В универсальном списке не должно быть приложений"
             }

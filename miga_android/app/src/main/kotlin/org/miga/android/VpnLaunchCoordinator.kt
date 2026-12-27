@@ -285,10 +285,10 @@ object VpnLaunchCoordinator {
             validateAutoRestoreSource(raw)
             val source = routingDefaults(raw)
             val packages = if (source.full.enabled || source.assignments.isEmpty() &&
-                source.library.lists.none { it.apps.isNotEmpty() }) emptySet()
-            else app.packageManager.getInstalledApplications(0).mapTo(HashSet()) { it.packageName }
+                source.library.lists.none { it.apps.isNotEmpty() }) emptyMap()
+            else app.packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }
             SettingsRepository(store, KeystoreSecretStore(app)) { false }
-                .snapshot(packages, DirectSupport.available(app), source)
+                .snapshot(packages.keys, DirectSupport.available(app), source, packages)
         }
     }
 

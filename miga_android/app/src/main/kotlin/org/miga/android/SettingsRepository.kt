@@ -15,10 +15,8 @@ import java.util.Base64
 import java.util.UUID
 import org.miga.core.Ipv4Interval
 import org.miga.core.StaticIpv4Rule
-import org.miga.core.StaticIpv4RuleSet
 import org.miga.core.DomainNames
 import org.miga.core.DomainRule
-import org.miga.core.DomainRuleSet
 
 data class ServerProfile(
     val id: String,
@@ -349,9 +347,9 @@ object SettingsCodec {
             require(domains.all { it.profileId in profileIds && UUID.fromString(it.id).toString() == it.id })
             require(rules.map { it.id }.distinct().size == rules.size && domains.map { it.id }.distinct().size == domains.size)
             val normalizedRules = rules.map { it.copy(expression = Ipv4Interval.normalize(it.expression)) }
-                .distinctBy { Ipv4Interval.parse(it.expression) }
+                .distinctBy { it.profileId to Ipv4Interval.parse(it.expression) }
             val normalizedDomains = domains.map { it.copy(pattern = DomainNames.pattern(it.pattern)) }
-                .distinctBy { it.pattern }
+                .distinctBy { it.profileId to it.pattern }
             return SavedSettings(11, profiles, active, assignments, dns, mode, normalizedRules, normalizedDomains, library = library, protocolLimit = limit).also(::validate)
         } catch (ex: SettingsCorrupt) {
             throw ex
@@ -394,17 +392,17 @@ object SettingsCodec {
                 StaticIpv4Rule(rule.id, rule.profileId, interval)
             }
         } catch (_: IllegalArgumentException) { throw SettingsCorrupt("Invalid IPv4 rule") }
-        if (parsed.map { it.interval }.distinct().size != parsed.size) throw SettingsCorrupt("Duplicate IPv4 assignment")
-        try { StaticIpv4RuleSet(parsed) }
-        catch (_: IllegalArgumentException) { throw SettingsCorrupt("IPv4 rules for different profiles overlap") }
+        if (parsed.distinctBy { it.profileId to it.interval }.size != parsed.size) throw SettingsCorrupt("Duplicate IPv4 assignment")
+        if (parsed.distinctBy { it.id }.size != parsed.size) throw SettingsCorrupt("Duplicate IPv4 rule ID")
         if (settings.domainRules.size > 1000) throw SettingsCorrupt("Invalid domain rule count")
         val domains = try { settings.domainRules.map { rule ->
             if (runCatching { UUID.fromString(rule.id) }.getOrNull()?.toString() != rule.id ||
                 settings.profiles.none { it.id == rule.profileId }) throw IllegalArgumentException()
             DomainRule(rule.id, rule.profileId, rule.pattern)
         } } catch (_: IllegalArgumentException) { throw SettingsCorrupt("Invalid domain rule") }
-        try { DomainRuleSet(domains) }
-        catch (_: IllegalArgumentException) { throw SettingsCorrupt("Domain rules overlap or are duplicated") }
+        if (domains.distinctBy { it.id }.size != domains.size || domains.distinctBy { it.profileId to it.pattern }.size != domains.size ||
+            domains.any { runCatching { DomainNames.pattern(it.pattern) }.getOrNull() != it.pattern })
+            throw SettingsCorrupt("Invalid or duplicate domain rule")
     }
 }
 
@@ -413,6 +411,7 @@ class SettingsRepository(
     private val secretStore: SecretStore,
     private val isSessionActive: () -> Boolean,
 ) {
+    internal var installedUids: suspend () -> Map<String, Int> = { emptyMap() }
     private val mutex = Mutex()
     // MIGA-32 AC-F: explicit user decisions about a profile's activity survive rule removal
     // and are never overridden by the automatic RULE/PRIMARY activation.
@@ -1011,11 +1010,11 @@ class SettingsRepository(
     internal suspend fun commitRoutes(expected: SavedSettings, result: SavedSettings) = mutate(allowDuringSession = true) {
         // Manual conflicts retain the raw snapshot. The UI displays defaults even before the first edit.
         require(it == expected || routingDefaults(it) == expected) { "Настройки изменились. Повторите просмотр." }
-        result.requireConflictFree()
+        result
     }
     internal suspend fun changeLists(update: (RuleLibrary) -> RuleLibrary) = mutate(allowDuringSession = true) {
         val next = it.copy(library = update(it.library))
-        if (it.newRouteConflicts(next.library).isNotEmpty()) next.requireConflictFree() else next
+        next
     }
 
     /**
@@ -1074,7 +1073,6 @@ class SettingsRepository(
         val next = old.copy(profiles = old.profiles.map {
             if (it.id == id) it.copy(hiddenFromRoutes = hidden, enabled = !hidden) else it
         })
-        if (!hidden) next.requireConflictFree()
         val fallback = next.primaryVpnProfile?.id
         next.copy(activeProfileId = if (hidden && old.activeProfileId == id) fallback else old.activeProfileId,
             full = next.full.copy(
@@ -1114,7 +1112,7 @@ class SettingsRepository(
             }
         }
         val next = old.copy(profiles = old.profiles.map { if (it.id == id) it.copy(enabled = enabled) else it })
-        if (enabled) next.requireConflictFree() else next
+        next
     }
 
     internal suspend fun confirmMode(installed: FullPreferences) = mutate(allowDuringSession = true) {
@@ -1141,11 +1139,6 @@ class SettingsRepository(
                     val byInterval = old.ipv4Rules.associateBy { Ipv4Interval.parse(it.expression) }
                     val requested = values.map(Ipv4Interval::normalize).associateBy(Ipv4Interval::parse)
                     val fixed = old.ipv4Rules.filterNot { Ipv4Interval.parse(it.expression) in requested }
-                    requested.forEach { (interval, value) ->
-                        require(fixed.none { it.profileId != profileId && Ipv4Interval.parse(it.expression).overlaps(interval) }) {
-                            "Диапазон пересекает другое правило другого сервера: $value"
-                        }
-                    }
                     fixed + requested.map { (interval, value) ->
                         byInterval[interval]?.let { it.copy(profileId = profileId) }
                             ?: SavedIpv4Rule(UUID.randomUUID().toString(), profileId, value)
@@ -1157,11 +1150,6 @@ class SettingsRepository(
                 val rules = if (add) {
                     val requested = values.map(DomainNames::pattern).toSet()
                     val fixed = old.domainRules.filterNot { it.pattern in requested }
-                    requested.forEach { value ->
-                        require(fixed.none { it.profileId != profileId && DomainNames.overlap(it.pattern, value) }) {
-                            "Домен пересекает другое правило другого сервера: $value"
-                        }
-                    }
                     val byPattern = old.domainRules.associateBy { it.pattern }
                     fixed + requested.map { value ->
                         byPattern[value]?.let { it.copy(profileId = profileId) }
@@ -1232,9 +1220,6 @@ class SettingsRepository(
         val exact = old.ipv4Rules.firstOrNull { Ipv4Interval.parse(it.expression) == interval }
         val rule = SavedIpv4Rule(exact?.id ?: existing?.id ?: UUID.randomUUID().toString(), profileId, canonical)
         val remaining = old.ipv4Rules.filterNot { it.id == id || it.id == exact?.id }
-        if (remaining.any { it.profileId != profileId && Ipv4Interval.parse(it.expression).overlaps(interval) }) {
-            throw SettingsCorrupt("Диапазон пересекает другое правило другого сервера: $canonical")
-        }
         val rules = remaining + rule
         val used = old.assignments.values.toSet() + rules.map { it.profileId } + old.domainRules.map { it.profileId }
         old.copy(ipv4Rules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId).checkManualChange(old, profileId)
@@ -1257,9 +1242,6 @@ class SettingsRepository(
         val exact = old.domainRules.firstOrNull { it.pattern == canonical }
         val rule = SavedDomainRule(exact?.id ?: existing?.id ?: UUID.randomUUID().toString(), profileId, canonical)
         val remaining = old.domainRules.filterNot { it.id == id || it.id == exact?.id }
-        if (remaining.any { it.profileId != profileId && DomainNames.overlap(it.pattern, canonical) }) {
-            throw SettingsCorrupt("Домен пересекает другое правило другого сервера: $canonical")
-        }
         val rules = remaining + rule
         val used = old.assignments.values.toSet() + old.ipv4Rules.map { it.profileId } + rules.map { it.profileId }
         old.copy(domainRules = rules, dnsProfileId = old.dnsProfileId?.takeIf { it in used } ?: profileId).checkManualChange(old, profileId)
@@ -1369,8 +1351,25 @@ class SettingsRepository(
         if (!allowDuringSession) requireDisconnected()
         val stored = settingsStore.read()
         val baseline = (settingsStore as? SettingsEditor)?.original
-        val changed = change(stored.decode())
-        val updated = if (baseline != null) changed.activationReconciled(baseline, manualOverrides) else changed
+        val before = stored.decode()
+        val changed = change(before)
+        val reconciled = if (baseline != null) changed.activationReconciled(baseline, manualOverrides) else changed
+        val changedSources = !reconciled.sameRoutes(before) ||
+            reconciled.enabledVpnProfiles.map { it.id } != before.enabledVpnProfiles.map { it.id }
+        val updated = if (baseline != null && changedSources) {
+            val uids = if (reconciled.assignments.isNotEmpty() || reconciled.library.lists.any { it.apps.isNotEmpty() })
+                installedUids() else emptyMap()
+            val checked = reconciled.withPreviousRoutes(baseline, uids)
+            for ((key, decision) in reconciled.library.decisions) {
+                if (decision != before.library.decisions[key]) {
+                    val actual = checked.library.decisions[key]
+                    require(actual?.destination == decision.destination && actual?.stale != true) {
+                        "Состав маршрутов изменился. Повторите выбор."
+                    }
+                }
+            }
+            checked
+        } else reconciled
         val encoded = SettingsCodec.encode(updated)
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
@@ -1379,7 +1378,8 @@ class SettingsRepository(
         }
     }
 
-    suspend fun snapshot(availablePackages: Set<String>, directAvailable: Boolean, source: SavedSettings? = null): SessionSettings = mutex.withLock {
+    suspend fun snapshot(availablePackages: Set<String>, directAvailable: Boolean, source: SavedSettings? = null,
+                         packageUids: Map<String, Int> = emptyMap()): SessionSettings = mutex.withLock {
         val saved = source ?: settingsStore.read().decode()
         if (saved.full.enabled) {
             val profile = requireNotNull(saved.primaryVpnProfile) { "Выберите сервер" }
@@ -1389,8 +1389,8 @@ class SettingsRepository(
                 source = saved)
         }
         // App-only routing must leave unassigned UIDs on their physical network.
-        val plan = RoutePlan(saved)
-        require(plan.conflicts.isEmpty()) { "Устраните конфликты маршрутов. " + plan.conflicts.take(3).joinToString() }
+        val plan = RoutePlan(saved, packageUids)
+        require(!plan.noRouteAfterConflicts(directAvailable)) { "Назначьте сервер хотя бы одному участку в «Маршрутизации»." }
         val assignments = plan.apps
         val ipRules = plan.ips
         val domainRules = plan.domains
@@ -1407,7 +1407,7 @@ class SettingsRepository(
         }
         val needed = activeAssignments.values.toSet() +
             if (mode == CaptureMode.PUBLIC_IPV4_RULES)
-                ipRules.map { it.profileId } + domainRules.map { it.profileId }
+                ipRules.map { it.profileId } + domainRules.map { it.profileId }.filter { it.isNotEmpty() }
             else emptySet()
         val required = saved.profiles.filter { it.id in needed }
         require(required.none { !it.enabled || it.hiddenFromRoutes }) {
@@ -1426,7 +1426,7 @@ class SettingsRepository(
             ipRules.map { StaticIpv4Rule(it.id, it.profileId, Ipv4Interval.parse(it.expression)) }
         else emptyList()
         val domains = if (mode == CaptureMode.PUBLIC_IPV4_RULES)
-            domainRules.map { DomainRule(it.id, it.profileId, it.pattern) }
+            plan.dnsRules()
         else emptyList()
         SessionSettings(profiles, activeAssignments, captureMode = mode,
             ipv4Rules = rules, domainRules = domains, source = saved)

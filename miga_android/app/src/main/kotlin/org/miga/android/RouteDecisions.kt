@@ -1,0 +1,297 @@
+package org.miga.android
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+internal class RouteDraft {
+    private var revision: Map<String, String> = emptyMap()
+    private val history = ArrayDeque<Map<String, RouteDecision>>()
+    var edits by mutableStateOf<Map<String, RouteDecision>>(emptyMap())
+        private set
+    var notice by mutableStateOf("")
+    var staged by mutableStateOf(false)
+
+    fun reconcile(rows: List<RouteSection>) {
+        val next = rows.associate { it.key to it.signature }
+        if (revision != next) {
+            if (revision.isNotEmpty()) {
+                notice = "Состав изменился. Проверьте участки и заново выберите сервер."
+                staged = false
+            }
+            revision = next
+            history.clear()
+            edits = edits.filter { (key, choice) -> next[key] == choice.signature }
+        }
+    }
+
+    fun destination(row: RouteSection) = edits[row.key]?.let {
+        if (it.signature == row.signature) it.destination.orEmpty() else null
+    } ?: row.selected.orEmpty()
+
+    fun assign(rows: List<RouteSection>, server: String) {
+        require(rows.all { revision[it.key] == it.signature && (server.isEmpty() || server in it.candidates) }) {
+            "Состав изменился. Повторите выбор."
+        }
+        val next = edits.toMutableMap()
+        for (row in rows) {
+            if (row.selected.orEmpty() == server) next.remove(row.key)
+            else next[row.key] = row.decision(server.ifEmpty { null })
+        }
+        if (next == edits) return
+        if (history.size >= 30) history.removeFirst()
+        history.addLast(edits)
+        edits = next
+        notice = ""
+    }
+
+    fun undo() { history.removeLastOrNull()?.let { edits = it } }
+    fun submitted() {
+        history.clear()
+        edits = emptyMap()
+        staged = true
+        notice = ""
+    }
+}
+
+private fun List<RouteSection>.ruleCount() = flatMap { row ->
+    row.sources.map { Triple(it.server, it.list.id, it.value) }
+}.toSet().size
+
+@Composable
+internal fun RouteNotice(plan: RoutePlan, draft: RouteDraft, locked: Boolean, open: (Boolean) -> Unit) {
+    val count = plan.sections.size
+    val left = plan.conflicts.size
+    val rules = remember(plan) { plan.sections.ruleCount() }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(if (left == 0) "Пересечения" else "Пересечения маршрутов", style = MaterialTheme.typography.titleMedium)
+        if (left > 0) Text("Не решено $left из $count · Исходных правил $rules")
+        if (draft.edits.isNotEmpty()) Text("В черновике · ${draft.edits.size}")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (left > 0) VpsButton({ open(true) }, enabled = !locked, compact = true, primary = true, modifier = Modifier.weight(1.1f)) {
+                Text("Открыть новые ($left)")
+            }
+            VpsButton({ open(false) }, enabled = !locked, compact = true, modifier = Modifier.weight(1f)) { Text("Открыть все ($count)") }
+        }
+        if (left > 0) Text("Можно применять по одному участку. Для остальных сохранятся прежние безопасные маршруты.",
+            style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteDraft, onlyNew: Boolean, locked: Boolean,
+                            model: MigaViewModel, apply: () -> Unit, close: () -> Unit) {
+    val rows = plan.sections
+    val labels = remember(saved.profiles) { serverLabels(saved.profiles) }
+    val options = remember(saved.profiles) { saved.enabledVpnProfiles.associate {
+        val label = labels.getValue(it.id)
+        it.id to if (it.address in label) label else "$label · ${it.address}"
+    } }
+    var detail by remember(plan) { mutableStateOf<RouteSection?>(null) }
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(if (onlyNew) "Не назначен" else "Все") }
+    var expanded by remember { mutableStateOf(false) }
+    var page by remember(query, filter) { mutableIntStateOf(0) }
+    var marked by remember(plan, query, filter) { mutableStateOf(setOf<String>()) }
+    var bulk by remember(marked) { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    val error by model.applyError.collectAsState()
+    val busy = locked || submitting
+    val current = detail
+    fun back() { if (current == null) close() else detail = null }
+    BackHandler { back() }
+    fun assign(chosen: List<RouteSection>, server: String) {
+        if (!busy) {
+            try {
+                draft.assign(chosen, server)
+                if (filter != "Все") marked = marked - chosen.map { it.key }.toSet()
+                detail = null
+            } catch (ex: IllegalArgumentException) { draft.notice = ex.message.orEmpty() }
+        }
+    }
+
+    if (current != null) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                VpsButton(::back) { Text("← Назад") }
+                Text(current.value, style = MaterialTheme.typography.titleLarge)
+                Text("Исходных правил ${current.sources.size}")
+                if (current.stale) Text("Выбор устарел. Состав правил или доступ изменились.", color = MaterialTheme.colorScheme.error)
+                current.selected?.let { Text("Применено · ${labels[it]}") }
+                Text("Через какой сервер направить трафик?")
+            }
+            items(current.sources.groupBy { it.server }.entries.toList()) { (id, sources) ->
+                OutlinedCard(onClick = { assign(listOf(current), id) }, enabled = !busy && id in current.candidates,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(labels.getValue(id), style = MaterialTheme.typography.titleMedium)
+                        Text(saved.profiles.first { it.id == id }.address)
+                        sources.forEach { Text(it.value); Text(it.description, style = MaterialTheme.typography.bodySmall) }
+                        Text(when {
+                            id !in current.candidates -> "Нужно приглашение"
+                            draft.destination(current) == id -> "✓ Выбрано"
+                            else -> "Выбрать"
+                        }, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            item {
+                VpsButton({ assign(listOf(current), "") }, enabled = !busy) { Text("Сбросить назначение") }
+                val neighbors by produceState(emptyList<Pair<String, String>>(), current, plan) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { plan.neighbors(current) }
+                }
+                neighbors.forEach { (value, owner) -> Text("$value → ${labels[owner]}") }
+                Text("Выбор действует только для этого участка. Остальные назначения и исходные правила сохраняются.")
+                current.previous?.let { Text("Без выбора · ${labels[it]}") }
+            }
+        }
+        return
+    }
+    val found = remember(plan, query, filter, draft.edits) {
+        rows.filter { row ->
+            val assigned = draft.destination(row).isNotEmpty()
+            (filter == "Все" || assigned == (filter == "Назначен")) &&
+                (row.value.contains(query.trim(), true) || row.sources.any {
+                    it.description.contains(query.trim(), true) || it.value.contains(query.trim(), true) ||
+                        labels[it.server].orEmpty().contains(query.trim(), true)
+                })
+        }
+    }
+    val offset = if (page < found.size) page else 0
+    val visible = found.drop(offset).take(100)
+    val selected = found.filter { it.key in marked }
+    val unassigned = found.filter { draft.destination(it).isEmpty() }
+    val common = selected.map { it.candidates }.reduceOrNull { a, b -> a.intersect(b) }.orEmpty()
+    val scroll = rememberLazyListState()
+    LaunchedEffect(offset, filter) { scroll.scrollToItem(0) }
+    val changes = draft.edits
+    val left = rows.count { draft.destination(it).isEmpty() }
+    val count = remember(plan) { rows.ruleCount() }
+    val retry = draft.staged && error.isNotBlank()
+    val complete = draft.staged && !busy && !retry && plan.conflicts.isEmpty() && changes.isEmpty()
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        VpsButton(::back, primary = complete) { Text(if (complete) "Готово" else "← Назад") }
+        Text("Пересечения маршрутов", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Не решено $left из ${rows.size} · Исходных правил $count ▾",
+            Modifier.weight(1f).clickable { expanded = !expanded }.padding(vertical = 10.dp))
+        if (changes.isNotEmpty()) VpsButton({
+            submitting = true
+            val updated = saved.copy(library = saved.library.copy(decisions = saved.library.decisions + changes))
+            model.commitRoutes(saved, updated, {
+                submitting = false
+                draft.submitted()
+                apply()
+            }, {
+                submitting = false
+                draft.notice = it
+            })
+        }, enabled = !busy, primary = true, compact = true, modifier = Modifier.weight(1f)) { Text("Применить (${changes.size})") }
+        else if (retry) VpsButton(apply, enabled = !busy, primary = true) { Text("Повторить") }
+    }
+    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+    if (draft.notice.isNotBlank()) Text(draft.notice, color = MaterialTheme.colorScheme.error)
+    if (complete) Text("Маршруты сохранены. Решено ${rows.size} из ${rows.size}. Исходные правила не изменены.")
+    LazyColumn(state = scroll, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (expanded) items(rows) { row ->
+            Text("${row.value} → ${labels[draft.destination(row)] ?: "Прежний безопасный маршрут"}")
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VpsButton({ draft.undo() }, enabled = changes.isNotEmpty() && !busy,
+                        compact = true, modifier = Modifier.weight(1f)) { Text("Отменить") }
+                    VpsButton({ assign(selected, "") }, enabled = selected.isNotEmpty() && !busy,
+                        compact = true, modifier = Modifier.weight(1.6f)) { Text("Сбросить выбранные") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(query, { query = it }, Modifier.weight(1f), singleLine = true,
+                        label = { Text("Поиск") }, placeholder = { Text("Правило или источник") })
+                    Box(Modifier.weight(0.85f)) {
+                        RoutePicker(filter, listOf("Все", "Не назначен", "Назначен").associateWith { it }, true) { filter = it }
+                    }
+                }
+                if (filter == "Не назначен" && changes.values.any { it.destination != null })
+                    VpsButton({ filter = "Все" }) { Text("Назначенные участки скрыты. Показать все") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VpsButton({ marked = found.map { it.key }.toSet() }, enabled = found.isNotEmpty(),
+                        compact = true, modifier = Modifier.weight(1.5f)) { Text("Выбрать все (${found.size})") }
+                    VpsButton({ marked = emptySet() }, enabled = marked.isNotEmpty(),
+                        compact = true, modifier = Modifier.weight(1f)) { Text("Снять все") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VpsButton({ marked = unassigned.map { it.key }.toSet() }, enabled = unassigned.isNotEmpty(),
+                        compact = true, modifier = Modifier.weight(2f)) { Text("Выбрать неназначенные (${unassigned.size})") }
+                    if (found.size > 100) VpsButton({ marked = visible.map { it.key }.toSet() },
+                        compact = true, modifier = Modifier.weight(1f)) { Text("Видимые ${visible.size}") }
+                }
+                val elsewhere = selected.size - visible.count { it.key in marked }
+                Text("Выбрано ${selected.size} из ${found.size}" + if (elsewhere > 0) " · На других страницах $elsewhere" else "")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1.5f)) {
+                        RoutePicker(bulk.takeIf { it in common }.orEmpty(),
+                            mapOf("" to "Выберите сервер") + options.filterKeys { it in common },
+                            !busy && common.isNotEmpty()) { bulk = it }
+                    }
+                    VpsButton({ assign(selected, bulk) }, enabled = !busy && bulk in common,
+                        primary = true, compact = true, modifier = Modifier.weight(1f)) { Text("Заполнить") }
+                }
+                if (selected.isNotEmpty() && common.isEmpty()) Text("Нет общего сервера для выбранных участков")
+                if (found.isEmpty()) Text("Нет совпадений. Измените поиск или фильтр.")
+            }
+        }
+        items(visible, key = { it.key }) { row ->
+            val destination = draft.destination(row)
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(row.key in marked, { marked = if (it) marked + row.key else marked - row.key })
+                Column(Modifier.weight(1f).clickable { detail = row }.padding(vertical = 8.dp)) {
+                    Text(row.value + " ›", style = MaterialTheme.typography.titleSmall)
+                    val state = when {
+                        row.key in changes -> if (destination.isEmpty()) "К сбросу · " else "Черновик · "
+                        row.stale -> "Выбор устарел · "
+                        row.selected != null -> "Применено · "
+                        else -> ""
+                    }
+                    Text(state + "Исходных правил ${row.sources.size}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            RoutePicker(destination, mapOf("" to "Не назначен") + options.filterKeys { it in row.candidates },
+                !busy) { assign(listOf(row), it) }
+        }
+        if (found.size > 100) item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                VpsButton({ page = offset - 100 }, enabled = offset > 0) { Text("Назад") }
+                Text("${offset + 1}–${offset + visible.size} из ${found.size}", Modifier.weight(1f))
+                VpsButton({ page = offset + 100 }, enabled = offset + 100 < found.size) { Text("Далее") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutePicker(current: String, choices: Map<String, String>, enabled: Boolean, select: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        VpsButton({ open = true }, enabled = enabled, compact = true, modifier = Modifier.fillMaxWidth()) {
+            Text(choices.getValue(current), Modifier.weight(1f).padding(start = 8.dp))
+            Text("▾", Modifier.padding(horizontal = 6.dp))
+        }
+        DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
+            choices.forEach { (id, label) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = { open = false; select(id) })
+            }
+        }
+    }
+}

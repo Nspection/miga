@@ -118,12 +118,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     var routeProfileChosen by rememberSaveable { mutableStateOf(false) }
     var manualOpen by rememberSaveable { mutableStateOf(false) }
     var listsFilter by rememberSaveable { mutableStateOf(ALL_LISTS) }
-    var conflictPrompt by remember { mutableStateOf(false) }
-    fun applyRules(exit: Boolean) {
-        val config = saved
-        if (config != null && !config.full.enabled && RoutePlan(config).conflicts.isNotEmpty()) conflictPrompt = true
-        else onApply(exit)
-    }
+    fun applyRules(exit: Boolean) = onApply(exit)
     var leaveAfterRename by remember(serverDetailsId, pageName) { mutableStateOf<(() -> Unit)?>(null) }
     val details = saved?.routeProfiles?.firstOrNull { it.id == serverDetailsId && pageName == Page.SERVER_DETAILS.name }
     var draftName by rememberSaveable(details?.id, details?.name) { mutableStateOf(details?.name.orEmpty()) }
@@ -149,19 +144,6 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         model.renameProfile(profile.id, value, profile.address,
             onSuccess = { renameBusy = false; next() },
             onFailure = { renameBusy = false; renameError = it })
-    }
-    if (conflictPrompt) {
-        AlertDialog(onDismissRequest = { conflictPrompt = false }, title = { Text("Конфликт маршрутов") },
-            text = { Text("Перед применением раздельного режима исправьте пересечения активных правил разных серверов.") },
-            confirmButton = { TextButton({
-                conflictPrompt = false
-                leaveDetails {
-                    manualOpen = false
-                    listsFilter = ALL_LISTS
-                    pageName = Page.ROUTES.name
-                }
-            }) { Text("К спискам") } },
-            dismissButton = { TextButton({ conflictPrompt = false }) { Text("Отмена") } })
     }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -246,7 +228,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     LaunchedEffect(status.phase, status.message) {
         if (status.phase == Phase.UNAVAILABLE) snack.showSnackbar(startFailed)
     }
-    val noticePageAllowed = !exitPrompt && !splitPrompt && !conflictPrompt
+    val noticePageAllowed = !exitPrompt && !splitPrompt
     val updateNotice: @Composable (Modifier) -> Unit = { noticeModifier ->
         UpdateOfferBanner(
             coordinator = model.update,
@@ -450,12 +432,6 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                     selected.requiresInvitation -> { pageName = Page.SERVERS.name; scope.launch { snack.showSnackbar(needInvitation) } }
                                     else -> onStart(VpnLaunchSource.USER)
                                 }
-                            }
-                            RoutePlan(settings).conflicts.isNotEmpty() -> {
-                                pageName = Page.ROUTES.name
-                                listsFilter = ALL_LISTS
-                                manualOpen = false
-                                scope.launch { snack.showSnackbar("Устраните конфликты перед запуском VPN.") }
                             }
                             !settings.hasRoutingRules(directAvailable) -> {
                                 pageName = Page.ROUTES.name
@@ -670,7 +646,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     if (saved == null) Text(stringResource(R.string.settings_unavailable))
                     else if (!manualOpen || saved!!.routeProfiles.isEmpty()) {
                         RuleListsScreen(saved!!, model, catalog, applying, directAvailable, listsFilter, { listsFilter = it },
-                            { routeProfile = it; routeProfileChosen = true; advanced = false; manualOpen = true }, ::addConnection)
+                            { routeProfile = it; routeProfileChosen = true; advanced = false; manualOpen = true }, ::addConnection) { onApply(false) }
                     } else {
                         BackHandler { manualOpen = false }
                         TextButton({ manualOpen = false }) { Text("← Назад к маршрутам") }
