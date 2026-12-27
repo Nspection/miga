@@ -298,6 +298,7 @@ public partial class MainViewModel
         {
             ConfigVersion = config.ConfigVersion,
             RoutingState = config.RoutingState,
+            Choices = config.Choices,
             KeepSplitAfterLastProfile = config.KeepSplitAfterLastProfile,
             RoutingMode = config.RoutingMode,
             FullRoutingProfileId = config.FullRoutingProfileId,
@@ -322,16 +323,20 @@ public partial class MainViewModel
         var conflictingOptions = PendingOptionConflicts(GetPendingEdits());
         if (conflictingOptions.Count > 0 && !_dialogService.ShowIssuesConfirmation("Общие настройки требуют подтверждения",
             "Заменить указанные значения текущими правками?", conflictingOptions)) return false;
-        var issues = IsFullRouting ? new List<string>() : RulePlan.Create(CaptureClientConfig()).Warnings;
-        if (issues.Count > 0)
-        {
-            _dialogService.ShowWarning("Разрешите пересечения маршрутов перед применением. " +
-                string.Join(Environment.NewLine, issues.Take(5)));
-            return false;
-        }
         EnsureProfilesCanBeSaved();
-
         var desired = CaptureClientConfig();
+        var priorPlan = RulePlan.Create(previous.Config);
+        desired.WorkingRoutes = priorPlan.UnsafeWarnings.Count == 0 ? previous.Config.WorkingRoutes : null;
+        var plan = RulePlan.Create(desired);
+        if (plan.UnsafeWarnings.Count != 0)
+        {
+            SaveRoutingDraft(desired, previous.Config);
+            ApplyPreparedError = "Черновик сохранён. Прежние маршруты действуют. Выберите сервер для участков без безопасного прежнего маршрута.";
+            if (!saveOnly) _dialogService.ShowWarning(ApplyPreparedError + " " + string.Join(", ", plan.UnsafeWarnings.Take(5)));
+            return saveOnly;
+        }
+        if (plan.Warnings.Count == 0 && desired.Choices?.RetainWorkingRoutes == true)
+            desired.Choices = desired.Choices with { RetainWorkingRoutes = false };
         var invariantProblems = NetworkInvariants.Validate(desired);
         if (invariantProblems.Count > 0)
         {
@@ -340,6 +345,8 @@ public partial class MainViewModel
             return false;
         }
         ClientConfigCodec.Validate(desired);
+        if (desired.Choices != null)
+            SaveRoutingDraft(desired, previous.Config);
         // F7/W41: save-on-close must never take the service path. Visibility/metadata changes
         // are persisted for the next start; the running tunnel is reloaded only by an explicit Apply.
         bool applyToService = !saveOnly;
@@ -367,6 +374,8 @@ public partial class MainViewModel
                 row.CredentialId = row.ProfileId == credential ? null : credential;
             }
             ClientConfigCodec.Validate(desired);
+            if (replacementCredentials.Count != 0)
+                plan = RulePlan.Create(desired);
             bool changed = previous.RequiresMigration || !SameConfig(previous.Config, desired);
             if (!changed && previous.Revision == null && !_exchangeNeedsReload)
             {
@@ -413,6 +422,10 @@ public partial class MainViewModel
             }
 
             committed = true;
+            ClearRoutingDraft();
+            desired.WorkingRoutes = plan.Routes.Select((route, index) => new WorkingRoute(
+                RulePlan.Target(desired.Servers[index]), route.RedirectProcesses.ToArray(),
+                route.RedirectDomains.ToArray(), route.RedirectIps.ToArray())).ToArray();
             CatalogImports.Discard();
             _restoringEdits = true;
             try

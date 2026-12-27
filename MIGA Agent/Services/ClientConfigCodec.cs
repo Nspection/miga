@@ -54,6 +54,8 @@ public static class ClientConfigCodec
         bool hasLegacyVersion = root.TryGetProperty("protocol", out var protocol);
         int version = hasVersion ? ReadVersion(configVersion) : hasLegacyVersion ? ReadVersion(protocol) : 1;
         if (hasVersion && hasLegacyVersion && version != ReadVersion(protocol)) throw Invalid();
+        if (version == 3 && (!root.TryGetProperty("routing_policy_version", out var policy) ||
+            policy.ValueKind != JsonValueKind.Number || !policy.TryGetInt32(out int routingPolicy) || routingPolicy != 1)) throw Invalid();
         migrated = hasLegacyVersion || !hasVersion || version == 1;
         var config = new ClientConfig
         {
@@ -66,6 +68,8 @@ public static class ClientConfigCodec
             TunnelMaxMss = root.TryGetProperty("tunnel_max_mss", out var mss) && mss.ValueKind == JsonValueKind.Number && mss.TryGetInt32(out var value)
                 ? value : root.TryGetProperty("tunnel_max_mss", out _) ? throw Invalid() : 1400
         };
+        if (root.TryGetProperty("routing_choices", out var choices))
+            config.Choices = choices.Deserialize<RoutingChoices>() ?? throw Invalid();
         if (root.TryGetProperty("pending_package_routing", out var routing))
         {
             CheckObject(routing);
@@ -80,9 +84,18 @@ public static class ClientConfigCodec
         {
             if (servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() > 1000) throw Invalid();
             bool useLegacyLimit = !root.TryGetProperty("max_protocol_version", out _);
+            var working = new List<WorkingRoute>();
             foreach (var server in servers.EnumerateArray())
             {
-                config.Servers.Add(ReadServer(server, version));
+                var row = ReadServer(server, version);
+                config.Servers.Add(row);
+                if (row.Enabled && !row.HiddenFromRoutes && !row.RequiresInvitation && config.RoutingMode == "split")
+                {
+                    var ips = ReadRules(server, "redirect_ips");
+                    if (ips.Any(rule => !IsValidIpRule(rule))) throw Invalid();
+                    working.Add(new(RulePlan.Target(row), ReadRules(server, "redirect_processes").ToArray(),
+                        ReadRules(server, "redirect_domains").ToArray(), ips.ToArray()));
+                }
                 if (!server.TryGetProperty("transport", out _)) continue;
                 string mode = ReadString(server, "transport", "auto");
                 if (mode == "mirror" && config.Servers[^1].MirrorProfileId != null) continue;
@@ -90,6 +103,7 @@ public static class ClientConfigCodec
                 if (useLegacyLimit && mode == "v2") config.MaxProtocolVersion = "2.1";
                 migrated = true;
             }
+            config.WorkingRoutes = working;
         }
         else if (version == 1) config.Servers.Add(ReadServer(root, version));
         else throw Invalid();
@@ -260,6 +274,14 @@ public static class ClientConfigCodec
         if (config.RoutingMode is not ("split" or "full") || config.FullRoutingProfileId == null ||
             (config.RoutingMode == "split" && config.FullRoutingProfileId.Length != 0)) throw Invalid();
         RulePlan.Validate(config);
+        if (config.Choices is { } choices && (choices.Version != 1 || choices.Items == null ||
+            choices.Items.Length > 100000 ||
+            choices.Items.Any(choice => choice?.Area is not { Length: > 0 and <= 512 } ||
+                choice.Category is not ("app" or "domain" or "ipv4" or "ipv6") ||
+                choice.Profile is not { Length: > 0 and <= 128 } ||
+                choice.Sources is not { Length: 64 } || !choice.Sources.All(char.IsAsciiHexDigitUpper)) ||
+            choices.Items.DistinctBy(choice => (choice.Lists, choice.Category, choice.Area)).Count() != choices.Items.Length))
+            throw Invalid();
         var sharedIds = new HashSet<string>(StringComparer.Ordinal);
         var importSources = new HashSet<string>(StringComparer.Ordinal);
         foreach (var server in config.Servers)
@@ -414,7 +436,7 @@ public static class ClientConfigCodec
         return value.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String ? item.GetString()! : throw Invalid()).ToList();
     }
 
-    private static int ReadVersion(JsonElement element) => element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var value) && value is 1 or 2 ? value : throw Invalid();
+    private static int ReadVersion(JsonElement element) => element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var value) && value is 1 or 2 or 3 ? value : throw Invalid();
 
     private static bool ReadBoolean(JsonElement element, string name, bool fallback) =>
         !element.TryGetProperty(name, out var value) ? fallback :

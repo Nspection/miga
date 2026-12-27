@@ -225,7 +225,7 @@ public partial class ConfigurationExchangePage : UserControl
             bool applyPendingRouting = _selectedPackage.Routing != null || _package.Routing == null &&
                 _selectedPackage.Servers.Any(server => server.Invitation != null);
             var preview = await UserPackageExchange.PlanAsync(_importContext.Current, _selectedPackage, replace: false,
-                applyRouting: true, model.ReadExchangeAccessAsync, targets, _matching, applyPendingRouting);
+                applyRouting: true, model.ReadExchangeAccessAsync, targets, _matching, applyPendingRouting, stageOverlaps: true);
             if (revision != _importRevision) return;
             _preview = preview;
             var changes = _preview.Changes.ToList();
@@ -380,6 +380,8 @@ public partial class ConfigurationExchangePage : UserControl
             if (_exportConfig.RoutingMode == "full")
                 ExportSummary.Text += "\nПриостановленные правила раздельного режима не передаются.";
             _exportBytes = data;
+            if (_exportConfig.Choices?.Items.Length > 0)
+                ExportSummary.Text += "\nВыбор серверов для пересечений останется на этом устройстве. После импорта назначьте серверы заново.";
             SaveExport.IsEnabled = true;
         }
         catch (InvalidDataException error) { ExportSummary.Text = error.Message; }

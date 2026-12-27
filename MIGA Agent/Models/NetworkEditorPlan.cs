@@ -82,6 +82,8 @@ public static class NetworkEditorPlan
             Add("package-routing", "Маршрут импортированного пакета ожидает применения");
         if (!JsonEquals(persisted.RoutingState, edited.RoutingState))
             Add("routing-state", "Режим правил маршрутизации ожидает применения");
+        if (!JsonEquals(persisted.Choices, edited.Choices))
+            Add("routing-choices", "Изменены назначения пересекающихся маршрутов");
         if (!JsonEquals(persisted.RuleLists, edited.RuleLists))
             Add("rule-lists", "Состав правил маршрутизации изменён");
 

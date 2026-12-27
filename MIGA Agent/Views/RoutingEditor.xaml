@@ -68,8 +68,13 @@
                         <CheckBox x:Name="HideDisabled" Content="Скрыть отключённые" VerticalAlignment="Center" Click="HideDisabled_Click"/>
                         <TextBlock x:Name="HiddenCount" Foreground="{DynamicResource VpsSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                     </DockPanel>
-                    <Button DockPanel.Dock="Top" x:Name="Conflicts" Visibility="Collapsed" Click="Conflicts_Click"
-                            Margin="0,0,0,6" HorizontalAlignment="Left"/>
+        <StackPanel x:Name="ListOverlaps" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10">
+            <TextBlock x:Name="ListOverlapSummary" TextWrapping="Wrap" FontWeight="SemiBold"/>
+            <WrapPanel Margin="0,4,0,0">
+                <Button x:Name="ListNewOverlaps" Click="NewOverlaps_Click" Style="{StaticResource PrimaryRuleAction}"/>
+                <Button x:Name="ListAllOverlaps" Click="AllOverlaps_Click" Style="{StaticResource RuleAction}"/>
+            </WrapPanel>
+        </StackPanel>
                     <TextBlock DockPanel.Dock="Top" x:Name="ListStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
@@ -88,6 +93,13 @@
             </Border>
         </DockPanel>
         <DockPanel x:Name="ManualPanel" Visibility="Collapsed">
+        <StackPanel x:Name="ManualOverlaps" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10">
+            <TextBlock x:Name="ManualOverlapSummary" TextWrapping="Wrap" FontWeight="SemiBold"/>
+            <WrapPanel Margin="0,4,0,0">
+                <Button x:Name="ManualNewOverlaps" Click="NewOverlaps_Click" Style="{StaticResource PrimaryRuleAction}"/>
+                <Button x:Name="ManualAllOverlaps" Click="AllOverlaps_Click" Style="{StaticResource RuleAction}"/>
+            </WrapPanel>
+        </StackPanel>
         <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>

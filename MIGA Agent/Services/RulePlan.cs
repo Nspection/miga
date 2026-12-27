@@ -51,6 +51,9 @@ internal sealed class RulePlan
         var plan = Create(config);
         plan.EnsureUnambiguous();
         var json = JsonSerializer.SerializeToNode(config, options)!;
+        bool versionedPolicy = plan.RequiresPolicy || config.Choices != null;
+        json["config_version"] = versionedPolicy ? 3 : 2;
+        if (versionedPolicy) json["routing_policy_version"] = 1;
         if (legacyAdministrationProfiles != null)
             json["legacy_administration_profiles"] = JsonSerializer.SerializeToNode(legacyAdministrationProfiles);
         for (int i = 0; i < config.Servers.Count; i++)
@@ -75,99 +78,241 @@ internal sealed class RulePlan
 
     internal void EnsureUnambiguous()
     {
-        if (Warnings.Count != 0)
-            throw new InvalidDataException("Разрешите пересечения маршрутов перед применением. " + string.Join(Environment.NewLine, Warnings.Take(5)));
+        if (UnsafeWarnings.Count != 0)
+            throw new InvalidDataException("Для этих участков нет прежнего безопасного маршрута. Выберите сервер. " +
+                string.Join(Environment.NewLine, UnsafeWarnings.Take(5)));
     }
 
     internal static bool ListsEnabled(ClientConfig config, ServerEntry server) =>
         config.RoutingState?.Enabled ?? (config.RuleLists.Count > 0 || !server.Binding.Manual);
 
+    internal sealed record Origin(int Server, string Label, string Value, string Fingerprint);
+    internal sealed record Conflict(bool Lists, string Category, string Area, string Stamp,
+        Origin[] Origins, int[] Candidates, string? Selected, bool Stale)
+    {
+        internal string Key => ChoiceKey(Lists, Category, Area);
+        internal RoutingChoice Choose(string profile) => new(Lists, Category, Area, Stamp, profile);
+    }
+
+    internal List<Conflict> Conflicts { get; } = [];
+    internal List<string> UnsafeWarnings { get; } = [];
+    internal bool RequiresPolicy { get; private set; }
+
+    internal static string Target(ServerEntry server) => Digest(new[]
+    {
+        server.ProfileId ?? "", server.StoredCredentialId ?? "", server.ServerIp.ToLowerInvariant(),
+        server.AccessProtocol ?? ""
+    });
+
+    private static string Digest<T>(T value) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
+
+    private static string ChoiceKey(bool lists, string category, string area) => $"{lists}/{category}/{area}";
+
     internal static RulePlan Create(ClientConfig config, bool checkPaused = false)
     {
         var plan = new RulePlan();
-        var apps = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
-        var domains = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
-        var bounds = new SortedDictionary<BigInteger, List<(int Server, int Delta)>>();
-        var byId = config.RuleLists.ToDictionary(l => l.Id);
+        var apps = new Dictionary<string, List<Origin>>(StringComparer.OrdinalIgnoreCase);
+        var domains = new Dictionary<string, List<Origin>>(StringComparer.OrdinalIgnoreCase);
+        var bounds = new SortedDictionary<BigInteger, List<(Origin Source, bool Starts)>>();
+        var byId = config.RuleLists.ToDictionary(list => list.Id);
+        var choices = (config.Choices?.Items ?? []).ToDictionary(choice => ChoiceKey(choice.Lists, choice.Category, choice.Area));
+        var liveTargets = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < config.Servers.Count; i++)
         {
             var server = config.Servers[i];
             plan.Routes.Add(new());
             if (!server.Enabled || server.HiddenFromRoutes || server.RequiresInvitation) continue;
             if (!checkPaused && config.RoutingMode == "full") continue;
+            var target = Target(server);
+            liveTargets.TryAdd(target, i);
             bool lists = ListsEnabled(config, server);
-            if (!lists || server.Binding.Manual) Add(server.RedirectProcesses, server.RedirectDomains, server.RedirectIps);
+            if (!lists || server.Binding.Manual)
+                Add(server.RedirectProcesses, server.RedirectDomains, server.RedirectIps, "Обычные правила", "manual");
             if (!lists) continue;
             foreach (var (id, active) in server.Binding.Lists)
-                if (active && byId.TryGetValue(id, out var list)) Add(list.Apps, list.Domains, list.Ips);
+                if (active && byId.TryGetValue(id, out var list))
+                    Add(list.Apps, list.Domains, list.Ips, list.Name,
+                        JsonSerializer.Serialize(new { list.Id, list.Source, list.RemoteId }));
 
-            void Add(IEnumerable<string> processes, IEnumerable<string> names, IEnumerable<string> ips)
+            void Add(IEnumerable<string> processes, IEnumerable<string> names, IEnumerable<string> ips, string label, string source)
             {
-                foreach (var app in processes) Owners(apps, app).Add(i);
-                foreach (var domain in names) Owners(domains, domain).Add(i);
+                Origin From(string value) => new(i, label, value, Digest(new[] { target, source, value }));
+                foreach (var app in processes)
+                {
+                    var value = app.Trim().ToLowerInvariant();
+                    AddOrigin(apps, value, From(value));
+                }
+                foreach (var domain in names)
+                {
+                    var value = domain.Trim().TrimEnd('.').ToLowerInvariant();
+                    AddOrigin(domains, value, From(value));
+                }
                 foreach (var ip in ips)
                 {
                     var (first, last) = Range(ip);
+                    var origin = From(Interval(first, last + 1));
                     if (!bounds.TryGetValue(first, out var start)) bounds[first] = start = [];
                     if (!bounds.TryGetValue(last + 1, out var end)) bounds[last + 1] = end = [];
-                    start.Add((i, 1));
-                    end.Add((i, -1));
+                    start.Add((origin, true));
+                    end.Add((origin, false));
                 }
             }
         }
-        foreach (var (app, owners) in apps)
-            if (owners.Count == 1) plan.Routes[owners.First()].RedirectProcesses.Add(app);
-            else Warn(app, owners);
-        foreach (var (domain, owners) in domains)
-        {
-            var covered = new HashSet<int>();
-            var matches = new HashSet<int>(owners);
-            foreach (var suffix in Wildcards(domain))
-                if (domains.TryGetValue(suffix, out var also))
+
+        var oldApps = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var oldDomains = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var oldIps = new List<(BigInteger First, BigInteger Last, int Owner)>();
+        if (config.Choices?.RetainWorkingRoutes == true && config.WorkingRoutes != null)
+            foreach (var old in config.WorkingRoutes)
+            {
+                if (!liveTargets.TryGetValue(old.Target, out int i)) continue;
+                foreach (var app in old.Apps) oldApps.TryAdd(app, i);
+                foreach (var domain in old.Domains) oldDomains.TryAdd(domain, i);
+                foreach (var ip in old.Ips)
                 {
-                    matches.UnionWith(also);
-                    if (!suffix.Equals(domain, StringComparison.OrdinalIgnoreCase)) covered.UnionWith(also);
+                    var range = Range(ip);
+                    oldIps.Add((range.First, range.Last, i));
                 }
-            foreach (var i in owners)
-                if (!covered.Contains(i)) plan.Routes[i].RedirectDomains.Add(domain);
-            if (matches.Count > 1) Warn(domain, matches);
+            }
+        oldIps.Sort();
+
+        foreach (var (app, sources) in apps.OrderBy(row => row.Key, StringComparer.Ordinal))
+        {
+            int owner = Select("app", app, sources);
+            if (owner < 0 && !oldApps.TryGetValue(app, out owner))
+            {
+                plan.UnsafeWarnings.Add(app);
+                continue;
+            }
+            plan.Routes[owner].RedirectProcesses.Add(app);
         }
-        var current = new Dictionary<int, int>();
-        BigInteger previous = 0, runStart = 0;
+
+        var children = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var domain in domains.Keys)
+            if (Parent(domain, domains) is { } parent)
+            {
+                if (!children.TryGetValue(parent, out var items)) children[parent] = items = [];
+                items.Add(domain);
+            }
+        var nodeOwners = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var domain in domains.Keys)
+        {
+            var sources = domains[domain].Concat(Wildcards(domain).Where(mask => mask != domain)
+                .SelectMany(mask => domains.TryGetValue(mask, out var rows) ? rows : []));
+            nodeOwners[domain] = Select("domain", domain, sources, children.GetValueOrDefault(domain));
+        }
+        var emitted = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var domain in domains.Keys.Union(oldDomains.Keys, StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(name => name.Count(c => c == '.') - (name.StartsWith("*.") ? 1 : 0)).ThenByDescending(name => name.StartsWith("*."))
+                     .ThenBy(name => name, StringComparer.Ordinal))
+        {
+            string? source = nodeOwners.ContainsKey(domain) ? domain : Parent(domain, nodeOwners);
+            if (source == null) continue;
+            int owner = nodeOwners[source];
+            if (owner < 0)
+            {
+                var prior = oldDomains.ContainsKey(domain) ? domain : Parent(domain, oldDomains);
+                if (prior == null)
+                {
+                    plan.UnsafeWarnings.Add(domain);
+                    continue;
+                }
+                owner = oldDomains[prior];
+            }
+            var broader = Parent(domain, emitted);
+            if (broader != null && emitted[broader] == owner) continue;
+            plan.RequiresPolicy |= broader != null;
+            emitted[domain] = owner;
+            plan.Routes[owner].RedirectDomains.Add(domain);
+        }
+
+        var current = new Dictionary<Origin, int>();
+        BigInteger previous = 0, runStart = 0, runEnd = 0;
         int lastOwner = -1;
+        int priorIndex = 0;
         foreach (var (point, changes) in bounds)
         {
-            int owner = current.Count == 1 ? current.Keys.First() : -1;
-            if (lastOwner != owner)
+            if (current.Count > 0)
             {
-                if (lastOwner >= 0) plan.Routes[lastOwner].RedirectIps.Add(Interval(runStart, previous));
-                runStart = previous;
-                lastOwner = owner;
+                int owner = Select(previous > uint.MaxValue ? "ipv6" : "ipv4", Interval(previous, point), current.Keys);
+                if (owner >= 0) EmitIp(previous, point, owner);
+                else
+                {
+                    var cursor = previous;
+                    while (cursor < point)
+                    {
+                        while (priorIndex < oldIps.Count && oldIps[priorIndex].Last < cursor) priorIndex++;
+                        if (priorIndex == oldIps.Count || oldIps[priorIndex].First > cursor)
+                        {
+                            plan.UnsafeWarnings.Add(Interval(cursor, point));
+                            break;
+                        }
+                        var old = oldIps[priorIndex];
+                        var end = BigInteger.Min(point, old.Last + 1);
+                        EmitIp(cursor, end, old.Owner);
+                        cursor = end;
+                    }
+                }
             }
-            if (current.Count > 1) Warn(Interval(previous, point), current.Keys);
-            foreach (var (server, delta) in changes)
+            foreach (var (source, starts) in changes)
             {
-                current[server] = current.GetValueOrDefault(server) + delta;
-                if (current[server] == 0) current.Remove(server);
+                int count = current.GetValueOrDefault(source) + (starts ? 1 : -1);
+                if (count == 0) current.Remove(source);
+                else current[source] = count;
             }
             previous = point;
         }
-        if (lastOwner >= 0) plan.Routes[lastOwner].RedirectIps.Add(Interval(runStart, previous));
+        if (lastOwner >= 0) plan.Routes[lastOwner].RedirectIps.Add(Interval(runStart, runEnd));
         return plan;
 
-        static string Interval(BigInteger start, BigInteger end) =>
-            start == end - 1 ? Address(start) : $"{Address(start)}-{Address(end - 1)}";
-
-        static HashSet<int> Owners(Dictionary<string, HashSet<int>> map, string value) =>
-            map.TryGetValue(value, out var found) ? found : map[value] = [];
-
-        void Warn(string value, IEnumerable<int> owners)
+        void EmitIp(BigInteger start, BigInteger end, int owner)
         {
-            if (plan.Warnings.Count < 100) plan.Warnings.Add(value + " — " + string.Join(", ", owners.Select(i =>
-                string.IsNullOrEmpty(config.Servers[i].ConnectionName) ? $"Сервер {i+1}" : config.Servers[i].ConnectionName)));
-            else if (plan.Warnings.Count == 100) plan.Warnings.Add("Есть и другие пересечения.");
+            if (lastOwner != owner || start != runEnd || (runStart > uint.MaxValue) != (start > uint.MaxValue))
+            {
+                if (lastOwner >= 0) plan.Routes[lastOwner].RedirectIps.Add(Interval(runStart, runEnd));
+                lastOwner = owner;
+                runStart = start;
+            }
+            runEnd = end;
         }
+
+        int Select(string category, string value, IEnumerable<Origin> matched, List<string>? exclusions = null)
+        {
+            var origins = matched.Distinct().ToArray();
+            var candidates = origins.Select(o => o.Server).Distinct().Order().ToArray();
+            if (candidates.Length == 1) return candidates[0];
+            bool lists = config.RoutingState?.Enabled ?? config.RuleLists.Count > 0;
+            var stamp = Digest(new
+            {
+                Origins = origins.Select(o => o.Fingerprint).Order(StringComparer.Ordinal).ToArray(),
+                Exclusions = exclusions?.Order(StringComparer.Ordinal).ToArray() ?? []
+            });
+            var choice = choices.GetValueOrDefault(ChoiceKey(lists, category, value));
+            var selected = choice?.Sources == stamp
+                ? candidates.FirstOrDefault(index => config.Servers[index].ProfileId == choice.Profile, -1) : -1;
+            plan.Conflicts.Add(new(lists, category, value, stamp, origins, candidates,
+                selected < 0 ? null : choice!.Profile, choice != null && selected < 0));
+            if (selected >= 0) return selected;
+            if (plan.Warnings.Count < 100)
+                plan.Warnings.Add(value + " — " + string.Join(", ", candidates.Select(i =>
+                    string.IsNullOrEmpty(config.Servers[i].ConnectionName) ? $"Сервер {i + 1}" : config.Servers[i].ConnectionName)));
+            else if (plan.Warnings.Count == 100) plan.Warnings.Add("Есть и другие пересечения.");
+            return -1;
+        }
+
+        static void AddOrigin(Dictionary<string, List<Origin>> map, string value, Origin source)
+        {
+            if (!map.TryGetValue(value, out var rows)) map[value] = rows = [];
+            rows.Add(source);
+        }
+
+        static string? Parent<T>(string name, Dictionary<string, T> map) =>
+            Wildcards(name).FirstOrDefault(mask => mask != name && map.ContainsKey(mask));
     }
+
+    private static string Interval(BigInteger start, BigInteger end) =>
+        start == end - 1 ? Address(start) : $"{Address(start)}-{Address(end - 1)}";
 
     private static string Address(BigInteger ip) => ip > uint.MaxValue ? Ipv6Range.Format(ip) : $"{ip >> 24}.{(ip >> 16) & 255}.{(ip >> 8) & 255}.{ip & 255}";
 

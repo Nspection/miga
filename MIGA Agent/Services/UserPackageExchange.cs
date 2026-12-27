@@ -133,7 +133,7 @@ internal static class UserPackageExchange
 
     internal static async Task<ExchangePreview> PlanAsync(ClientConfig before, UserPackage package,
         bool replace, bool applyRouting, Func<string, Task<string>> readAccess,
-        IReadOnlyList<int?>? targets = null, ExchangeMatching? matching = null, bool applyPendingRouting = true)
+        IReadOnlyList<int?>? targets = null, ExchangeMatching? matching = null, bool applyPendingRouting = true, bool stageOverlaps = false)
     {
         matching ??= await MatchAsync(before, package, readAccess);
         targets ??= matching.Rows.Select(row => row.Target).ToArray();
@@ -279,14 +279,14 @@ internal static class UserPackageExchange
         {
             if (package.Platform == "windows")
                 ApplyRules(after, package, destination, s => s.RedirectProcesses, p => p.Apps,
-                    value => value.Trim().ToLowerInvariant(), (a,b) => a == b, replace, changes, unchanged, skipped);
+                    value => value.Trim().ToLowerInvariant(), (a,b) => a == b, replace, changes, unchanged, skipped, stageOverlaps);
             ApplyRules(after, package, destination, s => s.RedirectIps, p => p.Ipv4,
                 value => Ipv4Range.TryParse(value, out var range) ? range.ToString() : value,
                 (a,b) => Ipv4Range.TryParse(a, out var first) && Ipv4Range.TryParse(b, out var second) && first.Overlaps(second),
-                replace, changes, unchanged, skipped);
+                replace, changes, unchanged, skipped, stageOverlaps);
             ApplyRules(after, package, destination, s => s.RedirectDomains, p => p.Domains,
                 value => UserPackageCodec.Domain(value) ?? value,
-                UserPackageCodec.DomainsOverlap, replace, changes, unchanged, skipped);
+                UserPackageCodec.DomainsOverlap, replace, changes, unchanged, skipped, stageOverlaps);
         }
 
         if (applyRouting && package.Routing is { } routing && destination.TryGetValue(routing.Primary, out var serverForRouting))
@@ -456,8 +456,12 @@ internal static class UserPackageExchange
     internal static byte[] ExportSelection(ClientConfig config, IReadOnlySet<ServerEntry> servers, IEnumerable<ExportRoute> routes,
         bool includeRouting, bool includeSettings, string theme)
     {
-        var allowed = EffectiveRoutes(config).Where(r => r.Kind != RedirectKind.Ip || !r.Value.Contains(':')).ToHashSet();
-        var rules = routes.Where(allowed.Contains).ToLookup(route => route.Server);
+        var selection = routes.ToArray();
+        if (selection.Length != 0 && RulePlan.Create(config).RequiresPolicy)
+            throw new InvalidDataException("Маршрутам нужен сохранённый приоритет доменов. Формат miga-user его не передаёт. Снимите выбор маршрутов, чтобы выгрузить профиль и настройки.");
+        var allowed = selection.Length == 0 ? [] : EffectiveRoutes(config).Where(r =>
+            r.Kind != RedirectKind.Ip || !r.Value.Contains(':')).ToHashSet();
+        var rules = selection.Where(allowed.Contains).ToLookup(route => route.Server);
         var primary = includeRouting ? ExportPrimary(config) : null;
         var rows = config.Servers.Where(server => servers.Contains(server) || rules.Contains(server) || server == primary)
             .Select(server => new SharedServer(ExchangeId(server), DisplayName(server), server.ServerIp,
@@ -507,13 +511,13 @@ internal static class UserPackageExchange
     private static void ApplyRules(ClientConfig config, UserPackage package, Dictionary<string, ServerEntry> mapping,
         Func<ServerEntry, List<string>> existingRules, Func<SharedServer, IReadOnlyList<string>> packageRules,
         Func<string, string> key, Func<string, string, bool> overlaps, bool replace,
-        List<string> changes, List<string> unchanged, List<string> skipped)
+        List<string> changes, List<string> unchanged, List<string> skipped, bool stageOverlaps)
     {
         var desiredByTarget = package.Servers.Where(row => mapping.ContainsKey(row.Id)).GroupBy(row => mapping[row.Id])
             .ToDictionary(group => group.Key, group => group.SelectMany(packageRules).Select(key)
                 .Distinct(StringComparer.Ordinal).ToArray());
         var desiredRules = desiredByTarget.SelectMany(pair => pair.Value.Select(rule => (Owner: pair.Key, Rule: rule))).ToArray();
-        for (int i = 0; i < desiredRules.Length; i++)
+        for (int i = 0; !stageOverlaps && i < desiredRules.Length; i++)
             for (int j = i + 1; j < desiredRules.Length; j++)
                 if (desiredRules[i].Owner != desiredRules[j].Owner && overlaps(desiredRules[i].Rule, desiredRules[j].Rule))
                     throw new InvalidDataException($"Правило «{desiredRules[j].Rule}» назначено разным целям. Выберите одну цель для пересекающихся правил.");
@@ -544,7 +548,7 @@ internal static class UserPackageExchange
                 }
                 var conflict = localRules.FirstOrDefault(rule => rule.Owner != owner &&
                     (rule.Key == incoming || overlaps(rule.Key, incoming)));
-                if (conflict.Owner != null)
+                if (!stageOverlaps && conflict.Owner != null)
                 {
                     if (replace) throw new InvalidDataException($"Правило «{incoming}» пересекается с сохранённым назначением другого сервера. Выберите дополнение или другую цель.");
                     skipped.Add($"Маршрут {incoming} через «{DisplayName(owner)}»: пересекается с маршрутом {conflict.Key} через «{DisplayName(conflict.Owner)}».");
@@ -552,7 +556,9 @@ internal static class UserPackageExchange
                 }
                 existingRules(owner).Add(incoming);
                 localRules.Add((owner, incoming));
-                changes.Add($"Добавить маршрут {incoming} через «{DisplayName(owner)}».");
+                changes.Add(conflict.Owner == null
+                    ? $"Добавить маршрут {incoming} через «{DisplayName(owner)}»."
+                    : $"Добавить в черновик {incoming} через «{DisplayName(owner)}». Пересечение с «{DisplayName(conflict.Owner)}» потребует выбора.");
             }
         }
     }

@@ -142,13 +142,23 @@ namespace MIGA_Agent.Services
                 ClientConfigCodec.AssignMissingInvitationProfileIds(config);
             }
             string[]? frozen = null;
+            ClientConfig? original = null;
             if (expected != null)
             {
                 // Callers can edit snapshot.Config in place. Only the original bytes describe the pre-edit profiles.
-                var original = expected.OriginalBytes is { } bytes ? DecodeConfigBytes(bytes, out _, out _) : new ClientConfig();
+                original = expected.OriginalBytes is { } bytes ? DecodeConfigBytes(bytes, out _, out _) : new ClientConfig();
                 frozen = LegacyAdministrationProfiles.FreezeForSave(path, original, expected.LegacyAdministrationProfiles);
             }
+            if (config.Choices?.RetainWorkingRoutes == true && original != null)
+                config.WorkingRoutes = RulePlan.Create(original).UnsafeWarnings.Count == 0
+                    ? original.WorkingRoutes : null;
             byte[] data = RulePlan.Encode(config, SerializerOptions, frozen);
+            if (string.Equals(path, installedPath, StringComparison.OrdinalIgnoreCase))
+            {
+                using var document = JsonDocument.Parse(data);
+                if (document.RootElement.GetProperty("config_version").GetInt32() == 3)
+                    await EnsureRoutingPolicySupportAsync();
+            }
 
             var verified = DecodeConfigBytes(data, out _, out var savedLegacyProfiles);
             if (!RulePlan.Encode(verified, SerializerOptions, savedLegacyProfiles).AsSpan().SequenceEqual(data))
@@ -156,6 +166,22 @@ namespace MIGA_Agent.Services
             return await WriteBytesAsync(path, data, expected);
         }
 
+        private static async Task EnsureRoutingPolicySupportAsync()
+        {
+            const string message = "Для новых назначений нужна совместимая локальная служба MIGA. Прежние маршруты сохранены.";
+            try
+            {
+                using var reply = await ProfileService.RequestAsync("""{"operation":"capabilities"}""",
+                    TimeSpan.FromSeconds(5), CancellationToken.None, storage: true);
+                if (reply.RootElement.TryGetProperty("routing_policy_version", out var version) &&
+                    version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out int value) && value == 1) return;
+            }
+            catch (Exception error) when (error is IOException or OperationCanceledException or JsonException)
+            {
+                throw new InvalidDataException(message, error);
+            }
+            throw new InvalidDataException(message);
+        }
         public Task<string?> TryRestoreAsync(ClientConfigSnapshot original, ClientConfigSnapshot written)
         {
             if (original.OriginalBytes is not { } bytes)

@@ -65,6 +65,11 @@ internal static class Program
                     : """{"running":true,"version":"1.4.2","sessions":1}""");
             return 0;
         }
+        if (args is ["--routing-overlaps"])
+        {
+            RoutingOverlapTests.Run();
+            return 0;
+        }
         if (args is ["--rule-lists"])
         {
             RuleListTests.Run();

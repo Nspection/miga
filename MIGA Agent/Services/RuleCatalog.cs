@@ -88,7 +88,9 @@ internal static class RuleCatalog
     internal static string[] Normalize(RedirectKind kind, string[]? values) =>
         (values ?? throw new InvalidDataException("Отсутствует категория правил."))
         .Select(x => x == null ? throw new InvalidDataException("Пустое правило.") :
-            RoutingRuleInput.Normalize(kind, x) ?? throw new InvalidDataException($"Некорректное правило «{x}»."))
+            kind == RedirectKind.Process && x.TrimEnd().EndsWith("/children", StringComparison.OrdinalIgnoreCase)
+                ? throw new InvalidDataException($"Правило «{x}» использует неподдерживаемое наследование процессов. Список сохранён без изменений.")
+                : RoutingRuleInput.Normalize(kind, x) ?? throw new InvalidDataException($"Некорректное правило «{x}»."))
         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     internal static async Task<Result[]> Load(string source, string query = "", long id = 0, int page = 1, bool importing = false)

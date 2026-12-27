@@ -29,15 +29,7 @@ public partial class RoutingEditor
         }
         try
         {
-            var plan = RulePlan.Create(candidate);
-            if (plan.Warnings.Count > 0 &&
-                !ResolveActivation(candidate, item, index, manual, plan.Warnings, servers))
-            {
-                RefreshLists();
-                return;
-            }
             RulePlan.Validate(candidate);
-            RulePlan.Create(candidate).EnsureUnambiguous();
         }
         catch (InvalidDataException ex)
         {
@@ -56,6 +48,28 @@ public partial class RoutingEditor
             int position = _model.RuleLists.IndexOf(item);
             _model.RuleLists[position] = candidate.RuleLists[position];
         }
+        Changed();
+    }
+
+    private void EditOverlappingSources(Rules item, ServerTabViewModel target, bool manual)
+    {
+        var servers = _model!.SavedClientProfiles.ToArray();
+        var candidate = _model.RoutingSnapshot();
+        int index = Array.IndexOf(servers, target);
+        if (index < 0) return;
+        var plan = RulePlan.Create(candidate, checkPaused: true);
+        if (!ResolveActivation(candidate, item, index, manual, plan.Warnings, servers)) return;
+        try { RulePlan.Validate(candidate); }
+        catch (InvalidDataException error) { ListStatus.Text = error.Message; return; }
+        ApplyBindings(candidate, servers);
+        var row = candidate.Servers[index];
+        if (manual)
+            _model.ApplyManualActivation(target, item with
+            {
+                Apps = [.. row.RedirectProcesses], Domains = [.. row.RedirectDomains], Ips = [.. row.RedirectIps]
+            });
+        else
+            _model.RuleLists[_model.RuleLists.IndexOf(item)] = candidate.RuleLists[_model.RuleLists.IndexOf(item)];
         Changed();
     }
 
@@ -91,20 +105,6 @@ public partial class RoutingEditor
     {
         var servers = _model!.SavedClientProfiles.ToArray();
         RulePlan.Validate(candidate);
-        var warnings = RulePlan.Create(candidate).Warnings;
-        if (warnings.Count != 0)
-        {
-            foreach (var item in edited)
-            {
-                int index = candidate.Servers.FindIndex(s => Eligible(s) && s.Binding.Lists.GetValueOrDefault(item.Id));
-                if (index < 0) continue;
-                if (!ResolveActivation(candidate, item, index, false, warnings, servers, owner)) return false;
-                warnings = RulePlan.Create(candidate).Warnings;
-                if (warnings.Count == 0) break;
-            }
-        }
-        RulePlan.Validate(candidate);
-        _ = RulePlan.Encode(candidate, new());
         if (applyBindings) ApplyBindings(candidate, servers);
         return true;
     }

@@ -20,7 +20,7 @@ public partial class MainViewModel
         UpdatePendingEdits();
     }
 
-    internal Services.RulePlan PlanLists() => Services.RulePlan.Create(CaptureClientConfig(validateMss: false));
+    internal Services.RulePlan PlanLists() => Services.RulePlan.Create(CaptureClientConfig(validateMss: false), checkPaused: true);
 
     internal Models.ClientConfig RoutingSnapshot() => CaptureClientConfig(validateMss: false);
 
@@ -80,7 +80,6 @@ public partial class MainViewModel
         try
         {
             Services.RulePlan.Validate(candidate);
-            Services.RulePlan.Create(candidate).EnsureUnambiguous();
             return true;
         }
         catch (System.IO.InvalidDataException ex)
@@ -191,7 +190,7 @@ public partial class MainViewModel
 
     public bool AssignRoutingRules(RedirectKind kind, ServerTabViewModel target,
         IEnumerable<string> selected, string pasted, Func<string, IReadOnlyList<string>, bool> confirmTransfer, out string report,
-        Func<Models.ClientConfig, int, List<string>, bool>? resolve = null)
+        Func<Models.ClientConfig, int, List<string>, bool>? resolve = null, bool allowOverlaps = false)
     {
         if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning || Servers.Any(server => server.IsBusy) ||
             !Servers.Contains(target) || !target.CanShareProfile)
@@ -231,7 +230,7 @@ public partial class MainViewModel
 
             // In library mode typed rules belong to this manual list. Only an
             // explicit transfer may remove rules from another manual list.
-            if (UsingRoutingLibrary && resolve != null && !entry.Selected)
+            if ((allowOverlaps || UsingRoutingLibrary && resolve != null) && !entry.Selected)
             {
                 if (owners.Any(owner => owner.Server == target)) duplicates++;
                 else { insertions.Add(value); added++; }
@@ -283,7 +282,7 @@ public partial class MainViewModel
             return false;
         }
 
-        if (ResolveManualEdit(kind, target, removals, insertions, false, ref report, resolve) is bool handled) return handled;
+        if (!allowOverlaps && ResolveManualEdit(kind, target, removals, insertions, false, ref report, resolve) is bool handled) return handled;
         ApplyRoutingChanges(kind, removals, () =>
         {
             foreach (string value in insertions)
@@ -297,7 +296,7 @@ public partial class MainViewModel
 
     public bool ReplaceRoutingRules(RedirectKind kind, ServerTabViewModel target, string replacement,
         Func<string, IReadOnlyList<string>, bool> confirmReplacement, out string report,
-        Func<Models.ClientConfig, int, List<string>, bool>? resolve = null)
+        Func<Models.ClientConfig, int, List<string>, bool>? resolve = null, bool allowOverlaps = false)
     {
         report = string.Empty;
         if (!CanInteractWithConfiguration || ApplyConfigurationCommand.IsRunning || Servers.Any(server => server.IsBusy) ||
@@ -346,7 +345,7 @@ public partial class MainViewModel
         {
             string key = RoutingRuleInput.Normalize(kind, value) ?? value;
             if (originalKeys.Contains(key)) continue;
-            if ((!UsingRoutingLibrary || resolve == null) && indexed.TryGetValue(key, out var owners))
+            if (!allowOverlaps && (!UsingRoutingLibrary || resolve == null) && indexed.TryGetValue(key, out var owners))
             {
                 transfers.AddRange(owners);
                 preview.Add($"Перенести: {value} · {string.Join(", ", owners.Select(owner => owner.Server).Distinct().Select(RoutingServerLabel))} → {RoutingServerLabel(target)}");
@@ -361,7 +360,7 @@ public partial class MainViewModel
         bool clear = newRules.Count == 0;
         if (!confirmReplacement(clear ? "Удалить все правила" : "Заменить список", preview)) return false;
 
-        if (ResolveManualEdit(kind, target, transfers, newRules, true, ref report, resolve) is bool handled) return handled;
+        if (!allowOverlaps && ResolveManualEdit(kind, target, transfers, newRules, true, ref report, resolve) is bool handled) return handled;
         ApplyRoutingChanges(kind, transfers, () =>
         {
             items.Clear();

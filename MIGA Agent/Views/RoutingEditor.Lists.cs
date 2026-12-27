@@ -63,12 +63,6 @@ public partial class RoutingEditor
         tab.RedirectProcesses.Select(x => x.Value).ToArray(), tab.RedirectDomains.Select(x => x.Value).ToArray(),
         tab.RedirectIps.Select(x => x.Value).ToArray());
 
-    private void Conflicts_Click(object sender, RoutedEventArgs e)
-    {
-        var issues = _model!.PlanLists().Warnings;
-        new IssuesDialog("Конфликты маршрутов", "Правила и серверы", issues, "Закрыть")
-            { Owner = Window.GetWindow(this) }.ShowDialog();
-    }
 
     private void RefreshLists()
     {
@@ -76,10 +70,10 @@ public partial class RoutingEditor
         var servers = _model.RouteClientProfiles.ToArray();
         ListRows.Children.Clear();
         ListStatus.Text = "";
-        var issues = _model.PlanLists().Warnings;
-        Conflicts.Visibility = issues.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Conflicts.Content = $"Конфликты маршрутов ({issues.Count}) · Подробнее…";
-        if (issues.Count > 0) ListStatus.Text = "Устраните конфликты перед применением. " + issues[0];
+        RefreshOverlapActions();
+        var overlapRows = _model.PlanLists().Conflicts;
+        var savedServers = _model.SavedClientProfiles.ToArray();
+        var overlappingSources = overlapRows.SelectMany(row => row.Origins).Select(origin => (savedServers[origin.Server], origin.Label)).ToHashSet();
         int hidden = 0;
         var query = ListFilter.Text.Trim();
         foreach (var server in servers.OrderByDescending(s => s == SelectedServer))
@@ -197,6 +191,14 @@ public partial class RoutingEditor
                 var line = new Border { Height = 1 };
                 line.SetResourceReference(BackgroundProperty, "VpsOutlineBrush");
                 ListRows.Children.Add(line);
+            }
+            if (active && server != null && overlappingSources.Contains((server, manual ? "Обычные правила" : item.Name)))
+            {
+                var menu = new ContextMenu();
+                var editOverlap = new MenuItem { Header = "Перенести или удалить пересекающиеся правила…" };
+                editOverlap.Click += (_, _) => EditOverlappingSources(item, server, manual);
+                menu.Items.Add(editOverlap);
+                row.ContextMenu = menu;
             }
             row.SizeChanged += ArrangeListRow;
             ListRows.Children.Add(row);

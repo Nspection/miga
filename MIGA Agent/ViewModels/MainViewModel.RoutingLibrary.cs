@@ -7,6 +7,72 @@ namespace MIGA_Agent.ViewModels;
 public partial class MainViewModel
 {
     private RoutingState? _routingState;
+    private RoutingChoices? _routingChoices;
+
+    private sealed record RoutingDraft(string Base, ClientConfig Config);
+
+    private string RoutingDraftPath =>
+        Path.Combine(UserStateDirectory.ForConfig(_configService.ConfigFilePath, create: false), "routing-draft.json");
+
+    private static string RoutingDraftBase(ClientConfig config) => Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(NetworkEditorPlan.NetworkFingerprint(config))));
+
+    private ClientConfig? LoadRoutingDraft(ClientConfig active)
+    {
+        try
+        {
+            string path = RoutingDraftPath;
+            if (!File.Exists(path)) return null;
+            var draft = System.Text.Json.JsonSerializer.Deserialize<RoutingDraft>(File.ReadAllText(path));
+            if (draft == null || draft.Base != RoutingDraftBase(active)) return null;
+            ClientConfigCodec.Validate(draft.Config);
+            foreach (var row in draft.Config.Servers)
+                if (active.Servers.FirstOrDefault(server => RuleProfileKey(server) == RuleProfileKey(row)) is { } saved)
+                    row.ConnectionName = saved.ConnectionName;
+            draft.Config.LogLevel = active.LogLevel;
+            return draft.Config;
+        }
+        catch (Exception error) when (error is IOException or System.Text.Json.JsonException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _dialogService.ShowWarning("Черновик пересечений сохранён, но не удалось его прочитать. Рабочие маршруты сохранены.");
+            return null;
+        }
+    }
+
+    private void SaveRoutingDraft(ClientConfig draft, ClientConfig active)
+    {
+        string path = RoutingDraftPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, System.Text.Json.JsonSerializer.Serialize(
+                new RoutingDraft(RoutingDraftBase(active), draft)));
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
+    private void ClearRoutingDraft()
+    {
+        try { File.Delete(RoutingDraftPath); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    internal RoutingChoices? StagedRoutingChoices => _routingChoices;
+    internal RoutingChoices? AppliedRoutingChoices => _effectiveConfig?.Choices;
+
+    internal async Task<bool> ApplyRoutingChoicesAsync(RoutingChoices choices)
+    {
+        var prior = _routingChoices;
+        _routingChoices = choices;
+        ListsChanged();
+        bool success = await SaveAndApplyConfigurationAsync();
+        if (!success && ApplyPreparedError.Length == 0)
+            ApplyPreparedError = "Назначения остались в черновике. Прежние маршруты сохранены.";
+        return success;
+    }
     private bool _keepSplitAfterLastProfile;
     public bool HasRoutingLibrary => _routingState != null;
     public bool UsingRoutingLibrary => _routingState?.Enabled == true;
@@ -16,6 +82,7 @@ public partial class MainViewModel
     {
         _keepSplitAfterLastProfile = config.KeepSplitAfterLastProfile;
         _routingState = config.RoutingState;
+        _routingChoices = config.Choices;
         NotifyLibraryChanged();
     }
 
@@ -29,7 +96,12 @@ public partial class MainViewModel
     private void CaptureRoutingLibrary(ClientConfig config, bool includeRules)
     {
         config.KeepSplitAfterLastProfile = _keepSplitAfterLastProfile;
-        if (includeRules) config.RoutingState = _routingState;
+        if (includeRules)
+        {
+            config.RoutingState = _routingState;
+            config.Choices = _routingChoices;
+            config.WorkingRoutes = _effectiveConfig?.WorkingRoutes;
+        }
     }
 
     internal void SwitchRoutingLibrary(bool enabled)
@@ -53,11 +125,11 @@ public partial class MainViewModel
         }
         config.RoutingState = new(1, enabled, true);
         ClientConfigCodec.Validate(config);
-        RulePlan.Create(config).EnsureUnambiguous();
         var tabs = SavedClientProfiles.ToArray();
         for (int i = 0; i < tabs.Length; i++) tabs[i].RuleBinding = config.Servers[i].Binding;
         RuleLists = config.RuleLists;
         _routingState = config.RoutingState;
+        _routingChoices = config.Choices;
         NotifyLibraryChanged();
         RecalculateConflicts();
         UpdatePendingEdits();

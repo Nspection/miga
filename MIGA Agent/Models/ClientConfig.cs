@@ -42,6 +42,13 @@ namespace MIGA_Agent.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public RoutingState? RoutingState { get; set; }
 
+        [JsonPropertyName("routing_choices")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public RoutingChoices? Choices { get; set; }
+
+        [JsonIgnore]
+        internal IReadOnlyList<WorkingRoute>? WorkingRoutes { get; set; }
+
         // Input only. The migration consumes this document before any save.
         [JsonPropertyName("routing_lists")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -59,6 +66,12 @@ namespace MIGA_Agent.Models
     }
 
     public sealed record RoutingState(int Version, bool Enabled, bool Seeded);
+
+    public sealed record RoutingChoices(int Version, RoutingChoice[] Items, bool RetainWorkingRoutes = false);
+
+    public sealed record RoutingChoice(bool Lists, string Category, string Area, string Sources, string Profile);
+
+    internal sealed record WorkingRoute(string Target, string[] Apps, string[] Domains, string[] Ips);
 
     public sealed class PackageRoutingPreference
     {
