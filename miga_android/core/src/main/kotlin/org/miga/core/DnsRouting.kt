@@ -144,7 +144,8 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
     }
 
     @Synchronized
-    internal fun finishAnswer(candidate: PendingAnswer, observedUid: Int?): Answer {
+    internal fun finishAnswer(candidate: PendingAnswer, observedUid: Int?,
+                              render: ((Int) -> ByteArray)? = null): Answer {
         val profile = candidate.profile
         val generation = candidate.generation
         val packet = candidate.packet
@@ -159,6 +160,11 @@ class DnsRouting(private val clock: Clock, private val rules: DomainRuleSet,
                 pending.remove(request)
             totals = totals.copy(stale = totals.stale + 1)
             return Answer(null, false)
+        }
+        if (render != null && profile == request.primaryProfile) {
+            pending.remove(request)
+            totals = totals.copy(completed = totals.completed + 1)
+            return Answer(render(request.originalId), true)
         }
         if (dns.truncated || dns.rcode != 0) {
             if (profile == request.primaryProfile && !request.delivered) {

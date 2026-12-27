@@ -4,6 +4,7 @@ package org.miga.core
 class DnsTcpFramer(private val maxFrame: Int = DnsParser.MAX_BYTES) {
     private data class Segment(val sequence: Long, val bytes: ByteArray)
     private var nextSequence: Long? = null
+    internal val acknowledgement get() = nextSequence
     private val buffer = ArrayList<Byte>()
     private val pending = ArrayList<Segment>()
     private var pendingBytes = 0

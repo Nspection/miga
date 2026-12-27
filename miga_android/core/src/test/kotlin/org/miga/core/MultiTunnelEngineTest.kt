@@ -1535,6 +1535,109 @@ class MultiTunnelEngineTest {
         } finally { engine.close() }
     }
 
+    @Test fun syntheticNamesOverrideIpButNeverClaimALiteralAndKeepCollisionRepliesSeparate() {
+        val device = Device()
+        val first = Transport()
+        val second = Transport()
+        val real = 0x08080808
+        val source = 0x0afe5302
+        val clock = AtomicLong(1000)
+        val lookup = LinkedBlockingQueue<DnsRouting.TcpQuery>()
+        val engine = MultiTunnelEngine(device, { if (it.sourcePort == 15000) 22 else 11 },
+            mapOf(22 to "ip"), "", clock::get, { _, _, _ -> }, { _, _ -> },
+            rules = StaticIpv4RuleSet(listOf(StaticIpv4Rule("rule", "ip", Ipv4Interval.parse("8.8.8.8")))),
+            domainRules = DomainRuleSet(listOf(DomainRule("domain", "name", "*.example.com"))),
+            syntheticSlots = SyntheticSlots { name, _ -> if (name == "a.example.com") 1 else 2 },
+            auxiliaryDnsTcp = { lookup.add(it) })
+        engine.start()
+        try {
+            engine.attach(server("name", 1, first, real, 6000))
+            engine.attach(server("ip", 2, second, 0x09090909, 7000))
+            fun ask(name: String): Int {
+                device.input.add(packet(source, 0x01010101, 12345, 53, payload = dnsSet(7, false, emptyList(), name)))
+                val request = codec.decode(first.output.poll(2, TimeUnit.SECONDS), 6000)
+                val id = Ipv4Packet.u16(request, 28)
+                first.input.add(ReceivedDatagram(codec.encode(packet(0x01010101, source, 53, 12345,
+                    payload = dnsSet(id, true, listOf(real), name)), 6000), real, 6000))
+                val response = Ipv4Packet.parse(device.output.poll(2, TimeUnit.SECONDS))!!.bytes
+                val parsed = DnsParser.parse(response.copyOfRange(28, response.size))!!
+                assertEquals(7, parsed.id)
+                return parsed.addresses.single().address.ipv4
+            }
+            val a = ask("a.example.com")
+            val b = ask("b.example.com")
+            assertTrue(a != b && !PublicRoutes.isPublic(a) && !PublicRoutes.isPublic(b))
+            assertTrue(second.output.isEmpty())
+            device.input.add(packet(source, real, 12001, 443))
+            val literal = codec.decode(second.output.poll(2, TimeUnit.SECONDS), 7000)
+            assertEquals(real, FlowKey.from(Ipv4Packet.parse(literal)!!).destinationIp)
+            for (protocol in listOf(6, 17)) {
+                val ports = mutableSetOf<Int>()
+                for (fake in listOf(a, b)) {
+                    device.input.add(if (protocol == 6) tcpPacket(source, fake, 12002, 443, 12, 2)
+                        else packet(source, fake, 12002, 443))
+                    val sent = FlowKey.from(Ipv4Packet.parse(codec.decode(first.output.poll(2, TimeUnit.SECONDS), 6000))!!)
+                    assertEquals(real, sent.destinationIp)
+                    assertTrue(ports.add(sent.sourcePort))
+                    first.input.add(ReceivedDatagram(codec.encode(packet(real, source, 443, sent.sourcePort, protocol),
+                        6000), real, 6000))
+                    val reply = FlowKey.from(Ipv4Packet.parse(device.output.poll(2, TimeUnit.SECONDS))!!)
+                    assertEquals(fake, reply.sourceIp)
+                    assertEquals(12002, reply.destinationPort)
+                }
+            }
+            device.input.add(packet(source, a, 15000, 443))
+            val query = lookup.poll(2, TimeUnit.SECONDS)
+            assertEquals("ip", query.profileId)
+            assertTrue(second.output.isEmpty())
+            engine.auxiliaryDnsAnswer(query, dnsSet(Ipv4Packet.u16(query.message, 0), true,
+                listOf(0x07070707), "a.example.com"))
+            val assigned = codec.decode(second.output.poll(2, TimeUnit.SECONDS), 7000)
+            assertEquals(0x07070707, FlowKey.from(Ipv4Packet.parse(assigned)!!).destinationIp)
+            clock.set(150000)
+            device.input.add(tcpPacket(source, a, 12002, 443, 13))
+            assertNotNull(first.output.poll(2, TimeUnit.SECONDS))
+            engine.networkChanged(false)
+            device.input.add(tcpPacket(source, a, 12002, 443, 14))
+            assertNull(first.output.poll(100, TimeUnit.MILLISECONDS))
+            assertTrue(second.output.isEmpty())
+        } finally { engine.close() }
+    }
+
+    @Test fun segmentedDnsTcpSelectsEachQuestionAndRejectsAnswersFromAnOldNetwork() {
+        val device = Device()
+        val queries = LinkedBlockingQueue<DnsRouting.TcpQuery>()
+        val source = 0x0afe5302
+        val engine = MultiTunnelEngine(device, { 11 }, emptyMap(), "", { 1000 },
+            { _, _, _ -> }, { _, _ -> }, syntheticSlots = SyntheticSlots { _, _ -> 1 },
+            auxiliaryDnsTcp = { queries.add(it) },
+            domainRules = DomainRuleSet(listOf(DomainRule("a", "one", "a.example.com"),
+                DomainRule("b", "two", "b.example.com"))))
+        engine.start()
+        try {
+            engine.attach(server("one", 1, Transport(), 0x08080808, 6000))
+            engine.attach(server("two", 2, Transport(), 0x09090909, 7000))
+            device.input.add(tcpPacket(source, 0x01010101, 13000, 53, 100, 2))
+            assertNotNull(Ipv4Packet.parse(device.output.poll(2, TimeUnit.SECONDS)))
+            val data = framed(dnsSet(10, false, emptyList(), "a.example.com")) +
+                framed(dnsSet(11, false, emptyList(), "b.example.com"))
+            device.input.add(tcpPacket(source, 0x01010101, 13000, 53, 101, payload = data.copyOf(1)))
+            device.input.add(tcpPacket(source, 0x01010101, 13000, 53, 102, payload = data.copyOfRange(1, data.size)))
+            val one = queries.poll(2, TimeUnit.SECONDS)
+            val two = queries.poll(2, TimeUnit.SECONDS)
+            assertEquals("one", one.profileId)
+            assertEquals("two", two.profileId)
+            repeat(2) { assertNotNull(Ipv4Packet.parse(device.output.poll(2, TimeUnit.SECONDS))) }
+            engine.auxiliaryDnsAnswer(one, dnsSet(10, true, listOf(0x08080808), "a.example.com"))
+            val response = Ipv4Packet.parse(device.output.poll(2, TimeUnit.SECONDS))!!.bytes
+            val ip = DnsParser.parse(response.copyOfRange(42, response.size))!!.addresses.single().address
+            assertTrue(SyntheticPool.contains(ip))
+            engine.networkChanged(true)
+            engine.auxiliaryDnsAnswer(two, dnsSet(11, true, listOf(0x08080808), "b.example.com"))
+            assertNull(device.output.poll(100, TimeUnit.MILLISECONDS))
+        } finally { engine.close() }
+    }
+
     @Test fun domainOnlyQueryGoesToItsOwnerWithoutFanout() {
         val device = Device()
         val primary = Transport()

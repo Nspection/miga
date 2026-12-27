@@ -10,7 +10,8 @@ import java.net.InetSocketAddress
 import java.net.Socket
 
 /** Uses Android's TCP stack through the VPN TUN; the engine pins its source port to one server. */
-class AuxiliaryDnsTcpClient(private val engine: MultiTunnelEngine) : Closeable {
+class AuxiliaryDnsTcpClient(private val engine: MultiTunnelEngine,
+                            private val protect: (Socket) -> Boolean = { false }) : Closeable {
     private val lock = Any()
     private val sessions = HashMap<Socket, Thread>()
     private var closed = false
@@ -32,12 +33,16 @@ class AuxiliaryDnsTcpClient(private val engine: MultiTunnelEngine) : Closeable {
         var registered = false
         try {
             socket.soTimeout = 5_000
-            socket.bind(InetSocketAddress(vpnAddress, 0))
-            port = socket.localPort
-            registered = engine.registerAuxiliaryDnsPort(port, query.profileId, query.generation)
-            if (!registered || synchronized(lock) { closed }) return
+            if (query.profileId.isEmpty()) {
+                if (query.token >= 0 || !protect(socket)) return
+            } else {
+                socket.bind(InetSocketAddress(vpnAddress, 0))
+                port = socket.localPort
+                registered = engine.registerAuxiliaryDnsPort(port, query.profileId, query.generation)
+                if (!registered || synchronized(lock) { closed }) return
+            }
             socket.connect(InetSocketAddress(dnsAddress, 53), 5_000)
-            if (!engine.auxiliaryDnsPortObserved(port, query.profileId, query.generation)) return
+            if (registered && !engine.auxiliaryDnsPortObserved(port, query.profileId, query.generation)) return
             val output = socket.getOutputStream()
             output.write(query.message.size ushr 8)
             output.write(query.message.size)

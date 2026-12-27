@@ -51,6 +51,9 @@ import java.util.concurrent.ThreadLocalRandom
 class MigaVpnService : VpnService() {
     private val main = Handler(Looper.getMainLooper())
     private var tun: ParcelFileDescriptor? = null
+    private val history = lazy { SyntheticHistory(applicationContext) }
+    private val syntheticHistory by history
+    private var poolCaptured = false
     private var engine: MultiTunnelEngine? = null
     private var auxiliaryDnsTcp: AuxiliaryDnsTcpClient? = null
     private var eventDispatcher: ServerEventDispatcher? = null
@@ -243,7 +246,7 @@ class MigaVpnService : VpnService() {
     }
 
     private data class PreparedCapture(val builder: Builder, val uidProfiles: Map<Int, String?>,
-                                       val allowed: Map<String, Int>)
+                                       val allowed: Map<String, Int>, val capturePool: Boolean)
     private var allowedPackages = emptyMap<String, Int>()
     private var refreshJob: Job? = null
     private var refreshControllers: ((SessionSettings) -> Unit)? = null
@@ -264,7 +267,7 @@ class MigaVpnService : VpnService() {
             if (!retry) kotlinx.coroutines.delay(1_000)
             try {
                 val (apps, assignments) = withContext(Dispatchers.IO) {
-                    packageManager.getInstalledApplications(0).associate { it.packageName to it.uid } to RoutePlan(saved).apps
+                    packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }.let { it to RoutePlan(saved, it).apps }
                 }
                 if (installed !== previous) return@launch
                 val active = assignments.filterKeys { it in apps }
@@ -277,7 +280,7 @@ class MigaVpnService : VpnService() {
                 if (active == previous.assignments && (mixed || allowed == allowedPackages)) return@launch
                 val next = withContext(Dispatchers.IO) {
                     SettingsRepository(DataStoreSettings(applicationContext), KeystoreSecretStore(applicationContext)) { true }
-                        .snapshot(apps.keys, mixed, saved)
+                        .snapshot(apps.keys, mixed, saved, packageUids = apps)
                 }
                 if (installed !== previous) return@launch
                 if (mixed) {
@@ -304,9 +307,12 @@ class MigaVpnService : VpnService() {
         // the server is ready. The engine gates selected packets on capability.
         builder.addAddress("fd53:4d49:4741:1::2", 128).addRoute("2000::", 3)
         for (route in PublicRoutes.publicCidrs()) builder.addRoute(route.address.toAddress(), route.prefix)
-        val assignments = settings.captureAssignments()
-        val installedPackages = if (assignments.isEmpty()) emptyMap()
-            else packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }
+        // Keep stale addresses under capture in every mode without changing the app allowlist.
+        val capturePool = syntheticHistory.hasReservations ||
+            settings.domainRules.isNotEmpty() && poolAvailable(getSystemService(ConnectivityManager::class.java))
+        if (capturePool) builder.addRoute("198.18.0.0", 15).addRoute("fd53:4d49:4741:24::", 64)
+        val installedPackages = packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }
+        val assignments = settings.captureAssignments(installedPackages)
         val captured = assignments.toMutableMap()
         if (settings.captureMode == CaptureMode.ASSIGNED_APPS) {
             captured.keys.retainAll(installedPackages.keys)
@@ -318,7 +324,7 @@ class MigaVpnService : VpnService() {
             check(captured.isNotEmpty()) { "Ни одно из выбранных приложений не установлено. Правила сохранены." }
         }
         val uidProfiles = assignedUidProfiles(captured, installedPackages)
-        return PreparedCapture(builder, uidProfiles.toMap(), installedPackages.filterKeys { it in captured })
+        return PreparedCapture(builder, uidProfiles.toMap(), installedPackages.filterKeys { it in captured }, capturePool)
     }
 
     private fun mayKeepTransport(previous: SessionSettings, next: SessionSettings): Boolean {
@@ -373,9 +379,10 @@ class MigaVpnService : VpnService() {
         val replacement = prepared.builder.establish() ?: error("VPN TUN was not established")
         tun = replacement
         previousTun.close()
+        poolCaptured = prepared.capturePool
         val created = createEngine(settings, prepared.uidProfiles, delivery)
         created.attach(ServerTransport(id, token, transport.lease(), transport, settings.profiles.getValue(id).serverIp))
-        if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created)
+        if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created) { socket -> protect(socket) }
         captureMode = settings.captureMode
         installed = settings
         allowedPackages = prepared.allowed
@@ -421,8 +428,9 @@ class MigaVpnService : VpnService() {
             }
         })
         eventDispatcher = delivery
+        poolCaptured = prepared.capturePool
         val created = createEngine(settings, prepared.uidProfiles, delivery)
-        if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created)
+        if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created) { socket -> protect(socket) }
         val scheduler = RetryScheduler { delay, task ->
             val runnable = Runnable { task() }
             main.postDelayed(runnable, delay)
@@ -518,8 +526,12 @@ class MigaVpnService : VpnService() {
                     }
                 }
             }
+            override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) {
+                if (generation == session) engine?.networkChanged(poolCaptured && poolAvailable(manager))
+            }
             override fun onLost(network: Network) {
                 if (generation == session) {
+                    engine?.networkChanged(poolCaptured && poolAvailable(manager))
                     seen.remove(network)
                     safeConnectionEvent {
                         forget(network)
@@ -600,7 +612,9 @@ class MigaVpnService : VpnService() {
             fullProfileId = if (full) settings.profiles.keys.single() else null,
             udpObserver = if (full) null else resolver,
             exchangeEcho = { request -> exchangeDirectEcho(this, request) },
+            syntheticSlots = syntheticHistory,
             auxiliaryDnsTcp = { query -> auxiliaryDnsTcp?.submit(query) })
+        created.networkChanged(poolCaptured && poolAvailable(manager))
         engine = created
         created.start()
         return created
@@ -617,6 +631,7 @@ class MigaVpnService : VpnService() {
         if (!force && !transport.updatePhysicalPath(network, path)) return true
         if (!transport.canRebind()) return false
         return try {
+            engine?.networkChanged(poolCaptured && poolAvailable(getSystemService(ConnectivityManager::class.java)))
             transport.rebind(network, path)
             true
         } catch (ex: Exception) {
@@ -726,6 +741,7 @@ class MigaVpnService : VpnService() {
         if (current === this) current = null
         val cleanup = release()
         if (cleanup != null) VpnState.update(Phase.UNAVAILABLE, cleanup)
+        if (history.isInitialized()) syntheticHistory.close()
         super.onDestroy()
     }
 
