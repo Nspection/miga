@@ -67,8 +67,10 @@ internal data class TransitIssuePlan(val mode: TransitMode, val targetV2: Boolea
 internal fun transitCommand(action: String, fields: JSONObject) =
     JSONObject(fields.toString()).put("version", 2).put("action", action)
 
-internal suspend fun ProfileAdministration.transit(action: String, fields: JSONObject, request: UUID? = null) =
-    accessCommand("transport_v2", transitCommand(action, fields), mutation = false, operationId = request)
+internal suspend fun ProfileAdministration.transit(action: String, fields: JSONObject, request: UUID? = null,
+                                                   route: AdministrationRoute = currentRemovalRoute()) =
+    this.request("access", "transport_v2", JSONObject().put("params", transitCommand(action, fields)),
+        route = route, operationId = request)
 
 internal suspend fun ProfileAdministration.transitCapabilities(id: String? = null) =
     readTransitCapabilities { accessCommand("transport_capabilities", JSONObject().put("id", id), mutation = false) }
@@ -201,7 +203,7 @@ internal suspend fun settleTransitChange(
     var receipt = if (resumed) try { read() } catch (failure: AdministrationError) {
         // An absent request falls through to issue status, which this route's editor may not read.
         // The same request can be replayed under the server's write authorization.
-        if (failure.code == "permission_denied" && change.requiresManaged) null else throw failure
+        if (failure.code == "permission_denied") null else throw failure
     } else null
     if (receipt == null || receipt.optString("phase") == "unknown") {
         receipt = call(if (change.upgrade) "upgrade" else "set_mode", change.fields(), change.request)

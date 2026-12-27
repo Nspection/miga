@@ -593,7 +593,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
 
     suspend fun saveTransport(row: JSONObject) {
         val id = row.getString("id")
-        val initiator = controller.currentRemovalRoute().initiator
+        val commandRoute = controller.currentRemovalRoute()
+        val initiator = commandRoute.initiator
         val storage = transportJournal(id)
         var detail = checkNotNull(form.transitDetail)
         var wanted = form.transitChange?.mode ?: form.transitMode
@@ -630,7 +631,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
 
             val result = try {
                 settleTransitChange(change, previous != null) { action, params, request ->
-                    controller.transit(action, params, request)
+                    controller.transit(action, params, request, route = commandRoute)
                 }
             } catch (failure: AdministrationError) {
                 val conflict = failure.code == "transport_revision_conflict"

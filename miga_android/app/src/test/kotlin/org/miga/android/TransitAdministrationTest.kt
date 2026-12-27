@@ -174,21 +174,90 @@ class TransitAdministrationTest {
     }
 
     @Test
-    fun journaledAutoAfterUpgradeCanStartWhenTheEditorCannotReadIssueStatus() = runBlocking {
-        val change = TransitChange(id, "editor", TransitMode.AUTO, 4, commit, false, requiresManaged = true)
-        assertEquals(change, TransitChange.decode(change.encode().toString()))
-        val actions = mutableListOf<String>()
-        val result = settleTransitChange(change, resumed = true) { action, params, request ->
-            actions += action
-            if (action == "status") throw AdministrationError("permission_denied")
-            assertEquals(commit, request)
-            assertEquals(4L, params.getLong("revision"))
-            assertEquals("auto", params.getString("mode"))
-            JSONObject().put("version", 2).put("id", id).put("request_id", commit.accessId())
-                .put("phase", "peer_committed")
+    fun delegatedEditorCanReplayAnUndeliveredChangeForEveryJournalPhase() = runBlocking {
+        for (saved in listOf(
+            TransitChange(id, "editor", TransitMode.AUTO, 3, commit, upgrade = true),
+            TransitChange(id, "editor", TransitMode.TLS, 3, commit, upgrade = false),
+            TransitChange(id, "editor", TransitMode.AUTO, 4, commit, upgrade = false, requiresManaged = true),
+        )) {
+            val restored = TransitChange.decode(saved.encode().toString())
+            assertEquals(saved, restored)
+            val operation = if (saved.upgrade) "upgrade" else "set_mode"
+            val initial = runCatching {
+                settleTransitChange(saved, resumed = false) { action, params, request ->
+                    assertEquals(operation, action)
+                    assertEquals(saved.fields().toString(), params.toString())
+                    assertEquals(commit, request)
+                    throw AdministrationError("admin_timeout")
+                }
+            }
+            assertEquals("admin_timeout", (initial.exceptionOrNull() as AdministrationError).code)
+            val actions = mutableListOf<String>()
+            val phase = if (saved.upgrade) "managed" else "peer_committed"
+            val result = settleTransitChange(restored, resumed = true) { action, params, request ->
+                actions += action
+                if (action == "status") {
+                    assertEquals(commit.accessId(), params.getString("request"))
+                    assertNull(request)
+                    throw AdministrationError("permission_denied")
+                }
+                assertEquals(commit, request)
+                assertEquals(saved.revision, params.getLong("revision"))
+                assertEquals(saved.fields().toString(), params.toString())
+                JSONObject().put("version", 2).put("id", id).put("request_id", commit.accessId()).put("phase", phase)
+            }
+            assertEquals(listOf("status", operation), actions)
+            assertEquals(phase, result.getString("phase"))
         }
-        assertEquals(listOf("status", "set_mode"), actions)
-        assertEquals("peer_committed", result.getString("phase"))
+    }
+
+    @Test
+    fun replayStillRequiresWriteAuthorizationAndTheOriginalRevision() = runBlocking {
+        val change = TransitChange(id, "editor", TransitMode.AUTO, 4, commit, upgrade = false)
+        for (code in listOf("permission_denied", "transport_revision_conflict")) {
+            val actions = mutableListOf<String>()
+            val result = runCatching {
+                settleTransitChange(change, resumed = true) { action, params, request ->
+                    actions += action
+                    if (action == "status") throw AdministrationError("permission_denied")
+                    assertEquals(commit, request)
+                    assertEquals(4L, params.getLong("revision"))
+                    throw AdministrationError(code)
+                }
+            }
+            assertEquals(code, (result.exceptionOrNull() as AdministrationError).code)
+            assertEquals(listOf("status", "set_mode"), actions)
+        }
+    }
+
+    @Test
+    fun unrelatedStatusErrorsAndDenialAfterAReceiptDoNotReplayTheChange() = runBlocking {
+        val change = TransitChange(id, "editor", TransitMode.AUTO, 4, commit, upgrade = false)
+        val terminal = JSONObject().put("version", 2).put("id", id).put("request_id", commit.accessId())
+            .put("phase", "peer_committed")
+        val known = settleTransitChange(change, resumed = true) { action, _, request ->
+            assertEquals("status", action)
+            assertNull(request)
+            terminal
+        }
+        assertSame(terminal, known)
+        val missing = runCatching {
+            settleTransitChange(change, resumed = true) { action, _, _ ->
+                assertEquals("status", action)
+                throw AdministrationError("access_not_found")
+            }
+        }
+        assertEquals("access_not_found", (missing.exceptionOrNull() as AdministrationError).code)
+        val actions = mutableListOf<String>()
+        val deniedAfterReceipt = runCatching {
+            settleTransitChange(change, resumed = false) { action, _, _ ->
+                actions += action
+                if (action == "status") throw AdministrationError("permission_denied")
+                terminal.put("phase", "selecting")
+            }
+        }
+        assertEquals("permission_denied", (deniedAfterReceipt.exceptionOrNull() as AdministrationError).code)
+        assertEquals(listOf("set_mode", "status"), actions)
     }
 
     @Test

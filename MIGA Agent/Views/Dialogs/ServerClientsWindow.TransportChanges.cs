@@ -131,9 +131,7 @@ public sealed partial class ServerClientsWindow
         if (change == null)
         {
             string mode = SelectedTransitMode;
-            bool upgrade = !current.Managed && transitCapabilities is { Upgrade: true } capability &&
-                capability.Managed.Contains(mode) && capability.Managed.Contains(current.Mode) &&
-                mode is "auto" or "miga" or "https";
+            bool upgrade = CanUpgradeTransitMode(current, mode);
             if (!current.Managed && !upgrade && mode is "miga" or "https")
             {
                 SetTransitNotice("Обновите оба сервера и подтвердите готовность маршрута к смене протокола.");
@@ -153,7 +151,16 @@ public sealed partial class ServerClientsWindow
             var clock = Stopwatch.StartNew();
             while (true)
             {
-                JsonElement result = recovering ? await MirrorTransport.ReadAsync(request, "status", route.Id, change.Operation) : default;
+                JsonElement result = default;
+                if (recovering)
+                {
+                    try { result = await MirrorTransport.ReadAsync(request, "status", route.Id, change.Operation); }
+                    catch (SshCommandFailure error) when (error.ServerErrorCode == "permission_denied")
+                    {
+                        // An absent change receipt falls back to the original issuer's status.
+                        // Replay the exact mutation so the server checks the administrator and CAS again.
+                    }
+                }
                 if (MirrorTransport.ReadString(result, "phase") is null or "unknown")
                 {
                     var fields = new Dictionary<string, object?> { ["id"] = route.Id, ["revision"] = change.Revision };
@@ -164,6 +171,7 @@ public sealed partial class ServerClientsWindow
                     }
                     catch (SshCommandFailure error) when (MirrorTransport.MutationRejected(error.ServerErrorCode))
                     {
+                        if (error.ServerErrorCode == "permission_denied") throw;
                         if (error.ServerErrorCode == "request_conflict")
                         {
                             SetTransitNotice(MirrorTransport.CheckResult);
@@ -235,6 +243,11 @@ public sealed partial class ServerClientsWindow
                 return false;
             }
         }
+        catch (SshCommandFailure error) when (error.ServerErrorCode == "permission_denied")
+        {
+            SetTransitNotice("Сервер отказал в доступе к изменению маршрута. Проверьте права администратора.");
+            return false;
+        }
         catch (Exception error) when (Recoverable(error))
         {
             SetTransitNotice(MirrorTransport.CheckResult);
@@ -246,6 +259,7 @@ public sealed partial class ServerClientsWindow
     private void CompleteTransitEdit(string routeId, MirrorTransport.Detail detail)
     {
         ForgetTransitChange(routeId);
+        transitAutoConfirmed = false;
         transitChangePhase = null;
         transitSnapshot = detail;
         transitDetails.Tag = detail;

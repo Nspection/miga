@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Threading;
 using MIGA_Agent.Services;
 
@@ -36,17 +37,42 @@ public sealed partial class ServerClientsWindow
     private string? transitRouteId;
     private string? transitChangePhase;
     private bool transitLegacy, transitLoading, transitStatusLoading, transitPaused, transitConflict, transitModeUnconfirmed;
+    private bool transitAutoConfirmed;
     private int transitView;
     private string? ChosenTransitMode => (transitPicker.SelectedItem as ComboBoxItem)?.Tag as string;
     private string SelectedTransitMode => ChosenTransitMode ?? "auto";
     private bool HasTransitDraft => clients.SelectedItem is ClientRow { Route: not null } &&
-        transitPicker.IsEnabled && transitSnapshot?.Mode is { } mode && SelectedTransitMode != mode;
+        transitPicker.IsEnabled && transitSnapshot is { } snapshot &&
+        (SelectedTransitMode != snapshot.Mode ||
+         transitAutoConfirmed && SelectedTransitMode == "auto" && CanUpgradeTransitMode(snapshot, "auto"));
+
+    private bool CanUpgradeTransitMode(MirrorTransport.Detail current, string mode) =>
+        !current.Managed && transitCapabilities is { Upgrade: true } capability &&
+        capability.Managed.Contains(mode) && capability.Managed.Contains(current.Mode) &&
+        mode is "auto" or "miga" or "https";
 
     private void AddTransitFields(StackPanel box)
     {
         foreach (string mode in MirrorTransport.Modes)
-            transitPicker.Items.Add(new ComboBoxItem { Content = MirrorTransport.Label(mode), Tag = mode });
-        transitPicker.SelectionChanged += (_, _) => UpdateTransitPicker();
+        {
+            var item = new ComboBoxItem { Content = MirrorTransport.Label(mode), Tag = mode };
+            if (mode == "auto")
+                item.PreviewMouseLeftButtonUp += (_, _) =>
+                {
+                    if (item.IsSelected && transitPicker.IsDropDownOpen) transitAutoConfirmed = true;
+                };
+            transitPicker.Items.Add(item);
+        }
+        transitPicker.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Enter && transitPicker.IsDropDownOpen && ChosenTransitMode == "auto")
+                transitAutoConfirmed = true;
+        };
+        transitPicker.SelectionChanged += (_, _) =>
+        {
+            if (ChosenTransitMode != "auto") transitAutoConfirmed = false;
+            UpdateTransitPicker();
+        };
         transitFields.Children.Add(new Label { Content = "Протокол между серверами", Target = transitPicker });
         transitFields.Children.Add(transitPath);
         transitFields.Children.Add(transitPicker);
@@ -158,6 +184,7 @@ public sealed partial class ServerClientsWindow
         transitLegacyPeerChannel = null;
         transitLegacy = transitLoading = transitStatusLoading = transitConflict = false;
         transitModeUnconfirmed = false;
+        transitAutoConfirmed = false;
         transitPaused = false;
         transitDetails.Tag = null;
         SetTransitNotice("");
