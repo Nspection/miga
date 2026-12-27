@@ -1,4 +1,5 @@
 #include "AsyncTunnelSender.h"
+#include "WinDivertPacketContext.h"
 #include <utility>
 
 AsyncTunnelSender::AsyncTunnelSender() : stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
@@ -28,7 +29,7 @@ bool AsyncTunnelSender::Reset() {
 
 void AsyncTunnelSender::RequestStop() { if (stop_) SetEvent(stop_); }
 
-bool AsyncTunnelSender::Send(HANDLE handle, const uint8_t* data, size_t size, const WINDIVERT_ADDRESS* addresses, size_t count,
+bool AsyncTunnelSender::Send(HANDLE handle, const uint8_t* data, size_t size, const miga::runtime::PacketContext* addresses, size_t count,
     const Timing* timing, bool direct) {
     const auto directCount = direct ? count : 0;
     counters_.directSelected += directCount;
@@ -51,12 +52,12 @@ bool AsyncTunnelSender::Send(HANDLE handle, const uint8_t* data, size_t size, co
 }
 
 bool AsyncTunnelSender::SendDirect(HANDLE handle, const uint8_t* data, size_t size,
-    const WINDIVERT_ADDRESS& address, const Timing* timing) {
+    const miga::runtime::PacketContext& address, const Timing* timing) {
     return Send(handle, data, size, &address, 1, timing, true) && Flush();
 }
 
 bool AsyncTunnelSender::SendObserved(HANDLE handle, const uint8_t* data, size_t size,
-    const WINDIVERT_ADDRESS* addresses, size_t count, Completion completion, const Timing* timing, bool direct) {
+    const miga::runtime::PacketContext* addresses, size_t count, Completion completion, const Timing* timing, bool direct) {
     const auto directCount = direct ? count : 0;
     counters_.directSelected += directCount;
     const bool success = Flush()
@@ -92,7 +93,7 @@ void AsyncTunnelSender::Drain() {
     for (auto& slot : slots_) Complete(slot, true);
 }
 
-bool AsyncTunnelSender::Submit(HANDLE handle, const uint8_t* data, size_t size, const WINDIVERT_ADDRESS* addresses,
+bool AsyncTunnelSender::Submit(HANDLE handle, const uint8_t* data, size_t size, const miga::runtime::PacketContext* addresses,
     size_t count, size_t directCount, std::vector<uint8_t>* owned, std::span<const Timing> timing, Completion* completion) {
     if (!stop_ || WaitForSingleObject(stop_, 0) != WAIT_TIMEOUT) return Fail(count);
     if (size == 0 || size > 256 * 1024 || count == 0 || count > 64) return Fail(count, ERROR_INVALID_PARAMETER);
@@ -119,7 +120,7 @@ bool AsyncTunnelSender::Submit(HANDLE handle, const uint8_t* data, size_t size, 
         slot.data.swap(*owned);
         owned->clear();
     } else slot.data.assign(data, data + size);
-    std::copy_n(addresses, count, slot.addresses.begin());
+    std::transform(addresses, addresses + count, slot.addresses.begin(), miga::runtime::ToWinDivert);
     slot.handle = handle;
     slot.sent = 0;
     slot.submitted = 0;

@@ -416,7 +416,7 @@
             return packet;
         };
         auto directReply = tcpReply(53200, direct.view.tuple.localIp);
-        assert(WinDivertHelperCalcChecksums(directReply.bytes->data(), static_cast<UINT>(directReply.bytes->size()), &directReply.address, 0));
+        assert(CalculateChecksums(directReply.bytes->data(), static_cast<UINT>(directReply.bytes->size()), &directReply.address));
         assert(directReply.address.IPChecksum && directReply.address.TCPChecksum);
         auto expectedReply = *directReply.bytes;
         Write32(expectedReply.data() + 12, directIp);
@@ -674,11 +674,11 @@
             Write16(data + 2, 28); Write32(data + 12, src); Write32(data + 16, dst);
             data[20] = type; Write16(data + 24, 1234); Write16(data + 26, seq);
             packet.address.Outbound = src == local;
-            WinDivertHelperCalcChecksums(data, 28, &packet.address, 0);
+            CalculateChecksums(data, 28, &packet.address);
             return packet;
         };
         const auto captured = [](const Packet& packet) {
-            return WinDivertHelperEvalFilter(DirectIp::Filter, packet.bytes->data(),
+            return EvalNetworkFilter(DirectIp::Filter, packet.bytes->data(),
                 static_cast<UINT>(packet.bytes->size()), &packet.address);
         };
         auto echo = other(1, local, tunnelIp, 8, 10);
@@ -754,7 +754,7 @@
         data6[0] = 0x60; data6[5] = 8; data6[6] = 58; data6[7] = 64;
         data6[8] = 0x20; data6[23] = 1; data6[24] = 0x20; data6[39] = 2;
         data6[40] = 128;
-        assert(WinDivertHelperCalcChecksums(data6, 48, &echo6.address, 0));
+        assert(CalculateChecksums(data6, 48, &echo6.address));
         assert(captured(echo6));
         Ip6 ip6{};
         std::copy_n(data6 + 24, 16, ip6.begin());

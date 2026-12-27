@@ -210,6 +210,7 @@ copy /y "$(MigaWinDivertDirectory)\WinDivert64.sys" "$(OutDir)"</Command>
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\QrCamera.cpp" />
     <ClCompile Include="src\NetworkRuntime.cpp" />
+    <ClCompile Include="src\WinDivertPacketIo.cpp" />
     <ClCompile Include="src\DiagnosticSession.cpp" />
     <ClCompile Include="src\ProtocolProfiles.cpp" />
     <ClCompile Include="src\ProtocolCatalog.cpp" />
@@ -232,6 +233,9 @@ copy /y "$(MigaWinDivertDirectory)\WinDivert64.sys" "$(OutDir)"</Command>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="include\NetworkRuntime.h" />
+    <ClInclude Include="include\WinDivertPacketIo.h" />
+    <ClInclude Include="include\WinDivertPacketContext.h" />
+    <ClInclude Include="include\runtime\PacketContext.h" />
     <ClInclude Include="..\Shared\DiagnosticLoad.h" />
     <ClInclude Include="include\DiagnosticSession.h" />
     <ClInclude Include="include\ProtocolProfiles.h" />

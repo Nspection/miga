@@ -149,7 +149,7 @@ static void BatchTests() {
     Check(sender.Reset(), "batch sender reset");
     const HANDLE handle = reinterpret_cast<HANDLE>(1);
     std::vector<uint8_t> data(100, 42);
-    WINDIVERT_ADDRESS address{};
+    miga::runtime::PacketContext address{};
     mode = 0;
     sender.BeginBatch();
     for (int i = 0; i < 65; ++i) {
@@ -205,7 +205,7 @@ static void BatchExceptionTests() {
     Check(sender.Reset(), "exception sender reset");
     const HANDLE handle = reinterpret_cast<HANDLE>(1);
     const std::vector<uint8_t> data(100, 42);
-    WINDIVERT_ADDRESS address{}; address.Outbound = 1;
+    miga::runtime::PacketContext address{}; address.Outbound = 1;
     sender.BeginBatch();
     Check(sender.Send(handle, data.data(), data.size(), &address, 1), "batched packet accepted before failure");
     mode = 2;
@@ -228,7 +228,7 @@ static void AsyncTests() {
     sender.SetErrorHandler([&](DWORD code) { errors.push_back(code); });
     const HANDLE handle = reinterpret_cast<HANDLE>(1);
     std::vector<uint8_t> data(100, 42);
-    WINDIVERT_ADDRESS address{}; address.Outbound = 1;
+    miga::runtime::PacketContext address{}; address.Outbound = 1;
     std::vector<bool> completions;
     auto record = [&](bool success) { completions.push_back(success); };
     mode = 0;
@@ -295,7 +295,7 @@ static void BatchCountersAndReuse() {
     Check(sender.Reset(), "batch counters sender reset");
     const HANDLE handle = reinterpret_cast<HANDLE>(1);
     std::vector<uint8_t> data(100, 42);
-    WINDIVERT_ADDRESS address{};
+    miga::runtime::PacketContext address{};
     auto packet = [&](bool direct) { return sender.Send(handle, data.data(), data.size(), &address, 1, nullptr, direct); };
     auto batch = [&] {
         sender.BeginBatch();
@@ -361,7 +361,7 @@ static void DirectTests() {
     });
     Check(sender.Reset(), "direct reset");
     std::vector<uint8_t> data(1400, 42);
-    WINDIVERT_ADDRESS address{};
+    miga::runtime::PacketContext address{};
     address.Timestamp = 1;
     address.Network.IfIdx = 7;
     const Timing earlier{Clock::now() - std::chrono::seconds(1), true};
@@ -377,7 +377,8 @@ static void DirectTests() {
         !observed.front().waitedForRoute, "single timing preserved");
     const auto& item = pending.begin()->second;
     Check(item.expected == data && item.expectedAddresses.size() == 1 &&
-        !std::memcmp(&address, item.address, sizeof(address)), "direct submitted original data and address");
+        item.address->Timestamp == address.Timestamp && item.address->Network.IfIdx == address.Network.IfIdx,
+        "direct submitted original data and address");
     address.Timestamp = 2;
     data.front() = 8;
     SetEvent(pending.begin()->first->hEvent);

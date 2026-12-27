@@ -9,7 +9,7 @@
 #include "runtime/DnsClassifier.h"
 #include "runtime/SyntheticDnsResolver.h"
 #include "runtime/RuntimeMailbox.h"
-#include "AsyncTunnelSender.h"
+#include "WinDivertPacketIo.h"
 #include "TunnelDatagram.h"
 #include "WindowsProcessIdentity.h"
 #include "Ipv4Batch.h"
@@ -26,26 +26,8 @@ using namespace miga::runtime;
 
 struct NetworkRuntime::Impl {
     static constexpr size_t MaximumConsecutiveBatchErrors = 32;
-    struct DriverApi {
-        decltype(&WinDivertRecvEx) receive = &WinDivertRecvEx;
-        decltype(&GetOverlappedResult) result = &GetOverlappedResult;
-        decltype(&CancelIoEx) cancel = &CancelIoEx;
-        decltype(&WinDivertOpen) open = &WinDivertOpen;
-        decltype(&WinDivertClose) close = &WinDivertClose;
-        decltype(&WinDivertShutdown) shutdown = &WinDivertShutdown;
-    } api;
-    struct Receive {
-        std::vector<uint8_t> data = std::vector<uint8_t>(256 * 1024);
-        std::array<WINDIVERT_ADDRESS, 64> addresses{};
-        OVERLAPPED operation{};
-        UINT length = 0, addressLength = 0;
-        bool pending = false, ready = false;
-        Clock::time_point observed{};
-        HANDLE handle = INVALID_HANDLE_VALUE;
-        DriverApi* api = nullptr;
-        Receive();
-        ~Receive();
-    };
+    WinDivertApi api;
+    using PacketIo = WinDivertPacketIo;
     struct Waiting {
         std::deque<Packet> packets;
         uint64_t request = 0;
@@ -78,7 +60,7 @@ struct NetworkRuntime::Impl {
     Logger* logger;
     std::atomic<bool> running{false};
     HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE network = INVALID_HANDLE_VALUE, socket = INVALID_HANDLE_VALUE;
+    HANDLE socket = INVALID_HANDLE_VALUE;
     std::thread networkThread, socketThread, classifierThread, windowsThread, maintenanceThread;
     const std::function<bool()> measureDelay = [this] {return logger->isEnabled(LOGGER_LEVEL_WARNING);};
     Mailbox<std::function<void()>, 2048> networkCommands{measureDelay};
@@ -94,7 +76,7 @@ struct NetworkRuntime::Impl {
         PacketStages knownPeak, waitedPeak;
         void Record(std::span<const AsyncTunnelSender::Timing> packets, Clock::time_point submitted);
     } outboundDelay, inboundDelay;
-    AsyncTunnelSender reinject, tunnel;
+    PacketIo packetIo{api};
     TunnelDatagram datagram;
     TunnelRouteCache windowsRoutes;
     std::atomic<std::shared_ptr<const Configuration>> published;
@@ -140,10 +122,10 @@ struct NetworkRuntime::Impl {
     ~Impl();
 
     void Error(const char* event, DWORD code);
-    void ReceiveError(const char* event);
+    void ReceiveError(const char* event, DWORD error);
     static std::string Ip(uint32_t ip);
     static std::string Describe(const SocketTuple& tuple);
-    static std::string Describe(const PacketView& packet, const WINDIVERT_ADDRESS& address);
+    static std::string Describe(const PacketView& packet, const PacketContext& address);
     void Halt();
     void SeedSockets();
     void ConfigureProbes();
@@ -192,24 +174,24 @@ struct NetworkRuntime::Impl {
         Clock::time_point started = {}, Clock::time_point finished = {});
     void ScheduleReady(const FlowKey& key, Waiting& group);
     void DrainReady();
-    void Defer(const uint8_t* bytes, size_t size, const WINDIVERT_ADDRESS& address, const PacketView& view,
+    void Defer(const uint8_t* bytes, size_t size, const PacketContext& address, const PacketView& view,
         AsyncTunnelSender::Timing timing);
     void ExpireWaiting();
     void ResumeRoutes();
     void Send(const Packet& packet, const FlowRoute& route, bool dirty, bool resumed = false);
-    bool Transmit(uint8_t* work, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
+    bool Transmit(uint8_t* work, const PacketView& view, const PacketContext& address, const FlowRoute& route,
         bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing, bool registeredDns = false, bool* retryPending = nullptr);
-    void SendCaptured(uint8_t* bytes, const PacketView& view, const WINDIVERT_ADDRESS& address, const FlowRoute& route,
+    void SendCaptured(uint8_t* bytes, const PacketView& view, const PacketContext& address, const FlowRoute& route,
         AsyncTunnelSender::Timing timing);
-    void Deliver(const Server*,DecodedPacket,std::string,WINDIVERT_ADDRESS,Clock::time_point);
-    void Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRESS address, PacketView view, Clock::time_point capturedAt);
-    void PacketReceived(uint8_t* bytes, size_t size, WINDIVERT_ADDRESS address, Clock::time_point capturedAt = Clock::now());
+    void Deliver(const Server*,DecodedPacket,std::string,PacketContext,Clock::time_point);
+    void Inbound(uint8_t* bytes, size_t size, PacketContext address, PacketView view, Clock::time_point capturedAt);
+    void PacketReceived(uint8_t* bytes, size_t size, PacketContext address, Clock::time_point capturedAt = Clock::now());
     bool PreserveSystemDns(const uint8_t* bytes, const PacketView& view, uint32_t interfaceIndex, bool inbound = false);
     bool RejectUnknownFakeIp(uint32_t ip);
-    bool HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, WINDIVERT_ADDRESS address, size_t length);
-    void Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, const PacketView& view, bool allowSyntheticDns,
+    bool HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, PacketContext address, size_t length);
+    void Outbound(uint8_t* bytes, PacketContext address, const PacketView& view, bool allowSyntheticDns,
         Clock::time_point capturedAt, bool waitedForRoute = false);
-    void SyntheticResponse(uint8_t* bytes, const WINDIVERT_ADDRESS& address, const PacketView& view,
+    void SyntheticResponse(uint8_t* bytes, const PacketContext& address, const PacketView& view,
         size_t server, Clock::time_point capturedAt);
     void RetrySynthetic(uint32_t ip);
     bool SyntheticAddress(uint32_t ip) const {
@@ -241,14 +223,12 @@ struct NetworkRuntime::Impl {
         std::string Expression() const;
         bool operator==(const ReplyFilter&) const = default;
     };
-    // Sends stay on one handle while the network thread drains old readers in order.
-    std::deque<HANDLE> readers;
     ReplyFilter installed;
     Clock::time_point refreshAfter{};
     bool UpdateReader(const Configuration& next, uint8_t protocol = 0, uint16_t port = 0, uint32_t remoteIp = 0);
     bool AdvanceReader();
     DWORD CloseDivert(HANDLE& handle);
-    bool Issue(Receive& receive);
+    bool Issue(PacketIo::Receive& receive);
     void ApplyPrepared();
     void PublishConfiguration(std::shared_ptr<const Configuration> next);
     std::shared_ptr<Transport> FindAdminTransport(const std::string& profile, const std::string* expectedMirror = nullptr) const;

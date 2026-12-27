@@ -25,7 +25,7 @@ std::span<const uint8_t> Payload(const Packet& packet) {
     return {bytes + offset + 8, size_t(length) - 8};
 }
 
-Packet MakePacket(const WINDIVERT_ADDRESS& address, const SocketTuple& tuple, bool outbound,
+Packet MakePacket(const PacketContext& address, const SocketTuple& tuple, bool outbound,
     std::span<const uint8_t> payload, PacketBufferPool& buffers, Clock::time_point now) {
     const size_t header = tuple.ipv6 ? 40 : 20;
     const auto udpLength = static_cast<uint16_t>(8 + payload.size());

@@ -16,7 +16,7 @@ static bool Measure(uint8_t protocol, bool batch) {
     sender.SetApi({&WinDivertSendEx});
     if (!sender.Reset()) return false;
     std::array<std::array<uint8_t, 1400>, 64> packets{};
-    std::array<WINDIVERT_ADDRESS, 64> addresses{};
+    std::array<miga::runtime::PacketContext, 64> addresses{};
     for (size_t i = 0; i < packets.size(); ++i) {
         auto& bytes = packets[i];
         bytes[0] = 0x45;

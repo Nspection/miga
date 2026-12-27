@@ -2,6 +2,7 @@
 
 #include <winsock2.h>
 #include <windivert.h>
+#include "runtime/PacketContext.h"
 #include <array>
 #include <algorithm>
 #include <vector>
@@ -35,12 +36,12 @@ public:
     void SetSubmissionHandler(Submission handler);
     bool Reset();
     void RequestStop();
-    bool Send(HANDLE handle, const uint8_t* data, size_t size, const WINDIVERT_ADDRESS* addresses, size_t count,
+    bool Send(HANDLE handle, const uint8_t* data, size_t size, const miga::runtime::PacketContext* addresses, size_t count,
         const Timing* timing = nullptr, bool direct = false);
-    bool SendDirect(HANDLE handle, const uint8_t* data, size_t size, const WINDIVERT_ADDRESS& address,
+    bool SendDirect(HANDLE handle, const uint8_t* data, size_t size, const miga::runtime::PacketContext& address,
         const Timing* timing = nullptr);
     using Completion = std::function<void(bool)>;
-    bool SendObserved(HANDLE handle, const uint8_t* data, size_t size, const WINDIVERT_ADDRESS* addresses, size_t count,
+    bool SendObserved(HANDLE handle, const uint8_t* data, size_t size, const miga::runtime::PacketContext* addresses, size_t count,
         Completion completion, const Timing* timing = nullptr, bool direct = false);
     void BeginBatch();
     bool EndBatch();
@@ -60,14 +61,14 @@ public:
     bool Busy() const;
     void Drain();
 private:
-    bool Submit(HANDLE handle, const uint8_t* data, size_t size, const WINDIVERT_ADDRESS* addresses,
+    bool Submit(HANDLE handle, const uint8_t* data, size_t size, const miga::runtime::PacketContext* addresses,
         size_t count, size_t directCount, std::vector<uint8_t>* owned, std::span<const Timing> timing,
         Completion* completion = nullptr);
     bool Flush();
     std::atomic<bool> batching_{false};
     std::atomic<uint64_t> batchEnds_{0};
     std::vector<uint8_t> batchData_;
-    std::array<WINDIVERT_ADDRESS, 64> batchAddresses_{};
+    std::array<miga::runtime::PacketContext, 64> batchAddresses_{};
     size_t batchCount_ = 0;
     size_t batchDirectCount_ = 0;
     std::array<Timing, 64> batchTiming_{};

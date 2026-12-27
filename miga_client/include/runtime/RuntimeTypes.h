@@ -1,7 +1,7 @@
 #pragma once
 
 #include <winsock2.h>
-#include <windivert.h>
+#include "PacketContext.h"
 #include "../PacketTypes.h"
 #include "../PacketStages.h"
 #include "../ProcessIdentityCache.h"
@@ -32,7 +32,7 @@ struct PacketView {
 };
 struct Packet {
     std::shared_ptr<std::vector<uint8_t>> bytes;
-    WINDIVERT_ADDRESS address{};
+    PacketContext address{};
     PacketView view;
     Clock::time_point received;
     Clock::time_point captured{};

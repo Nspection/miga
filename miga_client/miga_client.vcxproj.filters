@@ -36,6 +36,9 @@
     <ClCompile Include="src\NetworkRuntime.cpp">
       <Filter>Исходные файлы</Filter>
     </ClCompile>
+    <ClCompile Include="src\WinDivertPacketIo.cpp">
+      <Filter>Исходные файлы</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="include\NetworkRuntime.h" />
@@ -112,5 +115,8 @@
     <ClCompile Include="src\runtime\SocketDirectory.cpp" />
     <ClCompile Include="src\runtime\WindowsSnapshot.cpp" />
     <ClInclude Include="src\NetworkRuntimeImpl.h" />
+    <ClInclude Include="include\WinDivertPacketIo.h" />
+    <ClInclude Include="include\WinDivertPacketContext.h" />
+    <ClInclude Include="include\runtime\PacketContext.h" />
   </ItemGroup>
 </Project>

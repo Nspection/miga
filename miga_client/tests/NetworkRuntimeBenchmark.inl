@@ -53,11 +53,11 @@
             }
         }
         if (validChecksums)
-            assert(WinDivertHelperCalcChecksums(input.data(), static_cast<UINT>(input.size()), &packet.address, 0));
+            assert(CalculateChecksums(input.data(), static_cast<UINT>(input.size()), &packet.address));
         AsyncTunnelSender::Api fast;
         fast.send = BenchmarkSend;
-        runtime->reinject.SetApi(fast);
-        runtime->tunnel.SetApi(fast);
+        runtime->packetIo.reinject.SetApi(fast);
+        runtime->packetIo.tunnel.SetApi(fast);
         std::vector<double> samples;
         std::vector<uint8_t> work(input.size());
         constexpr size_t groups = 768, batch = 64;
@@ -65,14 +65,14 @@
         benchmarkSendCalls = 0;
         for (size_t i = 0; i < groups; ++i) {
             const auto start = Clock::now();
-            runtime->tunnel.BeginBatch();
-            runtime->reinject.BeginBatch();
+            runtime->packetIo.tunnel.BeginBatch();
+            runtime->packetIo.reinject.BeginBatch();
             for (size_t n = 0; n < batch; ++n) {
                 memcpy(work.data(), input.data(), input.size());
                 runtime->PacketReceived(work.data(), work.size(), packet.address);
             }
-            runtime->tunnel.EndBatch();
-            runtime->reinject.EndBatch();
+            runtime->packetIo.tunnel.EndBatch();
+            runtime->packetIo.reinject.EndBatch();
             if (i >= 64) samples.push_back(std::chrono::duration<double, std::nano>(Clock::now() - start).count() / batch);
         }
         assert(benchmarkSubmitted == groups * batch);
