@@ -185,18 +185,25 @@ def rights_handler(controller, policy, authorize):
     return check
 
 
-async def confirm_rights(link, controller, policy, path, session):
+async def confirm_rights(link, controller, policy, path, session, *, current):
     challenge = controller.challenge(path, session, policy)
     if not challenge:
         return False
-    reply = await link.request("rights", challenge)
-    if reply is False:
-        controller.peer = None
-        return False
-    if reply is None:
-        controller.deny()
-        return False
-    return controller.confirm_peer(reply)
+    try:
+        reply = await link.request("rights", challenge)
+        pending = controller.pending
+        if not current() or not pending or pending[0] != challenge or controller.clock() >= pending[1] + 5:
+            return False
+        if reply is False:
+            controller.peer = None
+            return False
+        if reply is None:
+            controller.deny()
+            return False
+        return controller.confirm_peer(reply)
+    finally:
+        if controller.pending and controller.pending[0] == challenge:
+            controller.pending = None
 
 
 
@@ -286,7 +293,10 @@ class Candidate:
     def refresh_v3(self):
         if self.v3:
             if self.ready():
-                deadline = min(self.controller.local[1], self.controller.peer[1])
+                _, local_deadline, expires = self.controller.local
+                deadline = min(local_deadline, self.controller.peer[1])
+                if expires:
+                    deadline = min(deadline, self.controller.clock() + (expires - self.controller.wall()))
                 self.v3.authorize_until(int(deadline * 1_000_000_000))
             else:
                 self.v3.fence()
@@ -604,13 +614,46 @@ class Switch:
     async def monitor(self, candidate):
         loop = asyncio.get_running_loop()
         slots = _probe_slots.setdefault(loop, asyncio.Semaphore(32))
-        while candidate.live() and not candidate.pipe.closed:
-            if self.preflight():
-                async with slots:
-                    if self.preflight():
-                        await candidate.measure()
-                if self.plane.current is candidate and self.refresh():
-                    await confirm_rights(candidate.link, self.controller, self.controller.local[0],
-                                         candidate.path, candidate.session)
-            candidate.refresh_v3()
-            await asyncio.sleep(.2)
+
+        def live():
+            return candidate.live() and not candidate.pipe.closed
+
+        def current():
+            return (live() and self.plane.current is candidate
+                    and self.controller.active == (candidate.path, candidate.session)
+                    and candidate.generation == self.controller.generation)
+
+        async def probes():
+            while live():
+                if self.preflight():
+                    async with slots:
+                        if live() and self.preflight():
+                            await candidate.measure()
+                await asyncio.sleep(.2)
+
+        async def peer_rights():
+            while live():
+                local = self.controller.local
+                if current() and local and self.controller.clock() < local[1]:
+                    await confirm_rights(candidate.link, self.controller, local[0],
+                                         candidate.path, candidate.session, current=current)
+                await asyncio.sleep(.15)
+
+        async def local_rights():
+            while live():
+                if current():
+                    self.refresh()
+                candidate.refresh_v3()
+                await asyncio.sleep(.15)
+
+        tasks = [asyncio.create_task(job()) for job in (local_rights, peer_rights, probes)]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            if candidate.v3:
+                candidate.v3.fence()
+            await asyncio.gather(*tasks, return_exceptions=True)

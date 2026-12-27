@@ -1,8 +1,9 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from miga_relay import BUFFER, Candidate, DatagramPipe, RelayPlane
+from miga_relay import BUFFER, Candidate, DatagramPipe, RelayPlane, Switch, _probe_slots
 from miga_transit import FRAME
 from miga_transport import RouteTransport
 
@@ -73,6 +74,65 @@ class Gate(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received, [b"x"])
         link.closed = True
         self.assertFalse(a.send(frame))
+
+    async def test_v3_lease_refresh_does_not_wait_for_measurements_or_peer(self):
+        loop = asyncio.get_running_loop()
+        for slots_available in (True, False):
+            with self.subTest(slots_available=slots_available):
+                await self.check_independent_v3_refresh(loop, slots_available)
+
+    async def check_independent_v3_refresh(self, loop, slots_available):
+        rights_started = asyncio.Event()
+        rights_finished = asyncio.Event()
+        probe_started = asyncio.Event()
+
+        async def request(op, payload):
+            self.assertEqual(op, "rights")
+            rights_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                rights_finished.set()
+
+        def send_probe(_):
+            probe_started.set()
+            return True  # The wire accepts the probe, but no reply arrives.
+
+        link = SimpleNamespace(route="r", closed=False, request=request)
+        c = RouteTransport("r", "boot", "miga")
+        plane = RelayPlane(c)
+        switch = Switch(plane, None, lambda: (1, True, 0))
+        candidate = Candidate(plane, link, "miga", "s", lambda _: True)
+        helper = SimpleNamespace(closed=False, deadline=0, send=send_probe)
+        helper.authorize_until = lambda deadline: setattr(helper, "deadline", deadline)
+        helper.fence = lambda: setattr(helper, "deadline", 0)
+        candidate.v3 = helper
+        c.report("miga", "ready", rtt=10, full_size=True, control=True, session="s")
+        self.assertTrue(candidate.activate(1))
+        self.assertTrue(switch.refresh())
+        self.assertTrue(c.confirm_peer(c.challenge("miga", "s", 1)))
+        candidate.refresh_v3()
+        initial_deadline = helper.deadline
+        slots = asyncio.Semaphore(int(slots_available))
+        with patch.dict(_probe_slots, {loop: slots}):
+            task = asyncio.create_task(switch.monitor(candidate))
+            try:
+                await asyncio.wait_for(rights_started.wait(), .5)
+                await asyncio.sleep(.65)
+                self.assertEqual(probe_started.is_set(), slots_available)
+                self.assertFalse(rights_finished.is_set())
+                self.assertGreater(helper.deadline, initial_deadline)
+                self.assertGreater(helper.deadline, int(c.clock() * 1_000_000_000))
+                self.assertLessEqual(helper.deadline, int(c.local[1] * 1_000_000_000))
+                c.deny(revoked=True)
+                await asyncio.wait_for(task, .5)
+                self.assertTrue(rights_finished.is_set())
+                self.assertEqual(helper.deadline, 0)
+                self.assertIsNone(c.pending)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                candidate.close()
 
 
 class Recovery(unittest.IsolatedAsyncioTestCase):

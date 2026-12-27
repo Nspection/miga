@@ -129,7 +129,43 @@ async def main():
             else:
                 raise RuntimeError(controller.inspect(), service.stats())
             print('PASS bilateral', state.setting(RID))
-            if path != 'miga':
+            if path == 'miga':
+                # Lose only one measurement. The helper must still forward data
+                # after its 500 ms lease, while the 800 ms probe is outstanding.
+                candidate = plane.current
+                original = candidate.v3.send
+                dropped = asyncio.Event()
+
+                def skip_probe(packet):
+                    if not dropped.is_set() and packet.startswith(b'\0\0\0\0?'):
+                        dropped.set()
+                        return True
+                    return original(packet)
+
+                candidate.v3.send = skip_probe
+                try:
+                    await asyncio.wait_for(dropped.wait(), 3)
+                    await asyncio.sleep(.61)
+                    assert candidate.probe and not candidate.probe[1].done()
+                    await exchange(1200)
+                    await asyncio.sleep(.45)
+                    await exchange(1500)
+                    assert plane.current is candidate and plane.ready()
+                    print('PASS V3 payload during lost probe beyond 500 ms, same session')
+                finally:
+                    candidate.v3.send = original
+                slots = relay._probe_slots[loop]
+                for _ in range(32):
+                    await asyncio.wait_for(slots.acquire(), 2)
+                try:
+                    await asyncio.sleep(.85)
+                    await exchange(1400)
+                    assert plane.current is candidate and plane.ready()
+                    print('PASS V3 payload while all 32 measurement slots busy')
+                finally:
+                    for _ in range(32):
+                        slots.release()
+            else:
                 await exchange(1500)
                 print('PASS automatic recovery ms', round((time.monotonic() - start) * 1000))
             for size in [64, 1200, 1400, 1500]:
