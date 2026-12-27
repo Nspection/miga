@@ -17,7 +17,8 @@ private:
     bool m_StopRequested = false;
     std::uint32_t m_TunnelCommand = 0;
     bool m_CommandBusy = false;
-    std::uint32_t StartTunnel();
+    std::string m_AppliedRevision;
+    std::uint32_t StartTunnel(bool filter, const std::string& requiredRevision = {});
     enum class Cleanup { None, Runtime, Dns };
     Cleanup m_Cleanup = Cleanup::None; // Owned by the serial service command loop.
     std::uint32_t FinishCleanup();

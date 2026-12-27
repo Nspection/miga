@@ -100,6 +100,13 @@ internal static class Program
             DirectoryInfo? directory = null;
             try
             {
+                if (args is ["--capture51"])
+                {
+                    await CaptureCardTests.RunAsync();
+                    Console.WriteLine("MIGA-51 capture UI fixtures passed");
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--transit42"])
                 {
                     await Transit42Tests.RunAsync();

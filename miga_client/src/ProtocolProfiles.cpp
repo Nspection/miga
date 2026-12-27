@@ -481,6 +481,8 @@ void ProtocolProfiles::Serve(bool storage) {
                 if (operation == "capabilities") {
                     // Side-effect free, before an invitation consumes a remote device.
                     response = {{"ok", true}, {"awg_activation_v1", true}, {"routing_policy_version", 1}, {"blocked_routes_version", 1}};
+                } else if (storage && operation == "capture_v1" && captureControl) {
+                    response = nlohmann::json::parse(captureControl(line));
                 } else if (storage && operation == "save_config") {
                     bool conflict = false;
                     const bool saved = SaveConfig(pipe, request, conflict);

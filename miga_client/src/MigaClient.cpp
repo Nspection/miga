@@ -2,6 +2,7 @@
 #include "MigaClient.h"
 #include "ServiceManager.h"
 #include "TunnelControl.h"
+#include "CaptureSession.h"
 #include "ProtocolProfiles.h"
 #include <chrono>
 #include <fstream>
@@ -9,6 +10,23 @@
 using namespace std;
 
 namespace {
+// A console test and an installed service must never both own NETWORK.
+struct CaptureLease {
+    HANDLE handle = nullptr;
+    bool Acquire() {
+        if (handle) return true;
+        handle = CreateMutexW(nullptr, FALSE, L"Global\\MIGA.NetworkCapture.v1");
+        if (!handle) return false;
+        const DWORD result = WaitForSingleObject(handle, 0);
+        if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED) return true;
+        CloseHandle(handle); handle = nullptr;
+        return false;
+    }
+    void Release() {
+        if (handle) { ReleaseMutex(handle); CloseHandle(handle); handle = nullptr; }
+    }
+    ~CaptureLease() { Release(); }
+};
 constexpr wchar_t appliedConfig[] = L"config.applied.sha256";
 constexpr wchar_t temporaryReceipt[] = L"config.applied.sha256.tmp";
 
@@ -63,7 +81,8 @@ bool CMigaClient::Initialize(const string& configPath, bool consoleOutput) {
 void CMigaClient::RunConsole() {
     m_Logger.log(LOGGER_LEVEL_INFO, "client_starting mode=console");
 
-    if (!m_NetworkRuntime.Start())
+    CaptureLease owner;
+    if (!owner.Acquire() || !m_NetworkRuntime.Start())
         return;
 
     m_Logger.log(LOGGER_LEVEL_INFO, "client_running mode=console stop_action=press_enter");
@@ -72,15 +91,19 @@ void CMigaClient::RunConsole() {
     Stop();
 }
 
-std::uint32_t CMigaClient::StartTunnel() {
+std::uint32_t CMigaClient::StartTunnel(bool filter, const std::string& requiredRevision) {
     if (!Initialize(CONFIG_FILE_NAME, false)) return ERROR_INVALID_DATA;
-    if (!m_NetworkRuntime.StartFromConfig()) return ERROR_NOT_READY;
+    if (!requiredRevision.empty() && m_Config.GetRevision() != requiredRevision) return ERROR_REVISION_MISMATCH;
+    if (!m_NetworkRuntime.StartFromConfig(filter)) return ERROR_NOT_READY;
     if (!ServiceManager::FlushDnsCache()) {
         m_Logger.log(LOGGER_LEVEL_WARNING, "dns_cache_flush_failed error=" + std::to_string(GetLastError()));
         return ERROR_GEN_FAILURE;
     }
     if (!RecordAppliedConfig(m_Config.GetRevision(), m_NetworkRuntime.IsFullRouting())) return ERROR_WRITE_FAULT;
     if (!m_NetworkRuntime.IsRunning()) return ERROR_NOT_READY;
+    m_AppliedRevision = m_Config.GetRevision();
+    std::lock_guard lock(m_ServiceMutex);
+    if (m_StopRequested || m_TunnelCommand == miga::service::Disconnect) return ERROR_CANCELLED;
     return miga::service::WriteSetting(L"Mode", L"running");
 }
 
@@ -118,7 +141,17 @@ std::uint32_t CMigaClient::FinishCleanup() {
 std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStopping)()) {
     using namespace miga::service;
     DeleteFileW(appliedConfig);
+    CaptureLease owner;
+    CaptureSession capture;
+    if (!capture.Initialize()) return ERROR_WRITE_FAULT;
+    bool filter = false;
     ProtocolProfiles storage;
+    storage.captureControl = [&](const std::string& line) {
+        return capture.Request(nlohmann::json::parse(line), [] { return NetworkRuntime::ProbeCapture(); },
+            [&] { return m_NetworkRuntime.IsRunning(); },
+            [&] { return m_NetworkRuntime.CaptureReceiving(); },
+            [&] { return m_NetworkRuntime.CaptureSending(); }).dump();
+    };
     m_NetworkRuntime.EnableServiceHistory();
     storage.StartStorage();
     unsigned long long sequence = 0;
@@ -127,7 +160,8 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
             + L":" + std::to_wstring(state) + L":" + std::to_wstring(error));
     };
     bool active = false;
-    if (ReadSetting(L"Mode") == L"running") m_TunnelCommand = Connect;
+    if (ReadSetting(L"Mode") == L"running")
+        m_TunnelCommand = ReadSetting(L"CaptureStart") == L"v1" ? ConnectWithCapture : Connect;
     DWORD result = publish(m_TunnelCommand ? SERVICE_START_PENDING : SERVICE_STOPPED);
     if (result != ERROR_SUCCESS) return result;
     if (!reportReady()) return ERROR_NOT_READY;
@@ -135,27 +169,101 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
     while (!m_StopRequested) {
         m_ServiceWake.wait_for(lock, std::chrono::seconds(1), [this] { return m_StopRequested || m_TunnelCommand; });
         if (m_StopRequested) break;
-        const auto command = m_TunnelCommand;
+        auto command = m_TunnelCommand;
         m_TunnelCommand = 0;
-        m_CommandBusy = command != 0;
+        const bool lost = active && !m_NetworkRuntime.IsRunning() && command != Disconnect;
+        m_CommandBusy = command != 0 || lost;
         lock.unlock();
-        if (active && !m_NetworkRuntime.IsRunning()) {
-            result = ERROR_GEN_FAILURE;
-            break;
-        }
         DWORD error = ERROR_SUCCESS;
-        if (command == Connect && !active) {
+        if (lost) {
+            capture.Publish("lost");
+            if (!filter || !m_NetworkRuntime.CaptureFailed()) {
+                result = ERROR_GEN_FAILURE;
+                break;
+            }
+            // Only a local adapter failure allows one recovery attempt. A manual
+            // disconnect queued during cleanup always wins over the retry.
+            result = publish(SERVICE_START_PENDING);
+            if (result != ERROR_SUCCESS) break;
+            const auto policy = m_AppliedRevision;
+            const auto choice = CaptureChoice::Load();
+            if (choice.WantsFilter() && (choice.revision == INT64_MAX ||
+                !CaptureChoice{choice.revision + 1, choice.preference, true}.Save(choice.revision)))
+                error = ERROR_WRITE_FAULT;
+            capture.Publish("cleanup");
+            const DWORD cleanup = StopTunnel();
+            if (cleanup != ERROR_SUCCESS) error = cleanup;
+            active = false;
+            filter = false;
+            {
+                std::lock_guard check(m_ServiceMutex);
+                if (m_StopRequested || m_TunnelCommand == Disconnect) error = ERROR_CANCELLED;
+            }
+            if (!error && (policy.empty() || !capture.Publish("pending"))) error = ERROR_INVALID_DATA;
+            if (!error) {
+                error = StartTunnel(false, policy);
+                active = error == ERROR_SUCCESS;
+                if (!active) StopTunnel();
+            }
+            if (!active && m_Cleanup == Cleanup::None) owner.Release();
+            if (active) capture.Publish("active", "windivert", m_AppliedRevision);
+            else capture.Publish(m_Cleanup == Cleanup::None ? "lost" : "cleanup");
+            result = publish(active ? SERVICE_RUNNING : SERVICE_STOPPED, error);
+            lock.lock();
+            m_CommandBusy = false;
+            if (result != ERROR_SUCCESS) break;
+            continue;
+        }
+        if ((command == Connect || command == ConnectWithCapture) && !active) {
+            if (!capture.Publish("pending")) { result = ERROR_WRITE_FAULT; break; }
             result = publish(SERVICE_START_PENDING);
             if (result != ERROR_SUCCESS) break;
             error = FinishCleanup();
             if (error == ERROR_SUCCESS) {
-                error = StartTunnel();
+                if (!owner.Acquire()) error = ERROR_BUSY;
+                if (!error) error = WriteSetting(L"CaptureStart", command == ConnectWithCapture ? L"v1" : L"legacy");
+                auto choice = CaptureChoice::Load();
+                filter = command == ConnectWithCapture && choice.WantsFilter();
+                if (!error && filter) {
+                    // Keep an interrupted or rejected activation on WinDivert until explicit retry.
+                    auto held = choice;
+                    held.held = true;
+                    if (held.revision == INT64_MAX || ++held.revision == INT64_MAX || !held.Save(choice.revision))
+                        error = ERROR_RETRY;
+                    else {
+                        choice = held;
+                        filter = std::string_view(NetworkRuntime::ProbeCapture()) == "ready";
+                    }
+                }
+                if (!error) {
+                    std::lock_guard check(m_ServiceMutex);
+                    if (m_StopRequested || m_TunnelCommand == Disconnect) error = ERROR_CANCELLED;
+                }
+                if (!error) error = StartTunnel(filter);
+                if (filter && error == ERROR_NOT_READY && m_NetworkRuntime.CaptureFailed()) {
+                    const auto policy = m_Config.GetRevision();
+                    if (StopTunnel() == ERROR_SUCCESS && !policy.empty()) {
+                        bool allowRetry;
+                        { std::lock_guard check(m_ServiceMutex); allowRetry = !m_StopRequested && m_TunnelCommand != Disconnect; }
+                        if (allowRetry && capture.Publish("pending")) {
+                            filter = false;
+                            error = StartTunnel(false, policy);
+                        }
+                    }
+                }
+                if (!error && filter) {
+                    // A later explicit choice wins. Never overwrite it with a stale completion.
+                    CaptureChoice confirmed{choice.revision + 1, "winpkfilter", false};
+                    if (!confirmed.Save(choice.revision) && CaptureChoice::Load().revision == choice.revision)
+                        error = ERROR_WRITE_FAULT;
+                }
                 active = error == ERROR_SUCCESS;
                 // Preserve the last requested mode when runtime startup fails. The
                 // separate status reports this failure, and explicit Disconnect clears Mode.
-                if (!active) StopTunnel();
+                if (!active && owner.handle && m_Cleanup == Cleanup::None) StopTunnel();
             }
         } else if (command == Disconnect) {
+            capture.Publish("cleanup");
             result = publish(SERVICE_STOP_PENDING);
             if (result != ERROR_SUCCESS) break;
             error = WriteSetting(L"Mode", L"stopped");
@@ -167,6 +275,7 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
         } else if (!active && command && m_Cleanup != Cleanup::None) {
             error = FinishCleanup();
         } else if (command == Reload && active) {
+            if (!capture.Publish("pending")) { result = ERROR_WRITE_FAULT; break; }
             ReloadConfig();
         } else if (!command && active) {
             RememberNegotiatedProtocols();
@@ -175,11 +284,17 @@ std::uint32_t CMigaClient::RunService(bool (*reportReady)(), void (*reportStoppi
         // Preserve the four-field receipt. A failed disconnect remains retryable
         // after reopening Agent. The original Win32 cause is in the service log.
         if (!active && m_Cleanup != Cleanup::None && command == Disconnect) error = ERROR_RETRY;
-        if (command) result = publish(active ? SERVICE_RUNNING : SERVICE_STOPPED, error);
+        if (command) {
+            if (!active && m_Cleanup == Cleanup::None) owner.Release();
+            if (active) capture.Publish("active", filter ? "winpkfilter" : "windivert", m_AppliedRevision);
+            else capture.Publish(m_Cleanup != Cleanup::None ? "cleanup" : error ? "unknown" : "off");
+            result = publish(active ? SERVICE_RUNNING : SERVICE_STOPPED, error);
+        }
         m_CommandBusy = false;
         if (result != ERROR_SUCCESS) break;
     }
     if (lock.owns_lock()) lock.unlock();
+    capture.Publish("cleanup");
     reportStopping();
     storage.Stop();
     if (active) StopTunnel();
@@ -205,7 +320,9 @@ void CMigaClient::RequestStop() {
 std::uint32_t CMigaClient::RequestTunnelCommand(std::uint32_t command) {
     {
         std::lock_guard lock(m_ServiceMutex);
-        if (m_StopRequested || m_CommandBusy || m_TunnelCommand) return ERROR_SERVICE_CANNOT_ACCEPT_CTRL;
+        if (m_StopRequested) return ERROR_SERVICE_CANNOT_ACCEPT_CTRL;
+        if (command != miga::service::Disconnect && (m_CommandBusy || m_TunnelCommand))
+            return ERROR_SERVICE_CANNOT_ACCEPT_CTRL;
         m_TunnelCommand = command;
     }
     m_ServiceWake.notify_one();
@@ -227,6 +344,7 @@ void CMigaClient::ReloadConfig() {
         const auto error = GetLastError();
         m_Logger.log(LOGGER_LEVEL_WARNING, "dns_cache_flush_failed error=" + std::to_string(error));
     }
+    m_AppliedRevision = revision;
     if (!RecordAppliedConfig(revision, m_NetworkRuntime.IsFullRouting())) m_Logger.log(LOGGER_LEVEL_ERROR, "config_receipt_write_failed");
     m_Logger.log(LOGGER_LEVEL_INFO, "config_reloaded");
 }

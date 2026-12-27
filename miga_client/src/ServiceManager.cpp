@@ -257,6 +257,7 @@ DWORD WINAPI ServiceManager::ServiceCtrlHandler(DWORD control, DWORD, LPVOID, LP
 
     case miga::service::Reload:
     case miga::service::Connect:
+    case miga::service::ConnectWithCapture:
     case miga::service::Disconnect:
         if (m_Status.dwCurrentState != SERVICE_RUNNING || !g_Client) return ERROR_SERVICE_CANNOT_ACCEPT_CTRL;
         return g_Client->RequestTunnelCommand(control);

@@ -101,10 +101,10 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>SODIUM_STATIC;WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>SODIUM_STATIC;_LIB;WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)..\Shared;$(ProjectDir)..\dependencies\libsodium-1.0.22\src\libsodium\include;$(ProjectDir)..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include;$(SolutionDir)Shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)third_party\ndisapi\include;$(ProjectDir)..\Shared;$(ProjectDir)..\dependencies\libsodium-1.0.22\src\libsodium\include;$(ProjectDir)..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include;$(SolutionDir)Shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -126,10 +126,10 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>SODIUM_STATIC;WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>SODIUM_STATIC;_LIB;WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)..\Shared;$(ProjectDir)..\dependencies\libsodium-1.0.22\src\libsodium\include;$(ProjectDir)..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include;$(SolutionDir)Shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)third_party\ndisapi\include;$(ProjectDir)..\Shared;$(ProjectDir)..\dependencies\libsodium-1.0.22\src\libsodium\include;$(ProjectDir)..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include;$(SolutionDir)Shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -150,13 +150,13 @@ copy /y "$(MigaWinDivertDirectory)\WinDivert64.sys" "$(OutDir)"</Command>
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>SODIUM_STATIC;_DEBUG;_CONSOLE;_WINSOCK_DEPRECATED_NO_WARNINGS;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>SODIUM_STATIC;_LIB;_DEBUG;_CONSOLE;_WINSOCK_DEPRECATED_NO_WARNINGS;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)..\Shared;$(ProjectDir)..\dependencies\libsodium-1.0.22\src\libsodium\include;$(ProjectDir)..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include;$(SolutionDir)Shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)third_party\ndisapi\include;$(ProjectDir)..\Shared;$(ProjectDir)..\dependencies\libsodium-1.0.22\src\libsodium\include;$(ProjectDir)..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include;$(SolutionDir)Shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -180,10 +180,10 @@ copy /y "$(MigaWinDivertDirectory)\WinDivert64.sys" "$(OutDir)"</Command>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>SODIUM_STATIC;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>SODIUM_STATIC;_LIB;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)..\Shared;$(ProjectDir)..\dependencies\libsodium-1.0.22\src\libsodium\include;$(ProjectDir)..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include;$(SolutionDir)Shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)third_party\ndisapi\include;$(ProjectDir)..\Shared;$(ProjectDir)..\dependencies\libsodium-1.0.22\src\libsodium\include;$(ProjectDir)..\dependencies\noise-c-cfe25410979a87391bb9ac8d4d4bef64e9f268c6\include;$(SolutionDir)Shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -211,6 +211,7 @@ copy /y "$(MigaWinDivertDirectory)\WinDivert64.sys" "$(OutDir)"</Command>
     <ClCompile Include="src\QrCamera.cpp" />
     <ClCompile Include="src\NetworkRuntime.cpp" />
     <ClCompile Include="src\WinDivertPacketIo.cpp" />
+    <ClCompile Include="third_party\ndisapi\ndisapi\ndisapi.cpp" />
     <ClCompile Include="src\DiagnosticSession.cpp" />
     <ClCompile Include="src\ProtocolProfiles.cpp" />
     <ClCompile Include="src\ProtocolCatalog.cpp" />
@@ -234,6 +235,11 @@ copy /y "$(MigaWinDivertDirectory)\WinDivert64.sys" "$(OutDir)"</Command>
   <ItemGroup>
     <ClInclude Include="include\NetworkRuntime.h" />
     <ClInclude Include="include\WinDivertPacketIo.h" />
+    <ClInclude Include="third_party\ndisapi\include\Common.h" />
+    <ClInclude Include="third_party\ndisapi\include\ndisapi.h" />
+    <ClInclude Include="third_party\ndisapi\ndisapi\inet_checksum.h" />
+    <ClInclude Include="third_party\ndisapi\ndisapi\iphlp.h" />
+    <ClInclude Include="third_party\ndisapi\ndisapi\precomp.h" />
     <ClInclude Include="include\WinDivertPacketContext.h" />
     <ClInclude Include="include\runtime\PacketContext.h" />
     <ClInclude Include="..\Shared\DiagnosticLoad.h" />

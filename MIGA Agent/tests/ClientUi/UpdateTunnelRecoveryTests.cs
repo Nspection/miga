@@ -67,6 +67,10 @@ internal static class UpdateTunnelRecoveryTests
         Assert(changed.Install(null!, null!, null!).Failure?.WireCode == "UPD_TUNNEL_STATE" &&
             changed.Aborts == 1 && changed.Stops == 0 && changed.Restores == 0,
             "A change in saved VPN mode during preparation cancels the waiting installer without touching the VPN");
+        var recovered = new TestInstaller(true, null) { Handshake = true, ChangedSequence = true };
+        Assert(recovered.Install(null!, null!, null!).Failure?.WireCode == "UPD_TUNNEL_STATE" &&
+            recovered.Aborts == 1 && recovered.Stops == 0 && recovered.Restores == 0,
+            "Capture recovery during handshake invalidates the preflight even when the service is still Running");
         var cancelled = new TestInstaller(true, null) { Handshake = true };
         Assert(cancelled.Install(null!, null!, new InstalledProduct("1.4.15", null, "fixture"), () => false)
                 .Failure?.WireCode == "UPD_INSTALL_CANCELLED" && cancelled.Aborts == 1 && cancelled.Stops == 0,
@@ -345,9 +349,10 @@ internal static class UpdateTunnelRecoveryTests
         internal bool Handshake { get; init; }
         internal bool BadPackage { get; init; }
         internal bool ChangedMode { get; init; }
+        internal bool ChangedSequence { get; init; }
 
         protected override TunnelServices ReadTunnelServices() => new(true, false, "Running", "Stopped", active,
-            TunnelStartupMode: active && !(Captured && ChangedMode));
+            TunnelStartupMode: active && !(Captured && ChangedMode), TunnelSequence: Captured && ChangedSequence ? 5UL : 3UL);
 
         protected override void StopTunnel(TunnelServices previous)
         {

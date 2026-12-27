@@ -27,14 +27,14 @@ std::optional<FlowRoute> FlowTable::RouteToRecheck(const FlowKey& key) const {
     return it->second.route;
 }
 
-void FlowTable::Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_point now) {
+void FlowTable::Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_point now, bool verifyIpv4) {
     PacketView packet; packet.tuple = tuple;
     RouteDecision decision; decision.owner = sockets_.Find(tuple, timestamp, false, now);
     if (Commit(packet, timestamp, decision, now)) {
         auto& flow = flows_.at(FlowKey::From(tuple));
         flow.seeded = true;
         // Existing IPv6 sockets still need a policy decision before any packet is sent.
-        flow.recheck = tuple.ipv6;
+        flow.recheck = tuple.ipv6 || verifyIpv4;
     }
 }
 

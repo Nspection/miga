@@ -62,6 +62,7 @@
         </div>
         ${p.mssError ? `<div class="w1412-pref-error" role="alert" data-testid="pref-mss-error">${esc(p.mssError)}</div>` : ''}
         <label class="w1412-pref-field" for="w1412-pref-protocol"><span>Протокол</span><select id="w1412-pref-protocol" data-change="1412-pref-protocol" data-testid="pref-protocol">${proto}</select></label>
+        ${window.MigaDesign.capture51?.card() || ''}
         <div class="w1412-pref-section-title w1412-pref-dns-title">DNS</div>
         <div class="w1412-pref-check-row"><label class="w1412-pref-check"><input type="checkbox" data-change="1412-pref-dns" data-testid="pref-dns" ${p.dns ? 'checked' : ''}><span>Встроенный DNS-резолвер</span></label><button type="button" class="w1412-pref-help" data-action="1412-pref-help" data-help="dns" data-testid="pref-dns-help" aria-label="Подсказка по DNS">i</button></div>
         <div class="w1412-pref-section-title w1412-pref-diag-title">Диагностика</div>

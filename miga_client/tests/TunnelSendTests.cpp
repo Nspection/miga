@@ -360,6 +360,8 @@ static void DirectTests() {
         }
     });
     Check(sender.Reset(), "direct reset");
+    std::atomic<bool> completed{false};
+    sender.SetCompletionFlag(&completed);
     std::vector<uint8_t> data(1400, 42);
     miga::runtime::PacketContext address{};
     address.Timestamp = 1;
@@ -372,6 +374,7 @@ static void DirectTests() {
     sender.BeginBatch();
     Check(direct() && pending.size() == 1 && sentHandles == std::vector<HANDLE>{first},
         "empty batch submits before SendDirect returns");
+    Check(!completed.load(), "pending direct submission is not a completed send");
     Check(sender.EndBatch() && sentHandles.size() == 1, "no resubmission at batch end");
     Check(observed.size() == 1 && observed.front().received == later.received &&
         !observed.front().waitedForRoute, "single timing preserved");
@@ -383,6 +386,7 @@ static void DirectTests() {
     data.front() = 8;
     SetEvent(pending.begin()->first->hEvent);
     sender.Drain();
+    Check(completed.load(), "asynchronous send completion records readiness");
     auto counts = sender.TakeCounters();
     Check(pending.empty() && counts.directSelected == 1 && counts.directSubmitted == 1 &&
         counts.directCompleted == 1 && counts.failedPackets == 0, "single pending completion");

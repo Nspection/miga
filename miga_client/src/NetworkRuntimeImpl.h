@@ -9,7 +9,7 @@
 #include "runtime/DnsClassifier.h"
 #include "runtime/SyntheticDnsResolver.h"
 #include "runtime/RuntimeMailbox.h"
-#include "WinDivertPacketIo.h"
+#include "NetworkPacketIo.h"
 #include "TunnelDatagram.h"
 #include "WindowsProcessIdentity.h"
 #include "Ipv4Batch.h"
@@ -27,7 +27,7 @@ using namespace miga::runtime;
 struct NetworkRuntime::Impl {
     static constexpr size_t MaximumConsecutiveBatchErrors = 32;
     WinDivertApi api;
-    using PacketIo = WinDivertPacketIo;
+    using PacketIo = NetworkPacketIo;
     struct Waiting {
         std::deque<Packet> packets;
         uint64_t request = 0;
@@ -127,7 +127,7 @@ struct NetworkRuntime::Impl {
     static std::string Describe(const SocketTuple& tuple);
     static std::string Describe(const PacketView& packet, const PacketContext& address);
     void Halt();
-    void SeedSockets();
+    void SeedSockets(bool verifyExistingIpv4 = false);
     void ConfigureProbes();
     void Drop(const char* reason, const char* detail = nullptr);
     static uint64_t BootstrapDnsKey(const SocketTuple& tuple);
@@ -237,7 +237,7 @@ struct NetworkRuntime::Impl {
                                     const Buffer& command, const Fingerprint* fingerprint = nullptr,
                                     const OperationId* initiator = nullptr, const std::string* expectedMirror = nullptr);
     void NetworkLoop();
-    bool Start();
+    bool Start(bool winpk);
     DWORD Stop();
     bool Reload(const std::string& path, std::string* revision = nullptr);
 };

@@ -72,6 +72,10 @@ function RelativeDirectory([string]$Id) {
 }
 foreach ($file in $xml.SelectNodes('//*[local-name()="File"]')) {
     $name = [string]$file.Name
+    if (($name -like '*.sys' -and $name -ne 'WinDivert64.sys') -or
+        $name -like '*.msi' -or $name -match '^(ndisapi|ndisrd|winpkfilter).*\.dll$') {
+        throw "Unexpected packet-filter binary in MSI: $name"
+    }
     $component = $file.ParentNode
     $directory = $component.GetAttribute('Directory')
     if (!$directory) { $directory = [string]$component.ParentNode.Id }
@@ -104,7 +108,8 @@ foreach ($file in $xml.SelectNodes('//*[local-name()="File"]')) {
 }
 $runtimeFiles = @($files | Where-Object path -Like 'Runtime\*')
 if ('migaawg20.exe' -notin $files.name -or 'migaawg31.exe' -notin $files.name) { throw 'Missing packet adapters.' }
-if ($runtimeFiles.Count -ne @(Get-ChildItem -LiteralPath (Join-Path $stage Runtime) -Recurse -File -Force).Count -or 'ZXing-LICENSE.txt' -notin $files.name -or 'WinDivert-LICENSE.txt' -notin $files.name -or 'ServerVersion.inc' -notin $files.name) { throw 'Missing runtime files or package license.' }
+if ($runtimeFiles.Count -ne @(Get-ChildItem -LiteralPath (Join-Path $stage Runtime) -Recurse -File -Force).Count -or 'ZXing-LICENSE.txt' -notin $files.name -or 'WinDivert-LICENSE.txt' -notin $files.name -or
+    'NDISAPI-LICENSE.txt' -notin $files.name -or 'MIGA-UPSTREAM-LICENSE.txt' -notin $files.name -or 'ServerVersion.inc' -notin $files.name) { throw 'Missing runtime files or package license.' }
 foreach ($required in @('Runtime\LICENSE.txt', 'Runtime\ThirdPartyNotices.txt', "Runtime\host\fxr\$runtimeVersion\hostfxr.dll", "Runtime\shared\Microsoft.NETCore.App\$runtimeVersion\coreclr.dll", "Runtime\shared\Microsoft.WindowsDesktop.App\$runtimeVersion\PresentationFramework.dll")) {
     if (!$targetPaths.ContainsKey($required)) { throw "Missing private runtime file: $required" }
 }

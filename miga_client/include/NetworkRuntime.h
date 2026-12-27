@@ -12,7 +12,11 @@ public:
     NetworkRuntime(ConfigManager* configuration, Logger* logger);
     ~NetworkRuntime();
     bool Start();
-    bool StartFromConfig();
+    bool StartFromConfig(bool winpk = false);
+    static const char* ProbeCapture();
+    bool CaptureFailed() const;
+    bool CaptureReceiving() const;
+    bool CaptureSending() const;
     unsigned long Stop();
     void EnableServiceHistory();
     bool ReloadConfig(const std::string& path, std::string* revision = nullptr);

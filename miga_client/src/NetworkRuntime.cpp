@@ -15,7 +15,7 @@ void TranslateDirect(uint8_t* bytes, const PacketView& view, PacketContext& addr
     CalculateChecksums(bytes, view.length, &address);
 }
 
-void RejectConnection(const Packet& packet, WinDivertPacketIo& io, bool established) {
+void RejectConnection(const Packet& packet, NetworkPacketIo& io, bool established) {
     const auto& view = packet.view;
     const auto& tuple = view.tuple;
     if (!packet.address.Outbound || tuple.ipv6 || (tuple.protocol != 6 && tuple.protocol != 17)) return;
@@ -52,6 +52,7 @@ void RejectConnection(const Packet& packet, WinDivertPacketIo& io, bool establis
     Write32(data + 16, tuple.localIp);
     PacketContext address{};
     address.Network = packet.address.Network;
+    address.link = packet.address.link;
     if (CalculateChecksums(data, length, &address))
         io.SendDirect(data, length, address);
 }
@@ -212,14 +213,23 @@ void NetworkRuntime::RememberNegotiatedProfiles(std::unordered_set<std::string>&
 }
 
 NetworkRuntime::~NetworkRuntime() = default;
-bool NetworkRuntime::StartFromConfig() {
+bool NetworkRuntime::StartFromConfig(bool winpk) {
     impl_->restartRules.reset();
-    return Start();
+    try { if (impl_->Start(winpk)) return true; } catch (...) { impl_->Error("runtime_start_failed", ERROR_NOT_ENOUGH_MEMORY); }
+    impl_->Stop();
+    return false;
 }
 bool NetworkRuntime::Start() {
-    try { if (impl_->Start()) return true; } catch (...) { impl_->Error("runtime_start_failed", ERROR_NOT_ENOUGH_MEMORY); }
-    impl_->Stop(); return false;
+    try { if (impl_->Start(false)) return true; } catch (...) { impl_->Error("runtime_start_failed", ERROR_NOT_ENOUGH_MEMORY); }
+    impl_->Stop();
+    return false;
 }
+const char* NetworkRuntime::ProbeCapture() {
+    try { return WinpkPacketIo::Probe(); } catch (...) { return "unknown"; }
+}
+bool NetworkRuntime::CaptureFailed() const { return impl_->packetIo.Failed(); }
+bool NetworkRuntime::CaptureReceiving() const { return impl_->packetIo.Receiving(); }
+bool NetworkRuntime::CaptureSending() const { return impl_->packetIo.Sending(); }
 unsigned long NetworkRuntime::Stop() { return impl_->Stop(); }
 void NetworkRuntime::EnableServiceHistory() { impl_->syntheticDns.EnableServiceHistory(); }
 bool NetworkRuntime::ReloadConfig(const std::string& path, std::string* revision) { return impl_->Reload(path, revision); }
@@ -228,6 +238,12 @@ bool NetworkRuntime::IsRunning() const { return impl_->running.load() && WaitFor
 NetworkRuntime::Impl::Impl(ConfigManager* source, Logger* output) : initial(source), logger(output), syntheticDns(output) {
     packetIo.tunnel.SetSubmissionHandler([this](auto packets, auto submitted) {outboundDelay.Record(packets, submitted);});
     packetIo.reinject.SetSubmissionHandler([this](auto packets, auto submitted) {inboundDelay.Record(packets, submitted);});
+    packetIo.winpkOutbound = [this](auto packets, auto submitted) {outboundDelay.Record(packets, submitted);};
+    packetIo.winpkInbound = [this](auto packets, auto submitted) {inboundDelay.Record(packets, submitted);};
+    packetIo.captureLost = [this] {
+        Halt();
+        Error("winpk_capture_lost", ERROR_DEVICE_NOT_AVAILABLE);
+    };
 }
 
 void NetworkRuntime::Impl::PacketDelays::Record(std::span<const AsyncTunnelSender::Timing> packets,
@@ -294,7 +310,7 @@ void NetworkRuntime::Impl::Halt() {
     networkCommands.Close(); classifierCommands.Close(); windowsCommands.Close(); socketCommands.Close();
 }
 
-void NetworkRuntime::Impl::SeedSockets() {
+void NetworkRuntime::Impl::SeedSockets(bool verifyExistingIpv4) {
     LARGE_INTEGER timestamp{}; QueryPerformanceCounter(&timestamp);
     uint64_t endpoint = 0;
     std::vector<SocketTuple> existingTcp;
@@ -313,7 +329,7 @@ void NetworkRuntime::Impl::SeedSockets() {
     }
     QueryPerformanceCounter(&timestamp);
     for (const auto& tuple : existingTcp)
-        if (!SyntheticAddress(tuple.remoteIp)) flows.Seed(tuple, timestamp.QuadPart, Clock::now());
+        if (!SyntheticAddress(tuple.remoteIp)) flows.Seed(tuple, timestamp.QuadPart, Clock::now(), verifyExistingIpv4);
 }
 
 void NetworkRuntime::Impl::ConfigureProbes() {
@@ -2261,7 +2277,10 @@ void NetworkRuntime::Impl::ApplyPrepared() {
 void NetworkRuntime::Impl::NetworkLoop() {
     std::array<PacketIo::Receive, 2> receive{PacketIo::Receive(packetIo), PacketIo::Receive(packetIo)};
     size_t index = 0;
-    if (!Issue(receive[index])) {Halt(); return;}
+    const bool useWinpk = packetIo.UsingWinpk();
+    if (!useWinpk && !Issue(receive[index])) {Halt(); return;}
+    auto checkWinpk = Clock::now();
+    auto observedRoute = windowsRoutes.Revision();
     size_t consecutiveBatchErrors = 0;
     uint64_t totalBatchErrors = 0;
     while (WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) {
@@ -2280,6 +2299,24 @@ void NetworkRuntime::Impl::NetworkLoop() {
             DrainReady(); ExpireWaiting(); DrainSessions();
             if (Clock::now() >= routeResumeAt) ResumeRoutes();
         }
+        if (useWinpk) {
+            const auto now = Clock::now();
+            const auto routeRevision = windowsRoutes.Revision();
+            if (now >= checkWinpk || routeRevision != observedRoute) {
+                if (!packetIo.winpk.Check() || !packetIo.winpk.TopologyUnchanged()) {
+                    packetIo.Fail();
+                    break;
+                }
+                packetIo.winpk.InvalidatePath();
+                observedRoute = routeRevision;
+                checkWinpk = now + std::chrono::milliseconds(500);
+            }
+            if (!prepared && !packetIo.ReadWinpk([&](auto* bytes, auto length, auto context, auto observed) {
+                if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return false;
+                PacketReceived(bytes, length, context, observed);
+                return WaitForSingleObject(stop, 0) == WAIT_TIMEOUT;
+            })) break;
+        }
         auto& current = receive[index];
         if (const auto error = packetIo.Poll(current); error != ERROR_SUCCESS) {
             if (error == ERROR_NO_DATA && AdvanceReader()) {
@@ -2291,7 +2328,7 @@ void NetworkRuntime::Impl::NetworkLoop() {
                 Error("network_receive_failed", error);
             break;
         }
-        if (current.Ready() && !prepared) {
+        if (!useWinpk && current.Ready() && !prepared) {
             const auto filled = index;
             index ^= 1;
             if (!Issue(receive[index])) break;
@@ -2300,6 +2337,7 @@ void NetworkRuntime::Impl::NetworkLoop() {
             BatchScope senders(packetIo.reinject, packetIo.tunnel, logger);
 
             const auto [addressCount, parsed, invalid] = batch.Validate();
+            if (parsed) packetIo.RecordReceive();
             batch.Visit(parsed, [this](auto* bytes, auto length, auto context, auto observed) {
                 PacketReceived(bytes, length, context, observed);
             });
@@ -2338,19 +2376,25 @@ void NetworkRuntime::Impl::NetworkLoop() {
         if (!sessionWaiting.empty()) wait = (std::min)(wait, DWORD(20));
         if (!readyWaiting.empty() && !prepared) wait = 0;
         if (!classificationRetries.empty() && !prepared) wait = (std::min)(wait, DWORD(1));
-        HANDLE events[]{stop, receive[index].Event(), networkCommands.Event()};
-        if (receive[index].Ready()) WaitForSingleObject(stop, wait);
-        else WaitForMultipleObjects(3, events, FALSE, wait);
+        if (useWinpk) {
+            HANDLE events[]{stop, networkCommands.Event(), packetIo.winpk.Event()};
+            WaitForMultipleObjects(prepared ? 2 : 3, events, FALSE, (std::min)(wait, DWORD(500)));
+        } else {
+            HANDLE events[]{stop, receive[index].Event(), networkCommands.Event()};
+            if (receive[index].Ready()) WaitForSingleObject(stop, wait);
+            else WaitForMultipleObjects(3, events, FALSE, wait);
+        }
     }
     Halt();
     for (auto& item : receive) item.Cancel();
     packetIo.tunnel.RequestStop(); packetIo.reinject.RequestStop(); packetIo.tunnel.Drain(); packetIo.reinject.Drain();
 }
 
-bool NetworkRuntime::Impl::Start() {
+bool NetworkRuntime::Impl::Start(bool winpk) {
     if (running.load() && WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) return true;
     if (!stop) return false;
     if (Stop() != ERROR_SUCCESS) return false;
+    packetIo.ResetStatus();
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
     winsock = true;
@@ -2381,23 +2425,32 @@ bool NetworkRuntime::Impl::Start() {
     if (socket == INVALID_HANDLE_VALUE) {Error("socket_open_failed", GetLastError()); return false;}
     ConfigureProbes();
     socketThread = std::thread([this] {try {SocketLoop();} catch (...) {Error("socket_thread_failed", ERROR_NOT_ENOUGH_MEMORY); Halt();}});
-    SeedSockets();
+    SeedSockets(winpk);
     if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return false;
-    if (packetIo.OpenSend()) {
-        if (!packetIo.AddReader(DirectIp::Filter)) {
-            if (const auto error = packetIo.CloseSend(); error != ERROR_SUCCESS) {
-                Error("divert_close_failed", error);
-                return false;
-            }
-        } else {
-            installed.broad = true;
-            UpdateReader(*config);
-            if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return false;
+    if (winpk) {
+        const auto state = packetIo.OpenWinpk();
+        if (std::strcmp(state, "ready")) {
+            logger->log(LOGGER_LEVEL_ERROR, std::string("winpk_open_failed state=") + state);
+            packetIo.Fail();
+            return false;
         }
-    }
-    if (!packetIo.Active() && !packetIo.OpenCombined(DirectIp::Filter)) {
-        Error("network_open_failed", GetLastError());
-        return false;
+    } else {
+        if (packetIo.OpenSend()) {
+            if (!packetIo.AddReader(DirectIp::Filter)) {
+                if (const auto error = packetIo.CloseSend(); error != ERROR_SUCCESS) {
+                    Error("divert_close_failed", error);
+                    return false;
+                }
+            } else {
+                installed.broad = true;
+                UpdateReader(*config);
+                if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return false;
+            }
+        }
+        if (!packetIo.Active() && !packetIo.OpenCombined(DirectIp::Filter)) {
+            Error("network_open_failed", GetLastError());
+            return false;
+        }
     }
     packetIo.reinject.SetErrorHandler([this](DWORD code) {Error("reinject_send_failed", code);});
     packetIo.tunnel.SetErrorHandler([this](DWORD code) {Error("tunnel_send_failed", code);});

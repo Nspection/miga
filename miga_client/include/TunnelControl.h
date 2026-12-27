@@ -8,6 +8,7 @@ namespace miga::service {
 constexpr DWORD Reload = 128;
 constexpr DWORD Connect = 129;
 constexpr DWORD Disconnect = 130;
+constexpr DWORD ConnectWithCapture = 131;
 constexpr wchar_t ControlKey[] = L"SOFTWARE\\MIGA\\Tunnel";
 
 inline std::wstring ReadSetting(const wchar_t* name) {

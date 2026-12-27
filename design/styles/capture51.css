@@ -1,0 +1,61 @@
+#lab51 {margin:0 0 12px}
+#lab51 a {color:inherit}
+body.demo51 {min-width:855px;background:#e3ebf3;color:#213448;margin:0;font:14px "Segoe UI",sans-serif}
+body.demo51:has(.w1412-app[data-theme=dark]) {background:#151d29;color:#e7eef9}
+.demo51 > :not(.host-main),.demo51 .host-main > :not(#lab51,#stagePaper),.demo51 .host-harness {display:none!important}
+.demo51 .host-main {padding:0;width:fit-content;margin:0 auto}
+.demo51 #stagePaper {display:block;min-height:0;background:none;border:0;margin:0;padding:0;width:fit-content}
+.demo51 #lab51 {display:flex;align-items:center;gap:10px;padding:14px 0;margin:0}
+#lab51 strong {margin-right:auto;font-size:16px}
+#lab51 small {display:block;font-weight:400;font-size:12px;opacity:.86}
+#lab51 :is(button,select) {font:inherit;color:inherit;background:transparent;border:1px solid #8394ab90;border-radius:6px;padding:7px 10px;cursor:pointer}
+#lab51 select {width:229px}
+#lab51 option {background:white;color:#222}
+#lab51 :is(button,select):hover {background:#8394ab25}
+#lab51 button:disabled {opacity:.5;cursor:default}
+.demo51 .w1412-window {position:relative}
+.c51,.c51-dialog {font:14px/20px "Segoe UI",sans-serif;color:var(--w-text)}
+.c51 {margin-top:14px;border-top:1px solid var(--w-card-stroke);padding-top:12px}
+.c51 header,.c51 footer,.c51-dialog footer {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.c51 header {justify-content:space-between;margin-bottom:6px}
+.c51 :is(b,strong),.c51-dialog b {font-weight:600}
+.c51 strong {font-size:16px}
+.c51 :is(button),.c51-dialog button {font:14px "Segoe UI";background:var(--w-site-button);border:1px solid var(--w-outline);color:var(--w-text);border-radius:5px;min-height:32px;padding:4px 12px;cursor:pointer}
+:is(.c51,.c51-dialog) button:hover {background:var(--w-hover)}
+:is(.c51,.c51-dialog) button:focus-visible {outline:2px solid var(--w-accent);outline-offset:2px}
+.c51 dl,.c51-dialog dl {display:grid;grid-template-columns:auto 1fr;gap:5px 16px;margin:0}
+:is(.c51,.c51-dialog) dt,.c51-dialog p,.c51-dialog small,.c51 small {color:var(--w-text-secondary)}
+:is(.c51,.c51-dialog) dd {margin:0;font-weight:600}
+:is(.c51,.c51-dialog) small {font-size:13px;font-weight:400}
+.c51 footer:not(:empty) {margin-top:10px}
+.c51-msg {margin-top:9px;line-height:19px;font-size:13px}
+.c51-warn {background:#efa71119;border-left:3px solid #d4930a;border-radius:3px;padding:8px 10px}
+.c51-shade {position:absolute;inset:0;z-index:1000;background:#0007;display:grid;place-items:center}
+.c51-dialog {background:var(--w-site-card);border:1px solid var(--w-card-stroke);width:450px;box-shadow:0 12px 48px #0005;border-radius:9px;overflow:hidden}
+.c51-dialog article {padding:20px 24px}
+.c51-dialog h2 {font-size:20px;line-height:26px;font-weight:600;margin:0 0 10px}
+.c51-dialog p {margin:9px 0 0}
+.c51-dialog label {display:flex;align-items:center;padding:10px 12px;gap:12px;border-radius:5px;border:1px solid var(--w-outline);cursor:pointer;margin-top:9px}
+.c51-dialog label:has(:checked) {background:color-mix(in srgb,var(--w-accent) 9%,transparent);border-color:var(--w-accent)}
+.c51-dialog input {margin:0;width:18px;height:18px;accent-color:var(--w-accent)}
+.c51-dialog label:has(:disabled) {opacity:.65;cursor:default}
+.c51-dialog footer {justify-content:flex-end;padding:15px 24px;background:var(--w-bg)}
+.c51-dialog footer button {min-width:110px}
+.c51-dialog footer .primary51 {background:var(--w-accent);color:var(--w-bg);border-color:transparent}
+.c51-dialog .primary51:hover {filter:brightness(.92)}
+.c51-dialog button:disabled {opacity:.5;cursor:default}
+/* MIGA-51. Match the 984 × 562 MSI settings reference within this scenario only. */
+.c51 header strong {margin-right:auto}
+.demo51 .w1412-pref-connection :is(.w1412-pref-inline-row,.w1412-pref-field,.w1412-pref-check,.w1412-pref-diag-statusline,.w1412-pref-logline,select,button,input,.c51) {font-size:12px}
+.demo51 .w1412-pref-connection .w1412-pref-field {margin-top:0}
+.demo51 .w1412-pref-connection .w1412-pref-inline-row input {height:32px;padding-left:12px}
+.demo51 .w1412-pref-connection .w1412-pref-help {width:16px;height:16px}
+.demo51 .w1412-pref-connection .w1412-pref-logline label {white-space:nowrap}
+.demo51 .w1412-pref-connection .w1412-pref-logline button {padding-inline:10px;white-space:nowrap}
+.demo51 .w1412-pref-connection .c51 {font-size:13px}
+.demo51 [data-theme=light] .w1412-pref-connection {
+  --w-input-border:#ededed;--w-input-bg:#fff;--w-card-stroke:#e5e5e5;--w-site-card:#fafafa;
+  --w-text:#303030;--w-outline:#ededed;--w-text-secondary:#555;--w-vps-secondary:#676767;
+}
+.demo51 [data-theme=light] .w1412-pref-connection :is(button:not(.w1412-pref-help,.w1412-pref-refresh),input[type=text],select) {border-bottom-color:#ccc}
+.demo51 [data-theme=light] .w1412-pref-connection input[type=checkbox] {accent-color:#0067c0}

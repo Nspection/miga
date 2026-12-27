@@ -27,6 +27,11 @@ namespace MIGA_Agent
         protected override async void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            if (e.Args is [CaptureControl.ResetSwitch, var revision])
+            {
+                Shutdown(CaptureControl.ResetOffline(revision));
+                return;
+            }
             if (e.Args is [WindowsServiceControl.Switch, var action])
             {
                 Shutdown(WindowsServiceControl.Run(action));

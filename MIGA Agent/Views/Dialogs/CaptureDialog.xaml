@@ -1,0 +1,74 @@
+<Window x:Class="MIGA_Agent.Views.Dialogs.CaptureDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="#77000000" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" FontSize="14"
+        Title="Перехват трафика" Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+    <Window.Resources>
+        <Style x:Key="Option" TargetType="Border">
+            <Setter Property="Margin" Value="0,9,0,0"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Child.IsChecked, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+                    <Setter Property="Background" Value="#170067C0"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Explanation" TargetType="TextBlock">
+            <Setter Property="Margin" Value="0,9,0,0"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+        </Style>
+    </Window.Resources>
+    <Border VerticalAlignment="Center" Width="450" CornerRadius="9" BorderThickness="1"
+            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}">
+        <DockPanel KeyboardNavigation.TabNavigation="Cycle">
+            <Border DockPanel.Dock="Bottom" Padding="24,15" CornerRadius="0,0,9,9" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="Save" Content="Сохранить" Click="SaveClick" MinWidth="110" MinHeight="32" Margin="0,0,8,0"
+                            Background="{DynamicResource MigaPrimaryActionBrush}" Foreground="{DynamicResource MigaPrimaryTextBrush}"
+                            Template="{StaticResource PrimaryActionTemplate}">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".5"/></Trigger></Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button x:Name="Cancel" Content="Отмена" IsCancel="True" MinWidth="110" MinHeight="32"/>
+                </StackPanel>
+            </Border>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel Margin="24,20">
+                    <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                    <StackPanel x:Name="Options">
+                        <TextBlock TextWrapping="Wrap" Text="Только на этом ПК, со следующего подключения. Другие настройки и текущий сеанс не изменятся."/>
+                        <Border Style="{StaticResource Option}">
+                            <RadioButton x:Name="Divert" GroupName="Capture" Padding="12,10" Checked="OptionChanged" AutomationProperties.Name="WinDivert">
+                                <StackPanel>
+                                    <TextBlock Text="WinDivert" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Проверенный вариант · По умолчанию" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                            </RadioButton>
+                        </Border>
+                        <Border Style="{StaticResource Option}">
+                            <RadioButton x:Name="Filter" GroupName="Capture" Padding="12,10" Checked="OptionChanged" AutomationProperties.Name="WinpkFilter">
+                                <StackPanel>
+                                    <TextBlock Text="WinpkFilter" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Экспериментальный вариант" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                            </RadioButton>
+                        </Border>
+                    </StackPanel>
+                    <Grid x:Name="Rows">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    </Grid>
+                    <TextBlock x:Name="Hint" Style="{StaticResource Explanation}"/>
+                    <TextBlock x:Name="ReturnHint" Style="{StaticResource Explanation}" Text="Вернуться на WinDivert можно в любой момент. Драйвер WinpkFilter останется на компьютере."/>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

@@ -144,11 +144,16 @@ namespace MIGA_Agent.Services
         public ServiceControllerStatus? GetStatus() => GetTunnelState().State;
 
         public (ServiceControllerStatus? State, bool CleanupPending) GetTunnelState()
+            => GetTunnelState(out _);
+
+        internal (ServiceControllerStatus? State, bool CleanupPending) GetTunnelState(out ulong sequence)
         {
+            sequence = 0;
             if (QueryStatus() is not { } service) return (null, false);
             if (service.State is ServiceControllerStatus.StartPending or ServiceControllerStatus.StopPending)
                 return (service.State, false);
             var tunnel = ReadTunnel(service);
+            sequence = tunnel.Sequence;
             return (tunnel.State, tunnel.CleanupPending);
         }
 
@@ -167,7 +172,13 @@ namespace MIGA_Agent.Services
             if (before.State != pending)
             {
                 using var controller = new ServiceController(ServiceName);
-                controller.ExecuteCommand(command);
+                try { controller.ExecuteCommand(command == 129 ? 131 : command); }
+                catch (InvalidOperationException ex) when (command == 129 &&
+                    ex.InnerException is Win32Exception { NativeErrorCode: 1052 or 120 })
+                {
+                    // A legacy service explicitly rejected the new control. Never retry on a timeout.
+                    controller.ExecuteCommand(129);
+                }
             }
 
             var elapsed = Stopwatch.StartNew();

@@ -17,6 +17,15 @@ void AsyncTunnelSender::SetErrorHandler(ErrorHandler handler) { error_ = std::mo
 
 void AsyncTunnelSender::SetSubmissionHandler(Submission handler) { submitted_ = std::move(handler); }
 
+void AsyncTunnelSender::SetCompletionFlag(std::atomic<bool>* flag) { completionFlag_ = flag; }
+
+void AsyncTunnelSender::RecordSuccessfulSend() {
+    if (!completionFlag_) return;
+    if (!completionFlag_->load(std::memory_order_relaxed))
+        completionFlag_->store(true, std::memory_order_release);
+    completionFlag_ = nullptr;
+}
+
 bool AsyncTunnelSender::Reset() {
     batching_.store(false, std::memory_order_relaxed);
     batchData_.clear();
@@ -137,7 +146,10 @@ bool AsyncTunnelSender::Submit(HANDLE handle, const uint8_t* data, size_t size, 
         if (completion) slot.completion = std::move(*completion);
         slot.pending = true;
     } else if (slot.submitted != size) return Fail(count, ERROR_WRITE_FAULT);
-    else counters_.directCompleted += directCount;
+    else {
+        counters_.directCompleted += directCount;
+        RecordSuccessfulSend();
+    }
     counters_.directSubmitted += directCount;
     if (measured) submitted_(timing, began);
     return true;
@@ -173,7 +185,10 @@ void AsyncTunnelSender::Complete(Slot& slot, bool wait) {
     } else if (slot.sent != slot.data.size()) error = ERROR_WRITE_FAULT;
     slot.pending = false;
     const auto success = error == ERROR_SUCCESS;
-    if (success) counters_.directCompleted += slot.directCount;
+    if (success) {
+        counters_.directCompleted += slot.directCount;
+        RecordSuccessfulSend();
+    }
     else Fail(slot.count, error);
     if (slot.completion) {
         auto notify = std::move(slot.completion);

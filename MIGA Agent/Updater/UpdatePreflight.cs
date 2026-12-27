@@ -17,7 +17,8 @@ namespace MIGA_Agent.Updater
 
     public sealed record TunnelServices(bool ClientRunning, bool DriverRunning, string ClientState, string DriverState,
         bool TunnelActive = false, bool TunnelStateKnown = true, bool LegacyClient = false,
-        bool? TunnelStartupMode = null, ServiceStartMode? WindowsStartMode = null, uint? ClientProcessId = null);
+        bool? TunnelStartupMode = null, ServiceStartMode? WindowsStartMode = null, uint? ClientProcessId = null,
+        ulong TunnelSequence = 0);
 
     public sealed record FreeSpaceCheck(bool Ok, long Required, long Available, string? Detail);
 
@@ -173,11 +174,13 @@ namespace MIGA_Agent.Updater
                     return new TunnelServices(true, driver.Running, client.State, driver.State, true, LegacyClient: true,
                         TunnelStartupMode: tunnelStartupMode, WindowsStartMode: windowsStartMode, ClientProcessId: processId);
 
-                var tunnel = service.GetTunnelState();
+                // Recovery can replace the adapter while both snapshots still say Running.
+                var tunnel = service.GetTunnelState(out var sequence);
                 return new TunnelServices(true, driver.Running, client.State, driver.State,
                     tunnel.State == ServiceControllerStatus.Running,
                     !tunnel.CleanupPending && tunnel.State is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped,
-                    TunnelStartupMode: tunnelStartupMode, WindowsStartMode: windowsStartMode, ClientProcessId: processId);
+                    TunnelStartupMode: tunnelStartupMode, WindowsStartMode: windowsStartMode, ClientProcessId: processId,
+                    TunnelSequence: sequence);
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
                 or UnauthorizedAccessException or IOException or System.Security.SecurityException)

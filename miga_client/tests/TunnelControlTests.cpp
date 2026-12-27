@@ -12,7 +12,9 @@ std::condition_variable changed;
 std::wstring mode;
 std::wstring state;
 std::string events;
-bool running = false;
+std::atomic<bool> running{false};
+std::atomic<bool> failed{false};
+bool driverReady = false;
 bool configured = false;
 bool flushOk = true;
 int transientFailures = 0;
@@ -32,14 +34,21 @@ void Await(const std::wstring& expected) {
 }
 
 namespace miga::service {
-std::wstring TestRead(const wchar_t*) { return mode; }
+std::wstring choice;
+std::wstring captureStart;
+std::wstring TestRead(const wchar_t* name) {
+    if (std::wstring(name) == L"CaptureStart") return captureStart;
+    return std::wstring(name) == L"CaptureChoice" ? choice : mode;
+}
 DWORD TestWrite(const wchar_t* name, const std::wstring& value) {
     std::lock_guard lock(gate);
     if (std::wstring(name) == L"Mode") {
         if (!writeOk) return ERROR_ACCESS_DENIED;
         mode = value;
     }
-    else state = value;
+    else if (std::wstring(name) == L"CaptureChoice") choice = value;
+    else if (std::wstring(name) == L"CaptureStart") captureStart = value;
+    else if (std::wstring(name) == L"Status") state = value;
     changed.notify_one();
     return ERROR_SUCCESS;
 }
@@ -62,7 +71,11 @@ NetworkRuntime::NetworkRuntime(ConfigManager*, Logger*) {}
 NetworkRuntime::~NetworkRuntime() = default;
 void NetworkRuntime::EnableServiceHistory() {}
 bool NetworkRuntime::Start() { return false; }
-bool NetworkRuntime::StartFromConfig() { events += "start "; running = true; return true; }
+bool NetworkRuntime::StartFromConfig(bool filter) { events += filter ? "filter " : "start "; running = true; return true; }
+const char* NetworkRuntime::ProbeCapture() { return driverReady ? "ready" : "missing"; }
+bool NetworkRuntime::CaptureFailed() const { return failed; }
+bool NetworkRuntime::CaptureReceiving() const { return running; }
+bool NetworkRuntime::CaptureSending() const { return false; }
 unsigned long NetworkRuntime::Stop() {
     events += "stop ";
     running = false;
@@ -178,6 +191,49 @@ int main() {
     Check(mode == L"stopped", "manual disconnect must clear VPN intent");
     restarted.RequestStop();
     Check(retry.get() == ERROR_SUCCESS, "shutdown after failed restart");
+    using miga::service::CaptureChoice;
+    using miga::service::choice;
+    Check(CaptureChoice::Parse(L"1:7:winpkfilter:0").WantsFilter(), "valid preference rejected");
+    Check(!CaptureChoice::Parse(L"1:7:winpkfilter:1").WantsFilter(), "held preference retried");
+    for (const auto* bad : {L"",L"2:7:winpkfilter:0",L"1:-1:winpkfilter:0",L"1:3x:winpkfilter:0",L"1:2:windivert:1",L"1:3:winpkfilter:00"})
+        Check(!CaptureChoice::Parse(bad).revision, "corrupt preference accepted");
+    state.clear(); mode = L"stopped"; configured = true; choice = L"1:9:winpkfilter:0";
+    CMigaClient fallback;
+    auto run = std::async(std::launch::async, [&] { return fallback.RunService([] { return true; }, [] {}); });
+    Await(L":1:1:0");
+    Check(!fallback.RequestTunnelCommand(131), "versioned connect rejected");
+    Await(L":3:4:0");
+    Check(running && choice == L"1:10:winpkfilter:1", "missing filter did not hold preference and restore WinDivert");
+    Check(!fallback.RequestTunnelCommand(130), "stop rejected");
+    Await(L":5:1:0");
+    fallback.RequestStop();
+    Check(run.get() == ERROR_SUCCESS, "fallback shutdown");
+    state.clear(); events.clear(); mode = L"running"; driverReady = true;
+    choice = L"1:11:winpkfilter:0";
+    CMigaClient recovered;
+    auto resumed = std::async(std::launch::async, [&] { return recovered.RunService([] { return true; }, [] {}); });
+    Await(L":3:4:0");
+    Check(events == "filter flush " && choice == L"1:13:winpkfilter:0", "restart lost adapter preference");
+    failed = true;
+    running = false;
+    Await(L":5:4:0");
+    Check(events == "filter flush stop flush start flush " && choice == L"1:14:winpkfilter:1",
+        "active capture loss must release before fallback and prevent repeated attempts");
+    Check(!recovered.RequestTunnelCommand(130), "manual disconnect after recovery rejected");
+    Await(L":7:1:0");
+    recovered.RequestStop();
+    Check(resumed.get() == ERROR_SUCCESS && mode == L"stopped", "manual off lost after recovery");
+    miga::service::CaptureSession session;
+    Check(session.Initialize(), "session boot");
+    nlohmann::json save = {{"id",std::string(32,'b')},{"action","save"},{"preference","windivert"},{"held",false},{"revision",14}};
+    auto yes = [] { return true; };
+    auto repeat = [&] { return session.Request(save, [] { return "missing"; }, yes, yes, yes); };
+    Check(repeat().at("ok") == true, "save failed");
+    Check(session.Publish("pending") && session.Publish("active","windivert","test"), "publish failed");
+    auto replay = repeat();
+    Check(replay.at("generation") == 1 && replay.at("snapshot").at("Revision") == 15, "stale replay or duplicate write");
+    choice = L"1:16:winpkfilter:0";
+    Check(repeat().at("error") == "conflict", "superseded request acknowledged");
     fs::current_path("..");
     Check(fs::remove(path), "receipt cleanup");
     std::cout << "Tunnel control, retries, DNS ordering, receipts and SCM shutdown passed\n";

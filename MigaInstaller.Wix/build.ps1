@@ -135,6 +135,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE.txt') -Destination $payload
     Copy-Item -LiteralPath $ServerOpenSslLicense -Destination (Join-Path $payload 'OpenSSL-LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ZXing-LICENSE.txt') -Destination $payload
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'miga_client\third_party\ndisapi\LICENSE') -Destination (Join-Path $payload 'NDISAPI-LICENSE.txt')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'MIGA-UPSTREAM-LICENSE.txt') -Destination $payload
     & $msbuild (Join-Path $PSScriptRoot 'ServiceState.vcxproj') /t:Build /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
     if ($LASTEXITCODE -ne 0) { throw 'Installer service-state helper build failed.' }
     & $msbuild (Join-Path $PSScriptRoot 'UpdateCA.vcxproj') /t:Build /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64

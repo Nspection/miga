@@ -21,7 +21,7 @@ public:
     struct Probe { FlowKey key; uint64_t id; Clock::time_point activity; OwnerRecord owner; uint64_t version; };
     using ProbeHandler = std::function<bool(std::vector<Probe>)>;
     void SetProbeHandler(ProbeHandler handler);
-    void Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_point now);
+    void Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_point now, bool verifyIpv4 = false);
     Decision Lookup(const PacketView& packet, int64_t timestamp, Clock::time_point now);
     bool Commit(const PacketView& packet, int64_t timestamp, const RouteDecision& decision, Clock::time_point now, const char** failure = nullptr);
     Decision Expire(const PacketView& packet, int64_t timestamp, Clock::time_point now);

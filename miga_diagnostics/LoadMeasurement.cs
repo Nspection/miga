@@ -172,14 +172,14 @@ public sealed partial class DiagnosticRunner
             {
                 stages.Add(("Приложение Windows отправило", sent.Snapshot()));
                 Add("Локальная служба перехватила", local, "captured"); Add("Локальная служба выбрала туннель", local, "selected");
-                Add("WinDivert подтвердил отправку", local, "wire_sent"); Add("Служба приняла", remote, "server_received");
+                Add("Локальная служба подтвердила отправку", local, "wire_sent"); Add("Служба приняла", remote, "server_received");
                 Add("Сервер записал в TUN", remote, "tun_written"); Add("Приложение сервера получило", remote, "app_received");
             }
             else
             {
                 Add("Приложение сервера отправило", remote, "app_sent"); Add("Сервер прочитал из TUN", remote, "tun_read");
                 Add("UDP-сокет подтвердил отправку", remote, "wire_sent"); Add("Локальная служба приняла", local, "client_received");
-                Add("WinDivert подтвердил reinject", local, "reinject"); stages.Add(("Приложение Windows получило", application));
+                Add("Локальная служба подтвердила возврат пакета в сетевой стек", local, "reinject"); stages.Add(("Приложение Windows получило", application));
             }
             var detail = FormatLoad(stages, rate, settings, elapsed);
             detail += $"\nЗадержанных отправок >10 мс: {(direction == 0 ? late : remote["sender_late"]?.GetValue<long>() ?? 0)}. " +

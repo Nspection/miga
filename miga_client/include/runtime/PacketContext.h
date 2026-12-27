@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 
 namespace miga::runtime {
 // IP packet metadata shared with routing and DNS. Timestamp uses the QPC
@@ -19,5 +20,11 @@ struct PacketContext {
     bool IPChecksum : 1 = false;
     bool TCPChecksum : 1 = false;
     bool UDPChecksum : 1 = false;
+    struct {
+        std::array<uint8_t, 14> header{};
+        uint32_t destination = 0;
+        bool valid = false;
+        bool outbound = false;
+    } link;
 };
 }

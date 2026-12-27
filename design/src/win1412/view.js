@@ -61,7 +61,7 @@
     return `<aside class="w1412-sidebar" data-testid="shell-sidebar">
       <nav class="w1412-nav" aria-label="Разделы MIGA">${nav}</nav>
       <div class="w1412-side-footer">
-        <div class="w1412-version" data-testid="shell-version">Версия 1.4.12</div>
+        <div class="w1412-version" data-testid="shell-version">Версия ${M.capture51 ? "1.4.19" : "1.4.12"}</div>
         <button type="button" class="w1412-github-link" data-action="1412-github" data-testid="shell-github">GitHub</button>
         ${state.serversAdmin?.invitationRecovery ? '<button type="button" class="w1412-btn" data-action="1412-recover-invitation" data-testid="sidebar-recover">Продолжить импорт</button>' : ''}
         <div class="w1412-side-pending" ${info.lines.length || td.applyingConfiguration ? 'data-testid="sidebar-pending"' : 'hidden'}>

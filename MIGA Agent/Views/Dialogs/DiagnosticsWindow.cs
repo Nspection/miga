@@ -90,7 +90,7 @@ public sealed class DiagnosticsWindow : Window
         measurements.Children.Add(new TextBlock {Text = "Измерения", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4)});
         Grid.SetColumn(measurements, 1);
         groups.Children.Add(measurements);
-        foreach (var (key, label) in new[] {("capture", "Перехват WinDivert"), ("route", "Выбор маршрута"), ("first_leg", "Windows ↔ сервер"), ("tcp", "TCP и TLS за сервером"), ("udp", "UDP за сервером"), ("mss", "Подбор MSS"), ("speed", "Скорость M-Lab NDT7"), ("load", "Потери под нагрузкой"), ("ping", "UDP-пинг до сервера"), ("direct_ping", "Прямой UDP-пинг до STUN")})
+        foreach (var (key, label) in new[] {("capture", "Перехват пакетов"), ("route", "Выбор маршрута"), ("first_leg", "Windows ↔ сервер"), ("tcp", "TCP и TLS за сервером"), ("udp", "UDP за сервером"), ("mss", "Подбор MSS"), ("speed", "Скорость M-Lab NDT7"), ("load", "Потери под нагрузкой"), ("ping", "UDP-пинг до сервера"), ("direct_ping", "Прямой UDP-пинг до STUN")})
         {
             var selected = steps.Count < 5;
             var check = new CheckBox {Content = label, IsChecked = selected, MinHeight = 26, VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(8, 0, 0, 0)};

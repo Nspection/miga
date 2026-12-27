@@ -27,6 +27,8 @@ public:
     void Start(Status status = {}, Diagnostic diagnostic = {}, Compatibility compatibility = {}, Admin admin = {},
                PortsUpdated portsUpdated = {}, ControlEntryTarget controlEntryTarget = {}, OnlinePortsTarget onlinePortsTarget = {},
                BoundAdmin boundAdmin = {});
+    // Only the service-owned storage endpoint installs this operation.
+    std::function<std::string(const std::string&)> captureControl;
     void StartStorage();
     void Stop();
     static bool Load(const std::string& id, miga::v2::Invitation& invitation, uint16_t* entry=nullptr);

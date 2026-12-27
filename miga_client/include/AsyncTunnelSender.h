@@ -34,6 +34,7 @@ public:
     void SetApi(Api api);
     void SetErrorHandler(ErrorHandler handler);
     void SetSubmissionHandler(Submission handler);
+    void SetCompletionFlag(std::atomic<bool>* flag);
     bool Reset();
     void RequestStop();
     bool Send(HANDLE handle, const uint8_t* data, size_t size, const miga::runtime::PacketContext* addresses, size_t count,
@@ -95,4 +96,6 @@ private:
     Submission submitted_;
     bool Fail(size_t count, DWORD code = ERROR_SUCCESS);
     void Complete(Slot& slot, bool wait);
+    void RecordSuccessfulSend();
+    std::atomic<bool>* completionFlag_ = nullptr;
 };

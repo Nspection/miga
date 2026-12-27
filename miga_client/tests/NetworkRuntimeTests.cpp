@@ -2709,6 +2709,7 @@ struct NetworkRuntimeTests {
         runtime->config = std::make_shared<Configuration>(ConfigurationFixture());
         WinDivertPacketIoTestAccess::SendHandle(runtime->packetIo) = reinterpret_cast<HANDLE>(1); runtime->running.store(true);
         Check(runtime->packetIo.reinject.Reset() && runtime->packetIo.tunnel.Reset(), "send queues reset");
+        runtime->packetIo.ResetStatus();
         runtime->networkThread = std::thread([&] {runtime->NetworkLoop();});
 
         auto packet = MakePacket(false); packet.address.Outbound = 0;
@@ -2729,11 +2730,14 @@ struct NetworkRuntimeTests {
             return runtime->packetIo.reinject.BatchEnds() > reinjectEnds && runtime->packetIo.tunnel.BatchEnds() > tunnelEnds;
         }, "invalid first packet did not close both batches");
         Check(runtime->captured.load() == capturedAtStart, "invalid first packet reached the runtime");
+        Check(!runtime->packetIo.Receiving() && !runtime->packetIo.Sending(),
+            "an invalid receive cannot prove capture or send");
         Check(!runtime->packetIo.reinject.Batching() && !runtime->packetIo.tunnel.Batching(), "send queues stayed in batch mode");
         pending = WaitReceive(pending);
         CompleteReceive(pending, one, oneAddress);
         WaitFor([&] {
-            return runtime->captured.load() == capturedAtStart + 1 &&
+            return runtime->captured.load() == capturedAtStart + 1 && runtime->packetIo.Receiving() &&
+                runtime->packetIo.Sending() &&
                 runtime->packetIo.reinject.BatchEnds() > reinjectEnds + 1 &&
                 runtime->packetIo.tunnel.BatchEnds() > tunnelEnds + 1 &&
                 [&] {
@@ -2870,6 +2874,8 @@ struct NetworkRuntimeTests {
 
 #include "RouteIndexBenchmark.inl"
 
+#include "WinpkIoTests.inl"
+
 int main(int argc, char** argv) {
     assert(miga::v2::Initialize());
     if (argc == 3 && std::string_view(argv[1]) == "--route-index") {
@@ -2907,6 +2913,11 @@ int main(int argc, char** argv) {
         ConfigManager source(&logger);
         NetworkRuntimeTests::AdminLifecycle(logger, source);
         WSACleanup();
+        return 0;
+    }
+    if (option == "--winpk-io") {
+        WinpkIoTests();
+        std::cout << "Winpk packet I/O fixtures passed\n";
         return 0;
     }
     if (option == "--packet-io") {

@@ -1,0 +1,146 @@
+namespace {
+struct MockWinpk {
+    static inline HANDLE adapter = reinterpret_cast<HANDLE>(11);
+    static inline HANDLE activeEvent = nullptr;
+    static inline DWORD mode = 0, filters = 0;
+    static inline bool complete = true, release = true, registerEvent = true;
+    static inline unsigned offloadFamily = 0;
+    static inline unsigned activations = 0, sends = 0, reads = 0;
+    static inline std::array<uint8_t, 6> mac{2, 12, 5, 7, 10, 20};
+
+    static WinpkPacketIo::Api Api() {
+        WinpkPacketIo::Api api;
+        api.open = [](const TCHAR*) -> HANDLE { return reinterpret_cast<HANDLE>(1); };
+        api.close = [](HANDLE) { };
+        api.loaded = [](HANDLE) -> BOOL { return TRUE; };
+        api.version = [](HANDLE) -> DWORD { return MAKELONG(NDISRD_MAJOR_VERSION << 12, NDISRD_MINOR_VERSION); };
+        api.adapters = [](HANDLE, TCP_AdapterList* result) -> BOOL {
+            result->m_nAdapterCount = 1;
+            result->m_nAdapterHandle[0] = adapter;
+            std::copy(mac.begin(), mac.end(), result->m_czCurrentAddress[0]);
+            return TRUE;
+        };
+        api.filters = [](HANDLE, DWORD* count) -> BOOL { *count = filters; return TRUE; };
+        api.mode = [](HANDLE, ADAPTER_MODE* result) -> BOOL { result->dwFlags = mode; return TRUE; };
+        api.setMode = [](HANDLE, ADAPTER_MODE* request) -> BOOL {
+            ++activations;
+            mode = request->dwFlags;
+            return TRUE;
+        };
+        api.setEvent = [](HANDLE, HANDLE, HANDLE event) -> BOOL {
+            if ((event && !registerEvent) || (!event && !release)) return FALSE;
+            activeEvent = event;
+            return TRUE;
+        };
+        api.queueSize = [](HANDLE, HANDLE, DWORD* queued) -> BOOL { *queued = 0; return TRUE; };
+        api.addresses = [](ULONG, ULONG, PVOID, PIP_ADAPTER_ADDRESSES row, PULONG) -> ULONG {
+            static IP_ADAPTER_UNICAST_ADDRESS unicast{};
+            *row = {};
+            row->OperStatus = IfOperStatusUp;
+            row->IfType = IF_TYPE_ETHERNET_CSMACD;
+            row->PhysicalAddressLength = static_cast<ULONG>(mac.size());
+            std::copy(mac.begin(), mac.end(), row->PhysicalAddress);
+            row->IfIndex = row->Ipv6IfIndex = 7;
+            row->Luid.Value = 12;
+            row->Mtu = 1280;
+            row->FirstUnicastAddress = &unicast;
+            return NO_ERROR;
+        };
+        api.read = [](HANDLE, PETH_M_REQUEST batch) -> BOOL {
+            ++reads;
+            batch->dwPacketsSuccess = 1;
+            auto& frame = *batch->EthPacket[0].Buffer;
+            frame = {};
+            frame.m_dwDeviceFlags = PACKET_FLAG_ON_RECEIVE;
+            frame.m_Length = 34;
+            std::copy(mac.begin(), mac.end(), frame.m_IBuffer);
+            frame.m_IBuffer[6] = 4;
+            frame.m_IBuffer[12] = 8;
+            frame.m_IBuffer[14] = 0x45;
+            frame.m_IBuffer[17] = 20;
+            if (offloadFamily) {
+                const bool ipv6 = offloadFamily == 6;
+                frame.m_dwDeviceFlags = PACKET_FLAG_ON_SEND;
+                frame.m_Length = 1514;
+                auto* ip = frame.m_IBuffer + 14;
+                auto* tcp = ip + (ipv6 ? 40 : 20);
+                frame.m_IBuffer[12] = ipv6 ? 0x86 : 8;
+                frame.m_IBuffer[13] = ipv6 ? 0xdd : 0;
+                ip[0] = ipv6 ? 0x60 : 0x45;
+                ip[3] = 0;
+                ip[ipv6 ? 6 : 9] = IPPROTO_TCP;
+                tcp[12] = 0x50;
+                tcp[13] = 0x99; // CWR, ACK, PSH, FIN
+            }
+            return TRUE;
+        };
+        api.receive = [](HANDLE, PINTERMEDIATE_BUFFER* frames, DWORD count, DWORD* sent) -> BOOL {
+            assert(count == 1 && frames[0]->m_hAdapter == adapter);
+            assert(frames[0]->m_Length == 34 && frames[0]->m_dwDeviceFlags == PACKET_FLAG_ON_RECEIVE);
+            assert(frames[0]->m_IBuffer[6] == 4 && frames[0]->m_IBuffer[12] == 8 && frames[0]->m_IBuffer[14] == 0x45);
+            ++sends;
+            *sent = complete ? count : 0;
+            return TRUE;
+        };
+        return api;
+    }
+};
+
+void WinpkIoTests() {
+    WinpkPacketIo io;
+    io.api = MockWinpk::Api();
+    MockWinpk::filters = 1;
+    assert(std::string_view(io.Open()) == "busy");
+    assert(!MockWinpk::activations);
+    assert(io.Close() == ERROR_SUCCESS);
+    MockWinpk::filters = 0;
+    assert(std::string_view(io.Open(true)) == "ready");
+    assert(!MockWinpk::activations && !MockWinpk::activeEvent);
+    assert(io.Close() == ERROR_SUCCESS);
+
+    MockWinpk::activeEvent = reinterpret_cast<HANDLE>(13);
+    MockWinpk::registerEvent = false;
+    assert(std::string_view(io.Open()) == "unknown");
+    assert(io.Close() == ERROR_SUCCESS);
+    assert(MockWinpk::activeEvent == reinterpret_cast<HANDLE>(13) && !MockWinpk::activations);
+    MockWinpk::activeEvent = nullptr;
+    MockWinpk::registerEvent = true;
+    assert(std::string_view(io.Open()) == "ready");
+    assert(MockWinpk::activeEvent && MockWinpk::mode);
+    bool received = false;
+    assert(io.Read([](auto...) { assert(false); return false; }, received));
+    assert(!received && !MockWinpk::reads);
+    assert(SetEvent(MockWinpk::activeEvent));
+    assert(io.Read([&](uint8_t* ip, size_t length, PacketContext context, auto) {
+        assert(length == 20 && context.Timestamp && context.Network.IfIdx == 7);
+        assert(context.link.valid && !context.Outbound);
+        assert(io.Send(ip, length, &context, 1) == WinpkPacketIo::SendResult::Sent);
+        MockWinpk::complete = false;
+        assert(io.Send(ip, length, &context, 1) == WinpkPacketIo::SendResult::Failed);
+        return true;
+    }, received));
+    assert(received && MockWinpk::reads == 1 && MockWinpk::sends == 2);
+    for (unsigned family : {4u, 6u}) {
+        MockWinpk::offloadFamily = family;
+        size_t segments = 0;
+        const auto header = family == 6 ? 40u : 20u;
+        assert(SetEvent(MockWinpk::activeEvent));
+        assert(io.Read([&](uint8_t* ip, size_t length, PacketContext context, auto) {
+            assert(context.Outbound && context.IPv6 == (family == 6) && context.TCPChecksum);
+            assert(context.IPChecksum == (family == 4));
+            assert(length == (segments == 0 ? 1280 : 220 + header + 20));
+            assert(miga::v2::Get32(ip + header + 4) == (segments == 0 ? 0 : 1280 - header - 20));
+            assert(ip[header + 13] == (segments == 0 ? 0x90 : 0x19));
+            ++segments;
+            return true;
+        }, received));
+        assert(segments == 2);
+    }
+    MockWinpk::offloadFamily = 0;
+    MockWinpk::release = false;
+    assert(io.Close() == ERROR_DEVICE_NOT_AVAILABLE);
+    assert(!MockWinpk::mode && MockWinpk::activeEvent);
+    MockWinpk::release = true;
+    assert(io.Close() == ERROR_SUCCESS && !MockWinpk::activeEvent);
+}
+}
