@@ -6,6 +6,7 @@ namespace miga::runtime {
 class FlowTable {
 public:
     enum class Action { Send, Classify, Wait, Drop };
+    enum class ReplyConflict { None, Generation, Policy };
     struct Decision {
         Action action = Action::Classify;
         FlowRoute route;
@@ -24,7 +25,7 @@ public:
     bool Commit(const PacketView& packet, int64_t timestamp, const RouteDecision& decision, Clock::time_point now, const char** failure = nullptr);
     Decision Expire(const PacketView& packet, int64_t timestamp, Clock::time_point now);
     std::optional<uint32_t> Inbound(const PacketView& packet, int64_t timestamp, size_t server,
-        Clock::time_point now, bool reverse = false, bool* conflict = nullptr);
+        Clock::time_point now, bool reverse = false, ReplyConflict* conflict = nullptr);
     using KeepRoute = std::function<bool(const FlowKey&, const FlowRoute&, const OwnerRecord&, const RouteEvidence&)>;
     void RecheckRoutes(const KeepRoute& keep = {});
     bool StillRouted(const Packet& packet, const FlowRoute& route, Clock::time_point now);

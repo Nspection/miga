@@ -132,6 +132,124 @@
         assert(Read32(submissions.back().data() + 16) == ntohl(transportB->destination));
         submissions.resize(initialSubmissions);
         RouteChangeFakeIpTests(logger, source);
+        RouteChangeUdpReplyTests(logger, source);
+    }
+
+    static void RouteChangeUdpReplyTests(Logger& logger, ConfigManager& source) {
+        auto runtime = Fixture(logger, source);
+        runtime->config->dnsResolverReservedThrough = 0;
+        runtime->config->servers[0].rules.processRules = {"moved.exe", "blocked.exe", "steady.exe"};
+        runtime->config->Index();
+        const auto initial = submissions.size();
+        const auto seed = [&](Packet packet, const char* process, size_t server) {
+            const auto port = packet.view.tuple.localPort;
+            RouteDecision decision;
+            decision.owner = runtime->directory.Observe(packet.view.tuple,
+                std::make_shared<const SocketOwner>(SocketOwner{Identity(port, process), port, 100}), Clock::now());
+            decision.route = {server ? FlowRoute::Kind::Tunnel : FlowRoute::Kind::Direct, server};
+            assert(runtime->flows.Commit(packet.view, packet.address.Timestamp, decision, Clock::now()));
+            return packet;
+        };
+        const auto packet6 = [](uint16_t port) {
+            auto packet = MakePacket(false, port);
+            packet.address.IPv6 = 1;
+            auto& data = *packet.bytes;
+            data.assign(49, 0);
+            data[0] = 0x60; data[5] = 9; data[6] = 17; data[7] = 64;
+            data[8] = 0x20; data[9] = 1; data[23] = 8;
+            data[24] = 0x26; data[39] = 1;
+            Write16(data.data() + 40, port); Write16(data.data() + 42, 443);
+            Write16(data.data() + 44, 9);
+            assert(packet.view.Read(data.data(), data.size()));
+            return packet;
+        };
+        const auto moved = seed(MakePacket(false, 54201), "moved.exe", 1);
+        const auto blocked = seed(MakePacket(false, 54202), "blocked.exe", 1);
+        const auto steady = seed(MakePacket(false, 54203), "steady.exe", 1);
+        const auto directMoved = seed(MakePacket(false, 54204), "direct-moved.exe", 0);
+        const auto directBlocked = seed(MakePacket(false, 54205), "direct-blocked.exe", 0);
+        const auto directSteady = seed(MakePacket(false, 54206), "direct-steady.exe", 0);
+        const auto moved6 = seed(packet6(54211), "moved.exe", 1);
+        const auto blocked6 = seed(packet6(54212), "blocked.exe", 1);
+        const auto steady6 = seed(packet6(54213), "steady.exe", 1);
+        const auto directMoved6 = seed(packet6(54214), "direct-moved.exe", 0);
+        const auto directBlocked6 = seed(packet6(54215), "direct-blocked.exe", 0);
+        const auto directSteady6 = seed(packet6(54216), "direct-steady.exe", 0);
+        const auto resolver = MakePacket(false, 53000, 53);
+        runtime->directory.Observe(resolver.view.tuple,
+            std::make_shared<const SocketOwner>(SocketOwner{Identity(53000, "moved.exe"), 53000, 100}), Clock::now());
+        Receive(*runtime, resolver);
+        Pump(*runtime);
+        const auto cachedResolver = runtime->flows.Lookup(resolver.view, resolver.address.Timestamp, Clock::now());
+        assert(cachedResolver.action == FlowTable::Action::Send && cachedResolver.route.serverId == 1);
+        const auto systemResolver = seed(MakePacket(false, 53001, 53), "direct-blocked.exe", 0);
+        const auto query = DnsPacket(4321, false);
+        const auto registerDns = [&](size_t server) {
+            const auto packets = runtime->dns.Query(query, *runtime->config, "moved.exe", runtime->buffers, Clock::now());
+            assert(packets.size() == 1 && packets[0].ticket && packets[0].route.serverId == server);
+            return packets[0].ticket->id;
+        };
+        const auto previousDnsId = registerDns(1);
+        const auto inject = [&](Packet packet, size_t server, bool allowed) {
+            packet.address.Outbound = 0;
+            packet.address.Timestamp = 210;
+            const auto count = submissions.size();
+            if (server) runtime->Deliver(runtime->config->ById(server), {packet.bytes->data(), packet.bytes->size()},
+                {}, packet.address, Clock::now());
+            else Receive(*runtime, packet);
+            Pump(*runtime);
+            assert(submissions.size() == count + (allowed ? 1 : 0));
+            if (allowed) assert(!lastSubmissionOutbound);
+        };
+        const auto reply = [&](const Packet& flow, size_t server, bool allowed) {
+            auto packet = flow;
+            packet.bytes = std::make_shared<std::vector<uint8_t>>(*flow.bytes);
+            auto* bytes = packet.bytes->data();
+            if (flow.view.tuple.ipv6) std::swap_ranges(bytes + 8, bytes + 24, bytes + 24);
+            else std::swap_ranges(bytes + 12, bytes + 16, bytes + 16);
+            Write16(bytes + flow.view.header, flow.view.tuple.remotePort);
+            Write16(bytes + flow.view.header + 2, flow.view.tuple.localPort);
+            inject(packet, server, allowed);
+        };
+        reply(moved, 1, true);
+        reply(directMoved, 0, true);
+        reply(moved6, 1, true);
+        reply(directMoved6, 0, true);
+        Impl::Prepared reload;
+        reload.config = std::make_shared<Configuration>(*runtime->config);
+        ++reload.config->version;
+        reload.config->servers[0].rules.processRules = {"steady.exe"};
+        reload.config->servers[1].rules.processRules = {"moved.exe", "direct-moved.exe"};
+        reload.config->blockedRoutes.processRules = {"blocked.exe", "direct-blocked.exe"};
+        reload.config->Index();
+        reload.routes = runtime->routes;
+        runtime->prepared.emplace(std::move(reload));
+        runtime->ApplyPrepared();
+
+        reply(moved, 1, false);
+        reply(moved, 0, false);
+        reply(blocked, 1, false);
+        reply(directMoved, 0, false);
+        reply(directBlocked, 0, false);
+        reply(steady, 1, true);
+        reply(directSteady, 0, true);
+        reply(moved6, 1, false);
+        reply(moved6, 0, false);
+        reply(blocked6, 1, false);
+        reply(directMoved6, 0, false);
+        reply(directBlocked6, 0, false);
+        reply(steady6, 1, true);
+        reply(directSteady6, 0, true);
+        reply(MakePacket(false, 54207), 0, true);
+        reply(resolver, 1, false); // An opaque datagram from port 53 is still UDP.
+        inject(DnsPacket(previousDnsId, true), 1, false);
+        inject(DnsPacket(registerDns(2), true), 2, true);
+        assert(Read16(submissions.back().data() + 28) == 4321);
+        TunnelRouteCacheTestAccess::SetDnsPolicy(runtime->windowsRoutes, true);
+        auto systemReply = DnsPacket(4322, true);
+        Write16(systemReply.bytes->data() + 22, systemResolver.view.tuple.localPort);
+        inject(systemReply, 0, true);
+        submissions.resize(initial);
     }
 
     static void RouteChangeFakeIpTests(Logger& logger, ConfigManager& source) {

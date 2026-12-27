@@ -1036,6 +1036,16 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                 dnsOutput = dns.Query(packet, *current, processName, buffers, now, decision.route);
             }
         }
+        if (dnsQuery && (dnsOutput.empty() || (dnsOutput.size() == 1 && !dnsOutput.front().ticket))) {
+            DnsMessage message;
+            if (!message.Read(packet) || message.response) {
+                // Query selects the same exit for opaque traffic, but it has no DNS ticket.
+                // Record the datagram's route so subsequent replies are checked across reloads.
+                decision.route = dnsOutput.empty() ? FlowRoute{FlowRoute::Kind::Unavailable} : dnsOutput.front().route;
+                dnsQuery = false;
+                dnsOutput.clear();
+            }
+        }
         if (processName.empty() && owner && logger->isEnabled(LOGGER_LEVEL_DEBUG))
             processName = owner->owner->process->Name();
         networkCommands.Push([this, key, decision, dnsQuery, dnsOutput = std::move(dnsOutput),
@@ -1536,12 +1546,14 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRES
             Drop("full_routing_direct_inbound");
             return;
         }
-        bool conflict = false;
-        const bool tcp = view.tuple.protocol == 6;
-        if (auto original = flows.Inbound(view, address.Timestamp, 0, Clock::now(), tcp || config->dnsResolverEnabled, &conflict)) {
+        FlowTable::ReplyConflict conflict;
+        if (auto original = flows.Inbound(view, address.Timestamp, 0, Clock::now(), true, &conflict)) {
             TranslateDirect(bytes, view, address, *original, true);
         }
-        if (tcp && conflict) {Drop("tcp_reply_generation_conflict"); return;}
+        if (conflict != FlowTable::ReplyConflict::None) {
+            Drop(view.tuple.protocol == 6 ? "tcp_reply_generation_conflict" : "udp_reply_generation_conflict");
+            return;
+        }
         if (view.tuple.protocol == 17 && view.tuple.localPort == 53 && config->hasDomainRules) {
             DnsMessage message;
             const bool guarded = message.Read(bytes, view) && !message.addresses6.empty() && config->Domain(message.question);
@@ -1608,12 +1620,19 @@ void NetworkRuntime::Impl::Deliver(const Server* remote,DecodedPacket payload,st
     }
     const auto now = Clock::now();
     const bool legacyDnsResponse = !config->fullRoutingServerId && decoded.tuple.protocol == 17 && decoded.tuple.localPort == 53;
-    bool conflict = false;
-    const auto original = legacyDnsResponse ? flows.Reverse(decoded.IncomingTuple(), serverId, address.Timestamp, now)
-        : flows.Inbound(decoded, address.Timestamp, serverId, now, true, &conflict);
+    FlowTable::ReplyConflict conflict;
+    auto original = flows.Inbound(decoded, address.Timestamp, serverId, now, true, &conflict);
     const bool tcp = decoded.tuple.protocol == 6;
-    if (conflict && (tcp || (!config->fullRoutingServerId && decoded.tuple.protocol == 17 &&
-        !(diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.TracksPort(decoded.IncomingTuple()))))) {
+    bool registeredDnsPath = legacyDnsResponse;
+    if (legacyDnsResponse && conflict != FlowTable::ReplyConflict::None) {
+        DnsMessage message;
+        // A DNS reply still needs to match a query in DnsClassifier. Opaque UDP on port 53 has no exemption.
+        registeredDnsPath = message.Read(inner, decoded) && message.response;
+        if (registeredDnsPath) original = flows.Reverse(decoded.IncomingTuple(), serverId, address.Timestamp, now);
+    }
+    if (!registeredDnsPath && (conflict == FlowTable::ReplyConflict::Policy ||
+        (conflict == FlowTable::ReplyConflict::Generation && (tcp || (!config->fullRoutingServerId &&
+            !(diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.TracksPort(decoded.IncomingTuple()))))))) {
         Drop(tcp ? "tcp_reply_generation_conflict" : "udp_reply_generation_conflict");
         return;
     }
@@ -1632,7 +1651,7 @@ void NetworkRuntime::Impl::Deliver(const Server* remote,DecodedPacket payload,st
         }
         ClampMss(inner, decoded, maximum);
     }
-    if (legacyDnsResponse) {
+    if (registeredDnsPath) {
         Packet packet{buffers.Copy(inner, decoded.length), address, decoded, Clock::now(), capturedAt, false, true};
         if (!classifierCommands.TryPush([this, packet = std::move(packet), serverId]() mutable {
             auto active = published.load();
