@@ -62,6 +62,7 @@ public partial class RoutingEditor
         var snapshot = model.RoutingSnapshot();
         var conflicts = model.PlanLists().Conflicts;
         if (conflicts.Count == 0) return;
+        int originCount = conflicts.SelectMany(row => row.Origins).Select(origin => origin.Fingerprint).Distinct().Count();
         var labels = model.SavedClientProfiles.Select(model.RoutingServerLabel).ToArray();
         var initial = model.StagedRoutingChoices?.Items ?? [];
         var applied = (model.AppliedRoutingChoices?.Items ?? []).ToDictionary(
@@ -109,16 +110,24 @@ public partial class RoutingEditor
         inner.Children.Add(controls);
         var searchBar = new DockPanel();
         var filter = new ComboBox { MinWidth = 140, ItemsSource = new[] { "Все", "Не назначен", "Назначен" },
-            SelectedIndex = missingOnly ? 1 : 0, Margin = new Thickness(8, 0, 0, 0) };
+            SelectedIndex = missingOnly ? 1 : 0 };
         AutomationProperties.SetName(filter, "Статус");
         DockPanel.SetDock(filter, Dock.Right);
         searchBar.Children.Add(filter);
-        var filterLabel = new Label { Content = "Показать", Target = filter, VerticalAlignment = VerticalAlignment.Center };
+        var filterLabel = new Label
+        {
+            Content = "Показать", Target = filter, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 8, 0), Padding = new Thickness(0)
+        };
         DockPanel.SetDock(filterLabel, Dock.Right);
         searchBar.Children.Add(filterLabel);
         var search = new TextBox { MinHeight = 32 };
         AutomationProperties.SetName(search, "Поиск по правилу или источнику");
-        searchBar.Children.Add(new Label { Content = "Поиск", Target = search, VerticalAlignment = VerticalAlignment.Center });
+        searchBar.Children.Add(new Label
+        {
+            Content = "Поиск", Target = search, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(0)
+        });
         searchBar.Children.Add(search);
         controls.Children.Add(searchBar);
         var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 4) };
@@ -306,7 +315,7 @@ public partial class RoutingEditor
             UpdateCounts(found, visible);
             int pending = conflicts.Count(row => choices[row.Key] != saved[row.Key]);
             int notAssigned = conflicts.Count(row => choices[row.Key] == null);
-            message.Text = $"Участков {conflicts.Count} · Не назначено {notAssigned} · В черновике {pending}";
+            message.Text = $"Участков {conflicts.Count} · Исходных правил {originCount} · Не назначено {notAssigned} · В черновике {pending}";
             apply.Content = $"Применить ({pending})";
             apply.Visibility = pending != 0 ? Visibility.Visible : Visibility.Collapsed;
             apply.IsEnabled = pending != 0;
@@ -319,7 +328,12 @@ public partial class RoutingEditor
             buttons.Visibility = found.Length > pageSize || history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             list.Children.Clear();
             if (filter.SelectedIndex == 1 && choices.Any(row => row.Value != null && saved[row.Key] != row.Value))
-                list.Children.Add(ActionButton("Показать все", () => filter.SelectedIndex = 0));
+            {
+                if (conflicts.Count > pageSize)
+                    list.Children.Add(ActionButton("Показать все", () => filter.SelectedIndex = 0));
+                else
+                    list.Children.Add(LabelText("Фильтр скрывает назначенные участки."));
+            }
             if (visible.Length == 0) list.Children.Add(LabelText("Нет совпадений. Измените поиск или фильтр."));
             foreach (var row in visible)
             {
