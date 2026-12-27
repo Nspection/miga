@@ -11,7 +11,7 @@ namespace MIGA_Agent.Views.Dialogs;
 
 public sealed partial class ServerClientsWindow
 {
-    private sealed record Route(string Id, string Protocol, string? Mirror, bool Disabled, bool Issued, bool Pending, bool Revoked, string? EntryIp, bool Failed, string? Target = null, string? Binding = null, string? Actor = null, bool CreatorInactive = false, long ActorExpires = 0, bool Shared = false)
+    private sealed record Route(string Id, string Protocol, string? Mirror, bool Disabled, bool Issued, bool Pending, bool Revoked, string? EntryIp, bool Failed, string? Target = null, string? Binding = null, string? Actor = null, bool CreatorInactive = false, long ActorExpires = 0, bool Shared = false, int? EntryPort = null)
     {
         public bool Awg => Protocol is "awg2" or "awg31";
         public string ProtocolLabel => Protocol switch { "awg2" => "AmneziaWG 2.0", "awg31" => "AmneziaWG 3.1", _ => "MIGA" };
@@ -59,6 +59,7 @@ public sealed partial class ServerClientsWindow
             UpdateRoleEditor();
         };
         box.Children.Add(transport);
+        AddTransitFields(box);
         extra.Content = box;
         fields.Children.Add(extra);
     }
@@ -103,10 +104,27 @@ public sealed partial class ServerClientsWindow
         if (saveChanges != null) saveChanges.IsEnabled = !readOnly && row?.HasDetails == true && route?.Pending != true;
         if (row == null)
         {
-            create.Content = attempt == null ? "Создать" : "Продолжить";
+            create.Content = attempt == null ? "Создать" : attempt.Transport == null ? "Продолжить" : "Проверить результат";
             if (attempt != null) FillDraft(attempt.Draft);
         }
-        if (route != null) clientIdentity.Text = RouteDetail(row!) + (readOnly ? "" : "\nДля смены маршрута или протокола создайте новое приглашение.");
+        if (route != null) clientIdentity.Text = RouteDetail(row!) + (readOnly ? "" : route.EntryIp != null
+            ? "\nДля смены зеркала или протокола устройства создайте новое приглашение."
+            : "\nДля смены маршрута или протокола создайте новое приглашение.");
+        ConfigureTransitEditor(row);
+        UpdateTransitIssuanceLock();
+    }
+
+    private void UpdateTransitIssuanceLock()
+    {
+        bool locked = clients.SelectedItem == null && attempt?.Transport != null;
+        via.IsEnabled = protocol.IsEnabled = timed.IsEnabled = !locked;
+        if (clients.SelectedItem == null)
+        {
+            name.IsEnabled = days.IsEnabled = !locked;
+            limit.IsEnabled = !locked && role.IsChecked != true;
+        }
+        UpdateRoleEditor();
+        UpdateTransitPicker();
     }
 
     private async Task<JsonElement> CreateRouteAsync(Dictionary<string, object?> options)
@@ -119,7 +137,11 @@ public sealed partial class ServerClientsWindow
         options["protocol"] = selected;
         if (mirror != null) options["mirror_ip"] = mirror.Host;
         if (via.MirrorEnabled && mirror == null) throw new ServerAdminAccessException("Выберите доступное зеркало.");
-        var draft = new RouteDraft(name.Text, limit.Text, days.Text, role.IsChecked == true, selected, via.SelectedId, mirror?.Host);
+        var draft = new RouteDraft(name.Text, limit.Text, days.Text, role.IsChecked == true, selected, via.SelectedId, mirror?.Host,
+            mirror == null || attempt is { Draft.TransportMode: null } ? null : SelectedTransitMode);
+        bool continuing = attempt != null;
+        if (attempt != null && attempt.Draft != draft)
+            throw new ServerAdminAccessException("Сначала проверьте предыдущую выдачу в списке приглашений. Отмените незавершённую настройку перед изменением параметров.");
         clientIdentity.Text = mirror == null ? "Проверяем настройки сервера…" : $"Проверяем сервер и зеркало {mirror.Name}…";
         ServerAdminRequest? relay = null;
         if (mirror != null)
@@ -127,28 +149,38 @@ public sealed partial class ServerClientsWindow
             try { relay = await MirrorChannel!(mirror); }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException)
             {
-                throw new ServerAdminAccessException($"Зеркало «{mirror.Name}» недоступно. Проверьте подключение, права и версию MIGA.");
+                if (attempt?.Transport is not { TargetV2: true })
+                    throw new ServerAdminAccessException($"Зеркало «{mirror.Name}» недоступно. Проверьте подключение, права и версию MIGA.");
             }
         }
         if (relay != null && mirror!.Host == observedChannel?.Host)
             throw new ServerAdminAccessException("Зеркало и целевой сервер должны отличаться.");
-        bool continuing = attempt != null;
-        if (attempt != null && attempt.Draft != draft)
-            throw new ServerAdminAccessException("Сначала проверьте предыдущую выдачу в списке приглашений. Отмените незавершённую настройку перед изменением параметров.");
         if (attempt == null)
         {
             var now = await PreflightAsync(draft, relay, mirror?.Name);
             if (timed.IsChecked == true)
                 options["expires_at"] = now.AddDays(int.Parse(days.Text, System.Globalization.CultureInfo.InvariantCulture)).ToUnixTimeSeconds();
-            Remember(new Attempt(draft, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), options));
+            MirrorTransport.IssuancePlan? plan = null;
+            if (relay != null)
+            {
+                var targetCapabilities = await MirrorTransport.DiscoverAsync(request);
+                var mirrorCapabilities = await MirrorTransport.DiscoverAsync(relay);
+                plan = MirrorTransport.Plan(draft.TransportMode!, targetCapabilities, mirrorCapabilities);
+                if (!plan.TargetV2 && !plan.MirrorV2) plan = null;
+            }
+            Remember(new Attempt(draft, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), options, plan));
         }
         var action = attempt!;
+        reservedPort = null;
         var actor = observedChannel?.Initiator;
-        var reply = await IssueAsync(action, relay, continuing);
+        var reply = action.Transport is { TargetV2: true }
+            ? await IssueTransportAsync(action, relay, continuing)
+            : await IssueAsync(action, relay, continuing);
         var value = ProtocolInvitation.ReadIssuedInvitation(reply);
         var identity = ProtocolInvitation.Parse(value);
         if ((identity.AccessProtocol ?? "miga") != selected || (identity.PinnedPort != 0) != (mirror != null) ||
-            mirror != null && identity.Host != mirror.Host || identity.RequiresClaim != (role.IsChecked == true) ||
+            mirror != null && (identity.Host != mirror.Host || action.Transport != null && identity.PinnedPort != reservedPort) ||
+            identity.RequiresClaim != (role.IsChecked == true) ||
             reply.TryGetProperty("invitation", out var fallback) && fallback.GetString() != value)
             throw new ServerAdminAccessException("Сервер не подтвердил выбранный маршрут, протокол или права.");
         newRouter = null;
@@ -226,16 +258,19 @@ public sealed partial class ServerClientsWindow
         foreach (var item in routes)
         {
             var host = item.GetProperty("mirror_ip").GetString();
+            var target = MirrorTransport.ReadString(item, "target_ip");
+            if (target != null) host ??= MirrorTransport.ReadString(item, "entry_ip");
             var route = new Route(item.GetProperty("id").GetString()!, item.GetProperty("protocol").GetString()!,
                 Mirrors.FirstOrDefault(m => m.Host == host)?.Name ?? host, item.GetProperty("disabled").GetInt32() != 0,
                 item.GetProperty("issued").GetBoolean(), item.GetProperty("pending").GetInt32() != 0,
                 item.TryGetProperty("revoked", out var revoked) && revoked.GetInt32() != 0, host, item.TryGetProperty("error", out _),
-                item.TryGetProperty("target_ip", out var target) ? target.GetString() : null,
+                target,
                 item.TryGetProperty("binding", out var binding) ? binding.GetString() : null,
                 item.TryGetProperty("actor", out var actor) ? actor.ToString() : null,
                 Flag(item, "creator_inactive"), item.TryGetProperty("actor_expires_at", out var expiry) &&
                     expiry.ValueKind == JsonValueKind.Number ? expiry.GetInt64() : 0,
-                item.TryGetProperty("limit_mode", out var mode) && mode.GetString() == "shared");
+                item.TryGetProperty("limit_mode", out var mode) && mode.GetString() == "shared",
+                item.TryGetProperty("entry_port", out var port) && port.ValueKind == JsonValueKind.Number ? port.GetInt32() : null);
             if (route.Revoked && !removals.ContainsKey(route.Id) && !closedRemovals.Contains(route.Id))
             {
                 if (attempt?.Create.ToString("N") == route.Id)

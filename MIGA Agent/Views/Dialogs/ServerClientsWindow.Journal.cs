@@ -10,8 +10,10 @@ namespace MIGA_Agent.Views.Dialogs;
 public sealed partial class ServerClientsWindow
 {
     internal string? TargetIdentity { get; init; }
-    private sealed record RouteDraft(string Name, string Limit, string Days, bool Admin, string Protocol, string? MirrorId, string? Host);
-    private sealed record Attempt(RouteDraft Draft, Guid Create, Guid Reserve, Guid Commit, Dictionary<string, object?> Options);
+    private sealed record RouteDraft(string Name, string Limit, string Days, bool Admin, string Protocol, string? MirrorId, string? Host,
+        string? TransportMode = null);
+    private sealed record Attempt(RouteDraft Draft, Guid Create, Guid Reserve, Guid Commit, Dictionary<string, object?> Options,
+        MirrorTransport.IssuancePlan? Transport = null);
     private Attempt? attempt;
     private byte[] Purpose => SHA256.HashData(Encoding.UTF8.GetBytes("MIGA issue v1/" + TargetIdentity));
     private string JournalPath => Path.Combine(UserStateDirectory.BaseDirectory, "pending-issue", Convert.ToHexString(Purpose));
@@ -36,12 +38,14 @@ public sealed partial class ServerClientsWindow
             finally { File.Delete(temp); }
         }
         attempt = current;
+        UpdateTransitIssuanceLock();
     }
 
     private void ForgetAttempt()
     {
         if (TargetIdentity != null && attempt != null) File.Delete(JournalPath);
         attempt = null;
+        UpdateTransitIssuanceLock();
     }
 
     private readonly Dictionary<Guid, Attempt> pendingMirrorChecks = new();
@@ -52,6 +56,7 @@ public sealed partial class ServerClientsWindow
             File.Move(JournalPath, JournalPath + ".cancel-" + cancelled.Create.ToString("N"));
         pendingMirrorChecks[cancelled.Create] = cancelled;
         attempt = null;
+        UpdateTransitIssuanceLock();
         ScheduleRefresh();
     }
 
@@ -156,7 +161,7 @@ public sealed partial class ServerClientsWindow
         showNew?.Invoke();
         clientIdentity.Text = issued ? "Приглашение уже выдано. Восстановим его без повторной выдачи." :
             "Восстановили параметры предыдущей выдачи. Продолжим с той же попытки.";
-        create.Content = "Продолжить";
+        create.Content = previous.Transport == null ? "Продолжить" : "Проверить результат";
     }
 
     private void FillDraft(RouteDraft draft)
@@ -167,6 +172,8 @@ public sealed partial class ServerClientsWindow
         days.Text = draft.Days;
         protocol.SelectedIndex = draft.Protocol switch { "awg2" => 1, "awg31" => 2, _ => 0 };
         via.Configure(Mirrors, draft.MirrorId);
+        SelectTransitMode(draft.TransportMode ?? (draft.MirrorId != null ? "tls" : "auto"));
+        UpdateTransitPicker();
         role.IsChecked = draft.Admin;
         extra.IsExpanded = draft.MirrorId != null || draft.Admin || protocol.SelectedIndex != 0 || draft.Days.Length > 0;
     }

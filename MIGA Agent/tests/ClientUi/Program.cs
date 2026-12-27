@@ -90,6 +90,13 @@ internal static class Program
             DirectoryInfo? directory = null;
             try
             {
+                if (args is ["--transit42"])
+                {
+                    await Transit42Tests.RunAsync();
+                    Console.WriteLine("MIGA-42 Windows transit fixtures passed");
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--access37"])
                 {
                     await Access37Tests.RunAsync();

@@ -55,7 +55,7 @@ internal static class ServerAdministration
         {
             if (operation is not ("inspect" or "preflight" or "dependencies" or "receipt" or "confirm" or "ports" or "check_ports" or "set_ports" or "create" or "reserve" or "commit" or "list" or "devices" or "status" or
                 "update" or "cancel" or "revoke" or "revoke_device" or "router" or "reissue" or "router_status" or
-                "delete" or "delete_status"))
+                "delete" or "delete_status" or "transport_capabilities" or "transport_v2"))
                 throw new InvalidDataException();
             if (verifyBinding?.Invoke() == false) throw new ServerAdminAccessException("Не удалось подтвердить привязку к службе MIGA.");
             var id = requestId == Guid.Empty ? Guid.NewGuid() : requestId;
@@ -149,7 +149,9 @@ internal static class ServerAdministration
         var pending = new Dictionary<(string, string, string), Guid>();
         return async (id, scope, operation, fields) =>
         {
-            if (id == Guid.Empty) return await request(id, scope, operation, fields);
+        // Transport operations already have an independently journaled identity.
+        if (id == Guid.Empty || scope == "access" && operation == "transport_v2")
+            return await request(id, scope, operation, fields);
             var identity = (scope, operation, JsonSerializer.Serialize(fields));
             if (pending.TryGetValue(identity, out var previous))
                 id = previous;

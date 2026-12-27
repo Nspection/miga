@@ -160,6 +160,10 @@ public sealed class SshCommandFailure : IOException
             "permission_denied" => "Для управления нужна действующая роль администратора сервера.",
             "admin_identity_changed" => "Идентичность выбранного подключения изменилась. Проверьте сервер и права перед командой.",
             "revision_conflict" => "Данные на сервере изменились. Обновите их перед повторным редактированием.",
+            "transport_revision_conflict" => "Режим маршрута изменился. Обновите данные перед повторным сохранением.",
+            "transport_version_required" or "transport_version_unsupported" => "Сервер не поддерживает эту версию управления протоколом маршрута.",
+            "transport_profile_unavailable" or "transport_unavailable" or "transport_compatibility_unknown" =>
+                MirrorTransport.Reason(code),
             "admin_timeout" or "admin_response_unavailable" or "operation_outcome_unknown" => "Сервер не подтвердил результат команды. Повтор того же запроса сохранит его идентификатор.",
             "session_not_ready" or "session_changed" or "profile_not_configured" => "Подключение к выбранному серверу недоступно. Дождитесь активного VPN-сеанса.",
             "session_admin_unsupported" => "Сервер не поддерживает управление через этот VPN-сеанс.",

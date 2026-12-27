@@ -123,16 +123,18 @@ public sealed partial class ServerClientsWindow
             throw new ServerAdminAccessException("Выдача не состоялась. Незавершённая настройка отменена.");
         }
 
-        async Task<JsonElement> Step(ServerAdminRequest channel, Guid id, string op, Dictionary<string,object?> fields)
+        async Task<JsonElement> Step(ServerAdminRequest channel, Guid id, string op, Dictionary<string,object?> fields,
+            Func<Task<JsonElement>>? extended = null)
         {
             for (int retry = 0; ; retry++)
             {
-                try { return await channel(id, "access", op, fields); }
+                try { return extended == null ? await channel(id, "access", op, fields) : await extended(); }
                 catch (Exception ex) when (Recoverable(ex))
                 {
                     bool rejected = ex is SshCommandFailure { ServerErrorCode: "invalid_expiry" or "invalid_role" or
                         "invalid_limit" or "invalid_name" or "route_limit" or "route_cycle" or "mirror_limit" or
-                        "port_in_use" or "certificate_invalid" or "certificate_expired" or "clock_skew" or "unsupported_protocol" };
+                        "port_in_use" or "certificate_invalid" or "certificate_expired" or "clock_skew" or "unsupported_protocol" or
+                        "transport_profile_unavailable" or "transport_unavailable" };
                     if (op == "reserve" && ex is SshCommandFailure { ServerErrorCode: "vpn_paused" or "permission_denied" } or ServerAdminAccessException)
                         rejected = true;
                     clientIdentity.Text = "Сверяем результат автоматически. Второй доступ не создаётся.";
@@ -151,7 +153,8 @@ public sealed partial class ServerClientsWindow
         if (relay == null) return reply;
         if (reply.GetProperty("route_id").GetString() != routeId) throw new InvalidDataException();
         clientIdentity.Text = "Целевой сервер подготовлен. Проверяем связь с зеркалом…";
-        var reserved = await Step(relay, action.Reserve, "reserve", reply.Deserialize<Dictionary<string,object?>>()!);
+        var reserved = await Step(relay, action.Reserve, "reserve", MirrorTransport.Parameters(reply),
+            action.Transport is { MirrorV2: true } ? () => ReserveTransportAsync(action, relay, reply) : null);
         if (reserved.GetProperty("entry_ip").GetString() != action.Draft.Host ||
             reserved.GetProperty("route_id").GetString() != routeId) throw new InvalidDataException();
         clientIdentity.Text = "Места зарезервированы. Проверяем готовность обоих серверов…";

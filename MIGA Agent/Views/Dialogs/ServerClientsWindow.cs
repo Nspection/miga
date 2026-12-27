@@ -27,7 +27,7 @@ public sealed partial class ServerClientsWindow : Window
     private bool editing;
     private bool HasDraft => editing && (clients.SelectedItem is ClientRow row
         ? row.HasDetails && (name.Text != row.Name || limit.Text != row.Limit.ToString(CultureInfo.InvariantCulture) ||
-            days.Text.Length > 0 || (role.IsChecked == true) != (row.Role == "admin"))
+            days.Text.Length > 0 || (role.IsChecked == true) != (row.Role == "admin") || HasTransitDraft)
         : name.Text.Length > 0 || timed.IsChecked == true || protocol.SelectedIndex > 0 || via.MirrorEnabled || limit.Text != "1" || role.IsChecked == true);
 
     private bool CanLeaveEditor() => !HasDraft || MessageBox.Show(DialogOwner,
@@ -192,6 +192,7 @@ public sealed partial class ServerClientsWindow : Window
         list.Children.Add(listContent);
         var fields = new StackPanel();
         var scroll = new ScrollViewer { Content = fields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var routeDetailsAction = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         clients.SelectionChanged += (_, _) =>
         {
             if (clients.SelectedItem is ClientRow row)
@@ -240,6 +241,7 @@ public sealed partial class ServerClientsWindow : Window
         void ShowList()
         {
             editing = false;
+            LeaveTransitEditor();
             clients.SelectedItem = null;
             name.Clear();
             days.Clear();
@@ -262,6 +264,7 @@ public sealed partial class ServerClientsWindow : Window
         editorTitle.FontSize = 18;
         fields.Children.Add(editorTitle);
         fields.Children.Add(clientIdentity);
+        fields.Children.Add(routeDetailsAction);
         var identity = new Grid();
         identity.ColumnDefinitions.Add(new ColumnDefinition());
         identity.ColumnDefinitions.Add(new ColumnDefinition());
@@ -293,6 +296,7 @@ public sealed partial class ServerClientsWindow : Window
         Grid.SetColumn(roleField, 1);
         access.Children.Add(roleField);
         AddRouteFields(fields, access);
+        AddTransitActions(fields, routeDetailsAction, scroll);
         AutomationProperties.SetLiveSetting(removalDetail, AutomationLiveSetting.Polite);
         fields.Children.Add(removalDetail);
         fields.Children.Add(actions);
@@ -446,7 +450,8 @@ public sealed partial class ServerClientsWindow : Window
                     ? Visibility.Collapsed : Visibility.Visible;
         var restriction = roleRestriction ?? (clients.SelectedItem is not ClientRow { Role: "admin" } && !supportsAdminClaim
             ? "Для одноразовых приглашений администратора обновите MIGA на сервере." : null);
-        role.IsEnabled = supportsClientRoles && clients.SelectedItem is not ClientRow { HasDetails: false } && (restriction == null || canClearDraft);
+        role.IsEnabled = supportsClientRoles && clients.SelectedItem is not ClientRow { HasDetails: false } &&
+            (clients.SelectedItem != null || attempt?.Transport == null) && (restriction == null || canClearDraft);
         roleHint.Text = restriction ?? (promote
             ? "Администратор получит отдельное одноразовое приглашение. У остальных сохранится обычный VPN."
             : cancelClaim ? "Удалите это приглашение. Для обычного VPN выдайте новое."
@@ -483,7 +488,7 @@ public sealed partial class ServerClientsWindow : Window
             {
                 clientIdentity.Text = message + (attempt == null ? "" :
                     "\nПараметры сохранены. Продолжите эту выдачу или вернитесь к списку для отмены незавершённой настройки.");
-                create.Content = attempt == null ? "Создать" : "Продолжить";
+                create.Content = attempt == null ? "Создать" : attempt.Transport == null ? "Продолжить" : "Проверить результат";
             }
             notifications.Show("Приглашения", message, NotificationKind.Error);
         }
@@ -698,8 +703,9 @@ public sealed partial class ServerClientsWindow : Window
         }
         if (row.Pending && role.IsChecked != true)
             throw new ServerAdminAccessException("Для прекращения выдачи удалите приглашение.");
-        GuardOwnRoute(row);
         var patch = Options(row);
+        if (patch.Count > 0) GuardOwnRoute(row);
+        if (!await SaveTransitChangeAsync(row)) return;
         if (patch.Count == 0) return;
         patch["id"] = row.Id;
         if (row.Revision.HasValue) patch["revision"] = row.Revision.Value;

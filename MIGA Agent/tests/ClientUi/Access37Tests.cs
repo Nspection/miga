@@ -170,6 +170,7 @@ internal static class Access37Tests
             Assert(command.GetProperty("scope").GetString() == "access");
             var operation = command.GetProperty("operation").GetString()!;
             calls.Add(operation);
+            if (operation == "transport_capabilities") throw new SshCommandFailure("""{"error":"unknown_operation"}""");
             var data = command.GetProperty("params");
             if (operation == "status")
             {
@@ -240,6 +241,7 @@ internal static class Access37Tests
         type.GetField("supportsAccess",flags)!.SetValue(window,true);
         Field<TextBox>("name").Text = "Test";
         Field<MirrorPicker>("via").Configure([option],option.Id);
+        type.GetMethod("SelectTransitMode", flags)!.Invoke(window, ["tls"]);
         Field<CheckBox>("role").IsChecked = true;
         Field<System.Windows.Controls.Primitives.ToggleButton>("timed").IsChecked = true;
         var issue = type.GetMethod("CreateRouteAsync",flags)!;
@@ -256,17 +258,17 @@ internal static class Access37Tests
         calls.Clear();
         scenario = "rejected";
         try { await Create(); throw new Exception(); } catch (ServerAdminAccessException) { }
-        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","cancel" }));
+        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","transport_capabilities","transport_capabilities","create","reserve","inspect","inspect","cancel" }));
         calls.Clear();
         scenario = "paused";
         try { await Create(); throw new Exception(); }
         catch (ServerAdminAccessException ex) { Assert(!ex.Message.Contains("reason=") && !ex.Message.Contains("Код завершения") && ex.Message.Contains("приостановлен") && ex.Message.Contains("отменена")); }
-        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","cancel" }));
+        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","transport_capabilities","transport_capabilities","create","reserve","inspect","inspect","cancel" }));
         calls.Clear();
         scenario = "denied";
         try { await Create(); throw new Exception(); }
         catch (ServerAdminAccessException ex) { Assert(!ex.Message.Contains("reason=") && !ex.Message.Contains("Код завершения") && ex.Message.Contains("отменена на целевом сервере") && ex.Message.Contains("не подтверждена")); }
-        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","create","reserve","inspect","inspect","cancel" }));
+        Assert(calls.SequenceEqual(new[] { "status","preflight","status","preflight","transport_capabilities","transport_capabilities","create","reserve","inspect","inspect","cancel" }));
         calls.Clear();
         scenario = "recovered";
         var reopened = new ServerClientsWindow(request, _ => Task.CompletedTask)
@@ -323,6 +325,7 @@ internal static class Access37Tests
         {
             Task<JsonElement> Reply(object payload) => Task.FromResult(JsonSerializer.SerializeToElement(payload));
             if (scope == "client") return Reply(Array.Empty<object>());
+            if (op == "transport_capabilities") throw new SshCommandFailure("""{"error":"unknown_operation"}""");
             if (op == "status") return Reply(new { preflight_v1=true, max_sessions=10 });
             if (op == "preflight") return Reply(new { ok=true, effective_limit=1, max_sessions=10, server_time=serverTime });
             if (op == "create") { cancelledId = id.ToString("N"); return Reply(new { route_id=cancelledId }); }
@@ -368,6 +371,7 @@ internal static class Access37Tests
         type.GetField("supportsAccess",flags)!.SetValue(interrupted,true);
         ((Action)type.GetField("showNew",flags)!.GetValue(interrupted)!)();
         ((MirrorPicker)type.GetField("via",flags)!.GetValue(interrupted)!).Configure([option],option.Id);
+        type.GetMethod("SelectTransitMode", flags)!.Invoke(interrupted, ["tls"]);
         try { await (Task<JsonElement>)issue.Invoke(interrupted,[new Dictionary<string,object?> { ["name"]="Test", ["limit"]=1 }])!; throw new Exception(); }
         catch (ServerAdminAccessException) { Assert(!localCancelled); }
         await (Task)type.GetMethod("RefreshClientsOnlyAsync",flags)!.Invoke(interrupted,null)!;
