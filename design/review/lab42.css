@@ -1,0 +1,24 @@
+#lab42 {margin:0 auto 16px;padding:16px 20px;border:1px solid #d8d3e4;border-radius:14px;background:#fff;color:#28233d;font:14px/1.4 "Segoe UI",sans-serif;color-scheme:light}
+#lab42 .title42,#lab42 .controls42,#lab42 label,#lab42 [role=group] {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#lab42 .title42 {gap:6px 14px;margin-bottom:14px}
+#lab42 strong {font-size:19px;letter-spacing:-.4px}
+#lab42 .title42 span,#lab42 label,#lab42 output {color:#635f75;font-size:13px}
+#lab42 .controls42 {gap:10px 18px}
+#lab42 a {margin-left:auto;color:#433c87}
+#lab42 [role=group] {gap:2px;background:#efedf6;border-radius:9px;padding:3px}
+#lab42 select,#lab42 button {color:#26213b;background:white;border:1px solid #cec9dd;border-radius:7px;padding:7px 9px;font-size:14px;cursor:pointer;min-height:36px}
+#lab42 button {font-weight:600;border-color:transparent;background:transparent;padding-inline:14px}
+#lab42 button[aria-pressed=true] {background:#29213e;color:white}
+#lab42 #open42 {background:#125fbc;color:#fff}
+#lab42 button:hover,#lab42 select:hover {border-color:#7395c4}
+#lab42 :focus-visible {outline:3px solid #4487df;outline-offset:2px}
+#lab42 output:not(:empty) {display:block;margin-top:10px}
+body:not(.focus42) #all42,body.focus42 .host-header,body.focus42 .host-main > :not(#lab42):not(#stagePaper),body.focus42 .host-harness,body.is-reference-stage #lab42 {display:none!important}
+body.focus42 .host-main {max-width:1200px;padding:16px}
+body.focus42 #stagePaper {justify-content:safe center;overflow:auto;border:0;background:transparent;padding:0}
+@media(max-width:620px){
+  body.focus42 .host-main {padding:6px}
+  #lab42 {padding:12px}
+  #lab42 label {justify-content:space-between;width:100%}
+  #lab42 select {max-width:75%}
+}

@@ -1,7 +1,7 @@
 // MIGA-37. Local, inert examples only. No networking, filesystem, clipboard or real credentials.
 (() => {
   'use strict';
-  const R=window.recovery39, D=window.removal45;
+  const R=window.recovery39, D=window.removal45, T=window.transit42;
   let removal;
   const M = window.MigaDesign, app = M.win1412, S = M.win1412servers;
   const state = app.getState, esc = M.win1412view.esc;
@@ -28,6 +28,7 @@
   const field = (key,label,value,type='text',opts='') => `<label class="a37-field">${label}<input type="${type}" data-field37="${key}" value="${esc(value)}" autocomplete="off" ${opts}></label>`;
   const check = (id,label,checked,disabled=false) => `<label class="a37-check"><input type="checkbox" data-field37="${id}" ${checked?'checked':''} ${disabled?'disabled':''}>${label}</label>`;
   const select = (key,label,options,value,disabled=false) => `<label class="a37-field">${label}<select data-field37="${key}" ${disabled?'disabled':''}>${options.map(([id,name])=>`<option value="${id}" ${id===value?'selected':''}>${esc(name)}</option>`).join('')}</select></label>`;
+  const marked42 = (html,id) => html.replace('<button ', '<button data-testid="transit42-'+id+'" ');
   const heading = (label,back='list',caption='К приглашениям') => row(link(back,'‹ '+caption),`<h2>${label}</h2>`);
   const pager = (n,index) => n<=5 ? '' : row(button('prev','‹ Назад','',!index),`Страница ${index+1} из ${Math.ceil(n/5)}`,button('next','Далее ›','',index+1>=n/5));
   function device(id,name,active) {
@@ -143,6 +144,30 @@
     },condition);
     restart45(theme);
   }
+  function start42(condition,theme='dark',view='list') {
+    clearTimeout(model()?.transit42?.timer);
+    start('admin','',theme);
+    const a=model(), [main,direct,,legacy]=server().rows;
+    a.transit42=T.create(condition);
+    Object.assign(main,{name:'Рабочий ноутбук',transit42:{mode:'auto',revision:3}});
+    Object.assign(direct,{name:'Планшет напрямую'});
+    Object.assign(legacy,{name:'Домашний Keenetic · резервная точка для загородного дома'});
+    if(view==='create') create();
+    if(view==='details') move('details42');
+    render();
+  }
+  function change42(value) {
+    const a=model();
+    a?.transit42?.set(value,()=>{if(model()===a) render(true);});
+  }
+  function details42() {
+    const a=model(),r=a.current;
+    return heading('Сведения о маршруте','edit','К приглашению')+
+      `<b class="transit42-route-name">${esc(r.name)}</b>`+
+      T.diagnostics(r,a.transit42,{mirror:r.via,server:r.host,
+        protocol:protocols[r.protocol],address:ips[hosts.indexOf(r.via)],
+        active:green(r),paused:server().paused});
+  }
   function restart45(theme=state().themePreference) {
     start('deletion45','',theme);
     const s=server();
@@ -207,7 +232,7 @@
   function list() {
     const s=server(),a=model();
     if(a.design45&&s.design45) return list45(s);
-    return '<div class="a39-summary"><div class="a39-actions">'+primary('create','Создать приглашение')+button('refresh','Обновить приглашения')+'</div>'+stats()+'</div><div class="a39-list">'+status()+
+    return '<div class="a39-summary"><div class="a39-actions">'+primary('create','Создать приглашение',a.transit42&&T.locked(a.transit42.condition))+button('refresh','Обновить приглашения')+'</div>'+stats()+'</div><div class="a39-list">'+status()+
       (a.stats41&&problem('stats')?warning('Нет данных · сервер не передал статистику по приглашениям.'):'')+
       (R.queue(s,a.fault)?warning(esc(R.queue(s,a.fault))):'')+
       (R.warnings[a.fault]?warning(R.warnings[a.fault]):'')+
@@ -220,7 +245,7 @@
         </button>`;
         const title=r.unknown?'ID '+r.id:esc(r.name);
         const info=r.unknown?'Сведения недоступны':`${r.role?'Администратор · ':''}${route(r)} · ${term(r)} · ${stateLabel(r)}`;
-        return `<button type="button" class="a37-entry" data-do37="open:${r.id}">
+        return `<button type="button" class="a37-entry" data-do37="open:${r.id}" ${a.transit42&&r.via?'data-testid="transit42-'+(r.transit42?'route':'legacy-route')+'"':''}>
           <span class="w1412-inv-icon">${esc((r.name||'?')[0].toUpperCase())}</span>
           <span><b>${title}</b>${note(info)}${r.unknown?'':note(protocols[r.protocol])}</span>
           <span class="a37-end">${r.unknown||problem('stats')?'Нет данных':`${a.stats41&&awg(r)?'Сеансов':'Подключения'} ${s.paused?0:count(r)} / ${limits(r)}${note('Устройств · '+r.devices.filter(d=>!d.revoked).length)}`}</span>
@@ -311,13 +336,20 @@
   function editor(editing) {
     const a=model(),d=a.draft;
     if(editing&&a.design45) return editor45(a.current,d);
+    const transit=a.transit42, r=editing?a.current:null;
+    const forRoute=transit&&d.via;
+    const op=d.transit42Operation, busy=transit&&T.pending(op);
+    const readOnly=transit&&T.locked(transit.condition);
+    const settings=forRoute?T.setting(d.transit42Mode || (r?T.modeOf(r):'auto'),transit,editing,busy):'';
     const extra = editing ? '' : '<div class="a37-connection">'+select('protocol','Протокол',protocols.map((label,index)=>[index,label]),d.protocol,d.role)+
-      mirrorField(d)+'</div>'+
+      mirrorField(d)+'</div>'+settings+
       (d.role?note('Одноразовое приглашение на одно устройство. Управление и удаление MIGA доступны только через MIGA.'):
         problem('denied')?note('Нет прав на выдачу приглашения администратора.'):'');
-    return heading(editing?'Изменить приглашение':'Создать приглашение',editing?'devices':'list',editing?'К устройствам':'К приглашениям')+
-      `<fieldset ${a.pending?'disabled':''}>${row(field('name','Имя',d.name,'text',''),field('limit','Количество',d.limit,'number','min="0" max="512"'+(d.role?' disabled':'')),editing?'':primary('issue','Создать'))}
-      ${editing?note('Для смены маршрута или протокола создайте новое приглашение.'):`<button type="button" class="a37-disclosure" data-do37="expand" aria-expanded="${d.expanded===true}">Дополнительно</button>`}
+    return (busy?'<h2>'+(editing?'Изменить приглашение':'Создать приглашение')+'</h2>':
+      heading(editing?'Изменить приглашение':'Создать приглашение',editing&&!transit?'devices':'list',editing&&!transit?'К устройствам':'К приглашениям'))+
+      (transit&&r?.via&&!busy?row(marked42(button('details42','Сведения о маршруте'), 'details'),button('devices','Устройства','',readOnly)):'')+
+      `<fieldset ${a.pending||readOnly||busy?'disabled':''}>${row(field('name','Имя',d.name,'text',''),field('limit','Количество',d.limit,'number','min="0" max="512"'+(d.role?' disabled':'')),editing?'':transit?marked42(primary('issue','Создать'),'save'):primary('issue','Создать'))}
+      ${editing?note(transit?'Для смены зеркала или протокола устройства создайте новое приглашение.':'Для смены маршрута или протокола создайте новое приглашение.'):`<button type="button" class="a37-disclosure" ${transit?'data-testid="transit42-advanced"':''} data-do37="expand" aria-expanded="${d.expanded===true}">Дополнительно</button>`}
       ${editing||d.expanded?`<div class="a37-extra">
        ${note('Количество — предел одновременных подключений по приглашению. При 0 действует общий лимит сервера.')}
        ${editing?'':row(check('role','Администратор',d.role,problem('denied')||awg(d)),awg(d)?note('AmneziaWG · только VPN-доступ.'):'')}
@@ -326,8 +358,9 @@
         <label for="a37-term">Ограничить срок приглашения</label>
         ${d.timed?`<input type="number" min="1" aria-label="Срок в днях" data-field37="days" value="${esc(d.days)}" style="width:84px"> дней`:''}
        </div>
-       ${extra}</div>`:''}
-      ${editing?primary('save','Сохранить изменения'):''}</fieldset>`+status()+pending();
+       ${editing?settings:extra}</div>`:''}
+      ${editing?(transit?marked42(primary('save','Сохранить изменения'),'save'):primary('save','Сохранить изменения')):''}</fieldset>`+
+      (transit?T.operationText(op,label=>marked42(button('retry42',label),'retry')):'')+status()+pending();
   }
   function pending() {
     const p=model().progress39;
@@ -403,7 +436,7 @@
       if(a.host) move('list');
       a.host=s.name;
     }
-    const views={list,create:()=>editor(false),edit:()=>editor(true),devices,router:routerForm,export:exportView,maintenance};
+    const views={list,create:()=>editor(false),edit:()=>editor(true),devices,details42,router:routerForm,export:exportView,maintenance};
     return `<div class="w1412-clients-root"><div class="a37 a37-panel" data-page37="${a.page}">${views[a.page]()}</div></div>`;
   }
   function picker(p) {
@@ -468,7 +501,7 @@
     }
     return true;
   }
-  function save(editing,confirmed) {
+  function save(editing,confirmed,retry42=false,transit42Result=null) {
     const a=model(),d=a.draft;
     if(!d.name.trim()) return fail('Введите имя.');
     if(!/^\d+$/.test(d.limit)||+d.limit>512) return fail('Количество — целое число от 0 до 512.');
@@ -481,6 +514,12 @@
       return ask('reduce','Снизить лимит?',`Завершатся подключения сверх нового лимита. Сейчас активно ${count(a.current)}, останется ${d.limit}.`,'Снизить лимит');
     const reason=R.check(d.name,target(),d.via,a.fault);
     if(reason) return fail(reason);
+    if(a.transit42&&T.locked(a.transit42.condition)) return;
+    if(a.transit42&&d.via&&!transit42Result) {
+      return T.request(a.transit42,d,a.current,editing,
+        ()=>model()===a&&a.draft===d&&a.page===(editing?'edit':'create'),
+        ()=>{render(true); T.revealOperation();}, result=>save(editing,confirmed,false,result||{}), retry42);
+    }
     if(!editing && (a.progress39=R.progress(a.fault,d.via,target()))) {
       a.pending='issue';
       say(a.progress39.message);
@@ -497,16 +536,18 @@
       const updatedDays=a.design45?+d.days:days;
       Object.assign(r,{name:d.name.trim(),limit:+d.limit,...(a.design45?{role:d.role}:{}),...(preserveExpiry?{}:{days:updatedDays,until:until(updatedDays),expired:false})});
       if(r.limit) r.devices.filter(x=>x.active).slice(r.limit).forEach(x=>x.active=false);
-      move(a.design45?'list':'devices');
+      if(transit42Result?.mode) r.transit42=transit42Result;
+      move(a.design45||a.transit42?'list':'devices');
       say('Изменения сохранены.');
     } else {
       const r=invite(target(),d.name.trim(),++a.serial,d.via,d.protocol,+d.limit);
       Object.assign(r,{role:d.role,days,until:until(days)});
+      if(transit42Result?.mode) r.transit42=transit42Result;
       r.issued39=true;
       server().rows.unshift(r);
       a.current=r;
       showExport();
-      if(!r.role&&awg(r)) queueMicrotask(()=>model()?.current===r&&model()?.page==="export"&&window.flow41?.start(false,"share41",document.getElementById("fault37").value,document.getElementById("theme37").value,{name:r.name,via:r.via,protocol:protocols[r.protocol],limit:r.limit,term:term(r)}));
+      if(!a.transit42&&!r.role&&awg(r)) queueMicrotask(()=>model()?.current===r&&model()?.page==="export"&&window.flow41?.start(false,"share41",document.getElementById("fault37").value,document.getElementById("theme37").value,{name:r.name,via:r.via,protocol:protocols[r.protocol],limit:r.limit,term:term(r)}));
     }
   }
   function showExport(device=null) {
@@ -578,6 +619,7 @@
       case 'list': case 'devices': case 'maintenance': move(action); a.more=false; break;
       case 'open':
         a.current=s.rows.find(x=>x.id===+param);
+        if(a.transit42&&!a.current.unknown&&!a.current.targetIp) return run('edit');
         move(a.design45?'edit':'devices');
         if (a.design45) a.draft={...a.current,days:''};
         a.more=false;
@@ -604,6 +646,8 @@
       case 'next': a.index++; break;
       case 'create': return create();
       case 'edit': move('edit'); a.draft={...r,timed:!!r.days,days:String(r.days||7)}; break;
+      case 'details42': move('details42'); break;
+      case 'retry42': return save(a.page==='edit',false,true);
       case 'timed': d.timed=!d.timed; break;
       case 'expand': d.expanded=!d.expanded; break;
       case 'mirror': d.mirror=!d.mirror; d.via=''; break;
@@ -753,7 +797,9 @@
     }
     if(id.startsWith('profile:')) {a.profile=S.findProfile(state(),id.split(':')[1]);a.dialog='profile';say('');}
     else run(id);
-    render(['expand','mirror','via','more','toggle','text','file','qr','copy','write','limit'].includes(id.split(':')[0]));
+    const transitSave=a.transit42&&['save','issue','retry42','yes'].includes(id);
+    render(transitSave||['expand','mirror','via','more','toggle','text','file','qr','copy','write','limit'].includes(id.split(':')[0]));
+    if(transitSave) T.revealOperation();
     if(id==='mirror'&&a.draft.mirror&&(problem('none')||problem('old'))) showChoices(document.getElementById('a37-query'));
     if(a.dialog==='preview'||id==='connect'||id.startsWith('read:')) restoreMirror(old);
     if(a.dialog==='profile' && a.rememberChoice!==undefined) {
@@ -762,6 +808,13 @@
       delete a.rememberChoice;
     }
   },true);
+  document.addEventListener('change',e=>{
+    if(e.target.dataset.testid!=='transit42-mode' || !model()?.transit42) return;
+    model().draft.transit42Mode=e.target.value;
+    delete model().draft.transit42Operation;
+    render(true);
+    document.querySelector('[data-testid=transit42-mode]')?.focus({preventScroll:true});
+  });
   document.addEventListener('input',e=>{
     const key=e.target.dataset.field37,a=model();
     if(!a||!key) return;
@@ -825,7 +878,7 @@
       card.situationOverride='Управление восстановлено · SSH через Finland';
       render();
     },
-    start,clients,overlays,start45,restart45,
+    start,clients,overlays,start45,restart45,start42,condition42:change42,
     condition45(value){if(model()?.design45) removal.condition(value);},
     localMirrorAllowed(id,element) {
       if(!model()) return true;

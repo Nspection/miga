@@ -1,0 +1,119 @@
+.transit42-settings,
+.transit42-operation,
+.transit42-hop {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.transit42-settings {
+  display: grid;
+  gap: 6px;
+  margin-block: 12px;
+}
+
+.transit42-settings label {
+  display: grid;
+  gap: 6px;
+}
+
+.transit42-settings select {
+  width: min(100%, 340px);
+  min-height: 34px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 5px;
+  padding: 4px 8px;
+  background: var(--surface, var(--vps-surface, var(--bg, Canvas)));
+  color: inherit;
+  font: inherit;
+}
+
+.transit42-settings select:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.w1412-app .transit42-settings select {
+  background: var(--w-input-bg);
+  border-color: var(--w-input-border);
+  color: var(--w-text);
+}
+
+.w1412-app[data-theme="dark"] .transit42-settings select,
+#phone-frame[data-dark="true"] .transit42-settings select { color-scheme: dark; }
+.w1412-app[data-theme="light"] .transit42-settings select,
+#phone-frame[data-dark="false"] .transit42-settings select { color-scheme: light; }
+
+.transit42-settings p,
+.transit42-hop p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.transit42-settings p,
+.transit42-nodes {
+  opacity: .85;
+}
+
+.transit42-hops {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  align-items: start;
+  gap: 12px;
+  margin-block: 12px;
+}
+
+.transit42-hop {
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 17%, transparent);
+  border-radius: 8px;
+}
+
+.transit42-hop header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.transit42-hop h3 {
+  margin: 0;
+  font-size: 1em;
+  font-weight: 650;
+}
+
+.transit42-tag {
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: .88em;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+
+.transit42-tag[data-tone=ok] { background: color-mix(in srgb, #2ca369 21%, transparent); }
+.transit42-tag[data-tone=warn] { background: color-mix(in srgb, #ba851f 27%, transparent); }
+
+.transit42-hop dl { margin: 9px 0 0; }
+.transit42-hop dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 5px 8px;
+  padding-block: 5px;
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+.transit42-hop dt { opacity: .85; }
+.transit42-hop dd { margin: 0; }
+
+.transit42-hint,
+.transit42-operation p {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, #ba851f 19%, transparent);
+}
+
+.access37 .transit42-settings select { min-height: 44px; }
+.access37 .transit42-hops { grid-template-columns: minmax(0, 1fr); }
+.transit42-route-name { overflow-wrap: anywhere; }
+.transit42-pending { min-inline-size: 0; margin: 0; padding: 0; border: 0; }

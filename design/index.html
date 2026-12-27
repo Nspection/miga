@@ -12,6 +12,8 @@
   <link rel="stylesheet" href="styles/download-site.css">
 <link rel="stylesheet" href="styles/device30.css">
 <link rel="stylesheet" href="styles/access37.css">
+<link rel="stylesheet" href="styles/transit42.css">
+<link rel="stylesheet" href="review/lab42.css">
 </head>
 <body>
   <header class="host-header">
@@ -33,6 +35,59 @@
   </header>
 
   <main class="host-main">
+    <section id="lab42" aria-label="Макет MIGA-42">
+      <div class="title42">
+        <strong>Связь через зеркало</strong>
+        <span>Макет MIGA-42 · тестовые данные</span>
+        <a href="#all" id="all42">Все макеты</a>
+      </div>
+      <div class="controls42">
+        <div aria-label="Платформа" role="group">
+          <button type="button" id="windows42" aria-pressed="true">Windows</button>
+          <button type="button" id="android42" aria-pressed="false">Android</button>
+        </div>
+        <label>Экран
+          <select id="view42">
+            <option value="details">Сведения о маршруте</option>
+            <option value="list">Приглашения</option>
+            <option value="create">Новое приглашение</option>
+          </select>
+        </label>
+        <label>Условия
+          <select id="condition42">
+            <option value="">Без ошибок</option>
+            <optgroup label="Связь">
+              <option value="no-miga">Резерв · HTTPS H3</option>
+              <option value="h2">Резерв · HTTPS H2</option>
+              <option value="tls">Резерв · TLS</option>
+              <option value="offline">Нет связи с сервером</option>
+              <option value="device-offline">Нет связи с устройством</option>
+              <option value="recovering">Восстановление</option>
+              <option value="connecting">Подключение</option>
+              <option value="no-data">Нет измерений</option>
+              <option value="stale">Измерения устарели</option>
+              <option value="paused">Маршрут приостановлен</option>
+            </optgroup>
+            <optgroup label="Настройка и доступ">
+              <option value="legacy">Один старый сервер</option>
+              <option value="legacy-only">Оба сервера старые</option>
+              <option value="https-unconfigured">HTTPS не настроен</option>
+              <option value="read-only">Только просмотр</option>
+              <option value="denied">Доступ запрещён</option>
+              <option value="conflict">Одновременная правка</option>
+              <option value="lost">Потерян ответ</option>
+              <option value="partial">Подтвердил один сервер</option>
+              <option value="management">Нет пути управления</option>
+            </optgroup>
+          </select>
+        </label>
+        <label>Тема
+          <select id="theme42"><option value="dark">Тёмная</option><option value="light">Светлая</option></select>
+        </label>
+        <button type="button" id="open42">Открыть</button>
+      </div>
+      <output id="status42" role="status"></output>
+    </section>
     <div class="host-toolbar">
       <span class="host-toolbar-label">Платформа</span>
       <div class="platform-switch" role="tablist" aria-label="Платформа макета">
@@ -160,10 +215,12 @@
 <script src="review/lab30.js"></script>
 <script src="src/recovery39.js"></script>
 <script src="src/removal45.js"></script>
+<script src="src/transit42.js"></script>
 <script src="src/win1412/access37.js"></script>
 <script src="review/flow41.js"></script>
 <script src="review/lab37.js"></script>
 <script src="review/lab45.js"></script>
 <script src="review/lab26.js"></script>
+<script src="review/lab42.js"></script>
 </body>
 </html>

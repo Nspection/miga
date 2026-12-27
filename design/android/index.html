@@ -582,6 +582,126 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
 .restore-failure-body{color:var(--on-surface-variant);line-height:1.4}
 .restore-failure-actions{padding-left:28px;gap:6px}
 
+.transit42-settings,
+.transit42-operation,
+.transit42-hop {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.transit42-settings {
+  display: grid;
+  gap: 6px;
+  margin-block: 12px;
+}
+
+.transit42-settings label {
+  display: grid;
+  gap: 6px;
+}
+
+.transit42-settings select {
+  width: min(100%, 340px);
+  min-height: 34px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 5px;
+  padding: 4px 8px;
+  background: var(--surface, var(--vps-surface, var(--bg, Canvas)));
+  color: inherit;
+  font: inherit;
+}
+
+.transit42-settings select:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.w1412-app .transit42-settings select {
+  background: var(--w-input-bg);
+  border-color: var(--w-input-border);
+  color: var(--w-text);
+}
+
+.w1412-app[data-theme="dark"] .transit42-settings select,
+#phone-frame[data-dark="true"] .transit42-settings select { color-scheme: dark; }
+.w1412-app[data-theme="light"] .transit42-settings select,
+#phone-frame[data-dark="false"] .transit42-settings select { color-scheme: light; }
+
+.transit42-settings p,
+.transit42-hop p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.transit42-settings p,
+.transit42-nodes {
+  opacity: .85;
+}
+
+.transit42-hops {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  align-items: start;
+  gap: 12px;
+  margin-block: 12px;
+}
+
+.transit42-hop {
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 17%, transparent);
+  border-radius: 8px;
+}
+
+.transit42-hop header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.transit42-hop h3 {
+  margin: 0;
+  font-size: 1em;
+  font-weight: 650;
+}
+
+.transit42-tag {
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: .88em;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+
+.transit42-tag[data-tone=ok] { background: color-mix(in srgb, #2ca369 21%, transparent); }
+.transit42-tag[data-tone=warn] { background: color-mix(in srgb, #ba851f 27%, transparent); }
+
+.transit42-hop dl { margin: 9px 0 0; }
+.transit42-hop dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 5px 8px;
+  padding-block: 5px;
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+.transit42-hop dt { opacity: .85; }
+.transit42-hop dd { margin: 0; }
+
+.transit42-hint,
+.transit42-operation p {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, #ba851f 19%, transparent);
+}
+
+.access37 .transit42-settings select { min-height: 44px; }
+.access37 .transit42-hops { grid-template-columns: minmax(0, 1fr); }
+.transit42-route-name { overflow-wrap: anywhere; }
+.transit42-pending { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+
 .vpn-diagnostics > div,
 .page-pad:has([data-act="exportButton"]) > .fs14,
 .update-details .fs16 {
@@ -1737,6 +1857,222 @@ window.recovery39 = (() => {
     : 'Текущие сеансы завершатся. Повторный вход по приглашению станет невозможен.')+
     (mirror?' Удаление завершится после подтверждения обоих серверов.':'');
   window.removal45={create,fixtures,label,confirm};
+})();
+
+
+/* ===== ../../src/transit42.js ===== */
+// Local fixtures for reviewing the invitation screens on both platforms.
+(() => {
+  'use strict';
+
+  const modes = {auto:'Автоматически', miga:'MIGA 3.0', https:'HTTPS (MASQUE)', tls:'TLS 1.3'};
+  const paths = {miga:modes.miga, h3:modes.https+' · H3', h2:modes.https+' · H2', tls:modes.tls};
+  const keep = 'Адрес входа, протокол устройства, QR-код и профиль Keenetic сохранятся.';
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+  })[char]);
+  const locked = condition => ['read-only','denied'].includes(condition);
+  const pending = operation => ['working','lost','partial','conflict'].includes(operation?.phase);
+  const old = condition => ['legacy','legacy-only'].includes(condition);
+  const modeOf = route => route.transit42?.mode || 'tls';
+  const fmt = time => new Date(time).toLocaleTimeString('ru-RU');
+
+  function pathFor(mode, condition) {
+    if (['offline','denied','paused','no-data','stale'].includes(condition)) return '';
+    const miga = !['no-miga','h2','tls','legacy','legacy-only'].includes(condition);
+    const https = !['tls','legacy','legacy-only','https-unconfigured'].includes(condition);
+    if ((mode === 'auto' || mode === 'miga') && miga) return 'miga';
+    if ((mode === 'auto' || mode === 'https') && https) return condition === 'h2' ? 'h2' : 'h3';
+    return mode === 'auto' || mode === 'tls' ? 'tls' : '';
+  }
+
+  function unavailable(mode, condition) {
+    if (condition === 'legacy-only' && mode !== 'tls') return 'На этих версиях серверов доступен только TLS 1.3. Для продолжения выберите его.';
+    if (old(condition) && ['miga','https'].includes(mode)) return 'Один из серверов поддерживает только TLS 1.3. Обновите его или выберите другой режим.';
+    if (condition === 'https-unconfigured' && mode === 'https') return 'На сервере не настроен HTTPS для этого маршрута.';
+    return '';
+  }
+
+  function create(initial) {
+    return {
+      condition: initial || '',
+      prior: '',
+      changed: Date.now(),
+      connected: false,
+      timer: null,
+      set(value, render) {
+        const condition = value || '';
+        if (this.condition === condition && condition !== 'recovering') return;
+        clearTimeout(this.timer);
+        const previous = this.condition;
+        const shouldRecover = condition === 'recovering' ||
+          (!condition && ['offline','no-miga','h2','tls','device-offline'].includes(previous));
+        this.prior = previous;
+        this.condition = shouldRecover ? 'recovering' : condition;
+        this.changed = Date.now();
+        this.connected = false;
+        if (shouldRecover && condition !== 'recovering') {
+          this.timer = setTimeout(() => {
+            this.condition = '';
+            this.changed = Date.now();
+            this.connected = true;
+            render();
+          }, 1400);
+        }
+        render();
+      }
+    };
+  }
+
+  function setting(mode, demo, editing, pending) {
+    const condition = demo.condition;
+    const hint = unavailable(mode,condition) || (condition === 'legacy' && mode === 'auto' ?
+      'На этой паре сейчас работает TLS 1.3. Выбор «Автоматически» сохранится после обновления.' :
+      condition === 'https-unconfigured' ? 'HTTPS на сервере пока не настроен.' : '');
+    const explanation = mode === 'auto' ? 'Сначала MIGA 3.0, затем HTTPS (MASQUE), затем TLS 1.3.' :
+      mode === 'https' ? 'Сначала H3. Если он недоступен, используется H2.' : 'При обрыве повторяем подключение в выбранном режиме.';
+    return `<section class="transit42-settings" data-testid="transit42-settings">
+      <label><strong>Протокол между серверами</strong>
+        <select data-testid="transit42-mode" data-focus="transit42-mode" ${locked(condition)||pending?'disabled':''}>
+          ${Object.entries(modes).map(([id,label])=>`<option value="${id}" ${id===mode?'selected':''} ${id!==mode && unavailable(id,condition)?'disabled':''}>${label}</option>`).join('')}
+        </select>
+      </label>
+      <p>${locked(condition)?'Изменение доступно администратору.':explanation}</p>
+      ${hint?`<p class="transit42-hint">${hint}</p>`:''}
+      ${editing && !locked(condition)?`<p>${keep}</p>`:''}
+    </section>`;
+  }
+
+  function pairList(rows) {
+    return `<dl>${rows.map(([key,value])=>`<div><dt>${key}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
+  }
+
+  function hop(id, title, nodes, heading, tone, entries, note='') {
+    return `<section class="transit42-hop" data-testid="transit42-${id}-hop">
+      <header><h3>${title}</h3><span class="transit42-tag" data-tone="${tone}">${heading}</span></header>
+      <p class="transit42-nodes">${esc(nodes)}</p>
+      ${pairList(entries)}
+      ${note?`<p class="transit42-hint">${esc(note)}</p>`:''}
+    </section>`;
+  }
+
+  function diagnostics(route, demo, {mirror,server,protocol,address,active=true,paused=false}) {
+    const mode = modeOf(route), condition = demo.condition;
+    const blocked = condition === 'denied' || !active, isPaused = condition === 'paused' || paused;
+    const recovering = condition === 'recovering';
+    const firstMissing = ['no-data','stale','device-offline'].includes(condition) || blocked || isPaused;
+    const firstName = blocked ? 'Доступ закрыт' : isPaused ? 'VPN на паузе' : ({
+      'no-data':'Нет данных', stale:'Нет данных', 'device-offline':'Нет связи'
+    })[condition] || 'Подключено';
+    const device = hop('device','Устройство → Зеркало',mirror,firstName,firstMissing?'quiet':'ok',[
+      ['Протокол устройства',protocol], ['Адрес входа',address || mirror],
+      ['Задержка',firstMissing?'—':'18 мс'], ['Пробы без ответа в срок',firstMissing?'—':'0 %'],
+      ['Измерения',condition==='stale'?'Устарели · 2 мин назад':firstMissing?'Нет свежих данных':'Только что · 20 проб за 1 мин']
+    ], condition === 'device-offline' ? 'Устройство не получает ответы от зеркала.' : '');
+
+    const noTelemetry = ['no-data','stale','legacy-only'].includes(condition);
+    let path = pathFor(mode, condition);
+    if (recovering) path = pathFor(mode, demo.prior);
+    if (blocked || isPaused) path = '';
+    const reserve = path && (mode === 'auto' && path !== 'miga' || mode === 'https' && path === 'h2');
+    const status = blocked ? 'Доступ закрыт' : isPaused ? 'VPN на паузе' : recovering ? 'Восстановление' :
+      condition === 'connecting' ? 'Подключение' : noTelemetry ? 'Нет данных' :
+      !path ? 'Нет связи' : reserve ? 'Работа на резерве' : 'Подключено';
+    const reason = blocked ? 'Доступ к маршруту не подтверждён. Передача остановлена.' :
+      isPaused ? 'Передача VPN приостановлена. Разрешённые команды управления доступны.' :
+      recovering ? 'Серверы проверяют восстановившуюся связь.' :
+      condition === 'connecting' ? 'Серверы проверяют доступность маршрута.' :
+      condition === 'no-data' ? 'Сервер ещё не передал измерения.' :
+      condition === 'legacy-only' ? 'Эти версии серверов поддерживают только TLS 1.3 и не передают сведения о связи.' :
+      condition === 'stale' ? 'Сервер давно не присылал измерения.' :
+      unavailable(mode,condition) || (path === 'tls' && old(condition) ? 'Один или оба сервера пока поддерживают только TLS 1.3.' :
+      path === 'h2' ? 'H3 недоступен. HTTPS работает через H2.' :
+      path === 'h3' && reserve ? 'Не удалось связаться по MIGA 3.0.' :
+      path === 'tls' && reserve ? 'MIGA 3.0 и HTTPS недоступны.' :
+      !path ? (mode==='auto'?'Все доступные пути не отвечают. Серверы продолжают проверку.':'Выбранный протокол не отвечает. Серверы повторяют подключение в том же режиме.') :
+      demo.connected ? 'Серверы подтвердили восстановление связи.' : 'Серверы подтвердили связь.');
+    const fresh = path && !recovering && condition !== 'connecting' && !noTelemetry && !old(condition);
+    const serverHop = hop('server','Зеркало → Сервер',mirror+' → '+server,status,
+      reserve||recovering?'warn':path?'ok':'quiet',[
+        ['Выбранный режим',modes[mode]], ['Фактический протокол',condition==='connecting'||noTelemetry?'—':paths[path] || '—'],
+        ['Задержка (медиана)',fresh?(path==='miga'?'42':'57')+' мс':'—'],
+        ['Пробы без ответа в срок',fresh?(reserve?'5 %':'0 %'):'—'],
+        ['Измерения',condition==='stale'?'Устарели · 2 мин назад':fresh?'Только что · 20 проб за 25 с':
+          old(condition)?'Сервер не передаёт подтверждённые измерения':'Нет свежих данных'],
+        ['Последний переход',noTelemetry||old(condition)?'—':fmt(demo.changed)],
+        ['Причина',reason]
+      ], condition === 'https-unconfigured' && mode !== 'https' ? 'HTTPS для этого маршрута пока не настроен.' : '');
+    return `<div class="transit42-hops">${device}${serverHop}</div>`;
+  }
+
+  const notices = {
+    working:'Проверяем связь и настройки обоих серверов…',
+    lost:'Ответ сервера потерян. Проверьте результат этого изменения перед повтором.',
+    partial:'Пока подтвердил только один сервер. Проверьте результат, когда оба будут доступны.',
+    conflict:'Настройка изменилась на другом устройстве. Сверьте данные серверов перед повтором.'
+  };
+
+  function operationText(operation, retry) {
+    if (!operation) return '';
+    const active = operation.phase === 'working';
+    return `<div class="transit42-operation"><p data-testid="transit42-status" role="${active?'status':'alert'}">${esc(operation.message || notices[operation.phase])}</p>${
+      active ? '' : retry(operation.phase === 'conflict' ? 'Обновить данные' : ['lost','partial'].includes(operation.phase) ?
+        'Проверить результат' : 'Повторить проверку')
+    }</div>`;
+  }
+
+  function revealOperation() {
+    const notice = document.querySelector('.transit42-operation');
+    const pane = notice?.closest('.a37-panel, .scroll');
+    if (!pane) return;
+    const item = notice.getBoundingClientRect(), visible = pane.getBoundingClientRect();
+    if (item.bottom + 8 > visible.bottom) pane.scrollTop += item.bottom + 8 - visible.bottom;
+    else if (item.top - 8 < visible.top) pane.scrollTop += item.top - 8 - visible.top;
+  }
+
+  function request(demo, draft, route, editing, isCurrent, render, commit, retry=false) {
+    const previous = draft.transit42Operation;
+    if (previous?.phase==='working' || locked(demo.condition)) return;
+    if (!retry && ['lost','partial','conflict'].includes(previous?.phase)) return;
+    const requested = draft.transit42Mode || (editing ? modeOf(route) : 'auto');
+    if (editing && requested === modeOf(route) && !retry) {
+      commit();
+      return;
+    }
+    const mode = retry && ['lost','partial'].includes(previous?.phase) ? previous.mode : requested;
+    const operation = {phase:'working',mode};
+    draft.transit42Operation = operation;
+    setTimeout(() => {
+      if (!isCurrent()) return;
+      const condition = demo.condition, reason = unavailable(mode,condition);
+      if (reason) Object.assign(operation,{phase:'failure',message:reason});
+      else if ((condition==='management' || !pathFor(mode,condition==='paused'?'':condition)) &&
+          (condition!=='recovering' || !pathFor(mode,''))) {
+        operation.phase = 'failure';
+        operation.message = condition === 'management' && editing ?
+          'Управление через новый протокол недоступно. Прежняя настройка сохранена.' :
+          editing ? 'Не удалось подтвердить новый путь. Прежняя настройка сохранена.' :
+            'Серверы не подтвердили связь. Приглашение пока не выдано.';
+      } else if (condition==='conflict' && previous?.phase!=='conflict' && !draft.transit42ConflictSeen) {
+        operation.phase='conflict';
+      } else if (previous?.phase==='conflict') {
+        draft.transit42ConflictSeen = true;
+        Object.assign(operation,{phase:'failure',message:editing?
+          'Настройка сверена. На обоих серверах — '+modes[modeOf(route)]+'. Проверьте выбранный режим и сохраните ещё раз.':
+          'Выдача не подтверждена. Проверьте параметры и повторите создание.'});
+      } else if (condition==='partial') operation.phase='partial';
+      else if (condition==='lost' && previous?.phase!=='lost') operation.phase='lost';
+      else if (locked(condition)) Object.assign(operation,{phase:'failure',message:'Права на изменение не подтверждены.'});
+      else {
+        delete draft.transit42Operation;
+        demo.changed=Date.now();
+        commit({mode, revision:(route?.transit42?.revision || 0)+1});
+      }
+      render();
+    },450);
+  }
+
+  window.transit42 = {create,modes,modeOf,locked,pending,setting,diagnostics,operationText,revealOperation,request};
 })();
 
 
@@ -3472,7 +3808,7 @@ window.recovery39 = (() => {
   const R=global.recovery39;
   const mirrors = [{ id:'vps-fi', name: 'Finland', address: '192.0.2.12' }, { id:'vps-de', name: 'Germany', address: '198.51.100.7' }];
   const { vpsPanel: panel, vpsHint: hint, vpsTitle: title, vpsButton: button, vpsWarning: warning } = C;
-  const D=global.removal45;
+  const D=global.removal45, T=global.transit42;
   let removal;
   const fault = () => A.ui.fault37 || '';
   const card = () => A.resolveCard(A.ui.sshVpsId);
@@ -3485,6 +3821,7 @@ window.recovery39 = (() => {
   const expiry = row => row.expires_at ? 'До ' + new Date(row.expires_at * 1000).toLocaleDateString('ru') : 'Бессрочно';
   const route = row => row.entry ? 'Через ' + row.entry.name : 'Напрямую';
   const grouped = html => '<div class="row wrap gap8">' + html + '</div>';
+  const marked42 = (html,id) => html.replace('<button ', '<button data-testid="transit42-'+id+'" ');
   const error = text => text ? '<div role="alert" class="error-text fs14">' + esc(text) + '</div>' : '';
   const screen = (heading, detail, key, body, notice='') => C.vpsHeader(heading, { detail, backAct:'adminInviteBack' }) +
     (notice?'<div class="removal45-editor-note">'+notice+'</div>':'') + '<div class="scroll" data-scroll37="' + esc(key) + '"><div class="admin-page access37">' + body + '</div></div>';
@@ -3515,7 +3852,7 @@ window.recovery39 = (() => {
     const own = paused ? 0 : d.clients.reduce((n, r) => n + (!r.targetIp && live(r) && r.id !== owner ? r.sessions : 0), 0);
     const transit = paused ? 0 : d.transit || 0;
     const stats = [['Собственные', own], ['Транзитные',transit], ['Всего',own+transit]];
-    let html = button('Новое приглашение','adminNewInvite',{}, {primary:true,disabled:ad.busy,full:true}) +
+    let html = button('Новое приглашение','adminNewInvite',{}, {primary:true,disabled:ad.busy||Boolean(A.ui.transit42&&T.locked(A.ui.transit42.condition)),full:true}) +
       button('Обновить приглашения','adminRefreshClients',{}, {disabled:ad.busy,full:true});
     if(d.stats41) html='<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">'+html+'</div>';
     html += A.ui.design45 ? removal.notices().map(text=>removalNote(text)).join('') : '';
@@ -3540,8 +3877,10 @@ window.recovery39 = (() => {
         (r.protocol || protocols[0]) + ' · ' + route(r) + '\n' +
         (r.id === owner ? 'Ваш сеанс управления' : (d.stats41&&awg(r)?'Сеансов ':'Подключено ') + (unknown ? 'Нет данных' : paused || !live(r) ? 0 : r.sessions) +
         (unknown?'':' / ' + (r.limit || 'общий лимит')+(r.common41?' · общий':'')) + (r.devices ? ' · Выдано ' + r.devices.filter(x=>!x.revoked).length : '')) : 'Нет данных';
-      return C.vpsItem(r.name || r.id, line, (r.name || '?')[0].toUpperCase(), {green:i%2===0,act:'adminEditInvite',data:{card:card().id,id:r.id}})
-        .replace('<button ', locked ? '<button disabled ' : '<button ') + (operation ? removalNote(operation,removal.statusRole(r.id)) : '');
+      const item = C.vpsItem(r.name || r.id, line, (r.name || '?')[0].toUpperCase(), {green:i%2===0,act:'adminEditInvite',data:{card:card().id,id:r.id}})
+        .replace('<button ', locked ? '<button disabled ' : '<button ');
+      return (A.ui.transit42&&r.entry?marked42(item,r.transit42?'route':'legacy-route'):item) +
+        (operation ? removalNote(operation,removal.statusRole(r.id)) : '');
     }).join('') + '</div>';
     if (d.clients.length>size) html += grouped(button('Назад','page37',{index:page-1},{disabled:!page}) +
       hint((page+1)+' / '+Math.ceil(d.clients.length/size)) + button('Далее','page37',{index:page+1},{disabled:(page+1)*size>=d.clients.length}));
@@ -3576,9 +3915,11 @@ window.recovery39 = (() => {
     picker.update();
     if (picker.enabled && !picker.choice) input.value = f.search || '';
     const saveChoice = () => {
+      const before = f.entry;
       f.via = picker.enabled;
       f.entry = mirrors.find(m => m.id === picker.choice) || null;
       f.search = picker.enabled && !picker.choice ? input.value : '';
+      if(A.ui.transit42&&before!==f.entry) M.render();
     };
     root.addEventListener('click',saveChoice);
     root.addEventListener('input',saveChoice);
@@ -3611,6 +3952,7 @@ window.recovery39 = (() => {
   function editor(c,ad,d,access,busy) {
     if (ad.maintenance) return maintenance(ad,d);
     const f = ad.form, row = selected();
+    const transit = A.ui.transit42;
     if (ad.router) return renderRouter(ad,row);
     if(row?.targetIp||row?.pending39) return screen(row.name,c.name,'transit39',panel(
       title(row.targetIp?'Finland → NewYork':route(row))+hint(row.protocol)+
@@ -3628,13 +3970,32 @@ window.recovery39 = (() => {
     const pending = ad.pending37;
     if (pending) return screen('Проверка выдачи',c.name,'pending',panel(title(esc(f.name)) + warning(issues[pending]) +
       button('Проверить результат','resume37',{}, {primary:true}) + button('Отменить настройку','cancel37')));
+    if(transit&&row?.entry&&ad.details42) {
+      return screen('Сведения о маршруте',row.name,'details42',T.diagnostics(row,transit,{
+        mirror:row.entry.name,server:c.name,protocol:row.protocol,address:row.entry.address,
+        active:live(row),paused:d.vpn?.paused
+      }));
+    }
+    const op=f.transit42Operation, working=transit&&T.pending(op);
+    const readOnly=transit&&T.locked(transit.condition);
+    const entry=row?.entry||f.entry;
+    const details=transit&&row?.entry?marked42(button('Сведения о маршруте','details42'),'details'):'';
+    const settings=transit&&entry?T.setting(f.transit42Mode||(row?T.modeOf(row):'auto'),transit,!!row,working):'';
+    const operation=transit?T.operationText(op,label=>marked42(button(label,'retry42'),'retry')):'';
     const detail = row ? row.name+' · '+status(row) + ' · ' + expiry(row) : c.name;
+    if(readOnly&&row) return screen('Параметры доступа',detail,row.id,panel(
+      hint(row.protocol+' · '+route(row))+details+settings+
+      (settings?'':hint('Доступен только просмотр приглашения.'))));
     let inner = field('Имя', f.name,'name') + field('Количество', f.limit,'limit',true,f.admin) +
       hint('Одновременные подключения по приглашению. 0 — общий лимит сервера.');
-    if (!row) inner += button('Дополнительные настройки ' + (f.expanded ? '⌃' : '⌄'),'toggle37',{value:'expanded'});
+    if (!row) {
+      const advanced=button('Дополнительные настройки ' + (f.expanded ? '⌃' : '⌄'),'toggle37',{value:'expanded'})
+        .replace('<button ', '<button aria-expanded="'+Boolean(f.expanded)+'" ');
+      inner += transit?marked42(advanced,'advanced'):advanced;
+    }
     if (f.expanded) {
       if (row) inner += hint(f.protocol + ' · ' + route(row)) +
-        hint('Для смены протокола выдайте другое приглашение. При замене в профиле правила сохранятся.') +
+        hint('Для смены '+(transit?'протокола устройства':'протокола')+' выдайте другое приглашение. При замене в профиле правила сохранятся.') +
         (row.entry ? hint('Чтобы сменить зеркало, выдайте новое приглашение и импортируйте его. Старое продолжит действовать до отзыва или истечения срока.') : '');
       if (access.caps.expiry) inner += C.divider +
         '<div class="option-row">'+C.switchHtml(f.timed,'timeLimit37',{}, {aria:'Ограничить срок приглашения'})+
@@ -3644,17 +4005,19 @@ window.recovery39 = (() => {
         (awg(f) ? hint('AmneziaWG · только VPN-доступ.') : f.admin ? hint('Одноразовый доступ для одного устройства. Управление только через MIGA.') :
           access.caps.adminClaim ? '' : hint('Обновите MIGA для одноразовых приглашений администратора.')) +
         C.divider + protocolField(f) + '<mirror-picker mode="issue"></mirror-picker>';
+      inner += details+settings;
     }
     if (issues[fault()] && !['lost'].includes(fault())) inner += warning(fault()==='partial' && row ? 'Отзыв ещё не подтверждён на Finland.' : issues[fault()]) + button('Повторить проверку','retry37');
-    inner += error(ad.error) + button(row ? 'Сохранить' : 'Создать','adminSaveInvite',{cardId:c.id},
-      {primary:true,disabled:busy || !protocols.includes(f.protocol)});
+    const saveButton=button(row ? 'Сохранить' : 'Создать','adminSaveInvite',{cardId:c.id},
+      {primary:true,disabled:busy || working || readOnly || !protocols.includes(f.protocol)});
+    inner += error(ad.error) + (transit?marked42(saveButton,'save'):saveButton);
     if (row) {
       if(A.ui.design45) inner += button('Отключить сеансы','adminInviteDisconnect',{cardId:c.id,id:row.id})+
         removalButton(row);
       inner += button(row.disabled ? 'Включить доступ' : 'Отключить доступ','confirm37',{op:'toggle'}, {disabled:!row.disabled && !live(row)});
       if (awg(row)) inner += button('Роутер / AmneziaWG','router37',{}, {disabled:!live(row)});
     }
-    let body = panel(inner);
+    let body = panel((working?'<fieldset class="transit42-pending" disabled>'+inner+'</fieldset>':inner)+operation);
     if(row?.entry && !A.ui.design45) body+=panel(button('<span class="danger">Отозвать доступ</span>','remove39')+error(ad.error));
     if (row) body += (fault()==='missing39'?warning(R.warnings.missing39):devices(row)) + panel(button('Новое приглашение','adminNewInvite',{cardId:c.id}) +
       (row.role === 'user' ? button('Новое приглашение администратора','adminStartAdminInvite',{cardId:c.id},{disabled:!access.caps.adminClaim}) : '') +
@@ -3749,7 +4112,7 @@ window.recovery39 = (() => {
   };
   ACT.resume37 = () => { admin().progress39=null; admin().pending37 = null; ACT.retry37(); ACT.adminSaveInvite({cardId:card().id}); };
   ACT.cancel37 = () => { admin().pending37 = null; ACT.retry37(); A.toast('Настройка отменена. Введённые данные сохранены.'); };
-  function save(c,ad,d,access,confirmed,serverError) {
+  function save(c,ad,d,access,confirmed,serverError,transit42Result=null) {
     const f = ad.form, row = selected(), name = f.name.trim(), limit = Number(f.limit);
     ad.error = '';
     if(!name) ad.error='Введите имя.';
@@ -3771,20 +4134,34 @@ window.recovery39 = (() => {
     else if (row && limit && limit < row.sessions && !confirmed) { ACT.confirm37({op:'lower'}); return; }
     else ad.error = serverError();
     if (ad.error) return;
+    const transit=A.ui.transit42;
+    if(transit&&T.locked(transit.condition)) return;
+    if(transit&&(row?.entry||f.entry)&&!transit42Result) {
+      const retry=Boolean(f.transit42Retry);
+      delete f.transit42Retry;
+      const renderOperation=()=>{M.render(); T.revealOperation();};
+      T.request(transit,f,row,Boolean(row),
+        ()=>A.ui.transit42===transit&&A.ui.adminScreen&&card()?.id===c.id&&ad.form===f&&ad.invitationEditor,
+        renderOperation, result=>save(c,ad,d,access,confirmed,()=>'',result||{}),retry);
+      renderOperation();
+      return;
+    }
     const expires_at = !access.caps.expiry ? (row?.expires_at || 0) : !f.timed ? 0 :
       row?.expires_at && Math.ceil((row.expires_at-nowSec())/86400)===Number(f.days) ? row.expires_at : nowSec()+Number(f.days)*86400;
     if (row) {
       if (confirmed) stop(row);
       Object.assign(row,{name,limit,expires_at});
+      if (transit42Result?.mode) row.transit42=transit42Result;
       ACT.adminInviteBack(); A.toast('Приглашение сохранено'); return;
     }
     const id = rand('inv');
     const token = (f.admin ? 'miga3:claim-' : f.entry || awg(f) ? 'miga3:access-' : 'miga2:new-') + id;
     const created = { id,name,limit,expires_at,role:f.admin?'admin':'user',one_time:f.admin,
       protocol:f.protocol,entry:f.entry,token,sessions:0,devices:[],revision:1 };
+    if (transit42Result?.mode) created.transit42=transit42Result;
     d.clients.unshift(created); ad.page37 = 0;
     ACT.adminInviteBack();
-    if(!f.admin && awg(f) && parent.flow41) {
+    if(!transit && !f.admin && awg(f) && parent.flow41) {
       setTimeout(()=>parent.flow41.start(true,'share41',parent.document.getElementById('fault37').value,parent.document.getElementById('theme37').value,{name,via:f.entry,protocol:f.protocol,limit}),0);
       return;
     }
@@ -4028,6 +4405,37 @@ window.recovery39 = (() => {
     },condition);
     restart45();
   }
+  function start42(condition,theme='dark',view='list') {
+    clearTimeout(A.ui.transit42?.timer);
+    global.MigaDesign.api.setTheme(theme.toUpperCase());
+    open('admin');
+    A.ui.transit42=T.create(condition);
+    const d=data(), row=d.clients[0];
+    Object.assign(row,{name:'Рабочий ноутбук',transit42:{mode:'auto',revision:3}});
+    d.clients.splice(1,0,{...row,id:'legacy42',token:'miga3:access-legacy42',transit42:undefined,
+      name:'Домашний Keenetic · резервная точка для загородного дома',sessions:0,devices:[]});
+    if(view==='create') ACT.adminNewInvite({cardId:card().id});
+    if(view==='details') {
+      ACT.adminEditInvite({card:card().id,id:row.id});
+      ACT.details42();
+    }
+    M.render();
+  }
+  function change42(value) {
+    const transit=A.ui.transit42;
+    transit?.set(value,()=>{if(A.ui.transit42===transit) M.render();});
+  }
+  ACT.details42 = () => { admin().details42=true; };
+  ACT.retry42 = () => {
+    form().transit42Retry=true;
+    ACT.adminSaveInvite({cardId:card().id});
+  };
+  document.addEventListener('change',e=>{
+    if(e.target.dataset.testid!=='transit42-mode'||!A.ui.transit42) return;
+    form().transit42Mode=e.target.value;
+    delete form().transit42Operation;
+    M.render();
+  });
   function restart45() {
     open('admin');
     A.ui.design45=true;
@@ -4081,7 +4489,7 @@ window.recovery39 = (() => {
     M.render();
   }
   function restore41(){card().retry41=false;M.render();A.toast('Управление восстановлено');}
-  global.miga37 = {start45,restart45,condition45(value){if(A.ui.design45) removal.condition(value);},stats41,restore41,open,setFault,bindIssuePicker,read,summary,editor,save,profile,issued,clientError,fault,stop};
+  global.miga37 = {start42,condition42:change42,start45,restart45,condition45(value){if(A.ui.design45) removal.condition(value);},stats41,restore41,open,setFault,bindIssuePicker,read,summary,editor,save,profile,issued,clientError,fault,stop};
 })(window);
 
 
@@ -6471,7 +6879,20 @@ window.recovery39 = (() => {
   ACT.adminRefreshClients = () => { const ad = adminState(selectedCard().id); ad.busy = true; A.after(() => { ad.busy = false; ad.error = ''; M.render(); }, 280); };
   ACT.adminNewInvite = (d) => { const id = d.cardId || selectedCard().id, ad = adminState(id); ad.invitationEditor = true; ad.selectedId = null; ad.form = { name: '', limit: '1', days: '7', admin: false }; ad.error = ''; };
   ACT.adminEditInvite = (d) => { const ad = adminState(d.card); const row = A.state.admins[d.card].clients.find((x) => x.id === d.id); if (!row) return; ad.devicePage=0; ad.selectedId = row.id; ad.form = { name: row.name, limit: String(row.limit), days: '', admin: row.role === 'admin' }; ad.invitationEditor = true; ad.error = ''; };
-  ACT.adminInviteBack = () => { const c = selectedCard(); if (!c) return; const ad = adminState(c.id); if (ad.maintenance) { ad.maintenance=false; ad.invitationEditor=false; ad.error=''; return; } if (ad.router) { ad.router = null; return; } if(ad.progress39){ A.toast('Сначала проверьте результат выдачи.'); return; } if (ad.pending37) { ACT.cancel37(); return; } ad.invitationEditor = false; ad.selectedId = null; ad.error = ''; };
+  ACT.adminInviteBack = () => {
+    const c = selectedCard(); if (!c) return;
+    const ad = adminState(c.id);
+    if (ad.details42) { ad.details42=false; return; }
+    if (A.ui.transit42 && global.transit42.pending(ad.form?.transit42Operation)) {
+      A.toast('Сначала проверьте результат на обоих серверах.');
+      return;
+    }
+    if (ad.maintenance) { ad.maintenance=false; ad.invitationEditor=false; ad.error=''; return; }
+    if (ad.router) { ad.router = null; return; }
+    if (ad.progress39) { A.toast('Сначала проверьте результат выдачи.'); return; }
+    if (ad.pending37) { ACT.cancel37(); return; }
+    ad.invitationEditor = false; ad.selectedId = null; ad.error = '';
+  };
   ACT.adminStartAdminInvite = (d) => { const ad = adminState(d.card); const oldName = ad.form.name || ''; ad.selectedId = null; ad.form = { name: oldName, limit: '1', days: '7', admin: true }; ad.error = ''; };
   ACT.adminSaveInvite = (d) => {
     const c = A.card(d.cardId);
