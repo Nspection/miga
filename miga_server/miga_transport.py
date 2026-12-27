@@ -187,9 +187,12 @@ class RouteTransport:
         self.selected_at = self.clock()
         return True
 
+    def probe_paths(self):
+        return set(MODES[self.mode]).union(MODES.get(getattr(self, "trial", None), ()))
+
     def start_probe(self, path, session, *, full_size=False):
         self.expire_probes()
-        if path not in MODES[self.mode] or not session or path in self.probes:
+        if path not in self.probe_paths() or not session or path in self.probes:
             return None
         probe = secrets.token_hex(16)
         self.probes[path] = (probe, session, self.clock(), full_size)

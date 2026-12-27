@@ -25,6 +25,8 @@ FRAME = struct.Struct("!IHH")  # flow, port, payload length
 CHANGE = struct.Struct("!I?HQ")
 RECEIPT = struct.Struct("!I?")
 HEALTH = struct.Struct("!BiHQ?H")  # ready, accepted sessions (-1 if unknown)
+UPGRADE = "miga-access/3"
+UPGRADE_REQUEST, UPGRADE_ACK = 8, 9
 MAX_PACKET = 65505
 TIMEOUT = 5
 IDLE = 180
@@ -191,7 +193,8 @@ def _tls(c, target):
     if c.get("transport_plane") is not None:
         ctx.set_alpn_protocols(["miga-service/1"])
     elif "state" in c:
-        ctx.set_alpn_protocols(["miga-access/2", "miga-access/1"])
+        compatible = ["miga-access/2", "miga-access/1"]
+        ctx.set_alpn_protocols([UPGRADE, *compatible] if c.get("transport_upgrade") else compatible)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.check_hostname = False  # exact, individually provisioned DER pin checked as well
     ctx.verify_mode = ssl.CERT_REQUIRED
@@ -248,6 +251,8 @@ class Transit:
         self.activations = set()
         self.requests, self.granted, self.reserved = {}, {}, {}
         self.sent_name = None
+        self.upgrade_supported = False
+        self.upgrade_waiter = None
 
     def _allowed(self):
         end = self.config["expires_at"]
@@ -269,8 +274,50 @@ class Transit:
         if not self._ready() or self.writer.is_closing():
             return False
         channel = self.writer.get_extra_info("ssl_object")
-        return bool(channel and channel.selected_alpn_protocol() in ("miga-access/1", "miga-access/2")
+        return bool(channel and channel.selected_alpn_protocol() in ("miga-access/1", "miga-access/2", UPGRADE)
                     and channel.getpeercert(True) == self.pin)
+
+    def upgrade_ready(self):
+        return self.upgrade_supported and self.legacy_authenticated() and not self.stats()["paused"]
+
+    async def ask_upgrade(self, action, payload):
+        if not self.target or not self.upgrade_ready() or self.upgrade_waiter:
+            return False
+        request = payload["request"]
+        future = asyncio.get_running_loop().create_future()
+        self.upgrade_waiter = (action, request, future)
+        try:
+            message = json.dumps([action, payload], separators=(",", ":"), allow_nan=False).encode("ascii")
+            if len(message) > 512 or not self._control(UPGRADE_REQUEST, message):
+                return False
+            return await asyncio.wait_for(future, 2)
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self.upgrade_waiter = None
+
+    async def probe_managed_peer(self):
+        """A mirror switches only after the committed peer exposes the managed listeners."""
+        if self.target or self.plane is not None:
+            return False
+        # The runtime binds the control listener before opening its TLS data listener.
+        listeners = ((0, "miga-service/1"), (2000, "miga-transit-data/1"))
+        for offset, alpn in listeners:
+            context = _tls(self.config, False)
+            context.set_alpn_protocols([alpn])
+            writer = None
+            try:
+                _, writer = await asyncio.wait_for(asyncio.open_connection(
+                    self.config["target_ip"], self.config["target_port"] + offset, ssl=context), 1)
+                tls = writer.get_extra_info("ssl_object")
+                if not tls or tls.selected_alpn_protocol() != alpn or tls.getpeercert(True) != self.pin:
+                    return False
+            except (OSError, asyncio.TimeoutError):
+                return False
+            finally:
+                if writer:
+                    writer.close()
+        return True
 
     def stats(self):
         ready = self._ready()
@@ -650,7 +697,8 @@ class Transit:
                 return
             if not self.target and "contacted" in self.config:
                 self.config["contacted"]()
-            self.extended = protocol in ("miga-access/2", "miga-service/1")
+            self.upgrade_supported = protocol == UPGRADE and self.plane is None
+            self.extended = protocol in ("miga-access/2", "miga-service/1", UPGRADE)
             self.recovery = self.extended or protocol == "miga-access/1"
             self.limit_mode = None
             self.peer_issued = False
@@ -694,6 +742,20 @@ class Transit:
                         handle.close()
                 elif port == 6 and size <= 256 and not self.target and "rename" in self.config:
                     self.config["rename"](data.decode())
+                elif port == UPGRADE_REQUEST and size <= 512 and self.upgrade_supported and not self.target:
+                    action, payload = json.loads(data)
+                    if action not in ("prepare", "commit") or not isinstance(payload, dict):
+                        break
+                    accepted = self.config["transport_upgrade"](action, payload)
+                    response = json.dumps([action, payload.get("request"), bool(accepted)],
+                                          separators=(",", ":")).encode("ascii")
+                    if len(response) <= 96:
+                        self._control(UPGRADE_ACK, response)
+                elif port == UPGRADE_ACK and size <= 96 and self.upgrade_supported and self.target:
+                    action, request, accepted = json.loads(data)
+                    wait = self.upgrade_waiter
+                    if wait and wait[:2] == (action, request) and type(accepted) is bool and not wait[2].done():
+                        wait[2].set_result(accepted)
                 elif port == 1 and size == CHANGE.size and not self.target:
                     self._change(data)
                 elif port == 2 and size == RECEIPT.size and self.target:
@@ -722,12 +784,15 @@ class Transit:
                         self._clear()
                 else:
                     break
-        except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, ValueError):
+        except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, ValueError, TypeError):
             pass
         finally:
             if self.writer is writer:
                 if self.pending and not self.pending.done():
                     self.pending.set_result(False)
+                self.upgrade_supported = False
+                if self.upgrade_waiter and not self.upgrade_waiter[2].done():
+                    self.upgrade_waiter[2].set_result(False)
                 self._drop_slots()
                 self.sent_name = None
                 self.writer = None
@@ -749,6 +814,8 @@ class Transit:
 
     async def close(self):
         self.closed = True
+        if hasattr(self, "shutdown_runtime"):
+            await self.shutdown_runtime()
         if self.plane is not None:
             self.plane.close()
         if self.listener:

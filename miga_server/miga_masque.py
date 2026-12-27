@@ -25,7 +25,7 @@ PATH = b"/.well-known/masque/udp/127.0.0.1/4242/"
 CAPSULE = (b"capsule-protocol", b"?1")
 
 
-class Refused(Exception):
+class Refused(PermissionError):
     """Authenticated denial. Never treat this as network loss."""
 
 

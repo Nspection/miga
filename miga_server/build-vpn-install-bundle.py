@@ -60,6 +60,17 @@ def access_source():
     return source.encode("utf-8")
 
 
+def access_installer():
+    source = canonical_text((SERVER / "install-access.sh").read_bytes()).decode()
+    installer = canonical_text((SERVER / "miga_transit_install.py").read_bytes()).decode().rstrip()
+    ast.parse(installer, filename="miga_transit_install.py", feature_version=(3, 9))
+    invocation = '    python3 -I -B ./miga_transit_install.py "$@"\n'
+    boundary = "MIGA_TRANSIT_SIDECAR_INSTALLER"
+    if source.count(invocation) != 1 or boundary in installer.splitlines():
+        raise ValueError("Unexpected access sidecar installer")
+    return source.replace(invocation, f"    python3 -I -B - \"$@\" <<'{boundary}'\n{installer}\n{boundary}\n", 1).encode()
+
+
 def dependency_license(dependency, member):
     filename = dependency["archive"]
     archive = (DEPENDENCIES / filename).read_bytes()
@@ -97,6 +108,7 @@ def build(server):
     paths["OpenSSL-LICENSE.txt"] = ROOT / "MigaInstaller.Wix" / "OpenSSL-LICENSE.txt"
     files = {name: canonical_text(path.read_bytes()) for name, path in paths.items()}
     files["miga_access.py"] = access_source()
+    files["install-access.sh"] = access_installer()
     manifest = json.loads((DEPENDENCIES / "manifest.json").read_text(encoding="utf-8-sig"))
     files["Noise-C-LICENSE.txt"] = dependency_license(manifest["noise_c"], "COPYING")
     files["libsodium-LICENSE.txt"] = dependency_license(manifest["libsodium"], "LICENSE")
@@ -131,7 +143,13 @@ def main():
     parser.add_argument("--server", type=Path, required=True, help="Approved Linux x86-64 miga_server ELF")
     parser.add_argument("--server-sha256", required=True, help="Expected SHA-256 of that ELF")
     parser.add_argument("--assets-dir", type=Path, required=True, help="Root passed to -PmigaServerAssets")
+    parser.add_argument("--transit-helper", type=Path, help="Optional Linux MIGA 3.0 helper ELF")
+    parser.add_argument("--transit-vendor", type=Path, help="Optional CPython 3.11 vendor tree")
+    parser.add_argument("--transit-output", type=Path, help="Directory for the detached optional Linux transit asset")
     args = parser.parse_args()
+    options = (args.transit_helper, args.transit_vendor, args.transit_output)
+    if any(options) and not all(options):
+        parser.error("provide --transit-helper, --transit-vendor and --transit-output together")
 
     server = args.server.read_bytes()
     if digest(server) != args.server_sha256.lower():
@@ -149,6 +167,10 @@ def main():
     checksum = f"{digest(bundle)}  {DISTRIBUTION_NAME}\r\n"
     (output / "SHA256SUMS").write_bytes(checksum.encode("ascii"))
     print(checksum.rstrip())
+    if all(options):
+        from build_transit_sidecar import build as build_sidecar
+
+        build_sidecar(*options)
 
 
 if __name__ == "__main__":

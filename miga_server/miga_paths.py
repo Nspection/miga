@@ -14,6 +14,7 @@ class Paths:
         self.tasks = set()
         self.sessions = {}
         self.stack = AsyncExitStack()
+        self.resources = {}
         self.tickets = tickets
         self.v3 = v3
         self.closed = False
@@ -44,8 +45,9 @@ class Paths:
             self.link.close()
 
     def _permitted(self, path):
-        return (not self.closed and not self.link.closed and self.switch.refresh()
-                and path in MODES[self.switch.controller.mode])
+        return (not self.closed and not self.link.closed and self.switch.preflight()
+                and path in self.switch.controller.probe_paths()
+                and path in self.switch.available)
 
     def _attach(self, path, session, ep):
         if not self._permitted(path) or self.sessions.get(path) != session:
@@ -92,7 +94,7 @@ class Paths:
             if candidate and candidate.link is self.link:
                 candidate.pipe.receive(packet)
 
-        ep = await self.stack.enter_async_context(connect(ip, port, domain, ticket.encode("ascii"), deliver, ca))
+        ep = await self.resource(session).enter_async_context(connect(ip, port, domain, ticket.encode("ascii"), deliver, ca))
         self._attach(path, session, ep)
         return session
 
@@ -138,13 +140,35 @@ class Paths:
         result = server.public()
         credentials = server.finish(public)
         self._reserve("miga", session)
-        self.spawn(self._open_v3("responder", session, credentials))
+        self.spawn(self._respond(session, credentials))
         return result
+
+    async def _respond(self, session, credentials):
+        try:
+            await self._open_v3("responder", session, credentials)
+        except (OSError, asyncio.TimeoutError):
+            if self.sessions.get("miga") == session:
+                self.sessions.pop("miga", None)
+
+    async def release(self, path, session):
+        if self.sessions.get(path) != session:
+            return
+        candidate = self.switch.candidates.pop(session, None)
+        if candidate:
+            candidate.close()
+        self.sessions.pop(path, None)
+        resource = self.resources.pop(session, None)
+        if resource:
+            await resource.aclose()
+
+    def resource(self, session):
+        self.resources[session] = stack = AsyncExitStack()
+        return stack
 
     async def _open_v3(self, role, session, credentials):
         from miga_v3_relay import V3Relay
         helper, udp = self.v3
-        ep = await self.stack.enter_async_context(
+        ep = await self.resource(session).enter_async_context(
             V3Relay(helper, role, udp, credentials, lambda _: None))
         if not self._permitted("miga") or self.sessions.get("miga") != session:
             raise PermissionError("expired_offer")
@@ -188,6 +212,8 @@ class Paths:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        for resource in self.resources.values():
+            await resource.aclose()
         await self.stack.aclose()
 
 

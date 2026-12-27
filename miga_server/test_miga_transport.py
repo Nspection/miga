@@ -1,11 +1,15 @@
 import asyncio
 import itertools
+import json
+import socket
 import sqlite3
 from pathlib import Path
 import tempfile
+import time
 import unittest
 
 import miga_access as access
+import miga_transit as transit
 from miga_transport import RouteTransport
 from miga_transport_state import TransportConflict, TransportState
 from test_miga_access import node, request
@@ -193,6 +197,25 @@ class TransportJournalTests(unittest.TestCase):
             self.store.commit("route", "second")
         self.assertEqual(self.store.setting("route")["generation"], 0)
 
+    def test_manual_receipt_survives_restart_and_fences_automatic_and_late_commit(self):
+        receipt = self.store.request_mode("route", "user-request", "owner", 0, "https")
+        self.assertEqual(receipt["phase"], "selecting")
+        with self.assertRaisesRegex(TransportConflict, "transport_change_pending"):
+            self.store.prepare("route", "auto-transaction", "target", 0, "tls", "tls")
+        self.store.prepare("route", "internal", "owner", 0, "https", "https_h3",
+                           setting_change=True, mode_request="user-request")
+        self.store.barrier("route", "internal", local=True, peer=True)
+        self.db.close()
+        self.open()
+        self.assertEqual(self.store.pending_mode("route")["phase"], "barrier")
+        cancel = self.store.request_cancel_mode("route", "user-request")
+        self.assertEqual(cancel["phase"], "cancel_pending")
+        with self.assertRaisesRegex(TransportConflict, "transport_cancel_pending"):
+            self.store.commit("route", "internal")
+        self.store.cancel("route", "internal")
+        self.assertEqual(self.store.mode_request("user-request")["phase"], "cancelled")
+        self.assertEqual(self.store.setting("route")["mode"], "tls")
+
 
 class TransportRpcTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -209,6 +232,18 @@ class TransportRpcTests(unittest.IsolatedAsyncioTestCase):
     def rpc(action, **params):
         return request("transport_v2", dict(version=2, action=action, **params))
 
+    async def reconcile_until(self, predicate, message):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            for service in (self.target, self.mirror):
+                status = json.loads(service.runtime.read_text())
+                service.runtime.write_text(json.dumps(dict(status, time=time.time())))
+                await service.reconcile()
+            if predicate():
+                return
+            await asyncio.sleep(.08)
+        self.fail(message)
+
     async def test_unavailable_manual_is_rejected_without_creating_and_legacy_defaults_to_tls(self):
         params = dict(name="test", protocol="miga", mirror_ip="127.0.0.3")
         with self.assertRaisesRegex(access.Error, "transport_unavailable"):
@@ -220,6 +255,7 @@ class TransportRpcTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(detail["path"])
 
     async def test_durable_issue_and_mode_rev_on_legacy_tls(self):
+        (self.target.directory / "transport.json").write_text(json.dumps({"defaults": {"modes": ["auto", "tls"]}}))
         create = self.rpc("create", params=dict(name="test", protocol="miga", mirror_ip="127.0.0.3"))
         offer = await self.target.execute(create)
         self.assertEqual(offer, await self.target.execute(create))
@@ -245,12 +281,112 @@ class TransportRpcTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.target.sql("SELECT count(*) FROM clients").fetchone()[0], 1)
         detail = await self.target.execute(self.rpc("inspect", id=rid))
         self.assertEqual((detail["mode"], detail["path"]), ("auto", "tls"))
+        with self.assertRaisesRegex(access.Error, "transport_compatibility_unknown"):
+            await self.target.execute(self.rpc("upgrade", id=rid, revision=0))
+        self.assertNotIn("transport_upgrade", self.target.route(rid))
         change = self.rpc("set_mode", id=rid, mode="tls", revision=0)
         saved = await self.target.execute(change)
         self.assertEqual((saved["phase"], saved["revision"]), ("legacy_committed", 1))
         self.assertEqual(saved, await self.target.execute(change))
         with self.assertRaisesRegex(access.Error, "transport_revision_conflict"):
             await self.target.execute(self.rpc("set_mode", id=rid, mode="auto", revision=0))
+
+    async def test_managed_tls_issue_policy_and_revocation_without_legacy(self):
+        for service in (self.target, self.mirror):
+            profile = service.directory / "transport.json"
+            profile.write_text(json.dumps({"defaults": {"modes": ["auto", "tls"]}}))
+        create = self.rpc("create", params=dict(name="test", protocol="miga", mirror_ip="127.0.0.3"), mode="tls")
+        offer = await self.target.execute(create)
+        self.assertTrue(offer["managed"])
+        rid = offer["offer"]["route_id"]
+        reserve = await self.mirror.execute(self.rpc("reserve", params=offer["offer"], mode="tls", managed=True))
+        self.assertTrue(reserve["managed"])
+        commit = self.rpc("commit", params=reserve["reservation"], managed=True)
+        receipt = await self.target.execute(commit)
+        self.assertEqual(receipt["phase"], "commit_pending")
+        early = await self.target.execute(self.rpc("status", id=rid, recover=True))
+        self.assertNotIn("invitation", early)
+        self.assertFalse(self.target.transport_policy(rid, "target")[1])
+        await self.reconcile_until(lambda: self.target.transport_detail(rid)["path"] == "tls", "managed TLS not ready")
+        self.assertFalse(self.target.links[rid].legacy_authenticated())
+        self.assertEqual(self.target.route(rid)["transport_issue"], commit["request_id"])
+        issued = await self.target.execute(self.rpc("status", id=rid, recover=True))
+        self.assertEqual(issued["phase"], "peer_issued")
+        self.assertIn("invitation", issued)
+        change = self.rpc("set_mode", id=rid, mode="auto", revision=0)
+        selecting = await self.target.execute(change)
+        self.assertEqual(selecting["phase"], "selecting")
+        await self.reconcile_until(lambda: self.target.transport_state.setting(rid)["revision"] == 1 and
+                                   self.target.transport_state.mode_request(change["request_id"])["phase"] == "peer_committed",
+                                   "new setting not committed by both nodes")
+        self.assertEqual(self.mirror.transport_state.setting(rid)["mode"], "auto")
+        update = request("update", dict(id=rid, limit=2, revision=0))
+        self.assertTrue((await self.target.execute(update))["ok"])
+        self.assertEqual(self.mirror.route(rid, "mirror")["limit"], 2)
+        self.assertEqual(self.mirror.route(rid, "mirror")["revision"], 1)
+        await self.target.execute(request("revoke", dict(id=rid, revision=1)))
+        self.assertFalse(self.target.transport_policy(rid, "target")[1])
+        self.assertTrue(self.mirror.route(rid, "mirror")["revoked"])
+
+    async def test_legacy_upgrade_waits_for_peer_ack_and_preserves_existing_invitation(self):
+        for service in (self.target, self.mirror):
+            (service.directory / "transport.json").write_text(json.dumps({"defaults": {"modes": ["auto", "tls"]}}))
+        create = request("create", dict(name="prior access", protocol="miga", mirror_ip="127.0.0.3"))
+        offer = await self.target.execute(create)
+        rid = offer["route_id"]
+        reserve = await self.mirror.execute(request("reserve", offer))
+        issued = await self.target.execute(request("commit", reserve))
+        original = self.target.route(rid)
+        self.assertTrue(self.target.links[rid].upgrade_ready())
+        self.assertTrue(self.target.links[rid].legacy_authenticated())
+        mirror_link = self.mirror.links[rid]
+        loop = asyncio.get_running_loop()
+        target_udp, _ = await loop.create_datagram_endpoint(
+            lambda: transit._UDP(lambda data, address: target_udp.sendto(data, address)),
+            local_addr=("127.0.0.2", 16000))
+        self.addCleanup(target_udp.close)
+        client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        client.setblocking(False)
+        client.connect((reserve["entry_ip"], reserve["entry_port"]))
+        self.addCleanup(client.close)
+
+        async def roundtrip(payload):
+            packet = (16000).to_bytes(2, "big") + payload
+            await loop.sock_sendall(client, packet)
+            self.assertEqual(await asyncio.wait_for(loop.sock_recv(client, 2048), 2), packet)
+
+        send = mirror_link._control
+        drop_commit_ack = True
+
+        def control(port, data):
+            if drop_commit_ack and port == transit.UPGRADE_ACK and json.loads(data)[0] == "commit":
+                return True
+            return send(port, data)
+
+        mirror_link._control = control
+        upgrade = self.rpc("upgrade", id=rid, revision=0)
+        receipt = await self.target.execute(upgrade)
+        self.assertEqual(receipt["phase"], "prepared")
+        await self.reconcile_until(lambda: self.mirror.route(rid, "mirror").get("transport_upgrade", {}).get("phase")
+                                   == "decided", "mirror did not durably accept upgrade")
+        self.assertFalse(self.target.route(rid).get("transport_managed", False))
+        self.assertFalse(self.mirror.route(rid, "mirror").get("transport_managed", False))
+        self.assertTrue(self.target.links[rid].legacy_authenticated())
+        await roundtrip(b"legacy active after losing the peer acknowledgement")
+        await self.target.close()
+        self.target = access.Access(self.target.directory)
+        drop_commit_ack = False
+        await self.reconcile_until(lambda: self.target.route(rid)["transport_upgrade"].get("confirmed", False),
+                                   "managed connection never confirmed after retrying ACK")
+        self.assertTrue(self.mirror.route(rid, "mirror")["transport_managed"])
+        self.assertFalse(self.target.links[rid].legacy_authenticated())
+        await roundtrip(b"managed TLS on the same mirror endpoint")
+        current = self.target.route(rid)
+        self.assertEqual((current["client"], current["issued_result"], current["entry_port"]),
+                         (original["client"], original["issued_result"], original["entry_port"]))
+        self.assertEqual((await self.target.issue(current, current["issue_request"]))["invitation"], issued["invitation"])
+        status = await self.target.execute(self.rpc("status", id=rid, request=upgrade["request_id"]))
+        self.assertEqual(status["phase"], "managed")
 
 
 if __name__ == "__main__":

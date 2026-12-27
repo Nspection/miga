@@ -1,16 +1,27 @@
 #!/bin/bash
 set -euo pipefail
 test "$(ls /sys/class/net)" = lo
+installed=false
+if [[ ${1:-} == --installed ]]; then
+    installed=true
+    set -- --access
+fi
 export PYTHONPATH=/source/miga_server
 python3 -B /source/miga_server/transit_v3/test_adapter.py --offer
 cp -a /usr/lib/python3/dist-packages/{cryptography*,_cffi_backend*,cffi*,pycparser*} \
     /guest/usr/lib/python3/dist-packages/ 2>/dev/null || test -d /guest/usr/lib/python3/dist-packages/cryptography
 cp /source/miga_server/miga_{relay,transit,v3_relay}.py /guest/
 success="PAIR PASS MIGA 3.0 UDP"
-if [[ ${1:-} == --switch ]]; then
+if [[ ${1:-} == --switch || ${1:-} == --access ]]; then
     success="PAIR PASS TRANSIT"
     cp /source/miga_server/miga_{masque,paths,transport,transport_state}.py /guest/
-    cp /source/miga_server/transit_v3/test_switch.py /guest/probe.py
+    if [[ ${1:-} == --access ]]; then
+        success="PAIR PASS ACCESS"
+        cp /source/miga_server/{miga_access,miga_awg,miga_transit_runtime,test_miga_access}.py /guest/
+        cp /source/miga_server/transit_v3/test_access_pair.py /guest/probe.py
+    else
+        cp /source/miga_server/transit_v3/test_switch.py /guest/probe.py
+    fi
     cp -r /artifact/py /guest/
     PYTHONPATH=/artifact/py:$PYTHONPATH python3 -B -c 'from test_miga_masque import certificate;certificate("/guest/web.pem","/tmp/web.key")'
 else
@@ -34,6 +45,17 @@ if ! python3 -Bu /probe.py "$1"; then
 fi
 exec sleep infinity
 SH
+if $installed; then
+    base=/guest/usr/local/libexec/miga-access
+    mkdir -p "$base" /guest/fixture /guest/var/lib/miga
+    cp /source/miga_server/{miga_transit.py,miga_awg.py} "$base/"
+    python3 -B -c 'import runpy;open("/guest/usr/local/libexec/miga-access/miga_access.py","wb").write(runpy.run_path("/source/miga_server/build-vpn-install-bundle.py")["access_source"]())'
+    cp /guest/{test_miga_access.py,probe.py} /guest/fixture/
+    python3 -B -c 'import runpy;open("/guest/fixture/install-access.sh","wb").write(runpy.run_path("/source/miga_server/build-vpn-install-bundle.py")["access_installer"]())'
+    cp /artifact/miga-transit-linux-x86_64.tar.gz{,.sha256} /guest/fixture/
+    sed -i 's@export PYTHONPATH=/py@export PYTHONPATH=/usr/local/libexec/miga-access\ncd /fixture\nread -r sha rest <miga-transit-linux-x86_64.tar.gz.sha256\nbash install-access.sh transit-install miga-transit-linux-x86_64.tar.gz "$sha"@;s@-Bu /probe.py@-Bu /fixture/probe.py@' /guest/lab
+    sed -i 's@/miga-transit-v3@/usr/local/libexec/miga-transit/miga-transit-v3@' /guest/fixture/probe.py
+fi
 chmod 700 /guest/lab
 python3 -B - <<'PY'
 import miga_transit
@@ -43,7 +65,7 @@ for node in (10, 11):
 PY
 for node in 10 11; do
     peer=$((21-node))
-    if [[ ${1:-} == --switch ]]; then
+    if [[ ${1:-} == --switch || ${1:-} == --access ]]; then
         if [[ $node == 10 ]]; then install -m 600 /tmp/web.key /guest/web.key
         else rm /guest/web.key; fi
     fi

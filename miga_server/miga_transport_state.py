@@ -5,7 +5,7 @@ import time
 from miga_transport import MODES
 
 
-class TransportConflict(Exception):
+class TransportConflict(ValueError):
     pass
 
 
@@ -29,6 +29,10 @@ class TransportState:
             CREATE TABLE IF NOT EXISTS access_transport_events(
                 sequence INTEGER PRIMARY KEY, request TEXT NOT NULL, phase TEXT NOT NULL,
                 recorded REAL NOT NULL, local_barrier INTEGER NOT NULL, peer_barrier INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS access_transport_mode_requests(
+                request TEXT PRIMARY KEY, route TEXT NOT NULL, actor TEXT NOT NULL, mode TEXT NOT NULL,
+                base_revision INTEGER NOT NULL, switch TEXT, cancelled INTEGER NOT NULL DEFAULT 0,
+                cancel_requested INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL);
         """)
 
     def setting(self, route):
@@ -44,6 +48,17 @@ class TransportState:
         if self.setting(route)["mode"] != mode:
             raise TransportConflict("request_conflict")
 
+    def promote_legacy(self, route, mode, revision):
+        """Import the target's agreed preference while the caller records the cutover."""
+        if mode not in ("auto", "tls"):
+            raise TransportConflict("transport_unavailable")
+        previous = self.sql("SELECT allocated FROM access_transport_settings WHERE route=?", (route,)).fetchone()
+        if previous and previous[0] or self.pending(route) or self.pending_mode(route):
+            raise TransportConflict("transport_change_pending")
+        self.sql("INSERT INTO access_transport_settings(route,mode,revision,changed) VALUES(?,?,?,?) "
+                 "ON CONFLICT(route) DO UPDATE SET mode=excluded.mode,revision=excluded.revision,changed=excluded.changed",
+                 (route, mode, revision, time.time()))
+
     def get(self, request):
         row = self.sql("SELECT * FROM access_transport_switches WHERE request=?", (request,)).fetchone()
         return dict(row) if row else None
@@ -58,6 +73,78 @@ class TransportState:
         row = self.sql("SELECT * FROM access_transport_switches WHERE route=? "
                        "AND phase NOT IN ('cancelled','peer_committed','legacy_committed')", (route,)).fetchone()
         return dict(row) if row else None
+
+    def mode_request(self, request):
+        row = self.sql("SELECT * FROM access_transport_mode_requests WHERE request=?", (request,)).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        operation = self.get(row["switch"])
+        if operation:
+            phase = operation["phase"]
+            if row["cancel_requested"] and phase in ("prepared", "barrier"):
+                phase = "cancel_pending"
+            result.update(phase=phase, generation=operation["generation"],
+                          local_barrier=operation["local_barrier"], peer_barrier=operation["peer_barrier"],
+                          updated=operation["updated"], setting_change=1)
+        else:
+            result.update(phase="cancelled" if row["cancelled"] else "selecting", generation=0,
+                          local_barrier=0, peer_barrier=0, setting_change=1)
+        return result
+
+    def pending_mode(self, route):
+        row = self.sql("""SELECT m.request FROM access_transport_mode_requests m
+                          LEFT JOIN access_transport_switches s ON s.request=m.switch
+                          WHERE m.route=? AND m.cancelled=0 AND
+                          (m.switch IS NULL OR s.phase NOT IN ('cancelled','peer_committed'))""", (route,)).fetchone()
+        return self.mode_request(row["request"]) if row else None
+
+    def request_mode(self, route, request, actor, revision, mode):
+        if mode not in MODES:
+            raise TransportConflict("invalid_transport_mode")
+        with self.db:
+            self.sql("BEGIN IMMEDIATE")
+            previous = self.mode_request(request)
+            if previous:
+                if (previous["route"], previous["actor"], previous["base_revision"], previous["mode"]) != (
+                        route, actor, revision, mode):
+                    raise TransportConflict("request_conflict")
+                return previous
+            self._check_route(route)
+            if self.setting(route)["revision"] != revision:
+                raise TransportConflict("transport_revision_conflict")
+            if self.pending_mode(route) or self.pending(route):
+                raise TransportConflict("transport_change_pending")
+            self.sql("INSERT INTO access_transport_mode_requests(request,route,actor,mode,base_revision,updated) "
+                     "VALUES(?,?,?,?,?,?)", (request, route, actor, mode, revision, time.time()))
+            return self.mode_request(request)
+
+    def cancel_mode(self, route, request):
+        with self.db:
+            self.sql("BEGIN IMMEDIATE")
+            operation = self.mode_request(request)
+            if not operation or operation["route"] != route:
+                raise TransportConflict("transport_operation_not_found")
+            if operation["phase"] == "cancelled":
+                return operation
+            if operation["switch"]:
+                raise TransportConflict("transport_requires_peer_cancellation")
+            self.sql("UPDATE access_transport_mode_requests SET cancelled=1,updated=? WHERE request=?",
+                     (time.time(), request))
+            return self.mode_request(request)
+
+    def request_cancel_mode(self, route, request):
+        with self.db:
+            self.sql("BEGIN IMMEDIATE")
+            operation = self.mode_request(request)
+            if not operation or operation["route"] != route:
+                raise TransportConflict("transport_operation_not_found")
+            if operation["phase"] in ("committed", "peer_committed"):
+                raise TransportConflict("transport_already_committed")
+            if operation["phase"] not in ("cancelled", "cancel_pending"):
+                self.sql("UPDATE access_transport_mode_requests SET cancelled=?,cancel_requested=1,updated=? "
+                         "WHERE request=?", (not operation["switch"], time.time(), request))
+            return self.mode_request(request)
 
     def _check_route(self, route):
         row = self.sql("SELECT revoked,disabled,expires_at FROM access_routes WHERE id=?", (route,)).fetchone()
@@ -92,11 +179,18 @@ class TransportState:
                      (request, route, actor, mode, revision, setting["generation"], now))
             return self._event(request)
 
-    def prepare(self, route, request, actor, revision, mode, path, *, generation=None, setting_change=False):
+    def prepare(self, route, request, actor, revision, mode, path, *, generation=None, setting_change=False,
+                mode_request=None):
         if mode not in MODES or path not in MODES[mode]:
             raise TransportConflict("invalid_transport_mode")
         with self.db:
             self.sql("BEGIN IMMEDIATE")
+            if mode_request is not None:
+                receipt = self.mode_request(mode_request)
+                if (not setting_change or not receipt or receipt["cancel_requested"] or receipt["phase"] == "cancelled" or
+                        (receipt["route"], receipt["actor"], receipt["base_revision"], receipt["mode"]) !=
+                        (route, actor, revision, mode) or receipt["switch"] not in (None, request)):
+                    raise TransportConflict("request_conflict")
             previous = self.get(request)
             if previous:
                 if ((previous["route"], previous["actor"], previous["base_revision"], previous["mode"],
@@ -111,6 +205,9 @@ class TransportState:
                 raise TransportConflict("transport_revision_conflict")
             if self.pending(route):
                 raise TransportConflict("transport_change_pending")
+            pending_mode = self.pending_mode(route)
+            if pending_mode and pending_mode["request"] != mode_request:
+                raise TransportConflict("transport_change_pending")
             self.sql("INSERT INTO access_transport_settings(route,mode) VALUES(?,'tls') "
                      "ON CONFLICT(route) DO NOTHING", (route,))
             allocated = self.sql("SELECT allocated FROM access_transport_settings WHERE route=?", (route,)).fetchone()[0]
@@ -122,6 +219,8 @@ class TransportState:
             self.sql("INSERT INTO access_transport_switches(request,route,actor,mode,base_revision,path,generation,"
                      "phase,updated,setting_change) VALUES(?,?,?,?,?,?,?,'prepared',?,?)",
                      (request, route, actor, mode, revision, path, generation, time.time(), setting_change))
+            if mode_request is not None:
+                self.sql("UPDATE access_transport_mode_requests SET switch=? WHERE request=?", (request, mode_request))
             return self._event(request)
 
     def _fetch(self, route, request):
@@ -153,6 +252,9 @@ class TransportState:
             if operation["phase"] in ("committed", "peer_committed"):
                 return operation
             self._check_route(route)
+            if self.sql("SELECT 1 FROM access_transport_mode_requests WHERE switch=? AND cancel_requested=1",
+                        (request,)).fetchone():
+                raise TransportConflict("transport_cancel_pending")
             if (operation["phase"] != "barrier" or not operation["local_barrier"]
                     or not operation["peer_barrier"]):
                 raise TransportConflict("transport_barrier_pending")

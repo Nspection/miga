@@ -3,6 +3,13 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
+transit_sidecar() {
+    python3 -I -B ./miga_transit_install.py "$@"
+}
+case "${1:-}" in
+    transit-install) shift; transit_sidecar install "$@"; exit ;;
+    transit-rollback) shift; transit_sidecar rollback "$@"; exit ;;
+esac
 base=/usr/local/libexec
 target=$base/miga-access
 unit=/etc/systemd/system/miga-access.service
@@ -41,6 +48,13 @@ import sys
 with closing(sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='access_transport_settings'").fetchone():
         sys.exit(0)
+    import json
+    if any(row[1] == "data" for row in db.execute("PRAGMA table_info(access_routes)")):
+        for (raw,) in db.execute("SELECT data FROM access_routes WHERE revoked=0 OR pending<>0"):
+            data = json.loads(raw)
+            if data.get("transport_managed") or data.get("transport_upgrade", {}).get("phase") in (
+                    "prepared", "decided", "commit_observed", "applied"):
+                sys.exit("transport_rollback_requires_reconciliation")
     unsafe = db.execute("""
         SELECT 1 FROM access_routes r LEFT JOIN access_transport_settings s ON s.route=r.id
         WHERE (r.revoked=0 OR r.pending<>0) AND (

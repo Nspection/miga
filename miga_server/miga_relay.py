@@ -389,6 +389,10 @@ class Switch:
         self.controller = plane.controller
         self.route = self.controller.route
         self.candidates = {}
+        self.preflight = self.refresh
+        self.available = set(self.controller.windows)
+        self.lock = asyncio.Lock()
+        self.manual = None
 
     def refresh(self):
         revision, allowed, expires = self.policy()
@@ -402,54 +406,67 @@ class Switch:
             raise PermissionError("unverified_candidate")
         return candidate
 
-    def prepare(self, request, generation=None):
-        candidate = self._candidate(request)
-        op = self.state.prepare(self.route, request, "target", self.controller.revision,
-                                self.controller.mode, candidate.path, generation=generation)
+    def prepare(self, session, generation=None, *, manual=None, transaction=None):
+        candidate = self._candidate(session)
+        mode = manual["mode"] if manual else self.controller.mode
+        actor = manual["actor"] if manual else "target"
+        revision = self.controller.revision
+        if manual and (mode != getattr(self.controller, "trial", None) or
+                       manual["base_revision"] != revision):
+            raise ValueError("unapproved_mode")
+        transaction = transaction or (secrets.token_hex(16) if manual else session)
+        op = self.state.prepare(self.route, transaction, actor, revision, mode, candidate.path,
+                                generation=generation, setting_change=bool(manual),
+                                mode_request=manual["request"] if manual and self.plane.service.target else None)
         if op["phase"] not in ("prepared", "barrier"):
             raise ValueError("stale_switch")
         self.controller.fence()
         if self.plane.current:
             self.plane.current.refresh_v3()
-        self.state.barrier(self.route, request, local=True)
-        return [request, candidate.path, op["generation"], self.controller.revision]
+        self.state.barrier(self.route, transaction, local=True)
+        return [transaction, candidate.path, op["generation"], revision, session, manual]
 
     def accept(self, proof):
-        request, path, generation, revision = proof
-        if self._candidate(request).path != path or revision != self.controller.revision:
+        transaction, path, generation, revision, session, manual = proof
+        if self._candidate(session).path != path or revision != self.controller.revision:
             raise ValueError("wrong_switch")
-        if self.prepare(request, generation) != proof:
+        if self.prepare(session, generation, manual=manual, transaction=transaction) != proof:
             raise ValueError("wrong_generation")
-        self.state.barrier(self.route, request, peer=True)
+        self.state.barrier(self.route, transaction, peer=True)
         return proof
 
-    def commit(self, proof):
-        request, path, generation, revision = proof
-        candidate = self._candidate(request)
-        op = self.state.get(request)
-        if (not op or op["route"] != self.route or op["generation"] != generation
-                or op["path"] != path or candidate.path != path or revision != self.controller.revision):
-            raise ValueError("wrong_switch")
-        self.state.barrier(self.route, request, peer=True)
-        self.state.commit(self.route, request)
-        return proof
-
-    def finish(self, proof):
-        request, path, generation, revision = proof
-        candidate = self._candidate(request)
+    def validate(self, proof):
+        request, path, generation, revision, session, manual = proof
+        candidate = self._candidate(session)
         op = self.state.get(request)
         if (not op or op["route"] != self.route or op["generation"] != generation
                 or op["path"] != path or candidate.path != path or revision != self.controller.revision
-                or self.state.setting(self.route)["generation"] != generation):
+                or op["base_revision"] != revision or bool(op["setting_change"]) != bool(manual)
+                or (not manual and session != request)):
+            raise ValueError("wrong_switch")
+        return candidate
+
+    def commit(self, proof):
+        self.validate(proof)
+        self.state.barrier(self.route, proof[0], peer=True)
+        self.state.commit(self.route, proof[0])
+        return proof
+
+    def finish(self, proof):
+        candidate = self.validate(proof)
+        saved = self.state.setting(self.route)
+        if saved["generation"] != proof[2]:
             raise ValueError("stale_commit")
-        self.state.peer_commit(self.route, request)
-        if not candidate.activate(generation):
+        self.state.peer_commit(self.route, proof[0])
+        self.controller.setting(saved["mode"], saved["revision"])
+        self.controller.trial = None
+        if not candidate.activate(proof[2]):
             raise PermissionError("activation_refused")
         return proof
 
-    async def change(self, request):
+    async def change(self, request, manual=None):
         link = self._candidate(request).link
-        proof = self.prepare(request)
+        proof = self.prepare(request, manual=manual)
         if await link.request("barrier", proof) != proof:
             raise PermissionError("barrier_refused")
         self.commit(proof)
@@ -458,6 +475,11 @@ class Switch:
         if await link.request("finish", proof) != proof:
             raise PermissionError("finish_refused")
         self.finish(proof)
+
+    def probed(self, session):
+        candidate = self.candidates.get(session)
+        return bool(candidate and candidate.live() and not candidate.pipe.closed and self.preflight()
+                    and self.controller.usable(candidate.path, session))
 
     def usable(self, session):
         candidate = self.candidates.get(session)
@@ -480,19 +502,21 @@ class Switch:
                 raise ValueError("missing_peer_barrier")
             return "cancelled"
         if (op["route"] != self.route or self._decision(op)[:-1] != decision[:-1]
-                or op["setting_change"] or op["actor"] != "target"):
+                or (not op["setting_change"] and op["actor"] != "target")):
             raise ValueError("recovery_conflict")
         self.controller.fence("reconciling")
         if phase != "committed":
             return self.state.cancel(self.route, request)["phase"]
         self.state.commit(self.route, request)
-        return self.state.peer_commit(self.route, request)["phase"]
+        result = self.state.peer_commit(self.route, request)["phase"]
+        self.restore_setting()
+        return result
 
     async def recover(self, link):
         op = self.state.pending(self.route)
         if not op:
             return
-        if (op["actor"] != "target" or op["setting_change"] or not self.refresh()
+        if ((op["actor"] != "target" and not op["setting_change"]) or not self.refresh()
                 or link.route != self.route or not self.plane.service.target):
             raise PermissionError("recovery_refused")
         self.controller.fence("reconciling")
@@ -501,8 +525,15 @@ class Switch:
             self.state.cancel(self.route, op["request"])
         elif outcome == "peer_committed" and op["phase"] == "committed":
             self.state.peer_commit(self.route, op["request"])
+            self.restore_setting()
         else:
             raise ValueError("recovery_conflict")
+
+    def restore_setting(self):
+        saved = self.state.setting(self.route)
+        self.controller.setting(saved["mode"], saved["revision"])
+        self.controller.generation = saved["generation"]
+        self.controller.trial = None
 
     def handlers(self):
         operations = {"usable": self.usable,
@@ -534,14 +565,18 @@ class Switch:
         return True
 
     async def supervise(self, link):
-        await self.recover(link)
         while not link.closed and not self.plane.service.closed:
-            await self.select()
+            async with self.lock:
+                if self.refresh():
+                    if self.state.pending(self.route):
+                        await self.recover(link)
+                    if not self.state.pending_mode(self.route):
+                        await self.select()
             await asyncio.sleep(.1)
 
     async def monitor(self, candidate):
         while candidate.live() and not candidate.pipe.closed:
-            if self.refresh():
+            if self.preflight():
                 await candidate.measure()
                 if self.plane.current is candidate and self.refresh():
                     await confirm_rights(candidate.link, self.controller, self.controller.local[0],
