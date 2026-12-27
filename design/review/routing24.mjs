@@ -200,6 +200,7 @@ try {
     await click('row-0');
     await click('reset');
     await pending(1);
+    assert.match(await read('f.innerText'), /Будет заблокирован/);
     await click('apply');
     await state('list',1);
     await click('back');
@@ -225,6 +226,8 @@ try {
     await click('back');
     await state('home',2);
     await checkEntries(3,2);
+    assert.match(await read('f.innerText'), /Заблокирован до назначения сервера · 1/);
+    assert.match(await read('f.innerText'), /Сохранится прежний маршрут · 1/);
     await capture(platform+'-mixed');
     await click('new');
     await state('list',2);

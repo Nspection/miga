@@ -23700,7 +23700,20 @@ window.recovery39 = (() => {
   const applied = () => data().rows.filter(row=>row.saved).length;
   const rowState = row => row.stale?'Выбор устарел':dirty(row)?(row.to?'Черновик':'К сбросу'):row.saved?'Применено':'';
   const rules = rows => rows.reduce((sum,r) => sum+r.a.length+r.b.length,0);
-  const build = (id,name,a=[name],b=[name]) => ({id,name,a,b});
+  // The third sample already had a safe route before the lists overlapped.
+  const build = (id,name,a=[name],b=[name]) => ({id,name,a,b,previous:id===2?'b':null});
+  const prior = 'Сохранится прежний маршрут';
+  const denied = 'Заблокирован до назначения сервера';
+  const pendingBlock = 'Будет заблокирован';
+  const fallback = r => r.previous ? prior : r.saved ? pendingBlock : denied;
+  const effect = r => fallback(r)+(r.previous?' · '+servers[r.previous]:'');
+  function unassignedStatus() {
+    const rows = data().rows.filter(r=>!r.to);
+    return [prior,denied,pendingBlock].map(text=>{
+      const count=rows.filter(r=>fallback(r)===text).length;
+      return count?hint(text+' · '+count):'';
+    }).join('');
+  }
   const generated = id => build(id,`service-${String(id+1).padStart(3,'0')}.example.org`);
   function make() {
     let rows = fixture==='empty' || fixture==='format' ? [] : Number(fixture) ?
@@ -23763,7 +23776,7 @@ window.recovery39 = (() => {
       !total()?'':left()?`<div class="rnotice">
         ${group(`<div class="rgrow"><b>Пересечения маршрутов</b>${hint(counts())}</div>`,
           btn('new','Открыть новые ('+left()+')','primary'),openAll)}
-        ${hint('Можно применять по одному участку. Для остальных сохранятся прежние безопасные маршруты.')}
+        ${hint('Можно применять по одному участку.')}${unassignedStatus()}
       </div>`:group(`<div class="rgrow"><b>Пересечения</b>${pending().length?hint('В черновике · '+pending().length):''}</div>`,openAll);
     return message()+group(`<b class="rgrow">${modes[mode]}</b>`,mode==='lists'?btn('plain','Перейти к обычным правилам','secondary'):btn('lists','Вернуться к спискам','secondary'))+
       intro+
@@ -23798,7 +23811,7 @@ window.recovery39 = (() => {
     return `<div class="rassign">
       <label><input type="checkbox" data-r24="check-${r.id}" aria-label="Отметить ${r.name}" ${selected.has(r)?'checked':''}></label>
       <button type="button" data-r24="row-${r.id}" class="rdetail" title="Посмотреть исходные правила">
-        <span><b>${r.name}</b>${hint((rowState(r)?rowState(r)+' · ':'')+'Исходных правил '+rules([r]))}</span><span aria-hidden="true">›</span>
+        <span><b>${r.name}</b>${hint((rowState(r)?rowState(r)+' · ':'')+'Исходных правил '+rules([r]))}${r.to?'':hint(effect(r))}</span><span aria-hidden="true">›</span>
       </button>
       ${serverPicker(r)}
     </div>`;
@@ -23865,13 +23878,13 @@ window.recovery39 = (() => {
     const r=detail;
     const options=['a','b'].map(k=>btn(k,`<span class="rgrow"><b>${servers[k]}</b>${hint(address[k])}${r[k].map(rule=>`<div class="rrule">${rule}</div>`).join('')}${hint(source(r,k))}</span><span class="rpick">${r.to===k?'✓ Выбрано':'Выбрать'}</span>`,'rrow')).join('');
     return `<div><b class="rname">${r.name}</b>${hint('Исходных правил '+rules([r])+(r.to?' · '+rowState(r)+' · '+servers[r.to]:''))}</div>`+
-      (r.stale?warning(r.stale):'')+(r.saved&&dirty(r)?hint('Применено · '+servers[r.saved]):'')+
+      hint((r.to?'При сбросе · ':'')+effect(r))+(r.stale?warning(r.stale):'')+(r.saved&&dirty(r)?hint('Применено · '+servers[r.saved]):'')+
       `<div>Через какой сервер направить трафик?</div><div class="roptions">${options}</div>`+
       hint(neighbor(r)+' '+(mode==='lists'?'Списки не перемещаются. ':'')+'Исходные правила сохраняются.');
   }
   function localActions(){
     const details=`<details class="rdraft"><summary>${counts()}</summary>
-      <div class="rchanges">${data().rows.map(row=>`<div class="ritem"><b>${row.name}</b> → ${servers[row.to]||'Прежний безопасный маршрут'}${rowState(row)?hint(rowState(row)):''}</div>`).join('')}</div></details>`;
+      <div class="rchanges">${data().rows.map(row=>`<div class="ritem"><b>${row.name}</b> → ${servers[row.to]||effect(row)}${rowState(row)?hint(rowState(row)):''}</div>`).join('')}</div></details>`;
     const count=pending().length;
     return `<div class="rcounts" aria-live="polite">${details}${count?btn('apply','Применить ('+count+')','primary'):''}</div>`;
   }
@@ -23988,7 +24001,7 @@ window.recovery39 = (() => {
       d.rows.push(generated(total())); clearSearch();
       notice='Состав изменился. Участков теперь '+total()+'. Выберите охват и сервер заново.';
     }else{
-      d.version++; first.to=null; first.saved=null;
+      d.version++; first.to=null; first.saved=null; first.previous=null;
       first.stale=action==='republish'?'Это новая публикация с прежним названием. Выберите сервер заново.':'Список «Сервисы» обновлён. Выберите сервер для изменённого правила.';
       notice=first.stale+' Остальные назначения не изменились.';
       clearSearch();
