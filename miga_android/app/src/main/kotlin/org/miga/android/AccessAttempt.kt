@@ -8,7 +8,10 @@ internal class ReservationRejected(code: String, val cleanupPending: Boolean) : 
 
 private val rejectedReservation = setOf("mirror_limit", "port_in_use", "certificate_invalid",
     "certificate_expired", "clock_skew", "route_cycle", "invalid_limit", "unsupported_protocol",
-    "server_limit", "vpn_paused", "route_limit", "awg_unavailable", "awg_network_conflict", "awg_slot_limit")
+    "server_limit", "vpn_paused", "route_limit", "awg_unavailable", "awg_network_conflict", "awg_slot_limit", "transport_profile_unavailable", "transport_unavailable")
+
+internal fun accessPhaseId(id: String, key: String): UUID =
+    UUID.nameUUIDFromBytes("$id/$key".encodeToByteArray())
 
 internal suspend fun runAccessAttempt(
     operation: UUID, params: JSONObject, resumed: Boolean, status: JSONObject, remote: JSONObject?,
@@ -19,7 +22,7 @@ internal suspend fun runAccessAttempt(
     val id = operation.toString().replace("-", "")
     val mirror = params.opt("mirror_ip") as? String
     check((mirror != null) == (remote != null))
-    fun phase(key: String) = UUID.nameUUIDFromBytes("$id/$key".encodeToByteArray())
+    fun phase(key: String) = accessPhaseId(id, key)
     suspend fun inspect(peer: Boolean): JSONObject {
         val result = call(peer, "inspect", JSONObject().put("id", id), null)
         check(result.opt("found") is Boolean)
@@ -130,7 +133,7 @@ internal suspend fun runAccessAttempt(
         try { return replay() }
         catch (failure: CancellationException) { throw failure }
         catch (failure: Exception) {
-            if (!canInspect) throw failure
+            if (!canInspect || failure is TransitPending) throw failure
             val code = (failure as? AdministrationError)?.code
             val rejected = (step != "commit" && code in rejectedReservation) ||
                 (step == "reserve" && code == "permission_denied")

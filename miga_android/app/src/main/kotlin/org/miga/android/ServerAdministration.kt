@@ -260,6 +260,21 @@ internal fun adminMessage(error: Throwable): String = when ((error as? Administr
     "setup_cleanup_pending" -> "На цели настройка отменена. Ждём подтверждения очистки зеркала."
     "setup_cancelled" -> "Настройка отменена. Введённые данные сохранены."
     "mirror_update_required" -> "Обновите MIGA на зеркале. Лимит не изменён."
+    "transport_legacy_only" -> "На этих версиях серверов доступен только TLS 1.3. Для продолжения выберите его."
+    "transport_legacy_manual" -> "Один из серверов поддерживает только TLS 1.3. Обновите его или выберите другой режим."
+    "https_not_configured" -> "На сервере не настроен HTTPS для этого маршрута."
+    "transport_revision_conflict", "transport_mode_conflict" ->
+        "Настройка изменилась на другом устройстве. Сверьте данные серверов перед повтором."
+    "transport_result_unknown" -> "Ответ сервера потерян. Проверьте результат этого изменения перед повтором."
+    "transport_partial" -> "Пока подтвердил только один сервер. Проверьте результат, когда оба будут доступны."
+    "transport_change_pending" -> "Серверы ещё проверяют связь. Проверьте результат изменения."
+    "transport_already_committed" -> "Сервер уже применил настройку. Проверьте результат изменения."
+    "transport_compatibility_unknown" -> "Не удалось подтвердить возможности обоих серверов. Проверьте связь и повторите."
+    "transport_profile_unavailable", "transport_unavailable" ->
+        "Выбранный протокол недоступен для маршрута. Проверьте настройки обоих серверов."
+    "transport_upgrade_unavailable" -> "Один из серверов пока поддерживает только TLS 1.3 для этого маршрута."
+    "transport_unsupported" -> "Эти версии серверов поддерживают только TLS 1.3 и не передают сведения о связи."
+
     "mirror_limit" -> "На зеркале недостаточно мест. Уменьшите количество или увеличьте лимит зеркала."
     "active_limit_conflict" -> "Сейчас подключено больше устройств. Отключите лишние устройства или увеличьте лимит."
     "route_limit" -> "На сервере нет свободных адресов для маршрута. Освободите место и повторите."
@@ -419,6 +434,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     val latestEntries by rememberUpdatedState(entries)
     val latestCard by rememberUpdatedState(card)
+    fun transportJournal(id: String) = AccessJournal(context.applicationContext, "transport/${card.id}/$id")
+
     var busy by state.busy
     var error by state.error
     var details by state.details
@@ -532,6 +549,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 reason + if (failure.cleanupPending)
                     " На цели настройка отменена. Сверим зеркало автоматически после восстановления доступа."
                 else " Настройка отменена. Введённые данные сохранены."
+            } else if (failure is TransitPending) {
+                listOfNotNull(adminMessage(failure), transitReason(failure.reason)).joinToString(" ")
             } else adminMessage(failure)
             if ((failure as? AdministrationError)?.code in setOf("revision_conflict", "client_revoked", "client_not_found")) {
                 invitationEditor = false
@@ -542,6 +561,98 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         finally { checking = null; progress = ""; busy = false }
     }
     fun run(action: suspend () -> Unit) { scope.launch { perform(action) } }
+    suspend fun readTransport(row: JSONObject, side: ProfileAdministration = controller): JSONObject {
+        val id = row.getString("id")
+        val result = side.transit("inspect", JSONObject().put("id", id))
+        check(result.opt("version") == 2 && result.getString("id") == id)
+        return result
+    }
+
+    suspend fun readRemoteTransport(row: JSONObject): JSONObject? {
+        val mirror = latestEntries.singleOrNull { it.address == row.peerIp } ?: return null
+        return kotlinx.coroutines.withTimeoutOrNull(5000) {
+            transitReadOrNull { withEntry(context, model, mirror) { readTransport(row, it) } }
+        }
+    }
+
+    suspend fun reconcileTransport(row: JSONObject) {
+        val local = readTransport(row)
+        val peer = entries.singleOrNull { it.address == row.peerIp }
+        val remote = readRemoteTransport(row)
+        form.transitDetail = local
+        form.transitConflict = remote == null && !local.flag("managed")
+        val localMode = TransitMode.read(local.optString("mode"))?.title ?: "—"
+        val remoteMode = remote?.optString("mode")?.let(TransitMode::read)?.title
+        val label = peer?.name ?: row.peerIp
+        form.transitNotice = if (remoteMode == null) "Сервер ${card.name}: $localMode. Зеркало $label пока недоступно."
+            else "Сервер ${card.name}: $localMode. Зеркало $label: $remoteMode."
+    }
+
+    suspend fun saveTransport(row: JSONObject) {
+        val id = row.getString("id")
+        val initiator = controller.currentRemovalRoute().initiator
+        val storage = transportJournal(id)
+        var detail = checkNotNull(form.transitDetail)
+        var wanted = form.transitChange?.mode ?: form.transitMode
+        while (true) {
+            val previous = form.transitChange
+            if (previous == null && TransitMode.read(detail.getString("mode")) == wanted) return
+            val revision = detail.getLong("revision")
+            val upgrade = previous?.upgrade ?: (!detail.flag("managed") && wanted in setOf(TransitMode.MIGA, TransitMode.HTTPS))
+            if (previous == null && upgrade) {
+                val caps = controller.transitCapabilities(id)
+                if (!caps.upgrade) throw AdministrationError("transport_upgrade_unavailable")
+                if (wanted !in caps.modes) throw AdministrationError(
+                    if (wanted == TransitMode.HTTPS) "https_not_configured" else "transport_unavailable")
+            }
+            val change = previous ?: TransitChange(id, initiator, wanted, revision, UUID.randomUUID(), upgrade)
+            if (change.initiator != initiator || change.id != id) throw AdministrationError("admin_retry_mismatch")
+            if (previous == null) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { storage.save(change.encode()) }
+                form.transitChange = change
+            }
+
+            suspend fun clearChange() {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { storage.clear() }
+                form.transitChange = null
+            }
+
+            val result = try {
+                settleTransitChange(change, previous != null) { action, params, request ->
+                    controller.transit(action, params, request)
+                }
+            } catch (failure: AdministrationError) {
+                val conflict = failure.code == "transport_revision_conflict"
+                if (conflict || (previous == null && failure.code in setOf("transport_unavailable", "transport_profile_unavailable",
+                        "permission_denied", "transport_compatibility_unknown", "transport_change_pending", "access_unavailable"))) {
+                    clearChange()
+                }
+                if (conflict) form.transitConflict = true
+                throw failure
+            }
+            detail = readTransport(row)
+            form.transitDetail = detail
+            if (result.getString("phase") != "cancelled") {
+                val confirmed = result.getLong("revision")
+                val current = detail.getLong("revision")
+                if (current > confirmed) {
+                    clearChange()
+                    form.transitConflict = true
+                    throw AdministrationError("transport_revision_conflict")
+                }
+                if (current != confirmed || (if (upgrade) !detail.flag("managed") else detail.getString("mode") != wanted.wire))
+                    throw TransitPending(true)
+            }
+            clearChange()
+            if (result.getString("phase") == "cancelled") {
+                form.transitMode = checkNotNull(TransitMode.read(detail.getString("mode")))
+                throw AdministrationError("setup_cancelled")
+            }
+            if (!upgrade) return
+            wanted = change.mode
+        }
+    }
+
     fun portFields(): JSONObject {
         val first = firstPort.toIntOrNull()
         val last = lastPort.toIntOrNull()
@@ -685,6 +796,11 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         }
     }
     fun back() = leave {
+        if (form.showTransitDetails) {
+            form.showTransitDetails = false
+            return@leave
+        }
+
         if (invitationEditor) {
             invitationEditor = false
             edit(null)
@@ -692,7 +808,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         } else onClose()
     }
     BackHandler { back() }
-    if (invitationEditor) VpsHeader(if (selected == null) "Приглашение" else "Параметры доступа", back = ::back)
+    if (form.showTransitDetails) VpsHeader("Сведения о маршруте", back = ::back, detail = selected?.let(::clientName))
+    else if (invitationEditor) VpsHeader(if (selected == null) "Приглашение" else "Параметры доступа", back = ::back)
     else VpsHeader("Управление сервером", back = ::back, detail = card.name + " · " +
         if (access.route is AdministrationRoute.Ssh) "SSH · владелец" else access.description)
     discard?.let { action ->
@@ -749,7 +866,10 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     val list = visibleTab == 0 && !invitationEditor
     val listScroll = rememberScrollState()
-    val scroll = if (list) listScroll else key(visibleTab, selected?.optString("id")) { rememberScrollState() }
+    val detailsScroll = rememberScrollState()
+
+    val scroll = if (form.showTransitDetails) detailsScroll else if (list) listScroll
+        else key(visibleTab, selected?.optString("id")) { rememberScrollState() }
     if (list && access.route != null) {
         Column(Modifier.padding(start = 12.dp, end = 28.dp, top = 10.dp, bottom = 7.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             VpsButton({ edit(null); error = ""; invitationEditor = true }, enabled = !busy,
@@ -778,6 +898,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                 protocol = params.getString("protocol")
                                 mirror = saved.opt("mirror") as? String
                                 attempt = saved
+                                transitMode = saved.optJSONObject("transport")?.let(TransitIssuePlan::decode)?.mode ?: TransitMode.TLS
                                 expanded = true
                             }
                             invitationEditor = true
@@ -788,12 +909,40 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     if (clients?.isEmpty() == true && !busy) VpsHint("Пока нет приглашений")
                     clients.orEmpty().forEachIndexed { index, row ->
                         InvitationRow(row, green = index % 2 == 0,
-                            enabled = !busy && !row.has("name_unavailable") && !row.isOwnAccess(access.clientId)) {
+                            enabled = !busy && !row.has("name_unavailable") && (!row.isOwnAccess(access.clientId) || row.peerIp != null)) {
                             edit(row)
                             error = ""
                             invitationEditor = true
                         }
                     }
+                } else if (form.showTransitDetails && selected?.peerIp != null) {
+                    val row = checkNotNull(selected)
+                    val peer = checkNotNull(row.peerIp)
+                    val mirrorIp = if (row.isTransit) card.address else peer
+                    val targetIp = if (row.isTransit) peer else card.address
+                    val mirrorName = cards.firstOrNull { it.address == mirrorIp }?.name ?: mirrorIp
+                    val targetName = cards.firstOrNull { it.address == targetIp }?.name ?: targetIp
+                    var latest by remember(row) { mutableStateOf<JSONObject?>(null) }
+                    var failure by remember(row) { mutableStateOf<String?>(null) }
+                    var fetchedAt by remember(row) { mutableLongStateOf(0L) }
+                    LaunchedEffect(row, access.route?.initiator) {
+                        while (true) {
+                            try {
+                                latest = try { readTransport(row) } catch (problem: AdministrationError) {
+                                    if (problem.code != "unknown_operation" || row.isTransit) throw problem
+                                    readRemoteTransport(row) ?: throw problem
+                                }
+                                fetchedAt = SystemClock.elapsedRealtime()
+                                failure = null
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (problem: Exception) {
+                                failure = if ((problem as? AdministrationError)?.code == "unknown_operation")
+                                    adminMessage(AdministrationError("transport_unsupported")) else adminMessage(problem)
+                            }
+                            delay(if (failure == null) 3000L else 5000L)
+                        }
+                    }
+                    TransitDiagnostics(row, mirrorName, targetName, mirrorIp, latest, fetchedAt, failure, usage?.flag("paused") == true)
                 } else VpsPanel {
                     VpsTitle(if (selected == null) "Новое приглашение" else "Изменить приглашение")
                     selected?.let { item ->
@@ -831,7 +980,9 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     } } == true
                     val incomplete = selected?.let { it.has("issued") && !it.flag("issued") } == true
                     val transit = selected?.isTransit == true
+                    val own = selected?.isOwnAccess(access.clientId) == true
                     val locked = busy || removingSelected || form.attempt != null || revoked || incomplete || transit
+                    val accessFieldsLocked = locked || own || form.transitChange != null || form.transitConflict
                     if (progress.isNotEmpty()) VpsHint(progress)
                     checking?.let { job ->
                         VpsButton({
@@ -844,8 +995,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         }) { Text("Отменить проверку") }
                     }
                     if (name.isNotEmpty()) invitationNameError(name)?.let { VpsWarning(it) }
-                    VpsInput("Имя", name, !locked) { name = it }
-                    VpsInput("Количество", clientLimit, !locked && !admin) { clientLimit = it }
+                    VpsInput("Имя", name, !accessFieldsLocked) { name = it }
+                    VpsInput("Количество", clientLimit, !accessFieldsLocked && !admin) { clientLimit = it }
                     VpsHint("Одновременные подключения по приглашению. 0 — общий лимит сервера.")
                     val pendingClaim = selected?.optBoolean("one_time") == true
                     val ordinary = selected?.optString("role") == "user"
@@ -865,10 +1016,10 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     if (expired) VpsWarning("Срок истёк. Создайте новое приглашение.")
                     if (form.expanded && access.expiry && !expired) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Switch(form.timed, { form.timed = it; form.issuedAt = null; form.changed = true }, enabled = !locked)
+                            Switch(form.timed, { form.timed = it; form.issuedAt = null; form.changed = true }, enabled = !accessFieldsLocked)
                             Text("Ограничить срок приглашения")
                         }
-                        if (form.timed) VpsInput("Срок в днях", days, !locked) {
+                        if (form.timed) VpsInput("Срок в днях", days, !accessFieldsLocked) {
                             days = it
                             form.issuedAt = null
                             form.changed = true
@@ -921,7 +1072,91 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     },
                         style = MaterialTheme.typography.bodySmall)
                     }
-                    if (!revoked && !incomplete && !transit && !expired) VpsButton(onClick = { run {
+                    val entry = entries.singleOrNull { it.id == form.mirror }
+                    val selectedRoute = selected?.takeIf { it.peerIp != null }
+                    val routeId = selectedRoute?.optString("id")
+                    if (selectedRoute != null) {
+                        VpsButton({ form.showTransitDetails = true }, enabled = !busy) { Text("Сведения о маршруте") }
+                    }
+                    var loadingTransport by remember(routeId) { mutableStateOf(false) }
+                    var readFailed by remember(routeId) { mutableStateOf(false) }
+                    var reloadTransport by remember(routeId) { mutableIntStateOf(0) }
+                    LaunchedEffect(routeId, access.route?.initiator, reloadTransport) {
+                        if (routeId == null || transit || revoked || incomplete || expired) return@LaunchedEffect
+                        loadingTransport = true
+                        try {
+                            val saved = withContext(Dispatchers.IO) { transportJournal(routeId).load() }
+                            form.transitChange = saved?.toString()?.let(TransitChange::decode)
+                            val latest = readTransport(checkNotNull(selectedRoute))
+                            form.transitDetail = latest
+                            val localMode = checkNotNull(TransitMode.read(latest.getString("mode")))
+                            form.transitMode = form.transitChange?.mode ?: localMode
+                            form.transitNotice = ""
+                            form.transitConflict = false
+                            readFailed = false
+                            if (!latest.flag("managed") && form.transitChange == null) {
+                                val remoteMode = readRemoteTransport(checkNotNull(selectedRoute))
+                                    ?.optString("mode")?.let(TransitMode::read)
+                                if (remoteMode != null && remoteMode != localMode) {
+                                    form.transitConflict = true
+                                    val location = cards.firstOrNull { it.address == selectedRoute.peerIp }?.name ?: selectedRoute.peerIp
+                                    form.transitNotice = "Настройки различаются. Сервер ${card.name}: ${localMode.title}. " +
+                                        "Зеркало $location: ${remoteMode.title}."
+                                }
+                            }
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (problem: Exception) {
+                            val unsupported = (problem as? AdministrationError)?.code == "unknown_operation"
+                            form.transitDetail = null
+                            readFailed = !unsupported
+                            val remoteMode = if (unsupported) readRemoteTransport(checkNotNull(selectedRoute))
+                                ?.optString("mode")?.let(TransitMode::read) else null
+                            form.transitMode = form.transitChange?.mode ?: remoteMode ?: TransitMode.TLS
+                            form.transitNotice = when {
+                                remoteMode != null -> "Режим сохранён на зеркале. Целевой сервер поддерживает только TLS 1.3."
+                                unsupported -> adminMessage(AdministrationError("transport_unsupported"))
+                                else -> adminMessage(problem)
+                            }
+                        } finally {
+                            loadingTransport = false
+                        }
+                    }
+                    val editingTransport = selectedRoute != null && !transit
+                    if (selected == null && form.expanded && entry != null) {
+                        TransitModePicker(form.transitMode, entry.name, card.name, !locked, false) { form.transitMode = it; error = "" }
+                    } else if (editingTransport) {
+                        val ip = checkNotNull(selectedRoute?.peerIp)
+                        val mirror = cards.firstOrNull { it.address == ip }?.name ?: ip
+                        TransitModePicker(form.transitMode, mirror, card.name,
+                            !locked && !expired && form.transitDetail != null && form.transitChange == null && !form.transitConflict,
+                            true) { form.transitMode = it; error = "" }
+                        if (loadingTransport) VpsHint("Проверяем связь и настройки серверов…")
+                        if (form.transitNotice.isNotEmpty()) VpsHint(form.transitNotice)
+                        if (form.transitConflict || readFailed) VpsButton({
+                            if (readFailed) reloadTransport++ else run { reconcileTransport(checkNotNull(selectedRoute)) }
+                        }, enabled = !busy && !loadingTransport) { Text("Обновить данные") }
+                        val pendingChange = form.transitChange
+                        if (pendingChange != null) {
+                            VpsButton({ run {
+                                if (form.transitDetail == null) form.transitDetail = readTransport(checkNotNull(selectedRoute))
+                                saveTransport(checkNotNull(selectedRoute))
+                                loadClients()
+                            } }, enabled = !busy && !loadingTransport) { Text("Проверить результат") }
+                            VpsButton({ run {
+                                if (controller.currentRemovalRoute().initiator != pendingChange.initiator)
+                                    throw AdministrationError("admin_retry_mismatch")
+                                val request = UUID.nameUUIDFromBytes((pendingChange.request.toString() + "/cancel").encodeToByteArray())
+                                controller.transit("cancel", pendingChange.query(), request)
+                                if (form.transitDetail == null) form.transitDetail = readTransport(checkNotNull(selectedRoute))
+                                saveTransport(checkNotNull(selectedRoute))
+                                loadClients()
+                            } }, enabled = !busy && !loadingTransport) { Text("Отменить изменение протокола") }
+                        }
+                    }
+                    val modeChanged = form.transitDetail != null &&
+                        form.transitMode != TransitMode.read(form.transitDetail?.optString("mode").orEmpty())
+                    if (!revoked && !incomplete && !transit && !expired && (!own || modeChanged) &&
+                        form.transitChange == null && !form.transitConflict) VpsButton(onClick = { run {
                         val row = selected
                         val count = clientLimit.toLongOrNull()?.takeIf { it in 0..4294967295L }
                             ?: throw AdministrationError("invalid_limit")
@@ -936,11 +1171,28 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             controller.accessCommand("status", mutation = false) else null
                         if (advanced && row == null && form.attempt == null) checkAccessStatus(checkNotNull(status), count, form.mirror != null)
                         val fields = JSONObject()
-                        applyInvitationRole(row, admin, access.adminClaim, fields)
-                        if (access.expiry && (row == null || form.changed))
-                            fields.put("expires_at", if (form.timed) invitationExpiry(days, (status?.optLong("server_time", 0L) ?: 0L).takeIf { it > 0 } ?: form.issuedAt ?: Instant.now().epochSecond.also { form.issuedAt = it }) else 0L)
-                        if (row == null || name != clientName(row)) fields.put("name", name)
-                        if (row == null || count != row.getLong("limit")) fields.put("limit", count)
+                        if (!own) {
+                            applyInvitationRole(row, admin, access.adminClaim, fields)
+                            if (access.expiry && (row == null || form.changed))
+                                fields.put("expires_at", if (form.timed) invitationExpiry(days, (status?.optLong("server_time", 0L) ?: 0L).takeIf { it > 0 } ?: form.issuedAt ?: Instant.now().epochSecond.also { form.issuedAt = it }) else 0L)
+                            if (row == null || name != clientName(row)) fields.put("name", name)
+                            if (row == null || count != row.getLong("limit")) fields.put("limit", count)
+                        }
+                        if (row != null && modeChanged) {
+                            progress = "Проверяем связь и настройки обоих серверов…"
+                            saveTransport(row)
+                            // Read the latest policy revision before an ordinary access edit.
+                            if (fields.length() != 0) {
+                                val current = controller.accessCommand("inspect", JSONObject().put("id", row.getString("id")), false)
+                                check(current.flag("found") && current.getString("id") == row.getString("id"))
+                                fields.put("id", row.getString("id")).put("revision", current.getLong("revision"))
+                                controller.accessCommand("update", fields)
+                            }
+                            invitationEditor = false
+                            selected = null
+                            loadClients()
+                            return@run
+                        }
                         if (fields.length() == 0) return@run
                         if (row != null) {
                             fields.put("id", row.getString("id"))
@@ -983,9 +1235,14 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         selected = null
                         loadClients()
                     } }, primary = true, modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy && !removingSelected && invitationNameError(name) == null && (form.mirror == null || entries.any { it.id == form.mirror }) &&
+                        enabled = !busy && !loadingTransport && !removingSelected && invitationNameError(name) == null && (form.mirror == null || entries.any { it.id == form.mirror }) &&
                             (!admin || selected != null || access.adminClaim)) {
-                        Text(if (selected != null) "Сохранить" else if (form.attempt != null) "Повторить" else "Создать")
+                        Text(when {
+                            selected != null -> "Сохранить"
+                            form.attempt?.has("transport") == true -> "Проверить результат"
+                            form.attempt != null -> "Повторить"
+                            else -> "Создать"
+                        })
                     }
                     if (form.attempt != null && !busy) VpsButton({
                         actionLabel = "Отменить настройку"

@@ -67,6 +67,12 @@ internal class AccessDraft {
     var expanded by mutableStateOf(false)
     var protocol by mutableStateOf("miga")
     var mirror by mutableStateOf<String?>(null)
+    var transitMode by mutableStateOf(TransitMode.AUTO)
+    var transitDetail by mutableStateOf<JSONObject?>(null)
+    var transitChange by mutableStateOf<TransitChange?>(null)
+    var transitConflict by mutableStateOf(false)
+    var transitNotice by mutableStateOf("")
+    var showTransitDetails by mutableStateOf(false)
     var timed by mutableStateOf(false)
     var changed by mutableStateOf(false)
     var attempt by mutableStateOf<JSONObject?>(null)
@@ -84,12 +90,27 @@ internal suspend fun issueAccess(context: Context, controller: ProfileAdministra
     if (form.mirror != mirror?.id) throw AdministrationError("entry_incompatible")
     if (mirror != null) fields.put("mirror_ip", mirror.address)
 
+    val previous = withContext(Dispatchers.IO) { journal.load() }
+    if (previous?.getString("id") != form.attempt?.getString("id"))
+        throw AdministrationError("access_incomplete")
+    val initiator = controller.currentRemovalRoute().initiator
+    if (previous != null && previous.has("initiator") && previous.getString("initiator") != initiator)
+        throw AdministrationError("admin_retry_mismatch")
+    val persistedPlan = previous?.optJSONObject("transport")?.let(TransitIssuePlan::decode)
+    if (previous != null && persistedPlan?.targetV2 == true) {
+        if (previous.getJSONObject("params").opt("mirror_ip") != mirror?.address)
+            throw AdministrationError("entry_incompatible")
+        val id = UUID.fromString(previous.getString("id")).accessId()
+        recoverTransitIssue(id) { controller.transit("status", it) }?.let { return it }
+    }
+
     suspend fun issue(entry: ProfileAdministration?): JSONObject {
-        val previous = withContext(Dispatchers.IO) { journal.load() }
-        if (previous?.getString("id") != form.attempt?.getString("id"))
-            throw AdministrationError("access_incomplete")
         val attempt = previous ?: JSONObject().put("id", UUID.randomUUID().toString())
             .put("params", fields).put("mirror", mirror?.id).put("days", days)
+        val mirrorInitiator = entry?.currentRemovalRoute()?.initiator
+        if (previous == null) attempt.put("initiator", initiator).put("mirror_initiator", mirrorInitiator)
+        else if (attempt.has("mirror_initiator") && attempt.getString("mirror_initiator") != mirrorInitiator)
+            throw AdministrationError("admin_retry_mismatch")
         val operation = UUID.fromString(attempt.getString("id"))
         val params = attempt.getJSONObject("params")
         if (params.opt("mirror_ip") != mirror?.address) throw AdministrationError("entry_incompatible")
@@ -98,6 +119,12 @@ internal suspend fun issueAccess(context: Context, controller: ProfileAdministra
             withContext(Dispatchers.IO) { journal.clear() }
             form.attempt = null
             rememberAttempt(null)
+        }
+        val plan = if (previous != null) persistedPlan
+        else entry?.let {
+            val selected = TransitIssuePlan.choose(form.transitMode, controller.transitCapabilities(), it.transitCapabilities())
+            attempt.put("transport", selected.encode())
+            selected
         }
         return runAccessAttempt(operation, params, previous != null, status, remote,
             begin = {
@@ -110,8 +137,13 @@ internal suspend fun issueAccess(context: Context, controller: ProfileAdministra
             clear = { clear() },
             deferCleanup = { binding -> withContext(NonCancellable + Dispatchers.IO) { journal.defer(attempt, binding) } }
         ) { peer, op, payload, request ->
-            val side = if (peer) checkNotNull(entry) else controller
-            side.accessCommand(op, payload, mutation = request != null, operationId = request)
+            suspend fun call(onMirror: Boolean, command: String, data: JSONObject, requestId: UUID?): JSONObject {
+                val side = if (onMirror) checkNotNull(entry) else controller
+                return side.accessCommand(command, data, mutation = requestId != null && command != "transport_v2",
+                    operationId = requestId)
+            }
+            if (plan == null) call(peer, op, payload, request)
+            else runTransitIssueStep(plan, peer, op, payload, request, ::call)
         }
     }
     if (mirror == null) return issue(null)

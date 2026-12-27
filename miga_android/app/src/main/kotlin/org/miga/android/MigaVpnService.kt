@@ -127,6 +127,14 @@ class MigaVpnService : VpnService() {
 
     internal fun usesProfile(id: String) = installed?.profiles?.containsKey(id) == true
 
+    internal fun transitProfile(route: String, client: String?, mirror: String, port: Int?): String? =
+        installed?.profiles?.entries?.singleOrNull { (_, session) ->
+            if (session.outer != null) return@singleOrNull false
+            val entry = runCatching { parseServerQr(session.invitation) }.getOrNull() ?: return@singleOrNull false
+            entry.pinned && entry.address == mirror && (port == null || (entry.entryPort ?: entry.firstPort) == port) &&
+                (entry.clientId == route || entry.clientId == client)
+        }?.key
+
     internal fun adminTarget(profile: ServerProfile, expected: VpnIdentity): VpnAdminTarget? {
         if (installed?.profiles?.get(profile.id)?.matchesAdminMirror(profile) != true) return null
         return adminTarget(profile.id, expected)
