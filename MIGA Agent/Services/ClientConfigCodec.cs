@@ -189,8 +189,10 @@ public static class ClientConfigCodec
         config.RoutingLists = null;
         RulePlan.Validate(config);
         var next = RulePlan.Create(config, checkPaused: true);
+        // Keep a legacy conflict editable. The working configuration and its original
+        // bytes stay on disk until the user confirms a safe plan.
+        if (next.UnsafeWarnings.Count != 0) return;
         original.EnsureUnambiguous();
-        next.EnsureUnambiguous();
         for (int i = 0; i < next.Routes.Count; i++)
         {
             var a = original.Routes[i];

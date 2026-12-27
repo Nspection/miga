@@ -220,7 +220,7 @@ public partial class MainViewModel
     private bool HasPreparedChanges => !_restoringEdits && HasPendingVpnChanges;
     internal bool NeedsCloseConfirmation => HasUnsavedNetworkDraft;
 
-    private async Task<bool> CommitSettingsAsync(bool saveOnly = false)
+    private async Task<bool> CommitSettingsAsync(bool saveOnly = false, bool reportRoutingErrors = true)
     {
         // F11: the same gate that serializes immediate metadata (rename/log/list/access)
         // now spans the whole save+reload/rollback, so metadata cannot slip between the
@@ -229,7 +229,7 @@ public partial class MainViewModel
         try
         {
             var mustCommit = saveOnly ? HasUnsavedNetworkDraft : HasPendingVpnChanges;
-            if (mustCommit && !await CommitPreparedConfigurationAsync(saveOnly)) return false;
+            if (mustCommit && !await CommitPreparedConfigurationAsync(saveOnly, reportRoutingErrors)) return false;
             return true;
         }
         finally { _metadataGate.Release(); }
@@ -309,7 +309,7 @@ public partial class MainViewModel
         };
     }
 
-    private async Task<bool> CommitPreparedConfigurationAsync(bool saveOnly = false)
+    private async Task<bool> CommitPreparedConfigurationAsync(bool saveOnly, bool reportRoutingErrors)
     {
         if (saveOnly && _pendingInvitations.Count != 0)
         {
@@ -332,7 +332,7 @@ public partial class MainViewModel
         {
             SaveRoutingDraft(desired, previous.Config);
             ApplyPreparedError = "Черновик сохранён. Прежние маршруты действуют. Выберите сервер для участков без безопасного прежнего маршрута.";
-            if (!saveOnly) _dialogService.ShowWarning(ApplyPreparedError + " " + string.Join(", ", plan.UnsafeWarnings.Take(5)));
+            if (!saveOnly && reportRoutingErrors) _dialogService.ShowWarning(ApplyPreparedError + " " + string.Join(", ", plan.UnsafeWarnings.Take(5)));
             return saveOnly;
         }
         if (plan.Warnings.Count == 0 && desired.Choices?.RetainWorkingRoutes == true)
@@ -413,7 +413,7 @@ public partial class MainViewModel
                             _exchangeNeedsReload = !await ReloadLocalServiceAsync(expectedRevision: priorRevision, reportOutcome: false);
                     }
                     ApplyPreparedError = "Локальная служба не подтвердила применение. Правки остались в открытом окне.";
-                    _dialogService.ShowWarning(ApplyPreparedError);
+                    if (reportRoutingErrors) _dialogService.ShowWarning(ApplyPreparedError);
                     UpdatePendingEdits();
                     return false;
                 }

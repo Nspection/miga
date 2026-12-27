@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using MIGA_Agent.Models;
 using MIGA_Agent.Services;
 
@@ -8,6 +9,27 @@ namespace MIGA_Agent.Views;
 
 public partial class RoutingEditor
 {
+    private static readonly DependencyPropertyKey IsEditingOverlapsPropertyKey = DependencyProperty.RegisterReadOnly(
+        nameof(IsEditingOverlaps), typeof(bool), typeof(RoutingEditor), new PropertyMetadata(false));
+    public static readonly DependencyProperty IsEditingOverlapsProperty = IsEditingOverlapsPropertyKey.DependencyProperty;
+    public bool IsEditingOverlaps => (bool)GetValue(IsEditingOverlapsProperty);
+
+    private bool _applyingOverlapChoices;
+    private bool _returnToManualRules;
+    private bool _overlapListsMode;
+
+    private void CloseOverlaps()
+    {
+        if (_applyingOverlapChoices) return;
+        OverlapView.Visibility = Visibility.Collapsed;
+        OverlapContent.Content = null;
+        bool manual = _returnToManualRules || _model?.UsingRoutingLibrary != true;
+        ManualPanel.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
+        ListsPanel.Visibility = manual ? Visibility.Collapsed : Visibility.Visible;
+        NotifyNoticeSlotChanged();
+        RefreshServers();
+    }
+
     private void RefreshOverlapActions()
     {
         if (ListOverlaps == null || ManualOverlaps == null) return;
@@ -35,7 +57,7 @@ public partial class RoutingEditor
     {
         var model = _model!;
         var snapshot = model.RoutingSnapshot();
-        var conflicts = RulePlan.Create(snapshot, checkPaused: true).Conflicts;
+        var conflicts = model.PlanLists().Conflicts;
         if (conflicts.Count == 0) return;
         var labels = model.SavedClientProfiles.Select(model.RoutingServerLabel).ToArray();
         var initial = model.StagedRoutingChoices?.Items ?? [];
@@ -46,42 +68,84 @@ public partial class RoutingEditor
                 ? prior.Profile : null);
         var choices = conflicts.ToDictionary(row => row.Key, row => row.Selected);
         var selected = new HashSet<string>();
-        var history = new Stack<Dictionary<string, string?>>();
+        var history = new Stack<(string Key, string? Before)[]>();
         const int pageSize = 100;
         int page = 0;
-        var dialog = Dialog("Пересечения маршрутов", out var panel, out var buttons);
-        dialog.Width = Math.Min(900, SystemParameters.WorkArea.Width);
-        dialog.Height = Math.Min(740, SystemParameters.WorkArea.Height);
+        _returnToManualRules = ManualPanel.Visibility == Visibility.Visible;
+        _overlapListsMode = model.UsingRoutingLibrary;
+        ManualPanel.Visibility = Visibility.Collapsed;
+        ListsPanel.Visibility = Visibility.Collapsed;
+        OverlapView.Visibility = Visibility.Visible;
+        var panel = new DockPanel();
+        OverlapContent.Content = panel;
+        NotifyNoticeSlotChanged();
+
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        panel.Children.Add(buttons);
         var top = new StackPanel();
         DockPanel.SetDock(top, Dock.Top);
         panel.Children.Add(top);
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 16) };
+        var back = new Button { Style = (Style)FindResource("MigaBackButton"), ToolTip = "Назад" };
+        AutomationProperties.SetName(back, "Назад к правилам");
+        back.Click += (_, _) => CloseOverlaps();
+        header.Children.Add(back);
         var heading = LabelText("Пересечения маршрутов", true);
         heading.FontSize = 23;
-        top.Children.Add(heading);
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(heading);
+        top.Children.Add(header);
+
+        var card = new Border { Style = (Style)FindResource("MigaListCard") };
+        var inner = new DockPanel();
+        card.Child = inner;
+        panel.Children.Add(card);
+        var controls = new StackPanel();
+        DockPanel.SetDock(controls, Dock.Top);
+        inner.Children.Add(controls);
         var searchBar = new DockPanel();
         var filter = new ComboBox { MinWidth = 140, ItemsSource = new[] { "Все", "Не назначен", "Назначен" },
             SelectedIndex = missingOnly ? 1 : 0, Margin = new Thickness(8, 0, 0, 0) };
         AutomationProperties.SetName(filter, "Статус");
         DockPanel.SetDock(filter, Dock.Right);
         searchBar.Children.Add(filter);
+        var filterLabel = new Label { Content = "Показать", Target = filter, VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(filterLabel, Dock.Right);
+        searchBar.Children.Add(filterLabel);
         var search = new TextBox { MinHeight = 32 };
         AutomationProperties.SetName(search, "Поиск по правилу или источнику");
+        searchBar.Children.Add(new Label { Content = "Поиск", Target = search, VerticalAlignment = VerticalAlignment.Center });
         searchBar.Children.Add(search);
-        top.Children.Add(searchBar);
+        controls.Children.Add(searchBar);
         var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 4) };
-        top.Children.Add(actions);
+        controls.Children.Add(actions);
         var bulk = new WrapPanel();
-        top.Children.Add(bulk);
-        var message = LabelText("");
-        AutomationProperties.SetLiveSetting(message, AutomationLiveSetting.Polite);
-        top.Children.Add(message);
-        var list = new StackPanel();
-        panel.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        controls.Children.Add(bulk);
+        var status = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
         var apply = ActionButton("Применить");
         apply.Style = (Style)FindResource("PrimaryRuleAction");
-        buttons.Children.Add(apply);
-        var previousPage = ActionButton("Назад");
-        var nextPage = ActionButton("Далее");
+        DockPanel.SetDock(apply, Dock.Right);
+        status.Children.Add(apply);
+        var message = LabelText("");
+        message.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetLiveSetting(message, AutomationLiveSetting.Polite);
+        status.Children.Add(message);
+        controls.Children.Add(status);
+        var additional = LabelText("");
+        AutomationProperties.SetLiveSetting(additional, AutomationLiveSetting.Polite);
+        controls.Children.Add(additional);
+        var columns = new DockPanel { Margin = new Thickness(40, 8, 0, 4) };
+        var serverColumn = LabelText("Сервер", true);
+        serverColumn.Width = 220;
+        DockPanel.SetDock(serverColumn, Dock.Right);
+        columns.Children.Add(serverColumn);
+        columns.Children.Add(LabelText("Правило", true));
+        controls.Children.Add(columns);
+        var list = new StackPanel();
+        inner.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        var previousPage = ActionButton("Предыдущая страница");
+        var nextPage = ActionButton("Следующая страница");
         buttons.Children.Insert(0, previousPage);
         buttons.Children.Insert(1, nextPage);
         var undo = ActionButton("Отменить выбор");
@@ -98,21 +162,21 @@ public partial class RoutingEditor
         undo.Click += (_, _) =>
         {
             if (!history.TryPop(out var last)) return;
-            choices = last;
+            foreach (var (key, value) in last) choices[key] = value;
             Render();
         };
         fill.Click += (_, _) =>
         {
-            if (destinations.SelectedItem is not Destination target) return;
-            history.Push(new(choices));
-            foreach (string key in selected) choices[key] = target.Profile;
+            if (destinations.SelectedItem is not Destination { Profile: not null } target) return;
+            var changes = selected.Where(key => choices[key] != target.Profile).Select(key => (key, choices[key])).ToArray();
+            if (changes.Length == 0) return;
+            history.Push(changes);
+            foreach (var (key, _) in changes) choices[key] = target.Profile;
             Render();
         };
-        destinations.SelectionChanged += (_, _) => fill.IsEnabled = destinations.SelectedItem is Destination;
+        destinations.SelectionChanged += (_, _) => fill.IsEnabled = destinations.SelectedItem is Destination { Profile: not null };
         search.TextChanged += (_, _) => { page = 0; Render(); };
         filter.SelectionChanged += (_, _) => { page = 0; Render(); };
-        bool applying = false;
-        dialog.Closing += (_, e) => e.Cancel = applying;
         apply.Click += async (_, _) =>
         {
             var now = model.RoutingSnapshot();
@@ -124,22 +188,29 @@ public partial class RoutingEditor
                 apply.IsEnabled = false;
                 return;
             }
+            string warning = AdditionalChanges();
+            if (warning != additional.Text)
+            {
+                additional.Text = warning;
+                additional.Visibility = warning.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                return;
+            }
             var changed = conflicts.Where(row => choices[row.Key] != saved[row.Key]).ToArray();
             if (changed.Length == 0) return;
-            var keys = conflicts.Where(row => choices[row.Key] != null || changed.Contains(row))
+            var keys = conflicts.Where(row => choices[row.Key] != null || choices[row.Key] != saved[row.Key])
                 .Select(row => (row.Lists, row.Category, row.Area)).ToHashSet();
             var picks = initial.Where(item => !keys.Contains((item.Lists, item.Category, item.Area))).Concat(
                 conflicts.Where(row => choices[row.Key] != null).Select(row => row.Choose(choices[row.Key]!)))
                 .OrderBy(item => item.Lists).ThenBy(item => item.Category, StringComparer.Ordinal)
                 .ThenBy(item => item.Area, StringComparer.Ordinal).ToArray();
-            applying = true;
+            _applyingOverlapChoices = true;
             panel.IsEnabled = false;
             message.Text = "Проверяем маршруты…";
             bool succeeded;
             try { succeeded = await model.ApplyRoutingChoicesAsync(new(1, picks, RetainWorkingRoutes: true)); }
             finally
             {
-                applying = false;
+                _applyingOverlapChoices = false;
                 panel.IsEnabled = true;
             }
             RefreshOverlapActions();
@@ -154,10 +225,22 @@ public partial class RoutingEditor
             else message.Text = model.ApplyPreparedError;
         };
         Render();
-        dialog.ShowDialog();
+        Keyboard.Focus(search);
 
         IEnumerable<Destination> Options(IEnumerable<int> candidates) =>
-            candidates.Where(i => snapshot.Servers[i].ProfileId != null).Select(i => new Destination(labels[i], snapshot.Servers[i].ProfileId));
+            candidates.Where(i => snapshot.Servers[i].ProfileId != null)
+                .GroupBy(i => snapshot.Servers[i].ProfileId).Where(group => group.Count() == 1)
+                .Select(group => new Destination(labels[group.First()], group.Key));
+
+        string AdditionalChanges()
+        {
+            var otherChanges = model.PendingChanges.Where(change => change.Key is not
+                ("routing-choices" or "rule-lists" or "routing-state") && !change.Key.StartsWith("rules:", StringComparison.Ordinal))
+                .Select(change => change.Text).ToArray();
+            return otherChanges.Length == 0 ? "" :
+                ("При применении также будут сохранены другие ожидающие изменения:" + Environment.NewLine +
+                string.Join(Environment.NewLine, otherChanges));
+        }
 
         void SelectRows(IEnumerable<RulePlan.Conflict> rows)
         {
@@ -171,13 +254,20 @@ public partial class RoutingEditor
             int outside = selected.Count - visible.Count(row => selected.Contains(row.Key));
             count.Text = $"Выбрано {selected.Count} из {found.Length}" + (outside == 0 ? "" : $" · На других страницах {outside}");
             var rows = found.Where(row => selected.Contains(row.Key)).ToArray();
-            IEnumerable<int> allowed = rows.Length == 0 ? [] : rows.Skip(1).Aggregate(
-                rows[0].Candidates.AsEnumerable(), (set, row) => set.Intersect(row.Candidates));
+            var allowed = new HashSet<int>();
+            foreach (var row in rows)
+            {
+                var candidates = Options(row.Candidates).Select(option => option.Profile).ToHashSet();
+                if (row == rows[0]) allowed.UnionWith(row.Candidates);
+                allowed.RemoveWhere(i => !row.Candidates.Contains(i) || !candidates.Contains(snapshot.Servers[i].ProfileId));
+                if (allowed.Count == 0) break;
+            }
             var prior = destinations.SelectedItem as Destination;
-            var options = Options(allowed).ToArray();
-            destinations.ItemsSource = options;
-            destinations.SelectedItem = options.FirstOrDefault(option => option == prior);
-            fill.IsEnabled = destinations.SelectedItem != null;
+            var options = Options(allowed.Order()).ToArray();
+            var placeholder = new Destination("Выберите сервер", null);
+            destinations.ItemsSource = new[] { placeholder }.Concat(options);
+            destinations.SelectedItem = options.FirstOrDefault(option => option == prior) ?? placeholder;
+            fill.IsEnabled = destinations.SelectedItem is Destination { Profile: not null };
         }
 
         void Render()
@@ -207,10 +297,15 @@ public partial class RoutingEditor
             int notAssigned = conflicts.Count(row => choices[row.Key] == null);
             message.Text = $"Участков {conflicts.Count} · Не назначено {notAssigned} · В черновике {pending}";
             apply.Content = $"Применить ({pending})";
+            apply.Visibility = pending != 0 ? Visibility.Visible : Visibility.Collapsed;
             apply.IsEnabled = pending != 0;
+            additional.Text = AdditionalChanges();
+            additional.Visibility = additional.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            previousPage.Visibility = nextPage.Visibility = found.Length > pageSize ? Visibility.Visible : Visibility.Collapsed;
             previousPage.IsEnabled = page != 0;
             nextPage.IsEnabled = page + pageSize < found.Length;
-            undo.IsEnabled = history.Count != 0;
+            undo.Visibility = history.Count != 0 ? Visibility.Visible : Visibility.Collapsed;
+            buttons.Visibility = found.Length > pageSize || history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             list.Children.Clear();
             if (filter.SelectedIndex == 1 && choices.Any(row => row.Value != null && saved[row.Key] != row.Value))
                 list.Children.Add(ActionButton("Показать все", () => filter.SelectedIndex = 0));
@@ -230,7 +325,7 @@ public partial class RoutingEditor
                 picker.SelectionChanged += (_, _) =>
                 {
                     if (picker.SelectedItem is not Destination target) return;
-                    history.Push(new(choices));
+                    history.Push([(row.Key, choices[row.Key])]);
                     choices[row.Key] = target.Profile;
                     Render();
                 };
@@ -239,6 +334,7 @@ public partial class RoutingEditor
                 var detail = new Expander
                 {
                     Header = $"{row.Area} · Исходных правил {row.Origins.Length}" +
+                        (choices[row.Key] == null ? "" : choices[row.Key] == saved[row.Key] ? " · Применено" : " · В черновике") +
                         (row.Stale ? " · Выберите сервер заново: источники или доступ изменились" : ""),
                     Content = LabelText(string.Join(Environment.NewLine, row.Origins.Select(origin =>
                         $"{origin.Value} · {origin.Label} · {labels[origin.Server]}")))

@@ -11,9 +11,51 @@ internal static class RoutingOverlapTests
         NestedAddressesAndNames();
         ExistingOnlyFallback();
         SourcesAndScopes();
+        DuplicateProfileIds();
         VerifyExternalChildren();
         foreach (int count in new[] { 99, 100, 101, 150 }) LargeSelection(count);
         Console.WriteLine("MIGA-24 Windows overlap fixtures passed");
+    }
+
+    internal static void Scale()
+    {
+        var config = Config();
+        const int pairs = 5000;
+        for (int index = 0; index < pairs; index++)
+        {
+            int address = 4 * index;
+            config.Servers[0].RedirectDomains.Add($"*.group-{index}.example");
+            config.Servers[1].RedirectDomains.Add($"app.group-{index}.example");
+            config.Servers[0].RedirectIps.Add($"{Ip(address)}-{Ip(address + 2)}");
+            config.Servers[1].RedirectIps.Add(Ip(address + 1));
+        }
+
+        var first = RulePlan.Create(config);
+        Check(first.Conflicts.Count == 10000, "bench topology");
+        Measure("unresolved");
+        config.Choices = new(1, first.Conflicts.Select(row => row.Choose("profile-b")).ToArray());
+        var resolved = RulePlan.Create(config);
+        Check(resolved.Warnings.Count == 0 && resolved.Routes[0].RedirectIps.Count == 10000 &&
+            resolved.Routes[1].RedirectIps.Count == 5000, "bench compilation");
+        Measure("resolved");
+
+        void Measure(string name)
+        {
+            for (int trial = 1; trial <= 3; trial++)
+            {
+                long initial = GC.GetTotalMemory(forceFullCollection: true);
+                long allocated = GC.GetAllocatedBytesForCurrentThread();
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var plan = RulePlan.Create(config);
+                timer.Stop();
+                allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+                long retained = GC.GetTotalMemory(forceFullCollection: true) - initial;
+                Console.WriteLine($"{name} {trial}: {timer.Elapsed.TotalMilliseconds:F1} ms, {allocated / 1048576.0:F1} MiB allocated, {retained / 1048576.0:F1} MiB retained");
+                GC.KeepAlive(plan);
+            }
+        }
+
+        static string Ip(int offset) => $"192.0.{offset / 256}.{offset % 256}";
     }
 
     private static ClientConfig Config() => new()
@@ -118,6 +160,21 @@ internal static class RoutingOverlapTests
         try { RuleCatalog.Normalize(MIGA_Agent.ViewModels.RedirectKind.Process, ["fixture.exe/children"]); }
         catch (InvalidDataException error) when (error.Message.Contains("наследование")) { return; }
         throw new InvalidOperationException("catalog inheritance silently changed");
+    }
+
+    private static void DuplicateProfileIds()
+    {
+        var config = Config();
+        config.Servers.ForEach(row => row.RedirectProcesses = ["same.exe"]);
+        config.Servers[1].ProfileId = config.Servers[0].ProfileId;
+        var disputed = RulePlan.Create(config).Conflicts.Single();
+        config.Choices = new(1, [disputed.Choose("profile-a")]);
+        Check(RulePlan.Create(config).Conflicts.Single().Selected == null, "ambiguous identifier cannot pick a random target");
+
+        config.Servers[1].ServerIp = config.Servers[0].ServerIp;
+        var duplicate = RulePlan.Create(config);
+        Check(duplicate.Conflicts.Count == 0 && duplicate.Routes.Sum(row => row.RedirectProcesses.Count) == 1,
+            "the same verified target is compiled once");
     }
 
     private static void LargeSelection(int count)

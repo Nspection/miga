@@ -68,7 +68,7 @@ public partial class MainViewModel
         var prior = _routingChoices;
         _routingChoices = choices;
         ListsChanged();
-        bool success = await SaveAndApplyConfigurationAsync();
+        bool success = await SaveAndApplyConfigurationAsync(reportRoutingErrors: false);
         if (!success && ApplyPreparedError.Length == 0)
             ApplyPreparedError = "Назначения остались в черновике. Прежние маршруты сохранены.";
         return success;
@@ -88,6 +88,7 @@ public partial class MainViewModel
 
     private void NotifyLibraryChanged()
     {
+        _routingOverviewPlan = null;
         OnPropertyChanged(nameof(HasRoutingLibrary));
         OnPropertyChanged(nameof(UsingRoutingLibrary));
         OnPropertyChanged(nameof(CanEditOrdinaryRules));

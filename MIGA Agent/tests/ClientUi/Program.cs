@@ -65,6 +65,11 @@ internal static class Program
                     : """{"running":true,"version":"1.4.2","sessions":1}""");
             return 0;
         }
+        if (args is ["--routing-overlap-scale"])
+        {
+            RoutingOverlapTests.Scale();
+            return 0;
+        }
         if (args is ["--routing-overlaps"])
         {
             RoutingOverlapTests.Run();
@@ -271,6 +276,15 @@ internal static class Program
                 {
                     directory = Directory.CreateTempSubdirectory("miga-unified-servers-");
                     await UnifiedServersTests.RunAsync(directory.FullName);
+                    app.Shutdown();
+                    return;
+                }
+                if (args is ["--routing-overlaps-ui"])
+                {
+                    directory = Directory.CreateTempSubdirectory("miga-overlaps-ui-");
+                    RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
+                    RoutingEditor.HideDisabledPath = Path.Combine(directory.FullName, "hide-disabled-lists");
+                    await RoutingEditTests.CheckOverlapScreenAsync(directory.FullName);
                     app.Shutdown();
                     return;
                 }

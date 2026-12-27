@@ -27,6 +27,13 @@ public partial class RoutingEditor : UserControl
     {
         InitializeComponent();
         HideDisabled.IsChecked = File.Exists(HideDisabledPath);
+        OverlapView.IsVisibleChanged += (_, _) => SetValue(IsEditingOverlapsPropertyKey, OverlapView.IsVisible);
+        OverlapView.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != System.Windows.Input.Key.Escape || _applyingOverlapChoices) return;
+            args.Handled = true;
+            CloseOverlaps();
+        };
     }
 
     private void Editor_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -35,6 +42,7 @@ public partial class RoutingEditor : UserControl
         _drafts.Clear();
         _inputContext = null;
         _model = e.NewValue as MainViewModel;
+        if (OverlapView?.Visibility == Visibility.Visible) CloseOverlaps();
         if (_model != null) _model.PropertyChanged += ModelChanged;
         RefreshServers();
     }
@@ -46,6 +54,7 @@ public partial class RoutingEditor : UserControl
 
     /// <summary>Slot of the update card in the panel that is currently visible (MIGA-22).</summary>
     internal System.Windows.Controls.ContentControl? UpdateNoticeSlot =>
+        OverlapView.Visibility == Visibility.Visible ? OverlapNoticeSlot :
         ListsPanel.Visibility == Visibility.Visible ? ListsNoticeSlot :
         ManualPanel.Visibility == Visibility.Visible ? ManualNoticeSlot : null;
 
@@ -58,6 +67,11 @@ public partial class RoutingEditor : UserControl
     {
         if (e.PropertyName == nameof(MainViewModel.UsingRoutingLibrary))
         {
+            if (OverlapView.Visibility == Visibility.Visible)
+            {
+                if (_applyingOverlapChoices || _overlapListsMode == _model!.UsingRoutingLibrary) return;
+                CloseOverlaps();
+            }
             ListsPanel.Visibility = _model!.UsingRoutingLibrary ? Visibility.Visible : Visibility.Collapsed;
             ManualPanel.Visibility = _model.UsingRoutingLibrary ? Visibility.Collapsed : Visibility.Visible;
             NotifyNoticeSlotChanged();
@@ -69,6 +83,7 @@ public partial class RoutingEditor : UserControl
 
     internal void ShowProfile(string profileKey)
     {
+        if (OverlapView.Visibility == Visibility.Visible) CloseOverlaps();
         ListFilter.Clear();
         ManualPanel.Visibility = Visibility.Collapsed;
         ListsPanel.Visibility = Visibility.Visible;
@@ -80,7 +95,7 @@ public partial class RoutingEditor : UserControl
 
     private void RefreshServers()
     {
-        if (ServerBox == null || RuleList == null) return;
+        if (ServerBox == null || RuleList == null || OverlapView.Visibility == Visibility.Visible) return;
         bool lists = _model?.UsingRoutingLibrary == true;
         BackToLists.Visibility = lists ? Visibility.Visible : Visibility.Collapsed;
         if (!lists)

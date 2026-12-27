@@ -295,6 +295,7 @@ namespace MIGA_Agent.ViewModels
 
         private void OnServersCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
         {
+            _routingOverviewPlan = null;
             if (FullRoutingServer != null && !Servers.Contains(FullRoutingServer))
                 FullRoutingServer = null;
             if (SplitPrimaryServer != null && !Servers.Contains(SplitPrimaryServer)) SplitPrimaryServer = HomeProfiles.FirstOrDefault();
@@ -305,6 +306,8 @@ namespace MIGA_Agent.ViewModels
 
         private void OnTabPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
+            if (ServerTabViewModel.IsConfigurationProperty(e.PropertyName) || e.PropertyName == nameof(ServerTabViewModel.CanUseForFullRouting))
+                _routingOverviewPlan = null;
             if (e.PropertyName == nameof(ServerTabViewModel.CanUseForFullRouting))
             {
                 if (!_restoringEdits && !_editingRoutingBatch) RefreshEditedRouting(offerSplit: false);
@@ -460,17 +463,17 @@ namespace MIGA_Agent.ViewModels
         /// </summary>
         private async Task ApplyConfigurationAsync() => await SaveAndApplyConfigurationAsync();
 
-        internal async Task<bool> SaveAndApplyConfigurationAsync()
+        internal async Task<bool> SaveAndApplyConfigurationAsync(bool reportRoutingErrors = true)
         {
             if (!CanInteractWithConfiguration || _serviceTransitionInProgress || Servers.Any(server => server.IsBusy)) return false;
             _applyingConfiguration = true;
             ApplyPreparedError = "";
             NotifyHomeStatus();
-        try { return await CommitSettingsAsync(); }
+        try { return await CommitSettingsAsync(reportRoutingErrors: reportRoutingErrors); }
             catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
             {
                 ApplyPreparedError = error.Message;
-                _dialogService.ShowError(error.Message, "Применение изменений");
+                if (reportRoutingErrors) _dialogService.ShowError(error.Message, "Применение изменений");
                 return false;
             }
             finally
@@ -529,6 +532,7 @@ namespace MIGA_Agent.ViewModels
         /// </summary>
         private void RecalculateConflicts()
         {
+            _routingOverviewPlan = null;
             var tabs = Servers.ToList();
 
             foreach (var tab in tabs)

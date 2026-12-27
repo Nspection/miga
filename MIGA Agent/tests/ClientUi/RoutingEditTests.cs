@@ -20,6 +20,93 @@ internal static class RoutingEditTests
     private static readonly string FirstId = new('a', 32);
     private static readonly string SecondId = new('b', 32);
 
+    internal static async Task CheckOverlapScreenAsync(string directory)
+    {
+        var settings = new ClientConfigService(Path.Combine(directory, "overlap-ui.json"));
+        await settings.SaveAsync(new ClientConfig
+        {
+            PrimaryProfileId = FirstId,
+            Servers =
+            [
+                new() { ProfileId = FirstId, ConnectionName = "Хельсинки", ServerIp = "192.0.2.18",
+                    RedirectDomains = ["*.example.com"], RedirectProcesses = ["browser.exe"] },
+                new() { ProfileId = SecondId, ConnectionName = "Берлин", ServerIp = "192.0.2.41" }
+            ]
+        });
+        var dialogs = DispatchProxy.Create<IDialogService, Dialogs>();
+        var model = await OpenAsync(new Runtime(ServiceControllerStatus.Stopped, settings), settings, dialogs);
+        var berlin = model.RouteClientProfiles.Single(server => server.ProfileId == SecondId);
+        Check(model.AssignRoutingRules(RedirectKind.Domain, berlin, [], "accounts.example.com",
+            (_, _) => throw new InvalidOperationException("routing choice must not ask about transfer"), out _, allowOverlaps: true),
+            "failed to stage overlapping domain");
+        Check(model.AssignRoutingRules(RedirectKind.Process, berlin, [], "browser.exe",
+            (_, _) => throw new InvalidOperationException("routing choice must not ask about transfer"), out _, allowOverlaps: true),
+            "failed to stage overlapping process");
+
+        var shell = new MainWindow(model, new NotificationCenter(), dialogs);
+        try
+        {
+            shell.Show();
+            await Layout(shell);
+            Click((RadioButton)shell.FindName("NavRoutes"));
+            await Layout(shell);
+            var editor = (RoutingEditor)shell.FindName("RoutesPanel");
+            var overview = (Button)editor.FindName("ManualNewOverlaps");
+            var all = (Button)editor.FindName("ManualAllOverlaps");
+            Check(overview.IsVisible && all.IsVisible && (string)overview.Content == "Открыть новые (2)",
+                "overlap actions are missing from ordinary routes");
+            UnifiedServersTests.Capture(shell, "windows-overlaps-entry.png");
+            Click(overview);
+            await Layout(shell);
+            var overlaps = (Panel)editor.FindName("OverlapView");
+            Check(overlaps.IsVisible && !((Button)shell.FindName("ApplyChangesButton")).IsVisible &&
+                Application.Current.Windows.OfType<Window>().Count() == 1,
+                "overlaps should be an embedded screen within the same window");
+
+            var cached = model.PlanLists();
+            var search = Program.VisualDescendants(overlaps).OfType<TextBox>().Single(box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == "Поиск по правилу или источнику");
+            search.Text = "example";
+            search.Clear();
+            Check(ReferenceEquals(cached, model.PlanLists()), "search should reuse the compiled overlap index");
+            var picker = Program.VisualDescendants(overlaps).OfType<ComboBox>()
+                .Single(box => System.Windows.Automation.AutomationProperties.GetName(box) == "Сервер для accounts.example.com");
+            picker.SelectedIndex = 2;
+            Check(ReferenceEquals(cached, model.PlanLists()), "selection should reuse the compiled overlap index");
+            await Layout(shell);
+            var apply = Program.VisualDescendants(overlaps).OfType<Button>()
+                .Single(button => Equals(button.Content, "Применить (1)"));
+            Check(apply.IsEnabled, "one edited selection should be applicable");
+            await InBothThemesAsync(shell, theme =>
+            {
+                UnifiedServersTests.Capture(shell, $"windows-overlaps-{theme}.png");
+                return Task.CompletedTask;
+            });
+            model.TunnelMaxMss = "1380";
+            Click(apply);
+            Check(Program.VisualDescendants(overlaps).OfType<TextBlock>().Any(text =>
+                text.Text.Contains("1380") && text.Text.Contains("другие ожидающие изменения")),
+                "an unrelated pending change must be shown before the same Apply can save it");
+            Click(apply);
+            await Wait(() => Program.VisualDescendants(overlaps).OfType<TextBlock>()
+                .Any(text => text.Text == "Маршруты сохранены."));
+            Check(((Panel)editor.FindName("ManualPanel")).Visibility == Visibility.Collapsed,
+                "applying should keep the underlying editor hidden");
+            var saved = (await settings.ReadSnapshotAsync()).Config;
+            Check(saved.Choices?.Items.Single().Profile == SecondId && RulePlan.Create(saved).Warnings.Count == 1 &&
+                saved.TunnelMaxMss == 1380,
+                "single assignment was not saved with one remaining overlap");
+            var back = Program.VisualDescendants(overlaps).OfType<Button>()
+                .Single(button => System.Windows.Automation.AutomationProperties.GetName(button) == "Назад к правилам");
+            Click(back);
+            await Layout(shell);
+            Check(!overlaps.IsVisible && overview.IsVisible && (string)overview.Content == "Открыть новые (1)",
+                "back did not return to routing with the updated counts");
+        }
+        finally { shell.Close(); }
+        Console.WriteLine("MIGA-24 Windows embedded overlap screen passed");
+    }
+
     internal static async Task CheckRoutingLibraryAsync(string directory)
     {
         var settings = new ClientConfigService(Path.Combine(directory, "routing-library.json"));

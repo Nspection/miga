@@ -5,6 +5,7 @@ public sealed record RoutingAssignment(string Value, string Servers);
 public partial class MainViewModel
 {
     private bool _hadRoutingRules;
+    private Services.RulePlan? _routingOverviewPlan;
 
     internal Services.CatalogImports CatalogImports { get; } = new();
     internal List<Models.RuleList> RuleLists { get; private set; } = [];
@@ -20,7 +21,8 @@ public partial class MainViewModel
         UpdatePendingEdits();
     }
 
-    internal Services.RulePlan PlanLists() => Services.RulePlan.Create(CaptureClientConfig(validateMss: false), checkPaused: true);
+    internal Services.RulePlan PlanLists() =>
+        _routingOverviewPlan ??= Services.RulePlan.Create(CaptureClientConfig(validateMss: false), checkPaused: true);
 
     internal Models.ClientConfig RoutingSnapshot() => CaptureClientConfig(validateMss: false);
 

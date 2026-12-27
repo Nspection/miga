@@ -118,13 +118,14 @@ internal sealed class RulePlan
         var byId = config.RuleLists.ToDictionary(list => list.Id);
         var choices = (config.Choices?.Items ?? []).ToDictionary(choice => ChoiceKey(choice.Lists, choice.Category, choice.Area));
         var liveTargets = new Dictionary<string, int>(StringComparer.Ordinal);
+        var targetIds = new string[config.Servers.Count];
         for (int i = 0; i < config.Servers.Count; i++)
         {
             var server = config.Servers[i];
             plan.Routes.Add(new());
             if (!server.Enabled || server.HiddenFromRoutes || server.RequiresInvitation) continue;
             if (!checkPaused && config.RoutingMode == "full") continue;
-            var target = Target(server);
+            var target = targetIds[i] = Target(server);
             liveTargets.TryAdd(target, i);
             bool lists = ListsEnabled(config, server);
             if (!lists || server.Binding.Manual)
@@ -137,7 +138,8 @@ internal sealed class RulePlan
 
             void Add(IEnumerable<string> processes, IEnumerable<string> names, IEnumerable<string> ips, string label, string source)
             {
-                Origin From(string value) => new(i, label, value, Digest(new[] { target, source, value }));
+                string sourceStamp = Digest(new[] { target, source });
+                Origin From(string value) => new(i, label, value, sourceStamp + "/" + value);
                 foreach (var app in processes)
                 {
                     var value = app.Trim().ToLowerInvariant();
@@ -280,17 +282,19 @@ internal sealed class RulePlan
         int Select(string category, string value, IEnumerable<Origin> matched, List<string>? exclusions = null)
         {
             var origins = matched.Distinct().ToArray();
-            var candidates = origins.Select(o => o.Server).Distinct().Order().ToArray();
+            var candidates = origins.Select(o => o.Server).Distinct()
+                .DistinctBy(index => targetIds[index]).Order().ToArray();
             if (candidates.Length == 1) return candidates[0];
             bool lists = config.RoutingState?.Enabled ?? config.RuleLists.Count > 0;
             var stamp = Digest(new
             {
-                Origins = origins.Select(o => o.Fingerprint).Order(StringComparer.Ordinal).ToArray(),
+                Origins = origins.Select(o => o.Fingerprint).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
                 Exclusions = exclusions?.Order(StringComparer.Ordinal).ToArray() ?? []
             });
             var choice = choices.GetValueOrDefault(ChoiceKey(lists, category, value));
-            var selected = choice?.Sources == stamp
-                ? candidates.FirstOrDefault(index => config.Servers[index].ProfileId == choice.Profile, -1) : -1;
+            var matching = choice?.Sources == stamp
+                ? candidates.Where(index => config.Servers[index].ProfileId == choice.Profile).Take(2).ToArray() : [];
+            int selected = matching.Length == 1 ? matching[0] : -1;
             plan.Conflicts.Add(new(lists, category, value, stamp, origins, candidates,
                 selected < 0 ? null : choice!.Profile, choice != null && selected < 0));
             if (selected >= 0) return selected;

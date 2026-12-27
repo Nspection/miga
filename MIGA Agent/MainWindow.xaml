@@ -319,7 +319,21 @@
                         <TextBlock HorizontalAlignment="Center">
                             <Hyperlink x:Name="ProjectLink" NavigateUri="https://github.com/exzod-ik/miga" RequestNavigate="ProjectLink_RequestNavigate">GitHub</Hyperlink>
                         </TextBlock>
-                        <StackPanel Margin="0,8,0,0" Visibility="{Binding HasPendingVpnChanges, Converter={StaticResource BooleanVisibility}}">
+                        <StackPanel Margin="0,8,0,0">
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding HasPendingVpnChanges}" Value="True"/>
+                                                <Condition Binding="{Binding IsEditingOverlaps, ElementName=RoutesPanel}" Value="False"/>
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
                             <Button x:Name="ApplyChangesButton" Width="144" MinHeight="30" Padding="4,2"
                                     Margin="0" HorizontalAlignment="Center" Command="{Binding ApplyConfigurationCommand}"
                                     ToolTip="{Binding PendingReconnectText}" AutomationProperties.HelpText="{Binding PendingReconnectText}">
