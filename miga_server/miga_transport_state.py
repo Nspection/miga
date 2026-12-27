@@ -180,7 +180,7 @@ class TransportState:
             return self._event(request)
 
     def prepare(self, route, request, actor, revision, mode, path, *, generation=None, setting_change=False,
-                mode_request=None):
+                mode_request=None, retain=False):
         if mode not in MODES or path not in MODES[mode]:
             raise TransportConflict("invalid_transport_mode")
         with self.db:
@@ -211,11 +211,14 @@ class TransportState:
             self.sql("INSERT INTO access_transport_settings(route,mode) VALUES(?,'tls') "
                      "ON CONFLICT(route) DO NOTHING", (route,))
             allocated = self.sql("SELECT allocated FROM access_transport_settings WHERE route=?", (route,)).fetchone()[0]
-            if generation is None:
+            if retain:
+                if not setting_change or not generation or generation != setting["generation"]:
+                    raise TransportConflict("transport_generation_conflict")
+            elif generation is None:
                 generation = allocated + 1
             elif type(generation) is not int or not allocated < generation <= 2**63 - 1:
                 raise TransportConflict("transport_generation_conflict")
-            self.sql("UPDATE access_transport_settings SET allocated=? WHERE route=?", (generation, route))
+            self.sql("UPDATE access_transport_settings SET allocated=max(allocated,?) WHERE route=?", (generation, route))
             self.sql("INSERT INTO access_transport_switches(request,route,actor,mode,base_revision,path,generation,"
                      "phase,updated,setting_change) VALUES(?,?,?,?,?,?,?,'prepared',?,?)",
                      (request, route, actor, mode, revision, path, generation, time.time(), setting_change))
@@ -259,9 +262,11 @@ class TransportState:
                     or not operation["peer_barrier"]):
                 raise TransportConflict("transport_barrier_pending")
             result = self.sql("UPDATE access_transport_settings SET mode=?,revision=revision+?,"
-                              "generation=?,changed=? WHERE route=? AND revision=? AND generation<?",
+                              "generation=?,changed=? WHERE route=? AND revision=? AND "
+                              "(generation<? OR (generation=? AND ?=1))",
                               (operation["mode"], operation["setting_change"], operation["generation"], time.time(),
-                               route, operation["base_revision"], operation["generation"]))
+                               route, operation["base_revision"], operation["generation"],
+                               operation["generation"], operation["setting_change"]))
             if result.rowcount != 1:
                 raise TransportConflict("transport_revision_conflict")
             self.sql("UPDATE access_transport_switches SET phase='committed',updated=? WHERE request=?",

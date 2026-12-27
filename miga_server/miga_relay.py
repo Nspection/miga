@@ -299,7 +299,7 @@ class Candidate:
                 and self.controller.can_forward(self.path, self.session))
 
     def activate(self, generation):
-        if (self.pipe.closed or not self.live() or
+        if (self.pipe.closed or not self.live() or self.generation not in (None, generation) or
                 not self.controller.allow_committed(self.path, self.session, generation)):
             return False
         if self.plane.current is not self:
@@ -415,14 +415,24 @@ class Switch:
                        manual["base_revision"] != revision):
             raise ValueError("unapproved_mode")
         transaction = transaction or (secrets.token_hex(16) if manual else session)
+        # A preference change may keep the one currently authorized session.
+        # No old session is ever activated under a new generation.
+        retain = candidate.generation is not None
+        if retain:
+            if (not manual or not candidate.ready()
+                    or generation not in (None, candidate.generation)):
+                raise PermissionError("spent_session")
+            generation = candidate.generation
         op = self.state.prepare(self.route, transaction, actor, revision, mode, candidate.path,
+                                retain=retain,
                                 generation=generation, setting_change=bool(manual),
                                 mode_request=manual["request"] if manual and self.plane.service.target else None)
         if op["phase"] not in ("prepared", "barrier"):
             raise ValueError("stale_switch")
-        self.controller.fence()
-        if self.plane.current:
-            self.plane.current.refresh_v3()
+        if not retain:
+            self.controller.fence()
+            if self.plane.current:
+                self.plane.current.refresh_v3()
         self.state.barrier(self.route, transaction, local=True)
         return [transaction, candidate.path, op["generation"], revision, session, manual]
 

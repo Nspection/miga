@@ -313,6 +313,7 @@ class TransportRpcTests(unittest.IsolatedAsyncioTestCase):
         issued = await self.target.execute(self.rpc("status", id=rid, recover=True))
         self.assertEqual(issued["phase"], "peer_issued")
         self.assertIn("invitation", issued)
+        original_generation = self.target.transport_state.setting(rid)["generation"]
         change = self.rpc("set_mode", id=rid, mode="auto", revision=0)
         selecting = await self.target.execute(change)
         self.assertEqual(selecting["phase"], "selecting")
@@ -320,6 +321,7 @@ class TransportRpcTests(unittest.IsolatedAsyncioTestCase):
                                    self.target.transport_state.mode_request(change["request_id"])["phase"] == "peer_committed",
                                    "new setting not committed by both nodes")
         self.assertEqual(self.mirror.transport_state.setting(rid)["mode"], "auto")
+        self.assertEqual(self.mirror.transport_state.setting(rid)["generation"], original_generation)
         update = request("update", dict(id=rid, limit=2, revision=0))
         self.assertTrue((await self.target.execute(update))["ok"])
         self.assertEqual(self.mirror.route(rid, "mirror")["limit"], 2)
