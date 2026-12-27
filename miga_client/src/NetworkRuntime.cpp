@@ -903,11 +903,10 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                 if (!serverOverride && blockedApps && current->BlocksProcess(processName)) {
                     decision.route = {FlowRoute::Kind::Unavailable};
                     decision.reason = "overlap_process_unassigned";
-                } else if (recheck && key.proto == 6 && !packet.view.syn && recheck->kind == FlowRoute::Kind::Direct &&
-                    recheck->translatedIp) {
-                    syntheticDns.RecheckDirectTcp(key.dstIp, recheck->translatedIp, *current, processName, decision, serverOverride);
                 } else {
-                    syntheticDns.Route(packet, *current, processName, buffers, now, decision, dnsOutput, serverOverride);
+                    const auto* established = recheck && key.proto == 6 && !packet.view.syn && recheck->translatedIp
+                        ? &*recheck : nullptr;
+                    syntheticDns.Route(packet, *current, processName, buffers, now, decision, dnsOutput, serverOverride, established);
                 }
                 if (decision.route.translatedIp && serverOverride)
                     decision.reason = *serverOverride ? "diagnostic_override" : "synthetic_direct_bypass";
@@ -1036,21 +1035,8 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
     if (decision.owner && diagnostics.enabled.load(std::memory_order_relaxed) &&
         (diagnostics.Selected(decision.owner->owner->process) || diagnostics.TracksPort(first.view.tuple)))
         diagnostics.Observe(first.view.tuple, decision.owner->owner->process, decision.route, decision.reason);
-    // An established direct TCP stream cannot migrate to a different source IP.
-    // Reject locally and leave any subsequent SYN for fresh classification.
-    if (key.proto == 6 && !first.view.syn && flows.RouteToRecheck(key) &&
-        decision.route.kind != FlowRoute::Kind::Direct) {
-        RejectConnection(first, reinject, network, true);
-        while (!group.packets.empty() && !group.packets.front().view.syn) {
-            Take(group);
-            Drop("direct_tcp_policy_changed");
-        }
-        if (group.packets.empty()) RemoveWaiting(key);
-        else Request(key);
-        return;
-    }
     if (SyntheticAddress(first.view.tuple.remoteIp) &&
-        decision.route.kind == FlowRoute::Kind::Unavailable) {
+        decision.route.kind == FlowRoute::Kind::Unavailable && !(key.proto == 6 && flows.RouteToRecheck(key))) {
         bool firstRejected = true;
         while (!group.packets.empty()) {
             auto rejected = Take(group);
@@ -1098,6 +1084,17 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
         }
         if (!flows.Commit(first.view, first.address.Timestamp, decision, Clock::now(),
             &first.failure)) {
+            if (first.failure == FlowTable::TcpPolicyChanged) {
+                RejectConnection(first, reinject, network, !first.view.syn);
+                const auto count = group.candidate + 1;
+                for (size_t i = 0; i < count; ++i) {
+                    Take(group);
+                    Drop(FlowTable::TcpPolicyChanged);
+                }
+                if (group.packets.empty()) RemoveWaiting(key);
+                else Request(key);
+                return;
+            }
             if (measure) first.stages.Switch(PacketStages::FlowQueue, Clock::now());
             return;
         }
@@ -1245,14 +1242,16 @@ void NetworkRuntime::Impl::ResumeRoutes() {
     size_t budget = routeWaiting.size();
     while (budget-- && !routeWaiting.empty()) {
         auto item = std::move(routeWaiting.front()); routeWaiting.pop_front();
+        const bool stale = item.configVersion != config->version;
         const auto found = routes.find(item.route.serverId);
         const bool valid = found != routes.end() && found->second.mtu && found->second.revision == windowsRoutes.Revision();
-        if (!valid && Clock::now() < item.expires && config->ById(item.route.serverId)) {
+        if (!stale && !valid && Clock::now() < item.expires && config->ById(item.route.serverId)) {
             routeWaiting.push_back(std::move(item)); continue;
         }
         routePendingBytes -= item.packet.bytes->size();
         if (!--routePendingServers[item.route.serverId]) routePendingServers.erase(item.route.serverId);
-        if (valid) {
+        if (stale) Drop("interface_route_policy_changed");
+        else if (valid) {
             if (logger->isEnabled(LOGGER_LEVEL_WARNING)) item.packet.stages.Switch(PacketStages::Count, Clock::now());
             Send(item.packet, item.route, item.dirty, true);
         } else Drop("interface_route_unavailable");
@@ -1284,7 +1283,7 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
         if (routeWaiting.size() >= 1024 || packet.bytes->size() > 4 * 1024 * 1024 - routePendingBytes) {
             Drop("interface_route_queue_full"); return;
         }
-        routeWaiting.push_back({packet, route, dirty, Clock::now() + std::chrono::seconds(5)});
+        routeWaiting.push_back({packet, route, dirty, Clock::now() + std::chrono::seconds(5), config->version});
         if (logger->isEnabled(LOGGER_LEVEL_WARNING))
             routeWaiting.back().packet.stages.Switch(PacketStages::Interface, routeWaiting.back().expires - std::chrono::seconds(5));
         routeResumeAt = (std::min)(routeResumeAt, routeWaiting.back().expires);
@@ -1365,7 +1364,7 @@ bool NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const
         if (registeredDns) return false;
         if (sessionWaiting.size() >= 1024 || view.length > 4 * 1024 * 1024 - sessionWaitingBytes) { Drop("session_queue_full"); return false; }
         sessionWaiting.push_back({{buffers.Copy(work, view.length), address, view, Clock::now(),
-            timing.received, timing.waitedForRoute}, route, dirty});
+            timing.received, timing.waitedForRoute}, route, dirty, config->version});
         if (logger->isEnabled(LOGGER_LEVEL_WARNING)) {
             auto& queued = sessionWaiting.back().packet;
             queued.stages = timing.stages;
@@ -1386,6 +1385,7 @@ bool NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const
 }
 
 void NetworkRuntime::Impl::DrainSessions() {
+    if (prepared) return;
     const auto now = Clock::now();
     size_t budget = 128;
     for (auto it = sessionWaiting.begin(); it != sessionWaiting.end() && budget;) {
@@ -1395,9 +1395,12 @@ void NetworkRuntime::Impl::DrainSessions() {
         const auto flow = queues.find(FlowKey::From(packet.view.tuple));
         if (flow->second.front() != &*it) { ++it; continue; }
         const auto* server = config->ById(id);
-        const bool currentRouteAllowed = packet.view.tuple.ipv6 || !HandleFakeIpConflict(packet.view.tuple.remoteIp,
-            packet.bytes->data(), packet.address, packet.view.length);
-        if (currentRouteAllowed && (!server || now - packet.received >= std::chrono::seconds(30))) {
+        const bool stale = it->configVersion != config->version;
+        // Transmit may have rewritten these bytes. Let TCP retransmit through current classification.
+        const bool currentRouteAllowed = !stale && (packet.view.tuple.ipv6 || !HandleFakeIpConflict(packet.view.tuple.remoteIp,
+            packet.bytes->data(), packet.address, packet.view.length));
+        if (stale) Drop("session_route_policy_changed");
+        else if (currentRouteAllowed && (!server || now - packet.received >= std::chrono::seconds(30))) {
             Drop("session_not_ready");
         } else if (currentRouteAllowed) {
             const auto ready = routes.find(id);

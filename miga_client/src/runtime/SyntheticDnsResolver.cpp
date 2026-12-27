@@ -429,38 +429,22 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
     return true;
 }
 
-// Established TCP must keep its original peer even if the DNS cache expired or changed.
-void SyntheticDnsResolver::RecheckDirectTcp(uint32_t syntheticIp, uint32_t peer, const Configuration& config,
-    const std::string& process, RouteDecision& decision, std::optional<size_t> serverOverride) const {
-    decision.route = {FlowRoute::Kind::Unavailable};
-    decision.reason = "synthetic_address_unavailable";
-    const auto* name = store_.Lookup(syntheticIp);
-    if (!name || !config.dnsResolverEnabled || config.fullRoutingServerId) return;
-    if (serverOverride) {
-        if (*serverOverride) return;
-    } else if (config.BlocksProcess(process) || config.Process(process) || config.BlocksDomain(*name) ||
-        config.Domain(*name) || (Public(peer) && (config.BlocksStatic(peer) || config.Static(peer)))) {
-        decision.reason = "synthetic_tcp_policy_changed";
-        return;
-    }
-    decision.route = {FlowRoute::Kind::Direct, 0, peer};
-    decision.reason = "synthetic_tcp_peer_retained";
-}
-
 void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& config, const std::string& process,
-    PacketBufferPool& buffers, Clock::time_point now, RouteDecision& decision, Outputs& outputs, std::optional<size_t> serverOverride) {
+    PacketBufferPool& buffers, Clock::time_point now, RouteDecision& decision, Outputs& outputs,
+    std::optional<size_t> serverOverride, const FlowRoute* established) {
     decision.route = {FlowRoute::Kind::Unavailable};
     decision.reason = "synthetic_address_unavailable";
     if (!Configure(config)) return;
-    if (packet.view.tuple.protocol == 6 && !packet.view.syn) return;
+    if (packet.view.tuple.protocol == 6 && !packet.view.syn && !established) return;
     const auto ip = packet.view.tuple.remoteIp;
     const auto name = store_.Lookup(ip);
     if (!name) return;
     const auto context = contexts_.find(ip);
-    if (context == contexts_.end() || context->second.source != packet.view.tuple.localIp ||
-        context->second.interfaceIndex != packet.address.Network.IfIdx) return;
-    const auto upstream = context->second.upstream;
+    const bool bound = context != contexts_.end() && context->second.source == packet.view.tuple.localIp &&
+        context->second.interfaceIndex == packet.address.Network.IfIdx;
+    if (!bound && !established) return;
     const Server* server = nullptr;
+    uint32_t policyAddress = established ? established->policyAddress : 0;
     if (serverOverride && *serverOverride) {
         server = config.ById(*serverOverride);
         if (!server) return;
@@ -473,21 +457,28 @@ void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& conf
         if (config.BlocksDomain(*name)) return;
         const auto* domain = config.Domain(*name);
         if (!domain && config.NeedsDirectLookup(nullptr)) {
-            const auto* direct = Resolve({*name, 0, upstream, packet.view.tuple.localIp, packet.address.Network.IfIdx},
-                packet, buffers, now, outputs, ip, config);
-            if (!direct) {decision.resolutionPending = true; return;}
-            // Apply the IP rule to this attempt, never to a different address
-            // in the answer just because its profile comes first.
-            if (!direct->addresses.empty()) {
-                const auto address = direct->addresses[packet.view.tuple.localPort % direct->addresses.size()];
-                if (Public(address) && config.BlocksStatic(address)) return;
-                if (Public(address)) server = config.Static(address);
+            if (established && established->kind == FlowRoute::Kind::Direct) policyAddress = established->translatedIp;
+            if (!policyAddress) {
+                if (!bound) return;
+                const auto* direct = Resolve({*name, 0, context->second.upstream, packet.view.tuple.localIp, packet.address.Network.IfIdx},
+                    packet, buffers, now, outputs, ip, config);
+                if (!direct) {decision.resolutionPending = true; return;}
+                if (!direct->addresses.empty())
+                    policyAddress = direct->addresses[packet.view.tuple.localPort % direct->addresses.size()];
             }
+            // The direct DNS candidate controls IP policy even if the VPN resolves a different peer.
+            if (Public(policyAddress) && config.BlocksStatic(policyAddress)) return;
+            if (Public(policyAddress)) server = config.Static(policyAddress);
         }
         if (!server) server = domain;
     }
     const auto id = server ? server->transport->id : 0;
-    const auto* answer = Resolve({*name, id, upstream, packet.view.tuple.localIp, packet.address.Network.IfIdx},
+    if (established) {
+        decision.route = {id ? FlowRoute::Kind::Tunnel : FlowRoute::Kind::Direct, id, established->translatedIp, policyAddress};
+        decision.reason = "synthetic_tcp_policy_rechecked";
+        return;
+    }
+    const auto* answer = Resolve({*name, id, context->second.upstream, packet.view.tuple.localIp, packet.address.Network.IfIdx},
         packet, buffers, now, outputs, ip, config);
     if (!answer) {decision.resolutionPending = true; return;}
     if (answer->addresses.empty()) {
@@ -496,7 +487,7 @@ void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& conf
         return;
     }
     const auto peer = answer->addresses[packet.view.tuple.localPort % answer->addresses.size()];
-    decision.route = {id ? FlowRoute::Kind::Tunnel : FlowRoute::Kind::Direct, id, peer};
+    decision.route = {id ? FlowRoute::Kind::Tunnel : FlowRoute::Kind::Direct, id, peer, policyAddress};
     decision.reason = "synthetic_address_resolved";
 }
 

@@ -15,6 +15,7 @@ public:
         const char* detail = nullptr;
     };
     explicit FlowTable(SocketDirectory& sockets);
+    static constexpr char TcpPolicyChanged[] = "tcp_policy_changed";
     struct Probe { FlowKey key; uint64_t id; Clock::time_point activity; OwnerRecord owner; uint64_t version; };
     using ProbeHandler = std::function<bool(std::vector<Probe>)>;
     void SetProbeHandler(ProbeHandler handler);
@@ -52,6 +53,7 @@ private:
         bool finOut = false, finIn = false, reset = false;
         bool seeded = false;
         bool recheck = false;
+        bool policyRejected = false;
         bool ownerIndependent = false;
     };
     static Clock::time_point Due(const Flow& flow, uint8_t protocol);

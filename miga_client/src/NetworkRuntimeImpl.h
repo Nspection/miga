@@ -63,7 +63,7 @@ struct NetworkRuntime::Impl {
     };
     DiagnosticSession diagnostics;
     ProtocolProfiles profiles;
-    struct SessionWaiting { Packet packet; FlowRoute route; bool dirty; };
+    struct SessionWaiting { Packet packet; FlowRoute route; bool dirty; uint64_t configVersion; };
     // List nodes stay valid while a different server drains out of order.
     std::list<SessionWaiting> sessionWaiting;
     using SessionFlows = std::unordered_map<FlowKey, std::deque<SessionWaiting*>, FlowKeyHash>;
@@ -117,7 +117,7 @@ struct NetworkRuntime::Impl {
     std::unordered_multimap<uint32_t, FlowKey> waitingPorts;
     DeadlineIndex<FlowKey, FlowKeyHash> waitingDeadlines;
     size_t pendingPackets = 0, pendingBytes = 0;
-    struct RouteWait { Packet packet; FlowRoute route; bool dirty; Clock::time_point expires; };
+    struct RouteWait { Packet packet; FlowRoute route; bool dirty; Clock::time_point expires; uint64_t configVersion; };
     std::deque<RouteWait> routeWaiting;
     Clock::time_point routeResumeAt = (Clock::time_point::max)();
     size_t routePendingBytes = 0;

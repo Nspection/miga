@@ -7,9 +7,7 @@ void FlowTable::SetProbeHandler(ProbeHandler handler) { probe_ = std::move(handl
 
 void FlowTable::RecheckRoutes() {
     for (auto& [key, flow] : flows_) {
-        // Keep established tunnels pinned for TCP. UDP can change route on its next datagram.
-        if (flow.route.kind == FlowRoute::Kind::Direct ||
-            (key.proto == 17 && flow.route.kind == FlowRoute::Kind::Tunnel))
+        if (flow.route.kind != FlowRoute::Kind::Unavailable)
             flow.recheck = true;
     }
 }
@@ -48,6 +46,7 @@ FlowTable::Decision FlowTable::Lookup(const PacketView& packet, int64_t timestam
         (!flow.owner || flow.successor->owner != flow.owner->owner);
     if (packet.tuple.protocol == 6 && !replaced && Usable(flow, 6, now) &&
         (!packet.syn || (flow.seeded && !flow.syn) || (flow.syn && *flow.syn == packet.tcp.sequence))) {
+        if (flow.policyRejected) return {Action::Drop, {}, flow.id, {}, TcpPolicyChanged};
         if (flow.recheck) return {Action::Classify, {}, flow.id, {}, "policy_changed"};
         if (packet.syn && !flow.syn) flow.syn = packet.tcp.sequence;
         Touch(flow, packet.tuple, timestamp, now, &packet.tcp, false);
@@ -82,6 +81,7 @@ bool FlowTable::Commit(const PacketView& packet, int64_t timestamp, const RouteD
         auto latest = sockets_.Find(packet.tuple, timestamp, packet.syn, now);
         if (!latest || latest->owner != decision.owner->owner) return reject("owner_changed");
     }
+    const auto& route = decision.route;
     if (existing != flows_.end()) {
         auto& old = existing->second;
         if (timestamp < old.first) return reject("older_timestamp");
@@ -90,8 +90,24 @@ bool FlowTable::Commit(const PacketView& packet, int64_t timestamp, const RouteD
         if (!decision.ownerIndependent && packet.tuple.protocol == 6 && old.owner && decision.owner &&
             old.owner->owner == decision.owner->owner && packet.syn && old.syn &&
             *old.syn != packet.tcp.sequence) return reject("syn_sequence_changed");
+        const bool sameTcp = packet.tuple.protocol == 6 && (!packet.syn ||
+            (old.syn && *old.syn == packet.tcp.sequence &&
+                (!old.owner || !decision.owner || old.owner->owner == decision.owner->owner)));
+        if (sameTcp && old.policyRejected) return reject(TcpPolicyChanged);
+        if (sameTcp && old.recheck) {
+            if (route.kind != old.route.kind || route.serverId != old.route.serverId) {
+                RemoveReverse(key, old);
+                old.route = {FlowRoute::Kind::Unavailable};
+                old.recheck = false;
+                old.policyRejected = true;
+                return reject(TcpPolicyChanged);
+            }
+            // Revalidate the exit without replacing the TCP generation or its peer.
+            if (route.policyAddress) old.route.policyAddress = route.policyAddress;
+            old.recheck = false;
+            return true;
+        }
     }
-    const auto& route = decision.route;
     auto wire = key;
     if (route.translatedIp) wire.dstIp = route.translatedIp;
     auto reverse = reverse_.find({wire, route.serverId});
@@ -103,8 +119,6 @@ bool FlowTable::Commit(const PacketView& packet, int64_t timestamp, const RouteD
     }
     if (existing != flows_.end()) RemoveReverse(key, existing->second);
     Flow flow;
-    if (packet.tuple.protocol == 6 && !packet.syn && existing != flows_.end() && existing->second.recheck)
-        flow.syn = existing->second.syn;
     flow.id = ++nextId_;
     flow.first = timestamp;
     if (!decision.ownerIndependent) flow.owner = decision.owner;
@@ -179,7 +193,12 @@ std::optional<uint32_t> FlowTable::Inbound(const PacketView& packet, int64_t tim
 
 void FlowTable::Servers(const std::unordered_set<size_t>& live) {
     for (auto& item : flows_) if (item.second.route.kind == FlowRoute::Kind::Tunnel &&
-        !live.count(item.second.route.serverId)) item.second.route.kind = FlowRoute::Kind::Unavailable;
+        !live.count(item.second.route.serverId)) {
+        RemoveReverse(item.first, item.second);
+        item.second.route = {FlowRoute::Kind::Unavailable};
+        item.second.recheck = false;
+        item.second.policyRejected = item.first.proto == 6;
+    }
 }
 
 void FlowTable::Cleanup(Clock::time_point now, size_t budget) {
