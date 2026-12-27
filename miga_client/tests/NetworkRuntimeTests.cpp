@@ -406,6 +406,24 @@ void DnsTests() {
     config.Index();
     assert(!config.Domain("chat.example.com"));
     assert(config.Domain("mail.example.com") == &config.servers[0]);
+    {
+        auto resolved = config;
+        for (auto& server : resolved.servers) server.rules.explicitDomainPriority = true;
+        resolved.servers[1].rules.wildcardDomainSuffixes = {"api.example.com"};
+        resolved.Index();
+        assert(resolved.Domain("chat.example.com") == resolved.ById(2));
+        assert(resolved.Domain("chat.api.example.com") == resolved.ById(2));
+        assert(resolved.Domain("mail.example.com") == resolved.ById(1));
+        assert(resolved.Domain("example.com") == resolved.ById(1));
+        assert(resolved.Static(0xcb0071fe) == resolved.ById(2));
+        DnsClassifier scoped;
+        auto request = scoped.Query(DnsPacket(5557, false), resolved, {}, pool, now);
+        assert(request.size() == 1 && request.front().route.serverId == 1);
+        assert(scoped.Response(DnsPacket(request.front().ticket->id, true, {0xcb0071fe}), 1, resolved, now));
+        assert(scoped.Select(resolved, {}, 0xcb0071fe, now) == resolved.ById(2));
+        assert(scoped.Select(resolved, "chrome.exe", 0xcb0071fe, now) == resolved.ById(1));
+        assert(!scoped.Translate(0xcb0071fe, 2, now));
+    }
     config.servers[0].rules.wildcardDomainSuffixes.clear();
     config.servers[1].rules.domainRules = {"example.com"};
     config.Index();

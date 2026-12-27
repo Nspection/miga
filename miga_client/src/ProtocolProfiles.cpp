@@ -403,7 +403,11 @@ bool SaveConfig(HANDLE pipe, const nlohmann::json& request, bool& conflict) {
         offset += count;
     }
     const auto config = nlohmann::json::parse(data, nullptr, false);
-    if (!config.is_object() || config.value("config_version", 0) != 2 || !config.at("servers").is_array()) return false;
+    if (!config.is_object() || !config.contains("config_version") || !config["config_version"].is_number_integer() ||
+        !config.contains("servers") || !config["servers"].is_array()) return false;
+    const bool resolvedPlan = config["config_version"] == 3 && config.contains("routing_policy_version") &&
+        config["routing_policy_version"].is_number_integer() && config["routing_policy_version"] == 1;
+    if (config["config_version"] != 2 && !resolvedPlan) return false;
     struct File {
         HANDLE handle;
         ~File() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
@@ -428,7 +432,7 @@ bool SaveConfig(HANDLE pipe, const nlohmann::json& request, bool& conflict) {
             if (!conflict) {
                 const auto prior = nlohmann::json::parse(current, nullptr, false);
                 if (!prior.is_object()) return false;
-                if ((prior.contains("routing_lists") || !prior.contains("rule_lists") || !prior.contains("config_version"))
+                if (((resolvedPlan && prior.value("config_version", 0) != 3) || prior.contains("routing_lists") || !prior.contains("rule_lists") || !prior.contains("config_version"))
                     && !SnapshotConfig(current, hex)) return false;
             }
         }
@@ -472,7 +476,7 @@ void ProtocolProfiles::Serve(bool storage) {
                 const auto operation = request.value("operation", "");
                 if (operation == "capabilities") {
                     // Side-effect free, before an invitation consumes a remote device.
-                    response = {{"ok", true}, {"awg_activation_v1", true}};
+                    response = {{"ok", true}, {"awg_activation_v1", true}, {"routing_policy_version", 1}};
                 } else if (storage && operation == "save_config") {
                     bool conflict = false;
                     const bool saved = SaveConfig(pipe, request, conflict);

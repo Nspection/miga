@@ -199,10 +199,13 @@ bool ConfigManager::Load(const string& configPath) {
         auto config = json::parse(bytes);
         const auto version = config.find("config_version");
         const auto legacyVersion = config.find("protocol");
+        const bool resolvedPlan = version != config.end() && *version == 3 &&
+            config.contains("routing_policy_version") && config.at("routing_policy_version").is_number_integer() &&
+            config.at("routing_policy_version") == 1;
         if ((version == config.end() && legacyVersion == config.end()) ||
-            (version != config.end() && (!version->is_number_integer() || *version != 2)) ||
+            (version != config.end() && (!version->is_number_integer() || (*version != 2 && !resolvedPlan))) ||
             (legacyVersion != config.end() && (!legacyVersion->is_number_integer() || *legacyVersion != 2))) {
-            m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=unsupported_config_version expected=2");
+            m_Logger->log(LOGGER_LEVEL_ERROR, "config_invalid reason=unsupported_config_version expected=2_or_resolved_3");
             return false;
         }
         auto revision = ConfigRevision(bytes);
@@ -278,6 +281,7 @@ bool ConfigManager::Load(const string& configPath) {
             ServerConfig server;
             if (!ParseServer(serverJson, server))
                 return false;
+            server.explicitDomainPriority = resolvedPlan;
             if (!transport.empty()) server.transportMode = transport;
             invitationsPending = invitationsPending || serverJson.value("requires_invitation", false);
             newServers.push_back(move(server));

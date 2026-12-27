@@ -259,7 +259,9 @@ bool SyntheticDnsResolver::StartQuery(const Key& key, const Packet& origin, Pack
     const auto position = queries_.emplace(id, std::move(state)).first;
     pending_.emplace(key, id);
     deadlines_.Set(id, now + retryDelay);
-    cache_.erase(key);
+    // Keep an unexpired answer usable while the replacement is in flight.
+    if (const auto prior = cache_.find(key); prior != cache_.end() && prior->second.expires <= now)
+        cache_.erase(prior);
     QueueQuery(position->second, buffers, now, outputs);
     if (clientQuery) {
         outputs.back().packet.captured = origin.captured;
@@ -284,7 +286,18 @@ const SyntheticDnsResolver::Answer* SyntheticDnsResolver::Resolve(const Key& key
     PacketBufferPool& buffers, Clock::time_point now, Outputs& outputs, uint32_t wakeAddress, const Configuration& config) {
     static const Answer unavailable{{}, {}, 0, 2};
     if (!Ready(config, key.server)) return &unavailable;
-    if (const auto answer = cache_.find(key); answer != cache_.end() && now < answer->second.expires) return &answer->second;
+    if (const auto answer = cache_.find(key); answer != cache_.end() && now < answer->second.expires) {
+        // Refresh only actively used positive answers, at most eight per second.
+        const auto& cached = answer->second;
+        if (cached.ttl >= 10 && !cached.addresses.empty() && now >= nextRefresh_ &&
+            cached.expires - now <= std::chrono::seconds((std::min)(5u, cached.ttl / 5)) &&
+            !pending_.contains(key) && queries_.size() < maxQueries / 2) {
+            nextRefresh_ = now + std::chrono::milliseconds(125);
+            if (StartQuery(key, origin, buffers, now, outputs))
+                speculative_.insert(pending_.at(key));
+        }
+        return &cached;
+    }
     if (!StartQuery(key, origin, buffers, now, outputs, wakeAddress)) return &unavailable;
     return nullptr;
 }
@@ -369,9 +382,8 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
     }
     Key key{*normalized, 0, upstream.upstream, upstream.source, upstream.interfaceIndex};
     const auto* domain = config.Domain(*normalized);
-    // Other applications' process rules do not make a domain public. A
-    // competing static IP rule still requires the original direct lookup.
-    const bool exclusive = replyServer || (domain && !config.NeedsDirectLookup(domain));
+    // The actual socket owner may later override this name on its own exit.
+    const bool exclusive = replyServer || domain;
     if (exclusive) key.server = replyServer ? replyServer : domain->transport->id;
     const auto [found, inserted] = lookups_.try_emplace(key);
     auto& lookup = found->second;
@@ -398,9 +410,7 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
         } else {
             start(0);
             for (const auto& server : config.servers) {
-                // A competing IP rule only broadens a domain lookup to exits
-                // that can own an IPv4 match. Unassigned names retain all exits.
-                if (domain && &server != domain && server.rules.staticIPRule.ipRanges.empty()) continue;
+                // Without a domain assignment the connection owner may still select an exit.
                 start(server.transport->id);
             }
         }
@@ -453,14 +463,15 @@ void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& conf
     if (!server && !serverOverride) server = config.Process(process);
     if (!server && !serverOverride) {
         const auto* domain = config.Domain(*name);
-        if (config.NeedsDirectLookup(domain)) {
+        if (!domain && config.NeedsDirectLookup(nullptr)) {
             const auto* direct = Resolve({*name, 0, upstream, packet.view.tuple.localIp, packet.address.Network.IfIdx},
                 packet, buffers, now, outputs, ip, config);
             if (!direct) {decision.resolutionPending = true; return;}
-            for (auto address : direct->addresses) {
-                if (!Public(address)) continue;
-                const auto* candidate = config.Static(address);
-                if (candidate && (!server || candidate < server)) server = candidate;
+            // Apply the IP rule to this attempt, never to a different address
+            // in the answer just because its profile comes first.
+            if (!direct->addresses.empty()) {
+                const auto address = direct->addresses[packet.view.tuple.localPort % direct->addresses.size()];
+                if (Public(address)) server = config.Static(address);
             }
         }
         if (!server) server = domain;
@@ -474,7 +485,8 @@ void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& conf
         if (decision.negativeDnsAnswer) decision.reason = "synthetic_dns_negative";
         return;
     }
-    decision.route = {id ? FlowRoute::Kind::Tunnel : FlowRoute::Kind::Direct, id, answer->addresses.front()};
+    const auto peer = answer->addresses[packet.view.tuple.localPort % answer->addresses.size()];
+    decision.route = {id ? FlowRoute::Kind::Tunnel : FlowRoute::Kind::Direct, id, peer};
     decision.reason = "synthetic_address_resolved";
 }
 
@@ -522,6 +534,13 @@ void SyntheticDnsResolver::Response(const Packet& packet, size_t server, const C
                 other.expires = (std::min)(other.expires, now + std::chrono::milliseconds(750));
                 deadlines_.Set(pending->second, other.expires);
             }
+        }
+    }
+    if (answer.responseCode == 2 && !state.wakeAddress && speculative_.contains(found->first)) {
+        const auto old = cache_.find(state.key);
+        if (old != cache_.end() && old->second.expires > now && !old->second.addresses.empty()) {
+            Retire(found->first, now);
+            return;
         }
     }
     Complete(state.key, &answer, buffers, outputs);

@@ -50,6 +50,7 @@ struct ServerConfig {
     IPRule staticIPRule;
     std::vector<std::string> domainRules;
     std::vector<std::string> wildcardDomainSuffixes;
+    bool explicitDomainPriority = false;
 
     bool IsDomainRedirect(std::string domain) const;
     bool SameTransport(const ServerConfig& other, bool negotiatedVersionMatches = false) const;

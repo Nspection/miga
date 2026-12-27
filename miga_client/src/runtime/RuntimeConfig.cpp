@@ -66,6 +66,8 @@ void Configuration::Index() {
 }
 
 bool Configuration::NeedsDirectLookup(const Server* domain) const {
+    // A synthetic address identifies the name. No competing IP can override it.
+    if (domain && (dnsResolverEnabled || domain->rules.explicitDomainPriority)) return false;
     return !ipv4.empty() && (soleV4Owner >= servers.size() || &servers[soleV4Owner] != domain);
 }
 
@@ -123,8 +125,12 @@ const Server* Configuration::Domain(const std::string& name) const {
     auto key = Lower(name);
     const auto found = exact.find(key);
     size_t owner = found == exact.end() ? servers.size() : found->second;
+    // Only a resolved plan can represent a deliberate exception to a wider mask.
+    const bool resolved = !servers.empty() && servers.front().rules.explicitDomainPriority;
+    if (resolved && found != exact.end()) return owner < servers.size() ? &servers[owner] : nullptr;
     for (;;) {
         if (const auto mask = masks.find(key); mask != masks.end()) {
+            if (resolved) return mask->second < servers.size() ? &servers[mask->second] : nullptr;
             if (owner != servers.size() && owner != mask->second) return nullptr;
             owner = mask->second;
         }

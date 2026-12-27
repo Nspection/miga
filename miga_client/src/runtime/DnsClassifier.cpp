@@ -215,9 +215,7 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
         return {{packet, target ? FlowRoute{FlowRoute::Kind::Tunnel, target->transport->id, 0} : FlowRoute{}}};
     }
     if (passthrough && !primary) return {};
-    // Match Select6 when the resolver itself is covered by an IPv6 IP rule.
-    if (!primary && packet.view.tuple.ipv6) primary = config.Static(packet.view.tuple.remote6);
-    // Only a domain decision may require another IPv4 answer.
+    // A known question takes precedence over the IPv6 resolver address.
     const bool domainDecision = !primary;
     if (domainDecision) primary = config.Domain(message.question);
     if (!primary && packet.view.tuple.ipv6)

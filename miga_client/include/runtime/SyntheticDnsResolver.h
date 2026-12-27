@@ -103,6 +103,7 @@ private:
     std::unordered_map<uint16_t, Clock::time_point> retired_;
     DeadlineIndex<uint16_t> retirement_;
     Clock::time_point nextCheck_{};
+    Clock::time_point nextRefresh_{};
     uint64_t revision_ = 0;
     const TunnelRouteCache* routes_ = nullptr;
     SOCKET socket_ = INVALID_SOCKET;

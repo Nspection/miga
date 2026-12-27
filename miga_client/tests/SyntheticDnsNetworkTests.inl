@@ -324,7 +324,8 @@
             auto& resolverUnderTest = runtime->syntheticDns;
             auto& pool = runtime->buffers;
             SyntheticDnsResolver::Outputs out;
-            const auto now = Clock::now();
+            // Each scenario advances the simulated clock past the global refresh budget.
+            const auto now = Clock::now() + std::chrono::seconds(65 * scenario);
             auto request = dns(BuildSyntheticDnsQuery("discord.com", 1, 123), {17, 0xc0000201, 53000, resolver, 53}, true);
             assert(resolverUnderTest.Query(request, cfg, pool, now, out));
             auto vpn = std::find_if(out.begin(), out.end(), [](const auto& item) {return item.route.serverId == 1;});
@@ -344,7 +345,7 @@
                 SyntheticDnsResolver::Outputs delivered;
                 resolverUnderTest.Response(answer(*third.packet.bytes, shared + 2), 3, cfg, pool, now, delivered, wake);
                 fprintf(stderr, "MIGA-28 competing IP domain branches=%zu third exit deliveries=%zu\n", branches, delivered.size());
-                assert(branches == 3 && !out[0].route.serverId && out[1].route.serverId == 1 && out[2].route.serverId == 2);
+                assert(branches == 1 && out[0].route.serverId == 1);
                 assert(extra.size() == 1 && delivered.size() == 1 && Read16(delivered[0].packet.bytes->data() + 28) == 124);
                 resolverUnderTest.Response(reply, 3, cfg, pool, now, delivered, wake);
                 assert(delivered.size() == 1);
@@ -358,33 +359,27 @@
             RouteDecision decision;
             resolverUnderTest.Route(syn, cfg, "", pool, now, decision, out);
             fprintf(stderr, "scenario=%d pending=%d owner=%zu\n", scenario, int(decision.resolutionPending), decision.route.serverId);
-            assert(scenario == 2 ? decision.resolutionPending : decision.route.serverId == 1);
+            assert(!decision.resolutionPending && decision.route.serverId == 1 && decision.route.translatedIp == shared);
             using namespace std::chrono_literals;
             out.clear();
-            if (scenario != 2) {
+            {
                 assert(resolverUnderTest.Query(request, cfg, pool, now + 10s, out));
                 DnsMessage cached;
                 assert(out.size() == 1 && cached.Read(out.front().packet) && cached.response);
                 assert(cached.addresses.size() == 1 && cached.addresses[0].second == 50);
                 out.clear();
+                RouteDecision warm;
+                resolverUnderTest.Route(syn, cfg, "", pool, now + 56s, warm, out);
+                assert(!warm.resolutionPending && warm.route.serverId == 1 && out.size() == 1);
+                resolverUnderTest.Route(syn, cfg, "", pool, now + 57s, warm, out);
+                assert(!warm.resolutionPending && warm.route.serverId == 1 && out.size() == 1);
+                resolverUnderTest.Failed(out.front().ticket, pool, out, now + 57s);
+                out.clear();
                 RouteDecision stale;
                 resolverUnderTest.Route(syn, cfg, "", pool, now + 60s, stale, out);
                 assert(stale.resolutionPending && out.size() == 1 && out.front().route.serverId == 1);
-            } else {
-                resolverUnderTest.Cleanup(now + 2s, cfg, pool, out);
-                assert(out.size() == 2); // direct and the other VPS have not answered
-                auto helper = std::find_if(out.begin(), out.end(), [](const auto& item) { return !item.route.serverId; });
-                assert(helper != out.end());
-                resolverUnderTest.Response(answer(*helper->packet.bytes, shared), 0, cfg, pool, now + 2s, out, wake);
-                RouteDecision selected;
-                resolverUnderTest.Route(syn, cfg, "", pool, now + 2s, selected, out);
-                assert(selected.resolutionPending);
-                auto other = std::find_if(out.begin(), out.end(), [](const auto& item) { return item.route.serverId == 2; });
-                assert(other != out.end());
-                resolverUnderTest.Response(answer(*other->packet.bytes, shared + 1), 2, cfg, pool, now + 2s, out, wake);
-                RouteDecision routed;
-                resolverUnderTest.Route(syn, cfg, "", pool, now + 2s, routed, out);
-                assert(routed.route.serverId == 2 && routed.route.translatedIp == shared + 1);
+            }
+            if (scenario == 2) {
                 out.clear();
                 auto ordinary = dns(BuildSyntheticDnsQuery("ordinary.example", 1, 125),
                     {17, 0xc0000201, 53000, resolver, 53}, true);
