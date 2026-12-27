@@ -257,7 +257,7 @@ public partial class RoutingEditor
                 .Select(change => change.Text).ToArray();
             var notes = new List<string>();
             if (!model.DnsResolverEnabled && conflicts.Any(row => row.Category == "domain"))
-                notes.Add("Для обязательных доменных правил нового формата нужен Fake IP. Пока он выключен, MIGA не выдаёт перехваченные ответы A и AAAA для этих доменов, если у приложения нет своего маршрута.");
+                notes.Add("При выключенном Fake IP порядок выбора маршрута — приложение, фактический IP, затем домен. Домен учитывается, если правило приложения или IP не определило выход.");
             if (otherChanges.Length > 0)
                 notes.Add("При применении также будут сохранены другие ожидающие изменения:" + Environment.NewLine +
                     string.Join(Environment.NewLine, otherChanges));

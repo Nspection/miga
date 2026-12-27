@@ -56,12 +56,18 @@ internal static class RoutingEditTests
             Check(overview.IsVisible && all.IsVisible && (string)overview.Content == "Открыть новые (2)",
                 "overlap actions are missing from ordinary routes");
             UnifiedServersTests.Capture(shell, "windows-overlaps-entry.png");
+            model.DnsResolverEnabled = false;
             Click(overview);
             await Layout(shell);
             var overlaps = (Panel)editor.FindName("OverlapView");
             Check(overlaps.IsVisible && !((Button)shell.FindName("ApplyChangesButton")).IsVisible &&
                 Application.Current.Windows.OfType<Window>().Count() == 1,
                 "overlaps should be an embedded screen within the same window");
+
+            Check(Program.VisualDescendants(overlaps).OfType<TextBlock>().Any(text => text.IsVisible &&
+                text.Text.Contains("приложение, фактический IP, затем домен", StringComparison.Ordinal)),
+                "disabled Fake IP should explain the legacy priority for domain rules");
+            model.DnsResolverEnabled = true;
 
             var cached = model.PlanLists();
             var search = Program.VisualDescendants(overlaps).OfType<TextBox>().Single(box =>

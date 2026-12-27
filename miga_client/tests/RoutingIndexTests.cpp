@@ -64,6 +64,7 @@ int main() {
     combined.blockedRoutes.domainRules = {"lock.other.test"};
     auto real = miga::runtime::Server{};
     real.transport = std::make_shared<miga::runtime::Transport>();
+    real.rules.explicitDomainPriority = true;
     real.rules.domainRules = {"allowed.example.test"};
     real.rules.wildcardDomainSuffixes = {"other.test"};
     combined.servers.push_back(std::move(real));
@@ -77,6 +78,10 @@ int main() {
         !combined.BlocksDomain("allowed.example.test") && combined.Domain("allowed.example.test") &&
         combined.BlocksDomain("LOCK.OTHER.TEST") && !combined.Domain("lock.other.test") &&
         combined.Domain("neighbor.other.test"), "most specific block or VPN wins without changing adjacent names");
+    const auto* allowed = combined.Domain("allowed.example.test");
+    Require(combined.NeedsDirectLookup(allowed), "v3 without Fake IP keeps the prior IP decision before the domain");
+    combined.dnsResolverEnabled = true;
+    Require(!combined.NeedsDirectLookup(allowed), "Fake IP allows the known domain to decide before the IP");
     Require(blocked.processRules == std::vector<std::string>{"blocked.exe"} &&
         blocked.IsDomainRedirect("child.example.test") && !blocked.IsDomainRedirect("other.test") &&
         blocked.staticIPRule.matches(0xC0000220u) && !blocked.staticIPRule.matches(0xC000021Fu),

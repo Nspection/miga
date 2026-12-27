@@ -76,7 +76,7 @@ void Configuration::Index() {
 
 bool Configuration::NeedsDirectLookup(const Server* domain) const {
     // A synthetic address identifies the name. No competing IP can override it.
-    if (domain && (dnsResolverEnabled || domain->rules.explicitDomainPriority)) return false;
+    if (domain && dnsResolverEnabled) return false;
     return !blockedRoutes.staticIPRule.ipRanges.empty() ||
         (!ipv4.empty() && (soleV4Owner >= servers.size() || &servers[soleV4Owner] != domain));
 }
