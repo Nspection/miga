@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -56,7 +57,7 @@ internal enum class Editor { NONE, ADD, ADD_ADMIN, SERVER, IP, DOMAIN }
 
 @Composable
 internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvailable: Boolean,
-            onStart: () -> Unit, onStop: () -> Unit, onApply: (Boolean) -> Unit, onExit: () -> Unit,
+            onStart: (VpnLaunchSource) -> Unit, onStop: () -> Unit, onApply: (Boolean) -> Unit, onExit: () -> Unit,
             onDeleteConnection: (String, Boolean) -> Unit, applying: Boolean, applyError: String, onRoutesVisible: (Boolean) -> Unit,
             onThemeApplied: (dark: Boolean) -> Unit,
             externalFile: android.net.Uri? = null, onFileConsumed: () -> Unit = {}) {
@@ -65,12 +66,13 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val saved by model.settings.collectAsStateWithLifecycle()
     val applied by VpnState.applied.collectAsStateWithLifecycle()
     val status by model.status.collectAsStateWithLifecycle()
+    val autoRestoreFailure by model.autoRestoreFailure.collectAsStateWithLifecycle()
     val startUpdateTunnel by rememberUpdatedState(onStart)
     DisposableEffect(model.update, saved != null) {
         if (saved == null) return@DisposableEffect onDispose { }
         val control = object : TunnelControl {
             override fun isActive() = editsLocked(model.status.value.phase)
-            override fun start() = startUpdateTunnel()
+            override fun start() = startUpdateTunnel(VpnLaunchSource.UPDATE_FOREGROUND)
         }
         model.update.tunnel = control
         onDispose {
@@ -435,9 +437,81 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                 EditScreen(editor, editingId, saved!!, applying, model,
                     onClose = { editorName = Editor.NONE.name }, modifier = base)
             } else when (page) {
-                Page.TUNNEL -> CenteredTunnelPage(base, onSettings = {
-                    settingsReturnPage = Page.TUNNEL.name; pageName = Page.SETTINGS.name
-                }, notice = { updateNotice(Modifier.fillMaxWidth().padding(top = 8.dp)) }) {
+                Page.TUNNEL -> {
+                    fun startTunnel() {
+                        val settings = saved
+                        when {
+                            settings == null -> scope.launch { snack.showSnackbar(startFailed) }
+                            settings.routeProfiles.isEmpty() -> addConnection()
+                            settings.full.enabled -> {
+                                val selected = settings.primaryVpnProfile
+                                when {
+                                    selected == null -> scope.launch { snack.showSnackbar(selectFullServer) }
+                                    selected.requiresInvitation -> { pageName = Page.SERVERS.name; scope.launch { snack.showSnackbar(needInvitation) } }
+                                    else -> onStart(VpnLaunchSource.USER)
+                                }
+                            }
+                            RoutePlan(settings).conflicts.isNotEmpty() -> {
+                                pageName = Page.ROUTES.name
+                                listsFilter = ALL_LISTS
+                                manualOpen = false
+                                scope.launch { snack.showSnackbar("Устраните конфликты перед запуском VPN.") }
+                            }
+                            !settings.hasRoutingRules(directAvailable) -> {
+                                pageName = Page.ROUTES.name
+                                scope.launch { snack.showSnackbar(if (directAvailable)
+                                    needPublicRules else needRoutes) }
+                            }
+                            settings.profiles.any { profile -> profile.requiresInvitation &&
+                                settings.activeLists(profile).any { it.apps.isNotEmpty() || directAvailable &&
+                                    (it.ips.isNotEmpty() || it.domains.isNotEmpty()) } } -> {
+                                pageName = Page.SERVERS.name
+                                scope.launch { snack.showSnackbar(needInvitation) }
+                            }
+                            else -> onStart(VpnLaunchSource.USER)
+                        }
+                    }
+                    CenteredTunnelPage(base, onSettings = {
+                        settingsReturnPage = Page.TUNNEL.name; pageName = Page.SETTINGS.name
+                    }, notice = {
+                        updateNotice(Modifier.fillMaxWidth().padding(top = 8.dp))
+                        val failure = autoRestoreFailure
+                        if (noticePageAllowed && failure != null && !tunnelOn(status.phase)) {
+                            AutoRestoreFailureCard(
+                                reason = failure,
+                                dark = dark,
+                                busy = applying || status.phase in setOf(Phase.PREPARING, Phase.STARTING, Phase.STOPPING),
+                                applying = applying,
+                                onGoServers = { pageName = Page.SERVERS.name },
+                                onGoRoutes = { pageName = Page.ROUTES.name },
+                                onEnableVpn = ::startTunnel,
+                                onOpenVpnSettings = {
+                                    val opened = runCatching {
+                                        context.startActivity(
+                                            android.content.Intent(android.provider.Settings.ACTION_VPN_SETTINGS)
+                                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                        true
+                                    }.getOrElse {
+                                        runCatching {
+                                            context.startActivity(
+                                                android.content.Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS)
+                                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                            true
+                                        }.getOrDefault(false)
+                                    }
+                                    if (!opened) {
+                                        scope.launch {
+                                            snack.showSnackbar(context.getString(R.string.auto_restore_vpn_settings_unavailable))
+                                        }
+                                    }
+                                },
+                                onDismiss = model::dismissAutoRestoreFailure,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            )
+                        }
+                    }) {
                     val incompatible = status.phase in activePhases && status.servers.values.any { it.revision == -1 }
                     val changedProtocol = incompatible && saved?.protocolLimit != ProtocolLimit.V30
                     if (incompatible && !changedProtocol) {
@@ -448,39 +522,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                         }) { Text("Открыть настройки") }
                     }
                     TunnelScreen(status.phase, saved, applying,
-                        onStart = {
-                            val settings = saved
-                            when {
-                                settings == null -> scope.launch { snack.showSnackbar(startFailed) }
-                                settings.routeProfiles.isEmpty() -> addConnection()
-                                settings.full.enabled -> {
-                                    val selected = settings.primaryVpnProfile
-                                    when {
-                                        selected == null -> scope.launch { snack.showSnackbar(selectFullServer) }
-                                        selected.requiresInvitation -> { pageName = Page.SERVERS.name; scope.launch { snack.showSnackbar(needInvitation) } }
-                                        else -> onStart()
-                                    }
-                                }
-                                RoutePlan(settings).conflicts.isNotEmpty() -> {
-                                    pageName = Page.ROUTES.name
-                                    listsFilter = ALL_LISTS
-                                    manualOpen = false
-                                    scope.launch { snack.showSnackbar("Устраните конфликты перед запуском VPN.") }
-                                }
-                                !settings.hasRoutingRules(directAvailable) -> {
-                                    pageName = Page.ROUTES.name
-                                    scope.launch { snack.showSnackbar(if (directAvailable)
-                                        needPublicRules else needRoutes) }
-                                }
-                                settings.profiles.any { profile -> profile.requiresInvitation &&
-                                    settings.activeLists(profile).any { it.apps.isNotEmpty() || directAvailable &&
-                                        (it.ips.isNotEmpty() || it.domains.isNotEmpty()) } } -> {
-                                    pageName = Page.SERVERS.name
-                                    scope.launch { snack.showSnackbar(needInvitation) }
-                                }
-                                else -> onStart()
-                            }
-                        }, onStop = onStop, modifier = Modifier.fillMaxWidth())
+                        onStart = ::startTunnel, onStop = onStop, modifier = Modifier.fillMaxWidth())
                     val shownSettings = applied ?: saved
                     Text(if (applying) "Применяем изменения…" else when (status.phase) {
                         Phase.REPLIED -> if (applied?.full?.enabled == false) "Подключено · Трафик по правилам"
@@ -533,6 +575,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                     }
                     shownSettings?.full?.takeIf { it.enabled }?.let { full ->
                         Text(stringResource(R.string.full_scope))
+                    }
                     }
                 }
                 Page.PRIMARY_SERVER -> PageColumn(base) {
@@ -878,6 +921,118 @@ private fun ColorScheme.administrationColors(dark: Boolean): ColorScheme {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .heightIn(min = viewportHeight).padding(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), content = content)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun AutoRestoreFailureCard(
+    reason: AutoRestoreFailureReason,
+    dark: Boolean,
+    busy: Boolean,
+    applying: Boolean,
+    onGoServers: () -> Unit,
+    onGoRoutes: () -> Unit,
+    onEnableVpn: () -> Unit,
+    onOpenVpnSettings: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val container = if (dark) lerp(colors.surfaceVariant, colors.errorContainer, 0.34f)
+    else lerp(colors.surface, colors.errorContainer, 0.62f)
+    val border = if (dark) lerp(colors.outlineVariant, colors.error, 0.55f)
+    else lerp(colors.outlineVariant, colors.error, 0.45f)
+    val title = stringResource(R.string.auto_restore_failure_title)
+    val messageRes = when (reason) {
+        AutoRestoreFailureReason.NO_PROFILE -> R.string.auto_restore_no_profile
+        AutoRestoreFailureReason.INVITATION_REQUIRED -> R.string.auto_restore_invitation_required
+        AutoRestoreFailureReason.INVALID_ROUTING -> R.string.auto_restore_invalid_routing
+        AutoRestoreFailureReason.PERMISSION_REVOKED -> R.string.auto_restore_permission_revoked
+        AutoRestoreFailureReason.OTHER_VPN_ACTIVE -> R.string.auto_restore_other_vpn_active
+        AutoRestoreFailureReason.BACKGROUND_START_RESTRICTED -> R.string.auto_restore_bg_restricted
+        AutoRestoreFailureReason.START_FAILED -> R.string.auto_restore_start_failed
+    }
+    Surface(
+        modifier = modifier.semantics { contentDescription = title },
+        shape = RoundedCornerShape(13.dp),
+        color = container,
+        border = BorderStroke(1.dp, border),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_warning),
+                    contentDescription = null,
+                    tint = colors.error,
+                    modifier = Modifier.padding(top = 1.dp).size(20.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = stringResource(messageRes),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                        ),
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            FlowRow(
+                modifier = Modifier.padding(start = 28.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                when (reason) {
+                    AutoRestoreFailureReason.NO_PROFILE,
+                    AutoRestoreFailureReason.INVITATION_REQUIRED -> {
+                        Button(onClick = onGoServers, enabled = !applying, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                            Text(stringResource(R.string.auto_restore_go_servers))
+                        }
+                    }
+                    AutoRestoreFailureReason.INVALID_ROUTING -> {
+                        Button(onClick = onGoRoutes, enabled = !applying, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                            Text(stringResource(R.string.auto_restore_go_routes))
+                        }
+                    }
+                    AutoRestoreFailureReason.PERMISSION_REVOKED,
+                    AutoRestoreFailureReason.BACKGROUND_START_RESTRICTED,
+                    AutoRestoreFailureReason.START_FAILED -> {
+                        Button(onClick = onEnableVpn, enabled = !busy, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                            Text(stringResource(R.string.auto_restore_enable_vpn))
+                        }
+                    }
+                    AutoRestoreFailureReason.OTHER_VPN_ACTIVE -> {
+                        Button(onClick = onEnableVpn, enabled = !busy, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                            Text(stringResource(R.string.auto_restore_enable_vpn))
+                        }
+                        OutlinedButton(onClick = onOpenVpnSettings, enabled = !applying, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                            Text(stringResource(R.string.auto_restore_vpn_settings))
+                        }
+                    }
+                }
+                TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                    Text(stringResource(R.string.auto_restore_dismiss))
+                }
+            }
         }
     }
 }

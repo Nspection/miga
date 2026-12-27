@@ -10,13 +10,16 @@ import android.content.Context
 import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Build
 import android.os.Handler
+import androidx.core.app.ServiceCompat
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -65,37 +68,60 @@ class MigaVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            UpdateMarker(this).cancelVpnRestore()
+            VpnLaunchCoordinator.cancelAll(this)
             stopSession()
             return START_NOT_STICKY
         }
+        ensureForeground()
         val requestId = intent?.getLongExtra(EXTRA_REQUEST_ID, -1L) ?: -1L
         if (tun != null || controllers.isNotEmpty()) {
             PendingSession.discard(requestId)
             return START_NOT_STICKY
         }
-        val settings = PendingSession.take(requestId)
-        if (requestId == UpdateVpnReceiver.REQUEST && UpdateMarker(this).read()?.vpnWasActive != true) {
+        val queued = PendingSession.take(requestId)
+        if (queued == null ||
+            (queued.source == VpnLaunchSource.UPDATE_BACKGROUND &&
+                UpdateMarker(this).read()?.vpnWasActive != true)) {
+            release()
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (settings == null) { stopSelf(startId); return START_NOT_STICKY }
         try {
-            install(settings)
+            install(queued.settings)
             // A successful establish + applied snapshot acknowledges the handoff.
             // Do not consume the intent of a newer APK still awaiting confirmation.
             val marker = UpdateMarker(this)
             val saved = marker.read()
             if (saved != null && (saved.toVersionCode == BuildConfig.VERSION_CODE.toLong() ||
                     saved.stage == UpdateMarker.STAGE_FAILED)) marker.cancelVpnRestore()
-        }
-        catch (ex: Exception) {
+        } catch (ex: Exception) {
             release()
-            VpnState.update(Phase.UNAVAILABLE, "VPN startup failed: ${ex.javaClass.simpleName}")
+            if (queued.source == VpnLaunchSource.BOOT) {
+                val reason = if (ex is EstablishNullException) {
+                    when {
+                        VpnLaunchCoordinator.isAnotherVpnActive(this) -> AutoRestoreFailureReason.OTHER_VPN_ACTIVE
+                        VpnService.prepare(this) != null -> AutoRestoreFailureReason.PERMISSION_REVOKED
+                        else -> AutoRestoreFailureReason.START_FAILED
+                    }
+                } else {
+                    VpnLaunchCoordinator.classifyAutoRestoreFailure(ex)
+                }
+                VpnBootStateStore.recordBootFailure(this, VpnBootStateStore.bootKey(this), reason)
+                VpnState.update(Phase.IDLE, "VPN is off")
+            } else {
+                VpnState.update(Phase.UNAVAILABLE, "VPN startup failed: ${ex.javaClass.simpleName}")
+            }
             stopSelf(startId)
         }
         return START_NOT_STICKY
     }
+
+    private fun ensureForeground() {
+        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), type)
+    }
+
+    private class EstablishNullException : IllegalStateException("VPN TUN was not established")
 
     private var installed: SessionSettings? = null
 
@@ -354,11 +380,12 @@ class MigaVpnService : VpnService() {
         if (settings.captureMode == CaptureMode.PUBLIC_IPV4_RULES)
             check(DirectSupport.available(this)) { "DIRECT native library is missing for this ABI" }
         val prepared = prepareCapture(settings)
-        startForeground(NOTIFICATION_ID, notification())
-        val replacement = prepared.builder.establish() ?: error("VPN TUN was not established")
+        ensureForeground()
+        val replacement = prepared.builder.establish() ?: throw EstablishNullException()
         val cleanup = if (tun != null) release(keepForeground = true) else null
         tun = replacement
         check(cleanup == null) { cleanup.orEmpty() }
+        VpnBootStateStore.markEstablished(this)
         val session = ++generation
         captureMode = settings.captureMode
         progress.reset()
@@ -669,7 +696,7 @@ class MigaVpnService : VpnService() {
     private fun show(phase: Phase, message: String, ready: Int = 0) {
         if (VpnState.status.value.phase != phase) Log.i("MigaVpnState", "phase=$phase $message")
         VpnState.update(phase, message, ready)
-        startForeground(NOTIFICATION_ID, notification())
+        ensureForeground()
     }
 
     override fun onRevoke() {
@@ -678,6 +705,7 @@ class MigaVpnService : VpnService() {
             return
         }
         if (current !== this) return
+        VpnBootStateStore.markRevoked(this)
         UpdateMarker(this).cancelVpnRestore()
         val cleanup = release()
         VpnState.update(Phase.REVOKED, "VPN permission revoked${cleanup?.let { "; $it" } ?: ""}")

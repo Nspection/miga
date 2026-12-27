@@ -2,7 +2,6 @@ package org.miga.android
 
 import android.content.Intent
 import org.miga.android.update.UpdateInstallEvents
-import org.miga.android.update.UpdateMarker
 import android.net.VpnService
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -12,7 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -49,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private val applyError = mutableStateOf("")
     private val applying = mutableStateOf(false)
     private var startJob: Job? = null
+    private var startSource = VpnLaunchSource.USER
     private val permission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val id = model.startCoordinator.vpnResult() ?: return@registerForActivityResult
         if (result.resultCode == RESULT_OK) startServiceIfSafe(id)
@@ -85,7 +84,7 @@ class MainActivity : ComponentActivity() {
             val applyingState = model.applying.collectAsState().value
             val applyErrorState = model.applyError.collectAsState().value
             MigaApp(model, appsState.value, DirectSupport.available(this),
-                onStart = { prepareStart() }, onStop = ::stopRequested,
+                onStart = { source -> prepareStart(source = source) }, onStop = ::stopRequested,
                 onDeleteConnection = { id, _ -> model.deleteConnection(id) }, onApply = ::applySettings,
                 onExit = ::finish, applying = applyingState, applyError = applyErrorState,
                 onRoutesVisible = ::routesVisible,
@@ -120,7 +119,8 @@ class MainActivity : ComponentActivity() {
         if (pending != null) {
             startJob?.cancel()
             model.preparedSettings = null
-            PendingSession.discard(pending)
+            model.queuedRequestId?.let(PendingSession::discard)
+            model.queuedRequestId = null
             VpnState.update(Phase.IDLE, "VPN start cancelled")
         }
         super.onDestroy()
@@ -173,12 +173,15 @@ class MainActivity : ComponentActivity() {
         return { service.replace(next, previous) }
     }
 
-    private fun prepareStart(allowDirty: Boolean = false) {
+    private fun prepareStart(allowDirty: Boolean = false, source: VpnLaunchSource = VpnLaunchSource.USER) {
+        if (source != VpnLaunchSource.USER && !VpnLaunchCoordinator.canAcceptAutoLaunch()) return
+        if (VpnLaunchCoordinator.isBackgroundLaunchActive()) return
         if (model.dirty.value && !allowDirty) {
             model.report(IllegalStateException("Сначала примените изменения."))
             return
         }
         val id = model.startCoordinator.begin() ?: return
+        startSource = source
         VpnState.update(Phase.PREPARING, "Checking session settings")
         startJob = lifecycleScope.launch {
             try {
@@ -219,15 +222,13 @@ class MainActivity : ComponentActivity() {
             val settings = model.preparedSettings ?: error("Session settings are unavailable")
             if (!model.startCoordinator.isCurrent(id)) return
             VpnState.update(Phase.STARTING, "Starting local tunnel")
-            PendingSession.put(id, settings)
-            model.queuedRequestId = id
-            ContextCompat.startForegroundService(this, Intent(this, MigaVpnService::class.java)
-                .putExtra(MigaVpnService.EXTRA_REQUEST_ID, id))
+            val requestId = VpnLaunchCoordinator.launchForeground(this, startSource, settings)
+            model.queuedRequestId = requestId
             model.preparedSettings = null
             model.startCoordinator.finish(id)
         } catch (ex: Exception) {
-            PendingSession.discard(id)
-            if (model.queuedRequestId == id) model.queuedRequestId = null
+            model.queuedRequestId?.let(PendingSession::discard)
+            model.queuedRequestId = null
             if (model.startCoordinator.finish(id)) {
                 model.preparedSettings = null
                 VpnState.update(Phase.UNAVAILABLE, "Could not start VPN")
@@ -237,15 +238,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopRequested() {
-        UpdateMarker(this).cancelVpnRestore()
         val preparingOnly = VpnState.status.value.phase == Phase.PREPARING
-        val pending = model.startCoordinator.cancel()
+        model.startCoordinator.cancel()
         startJob?.cancel()
         startJob = null
         model.preparedSettings = null
-        pending?.let(PendingSession::discard)
         model.queuedRequestId?.let(PendingSession::discard)
         model.queuedRequestId = null
+        VpnLaunchCoordinator.cancelAll(this)
         if (preparingOnly) VpnState.update(Phase.STOPPED, "Stopped by user")
         else startService(Intent(this, MigaVpnService::class.java).setAction(MigaVpnService.ACTION_STOP))
     }

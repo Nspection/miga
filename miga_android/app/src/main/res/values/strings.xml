@@ -75,4 +75,18 @@
     <string name="rules_paused">В полном режиме правила сохранены и приостановлены.</string>
     <string name="full_server">Основной сервер</string>
     <string name="server_replied">Ответ сервера подтверждён</string>
+    <string name="auto_restore_failure_title">VPN не восстановился после перезагрузки</string>
+    <string name="auto_restore_no_profile">Нет активного сервера для подключения. Выберите или добавьте сервер и включите VPN.</string>
+    <string name="auto_restore_invitation_required">Для выбранного сервера требуется обновить приглашение MIGA.</string>
+    <string name="auto_restore_invalid_routing">Проверьте правила маршрутизации: нет активных правил, есть конфликт или выбранные приложения не установлены.</string>
+    <string name="auto_restore_permission_revoked">Разрешение VPN было отозвано. Нажмите «Включить VPN», чтобы выдать разрешение системе.</string>
+    <string name="auto_restore_other_vpn_active">Сейчас активен другой VPN. Отключите его в настройках системы или включите MIGA вручную.</string>
+    <string name="auto_restore_bg_restricted">Система ограничила автозапуск MIGA в фоне. Включите VPN вручную или разрешите фоновую работу в настройках батареи.</string>
+    <string name="auto_restore_start_failed">Не удалось автоматически запустить VPN. Попробуйте включить его вручную.</string>
+    <string name="auto_restore_go_servers">К серверам</string>
+    <string name="auto_restore_go_routes">К маршрутам</string>
+    <string name="auto_restore_enable_vpn">Включить VPN</string>
+    <string name="auto_restore_vpn_settings">Настройки VPN</string>
+    <string name="auto_restore_dismiss">Скрыть</string>
+    <string name="auto_restore_vpn_settings_unavailable">Не удалось открыть системные настройки VPN</string>
 </resources>

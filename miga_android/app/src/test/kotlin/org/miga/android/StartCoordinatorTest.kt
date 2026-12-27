@@ -61,14 +61,17 @@ class StartCoordinatorTest {
         val newJob = launch(start = CoroutineStart.UNDISPATCHED) {
             coordinator.prepare(current) { newSnapshot.await() }?.let { if (coordinator.isCurrent(current)) started.add(it) }
         }
+        val oldSettings = SessionSettings(mapOf("id" to ServerSession("1.1.1.1", 0x01010101, 5000, 5000,
+            testInvitation("1.1.1.1"))), mapOf("example.app" to "id"), "id")
         val settings = SessionSettings(mapOf("id" to ServerSession("8.8.8.8", 0x08080808, 5000, 5000,
             testInvitation())), mapOf("example.app" to "id"), "id")
-        PendingSession.put(current, settings)
+        val oldQueuedId = PendingSession.put(VpnLaunchSource.USER, oldSettings)
+        val queuedId = PendingSession.put(VpnLaunchSource.USER, settings)
         oldSnapshot.complete("old")
         oldJob.join()
-        PendingSession.discard(old)
-        assertNull(PendingSession.take(old))
-        assertSame(settings, PendingSession.take(current))
+        PendingSession.discard(oldQueuedId)
+        assertNull(PendingSession.take(oldQueuedId))
+        assertSame(settings, PendingSession.take(queuedId)?.settings)
         newSnapshot.complete("new")
         newJob.join()
         assertEquals(listOf("new"), started)

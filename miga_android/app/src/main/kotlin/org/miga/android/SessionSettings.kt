@@ -3,6 +3,7 @@ package org.miga.android
 import org.miga.core.StaticIpv4Rule
 import org.miga.core.DomainRule
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicLong
 
 internal fun assignedUidProfiles(assignments: Map<String, String>, installed: Map<String, Int>): Map<Int, String?> {
     val profiles = mutableMapOf<Int, String?>()
@@ -71,16 +72,36 @@ class ServerSession(
     val outer: ServerSession? = null,
 )
 
+enum class VpnLaunchSource { USER, UPDATE_BACKGROUND, UPDATE_FOREGROUND, BOOT }
+
+data class QueuedSession(
+    val requestId: Long,
+    val source: VpnLaunchSource,
+    val settings: SessionSettings,
+)
+
 object PendingSession {
-    private data class Entry(val requestId: Long, val settings: SessionSettings)
-    private var value: Entry? = null
-    @Synchronized fun put(requestId: Long, settings: SessionSettings) { value = Entry(requestId, settings) }
-    @Synchronized fun discard(requestId: Long) {
-        if (value?.requestId == requestId) value = null
+    private val nextId = AtomicLong(1L)
+    private val entries = LinkedHashMap<Long, QueuedSession>()
+
+    @Synchronized
+    fun put(source: VpnLaunchSource, settings: SessionSettings): Long {
+        val requestId = nextId.getAndIncrement()
+        entries[requestId] = QueuedSession(requestId, source, settings)
+        return requestId
     }
-    @Synchronized fun take(requestId: Long): SessionSettings? {
-        if (value?.requestId != requestId) return null
-        return value?.settings.also { value = null }
+
+    @Synchronized
+    fun take(requestId: Long): QueuedSession? = entries.remove(requestId)
+
+    @Synchronized
+    fun discard(requestId: Long) {
+        entries.remove(requestId)
+    }
+
+    @Synchronized
+    fun clearAll() {
+        entries.clear()
     }
 }
 

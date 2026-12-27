@@ -66,6 +66,8 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableMessage = MutableStateFlow("Loading settings")
     val message = mutableMessage.asStateFlow()
     val status = VpnState.status
+    val autoRestoreFailure = VpnBootStateStore.failureState(application)
+    fun dismissAutoRestoreFailure() { VpnBootStateStore.dismissFailure(getApplication()) }
     internal val startCoordinator = StartCoordinator()
     internal var queuedRequestId: Long? = null
     internal var preparedSettings: SessionSettings? = null
