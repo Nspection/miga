@@ -267,7 +267,7 @@ class MigaVpnService : VpnService() {
             if (!retry) kotlinx.coroutines.delay(1_000)
             try {
                 val (apps, assignments) = withContext(Dispatchers.IO) {
-                    packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }.let { it to RoutePlan(saved, it).apps }
+                    packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }.let { it to RoutePlan(saved, it).captureApps() }
                 }
                 if (installed !== previous) return@launch
                 val active = assignments.filterKeys { it in apps }

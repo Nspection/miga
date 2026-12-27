@@ -153,6 +153,7 @@ class StaticRoutePolicy(private val uidProfiles: Map<Int, String?>, private val 
         if (uid in uidProfiles) {
             return uidProfiles[uid]?.let(RouteDecision::Server) ?: RouteDecision.AmbiguousOwner
         }
-        return rules.profileFor(destinationIp)?.let(RouteDecision::Server) ?: RouteDecision.Direct
+        val owner = rules.profileFor(destinationIp) ?: return RouteDecision.Direct
+        return if (owner.isEmpty()) RouteDecision.AmbiguousOwner else RouteDecision.Server(owner)
     }
 }

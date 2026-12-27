@@ -442,6 +442,52 @@ class SettingsRepositoryTest {
 
 
 
+    @Test fun partialSnapshotCapturesOnlyDisputedPartitionsAndUndoRestoresSource() = runBlocking {
+        val store = MemorySettings()
+        val keysForRoutes = MemorySecrets()
+        val repo = SettingsRepository(store, keysForRoutes) { false }
+        suspend fun add(name: String, host: String) = repo.saveProfile(null, name, host, "12000", "12000",
+            InvitationSecret(testInvitation(host))).profiles.last()
+        val a = add("A", "8.8.8.8")
+        val b = add("B", "9.9.9.9")
+        val first = RuleList(name = "A", apps = listOf("org.one"), domains = listOf("www.example.com"),
+            ips = listOf("11.0.0.96/30", "11.0.0.101"))
+        val second = first.copy(id = java.util.UUID.randomUUID().toString(), name = "B", apps = listOf("org.two"))
+        val lists = RuleLibrary(listOf(first, second), mode = RoutesMode.LISTS)
+            .assign(a.id, first.id, true).assign(b.id, second.id, true)
+        val saved = repo.load().copy(library = lists)
+        val uids = mapOf("org.one" to 11, "org.two" to 11, "org.free" to 12)
+        val row = RoutePlan(saved, uids).sections.single { it.value == "11.0.0.101" }
+        val partial = saved.copy(library = lists.copy(decisions = mapOf(row.key to row.decision(a.id))))
+        val restored = SettingsCodec.decode(SettingsCodec.encode(partial))
+        val session = repo.snapshot(uids.keys, true, restored, uids)
+        assertEquals(setOf(a.id), session.profiles.keys)
+        assertEquals(setOf("org.one", "org.two"), session.packages)
+        val owners = assignedUidProfiles(session.captureAssignments(uids), uids)
+        assertTrue(11 in owners && owners[11] == null && 12 !in owners)
+        assertEquals("", session.domainRules.single().profileId)
+        val policy = org.miga.core.StaticRoutePolicy(owners, org.miga.core.StaticIpv4RuleSet(session.ipv4Rules))
+        assertEquals(org.miga.core.RouteDecision.AmbiguousOwner, policy.decide(12, 0x0b000060))
+        assertEquals(org.miga.core.RouteDecision.Server(a.id), policy.decide(12, 0x0b000065))
+        assertEquals(org.miga.core.RouteDecision.Direct, policy.decide(12, 0x0b000064))
+        assertEquals(org.miga.core.RouteDecision.AmbiguousOwner, policy.decide(11, 0x0b000065))
+        val editor = SettingsEditor(keysForRoutes)
+        val before = StoredSettings(SettingsCodec.encode(saved), saved.full)
+        editor.load(before)
+        val draft = SettingsRepository(editor, editor) { false }
+        draft.installedUids = { uids }
+        draft.commitRoutes(saved, restored)
+        assertEquals(restored.library.decisions, editor.read().decode().library.decisions)
+        editor.discard()
+        assertEquals(before, editor.read())
+        val undone = editor.read().decode()
+        assertEquals(saved, undone)
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { repo.snapshot(uids.keys, true, undone, uids) }
+        }
+        Unit
+    }
+
     private class MemorySettings : SettingsStore {
         var value: String? = null
         var failWrite = false

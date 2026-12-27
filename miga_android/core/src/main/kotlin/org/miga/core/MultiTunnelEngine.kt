@@ -604,7 +604,9 @@ class MultiTunnelEngine(
                 localDns.accept(packet, uid, ::writeLocal) { client, wire ->
                     val message = DnsParser.parse(wire) ?: return@accept
                     if (message.response || message.truncated) return@accept
-                    val id = uidProfiles[uid] ?: dnsRules.profileFor(message.question.name) ?: ""
+                    val route = uidProfiles[uid] ?: dnsRules.routeFor(message.question.name)
+                    if (route == "") return@accept
+                    val id = route.orEmpty()
                     val generation = if (id.isEmpty()) direct?.generation else active[id]?.server?.generation
                     if (generation != null) lookup(SyntheticDns.Zone(message.question, id, generation), wire, client)
                 }
@@ -618,7 +620,8 @@ class MultiTunnelEngine(
             if (message == null || message.response || message.truncated) return
             if (uid < 0 || uid in uidProfiles && uidProfiles[uid] == null) return
             dnsRouting.discardPreviousOwner(key, uid)
-            val selected = uidProfiles[uid] ?: dnsRules.profileFor(message.question.name)
+            val selected = uidProfiles[uid] ?: dnsRules.routeFor(message.question.name)
+            if (selected == "") return
             if (selected == null) {
                 val target = choose(key, now, uid, syn, resolved?.request?.packet)
                 if (target is Target.Direct) {

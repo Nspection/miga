@@ -1392,9 +1392,12 @@ class SettingsRepository(
         val plan = RoutePlan(saved, packageUids)
         plan.diagnostic?.let { throw IllegalArgumentException(it) }
         require(!plan.noRouteAfterConflicts(directAvailable)) { "Назначьте сервер хотя бы одному участку в «Маршрутизации»." }
-        val assignments = plan.apps
-        val ipRules = plan.ips
-        val domainRules = plan.domains
+        require(directAvailable || !plan.needsMixedCapture) {
+            "Невозможно защитить неназначенные IP и домены в режиме только для приложений."
+        }
+        val assignments = plan.captureApps()
+        val ipRules = plan.captureIps()
+        val domainRules = plan.dnsRules()
         val mode = if (directAvailable && (ipRules.isNotEmpty() || domainRules.isNotEmpty()))
             CaptureMode.PUBLIC_IPV4_RULES else CaptureMode.ASSIGNED_APPS
         if (mode == CaptureMode.ASSIGNED_APPS)
@@ -1406,9 +1409,9 @@ class SettingsRepository(
         if (mode == CaptureMode.ASSIGNED_APPS) require(activeAssignments.isNotEmpty()) {
             "Ни одно из выбранных приложений не установлено. Правила сохранены."
         }
-        val needed = activeAssignments.values.toSet() +
+        val needed = activeAssignments.values.filter { it.isNotEmpty() }.toSet() +
             if (mode == CaptureMode.PUBLIC_IPV4_RULES)
-                ipRules.map { it.profileId } + domainRules.map { it.profileId }.filter { it.isNotEmpty() }
+                (ipRules.map { it.profileId } + domainRules.map { it.profileId }).filter { it.isNotEmpty() }
             else emptySet()
         val required = saved.profiles.filter { it.id in needed }
         require(required.none { !it.enabled || it.hiddenFromRoutes }) {
@@ -1420,6 +1423,7 @@ class SettingsRepository(
         require(pending.isEmpty()) {
             "Введите новое приглашение MIGA для серверов: ${pending.joinToString { it.name }}. Правила сохранены."
         }
+        require(required.isNotEmpty()) { "Назначьте сервер хотя бы одному доступному участку." }
         val profiles = required.associate { profile ->
             profile.id to sessionFor(saved, profile)
         }
@@ -1427,7 +1431,7 @@ class SettingsRepository(
             ipRules.map { StaticIpv4Rule(it.id, it.profileId, Ipv4Interval.parse(it.expression)) }
         else emptyList()
         val domains = if (mode == CaptureMode.PUBLIC_IPV4_RULES)
-            plan.dnsRules()
+            domainRules
         else emptyList()
         SessionSettings(profiles, activeAssignments, captureMode = mode,
             ipv4Rules = rules, domainRules = domains, source = saved)

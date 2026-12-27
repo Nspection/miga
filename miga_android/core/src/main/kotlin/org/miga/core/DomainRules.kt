@@ -63,16 +63,19 @@ class DomainRuleSet(rules: List<DomainRule>, skipConflicts: Boolean = false) {
         }
     }
 
-    fun profileFor(domain: String): String? = if (isNotEmpty()) owner(DomainNames.normalize(domain)) else null
+    fun profileFor(domain: String): String? = routeFor(domain)?.ifEmpty { null }
+
+    // null is unruled, an empty partition explicitly blocks a disputed name.
+    internal fun routeFor(domain: String): String? = if (isNotEmpty()) owner(DomainNames.normalize(domain)) else null
 
     private fun owner(name: String): String? {
         if (name in ambiguous) return null
         var owner = exact[name]
-        if (partitioned && owner != null) return owner.ifEmpty { null }
+        if (partitioned && owner != null) return owner
         var suffix = name
         while (true) {
             masks[suffix]?.let {
-                if (partitioned) return it.ifEmpty { null }
+                if (partitioned) return it
                 if (owner != null && owner != it || ambiguous.isNotEmpty() && "*.$suffix" in ambiguous) return null
                 owner = it
             }

@@ -2356,6 +2356,36 @@ class MultiTunnelEngineTest {
         } finally { release.countDown(); engine.close() }
     }
 
+    @Test fun deniedPartitionsCannotUseDirectOrAnotherServer() {
+        for (synthetic in listOf(false, true)) {
+            val device = Device()
+            val vpn = Transport()
+            val direct = LinkedBlockingQueue<ByteArray>()
+            val engine = MultiTunnelEngine(device, { if (it.sourcePort == 1001) 11 else 22 },
+                mapOf(11 to null), "", { 1000 }, { _, _, _ -> }, { _, _ -> },
+                rules = StaticIpv4RuleSet(listOf(StaticIpv4Rule("deny", "", Ipv4Interval.parse("9.9.9.9")))),
+                domainRules = DomainRuleSet(listOf(DomainRule("parent", "vpn", "*.example.com", true),
+                    DomainRule("deny", "", "www.example.com", true))),
+                syntheticSlots = if (synthetic) SyntheticSlots { _, _ -> 1 } else null, allowDirect = true)
+            engine.start()
+            try {
+                engine.attach(server("vpn", 1, vpn, 0x04040404, 6000))
+                engine.attachDirect(object : DirectPacketStack {
+                    override fun send(packet: ByteArray) = direct.add(packet)
+                    override fun close() = Unit
+                }, 2)
+                device.input.add(packet(0x0afe5302, 0x08080808, 1001, 443))
+                device.input.add(packet(0x0afe5302, 0x09090909, 1002, 443))
+                device.input.add(packet(0x0afe5302, 0x01010101, 1003, 53, payload = dns(7, false)))
+                val allowed = packet(0x0afe5302, 0x09090908, 1004, 443)
+                device.input.add(allowed)
+                assertContentEquals(allowed, direct.poll(2, TimeUnit.SECONDS))
+                assertNull(direct.poll(150, TimeUnit.MILLISECONDS))
+                assertNull(vpn.output.poll(100, TimeUnit.MILLISECONDS))
+            } finally { engine.close() }
+        }
+    }
+
     @Test fun dnsRuleSelectionUsesSenderThenDomainAndLeavesUnruledQueryDirect() {
         val device = Device(); val one = Transport(); val two = Transport()
         val directPackets = LinkedBlockingQueue<ByteArray>()

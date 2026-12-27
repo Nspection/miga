@@ -9,7 +9,7 @@ internal fun assignedUidProfiles(assignments: Map<String, String>, installed: Ma
     val profiles = mutableMapOf<Int, String?>()
     for ((name, profile) in assignments) {
         val uid = installed[name] ?: continue
-        if (uid !in profiles) profiles[uid] = profile
+        if (uid !in profiles) profiles[uid] = profile.ifEmpty { null }
         else if (profiles[uid] != profile) profiles[uid] = null
     }
     for ((name, uid) in installed) {
@@ -21,7 +21,7 @@ internal fun assignedUidProfiles(assignments: Map<String, String>, installed: Ma
 // A package can appear between preparing the session and establishing the TUN.
 // Keep the saved policy even while the required server is still being opened.
 internal fun SessionSettings.captureAssignments(packageUids: Map<String, Int> = emptyMap()): Map<String, String> =
-    if (captureMode == CaptureMode.PUBLIC_IPV4_RULES && source != null) RoutePlan(source, packageUids).apps
+    if (captureMode == CaptureMode.PUBLIC_IPV4_RULES && source != null) RoutePlan(source, packageUids).captureApps()
     else assignments
 
 class SessionSettings(

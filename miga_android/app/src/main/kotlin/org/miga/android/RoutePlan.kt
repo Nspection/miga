@@ -61,7 +61,14 @@ internal class RoutePlan(saved: SavedSettings, packageUids: Map<String, Int> = e
     fun noRouteAfterConflicts(directAvailable: Boolean) = conflicts.isNotEmpty() && apps.isEmpty() &&
         (!directAvailable || ips.isEmpty() && domains.none { it.profileId.isNotEmpty() })
 
-    fun dnsRules() = domains.map { DomainRule(it.id, it.profileId, it.pattern, partitioned = true) }
+    // Denials are compiled boundaries only. Never export them as a server assignment.
+    private val deniedApps = mutableSetOf<String>()
+    private val deniedIps = mutableListOf<SavedIpv4Rule>()
+    private val deniedDomains = mutableListOf<SavedDomainRule>()
+    fun captureApps() = if (deniedApps.isEmpty()) apps else apps + deniedApps.associateWith { "" }
+    fun captureIps() = if (deniedIps.isEmpty()) ips else ips + deniedIps
+    val needsMixedCapture get() = deniedIps.isNotEmpty() || deniedDomains.isNotEmpty()
+    fun dnsRules() = (domains + deniedDomains).map { DomainRule(it.id, it.profileId, it.pattern, partitioned = true) }
 
     private val dnsIndex by lazy { DomainRuleSet(dnsRules()) }
     private val ipIndex by lazy { ips.map { Ipv4Interval.parse(it.expression) to it.profileId } }
@@ -178,7 +185,8 @@ internal class RoutePlan(saved: SavedSettings, packageUids: Map<String, Int> = e
         packages.forEach { (key, sources) ->
             val appsInGroup = sources.map { it.value }.distinct().sorted()
             val label = if (appsInGroup.size == 1) appsInGroup.single() else "$key · " + appsInGroup.joinToString()
-            resolve(RouteTab.APPS, label, sources)?.let { owner -> appsInGroup.forEach { apps[it] = owner } }
+            val owner = resolve(RouteTab.APPS, label, sources)
+            if (owner == null) deniedApps.addAll(appsInGroup) else appsInGroup.forEach { apps[it] = owner }
         }
         val exclusions = mutableMapOf<String, MutableList<String>>()
         patterns.keys.forEach { name ->
@@ -188,9 +196,9 @@ internal class RoutePlan(saved: SavedSettings, packageUids: Map<String, Int> = e
         }
         patterns.forEach { (name, rows) ->
             val sources = rows + masksFor(name).flatMap { patterns[it].orEmpty() }
-            // An unassigned child must also mask a wider rule. Empty means no DNS assignment.
-            val owner = resolve(RouteTab.DOMAINS, name, sources, exclusions[name].orEmpty()).orEmpty()
-            if (owner.isNotEmpty() || sources.size > rows.size)
+            val owner = resolve(RouteTab.DOMAINS, name, sources, exclusions[name].orEmpty())
+            if (owner == null) deniedDomains.add(SavedDomainRule("deny-domain-" + deniedDomains.size, "", name))
+            else
                 domains.add(manualDomains[owner to name] ?: SavedDomainRule("domain-" + domains.size, owner, name))
         }
         // Maintain canonical order across boundaries. Same-owner coverage needs only
@@ -202,7 +210,8 @@ internal class RoutePlan(saved: SavedSettings, packageUids: Map<String, Int> = e
                 val interval = Ipv4Interval(start, point - BigInteger.ONE)
                 val range = Ipv4Interval.canonical(interval)
                 val target = if (counts.size == 1) counts.keys.first() else resolve(RouteTab.IP, range, current)
-                target?.let { owner ->
+                if (target == null) deniedIps.add(SavedIpv4Rule("deny-ip-" + deniedIps.size, "", range))
+                else target.let { owner ->
                     ips.add(manualIps[owner to interval] ?: SavedIpv4Rule("ip-" + ips.size, owner, range))
                 }
             }
@@ -223,7 +232,7 @@ internal fun SavedSettings.withPreviousRoutes(baseline: SavedSettings, uids: Map
     if (plan.sections.isNotEmpty()) {
         val old = RoutePlan(baseline.copy(library = baseline.library.copy(mode = library.mode)), uids)
         val oldDomains by lazy { DomainRuleSet(old.dnsRules()) }
-        val oldMasks by lazy { old.domains.associate { it.pattern to it.profileId } }
+        val oldMasks by lazy { old.dnsRules().associate { it.pattern to it.profileId } }
         val oldRanges by lazy {
             java.util.TreeMap<BigInteger, Pair<BigInteger, String>>().apply {
                 old.ips.forEach {
