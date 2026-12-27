@@ -12,6 +12,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+@Composable
+private fun RoutePrimaryButton(onClick: () -> Unit, enabled: Boolean, modifier: Modifier = Modifier,
+                               compact: Boolean = false, content: @Composable RowScope.() -> Unit) {
+    VpsButton(onClick, enabled = enabled, modifier = modifier, primary = enabled, compact = compact, content = content)
+}
+
 internal class RouteDraft {
     private var revision: Map<String, String> = emptyMap()
     private val history = ArrayDeque<Map<String, RouteDecision>>()
@@ -76,7 +82,7 @@ internal fun RouteNotice(plan: RoutePlan, draft: RouteDraft, locked: Boolean, op
         if (left > 0) Text("Не решено $left из $count · Исходных правил $rules")
         if (draft.edits.isNotEmpty()) Text("В черновике · ${draft.edits.size}")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (left > 0) VpsButton({ open(true) }, enabled = !locked, compact = true, primary = true, modifier = Modifier.weight(1.1f)) {
+            if (left > 0) RoutePrimaryButton({ open(true) }, enabled = !locked, compact = true, modifier = Modifier.weight(1.1f)) {
                 Text("Открыть новые ($left)")
             }
             VpsButton({ open(false) }, enabled = !locked, compact = true, modifier = Modifier.weight(1f)) { Text("Открыть все ($count)") }
@@ -184,7 +190,7 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Не решено $left из ${rows.size} · Исходных правил $count ▾",
             Modifier.weight(1f).clickable { expanded = !expanded }.padding(vertical = 10.dp))
-        if (changes.isNotEmpty()) VpsButton({
+        if (changes.isNotEmpty()) RoutePrimaryButton({
             submitting = true
             val updated = saved.copy(library = saved.library.copy(decisions = saved.library.decisions + changes))
             model.commitRoutes(saved, updated, {
@@ -195,8 +201,8 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
                 submitting = false
                 draft.notice = it
             })
-        }, enabled = !busy, primary = true, compact = true, modifier = Modifier.weight(1f)) { Text("Применить (${changes.size})") }
-        else if (retry) VpsButton(apply, enabled = !busy, primary = true) { Text("Повторить") }
+        }, enabled = !busy, compact = true, modifier = Modifier.weight(1f)) { Text("Применить (${changes.size})") }
+        else if (retry) RoutePrimaryButton(apply, enabled = !busy) { Text("Повторить") }
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
@@ -243,8 +249,8 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
                             mapOf("" to "Выберите сервер") + options.filterKeys { it in common },
                             !busy && common.isNotEmpty()) { bulk = it }
                     }
-                    VpsButton({ assign(selected, bulk) }, enabled = !busy && bulk in common,
-                        primary = true, compact = true, modifier = Modifier.weight(1f)) { Text("Заполнить") }
+                    RoutePrimaryButton({ assign(selected, bulk) }, enabled = !busy && selected.isNotEmpty() && bulk in common,
+                        compact = true, modifier = Modifier.weight(1f)) { Text("Заполнить") }
                 }
                 if (selected.isNotEmpty() && common.isEmpty()) Text("Нет общего сервера для выбранных участков")
                 if (found.isEmpty()) Text("Нет совпадений. Измените поиск или фильтр.")
