@@ -5,11 +5,17 @@ FlowTable::FlowTable(SocketDirectory& sockets) : sockets_(sockets) { flows_.rese
 
 void FlowTable::SetProbeHandler(ProbeHandler handler) { probe_ = std::move(handler); }
 
-void FlowTable::RecheckRoutes() {
+void FlowTable::RecheckRoutes(const KeepRoute& keep) {
     for (auto& [key, flow] : flows_) {
         if (flow.route.kind != FlowRoute::Kind::Unavailable)
-            flow.recheck = true;
+            flow.recheck = !keep || !keep(key, flow.route, flow.owner, flow.evidence);
     }
+}
+
+bool FlowTable::StillRouted(const Packet& packet, const FlowRoute& route, Clock::time_point now) {
+    const auto current = Lookup(packet.view, packet.address.Timestamp, now);
+    return current.action == Action::Send && current.route.kind == route.kind &&
+        current.route.serverId == route.serverId && current.route.translatedIp == route.translatedIp;
 }
 
 std::optional<FlowRoute> FlowTable::RouteToRecheck(const FlowKey& key) const {
@@ -96,14 +102,15 @@ bool FlowTable::Commit(const PacketView& packet, int64_t timestamp, const RouteD
         if (sameTcp && old.policyRejected) return reject(TcpPolicyChanged);
         if (sameTcp && old.recheck) {
             if (route.kind != old.route.kind || route.serverId != old.route.serverId) {
-                RemoveReverse(key, old);
-                old.route = {FlowRoute::Kind::Unavailable};
+                // Keep the wire tuple indexed so late replies cannot bypass the rejected generation.
+                old.route.kind = FlowRoute::Kind::Unavailable;
                 old.recheck = false;
                 old.policyRejected = true;
                 return reject(TcpPolicyChanged);
             }
             // Revalidate the exit without replacing the TCP generation or its peer.
             if (route.policyAddress) old.route.policyAddress = route.policyAddress;
+            old.evidence = decision.evidence;
             old.recheck = false;
             return true;
         }
@@ -124,6 +131,7 @@ bool FlowTable::Commit(const PacketView& packet, int64_t timestamp, const RouteD
     if (!decision.ownerIndependent) flow.owner = decision.owner;
     flow.ownerIndependent = decision.ownerIndependent;
     flow.route = decision.route;
+    flow.evidence = decision.evidence;
     flow.lastSeen = now;
     flow.socketVersion = revision;
     if (packet.tuple.protocol == 6 && packet.syn) flow.syn = packet.tcp.sequence;
@@ -172,7 +180,7 @@ std::optional<uint32_t> FlowTable::Inbound(const PacketView& packet, int64_t tim
     // against a live generation, including the interval before its next send.
     if (conflict) *conflict = true;
     if (timestamp < flow.first) return {};
-    if (flow.route.kind == FlowRoute::Kind::Unavailable ||
+    if (flow.route.kind == FlowRoute::Kind::Unavailable || (tuple.protocol == 6 && flow.recheck) ||
         (flow.route.kind == FlowRoute::Kind::Tunnel ? flow.route.serverId != server : server != 0) ||
         (reverse && !translated && flow.route.translatedIp)) return {};
     if (!flow.ownerIndependent) {
@@ -194,8 +202,11 @@ std::optional<uint32_t> FlowTable::Inbound(const PacketView& packet, int64_t tim
 void FlowTable::Servers(const std::unordered_set<size_t>& live) {
     for (auto& item : flows_) if (item.second.route.kind == FlowRoute::Kind::Tunnel &&
         !live.count(item.second.route.serverId)) {
-        RemoveReverse(item.first, item.second);
-        item.second.route = {FlowRoute::Kind::Unavailable};
+        if (item.first.proto != 6) {
+            RemoveReverse(item.first, item.second);
+            item.second.route = {};
+        }
+        item.second.route.kind = FlowRoute::Kind::Unavailable;
         item.second.recheck = false;
         item.second.policyRejected = item.first.proto == 6;
     }

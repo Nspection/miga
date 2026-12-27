@@ -59,6 +59,10 @@ struct SocketRecord {
     bool Eligible(const SocketTuple& packet, int64_t timestamp, bool syn, int64_t now) const;
 };
 using OwnerRecord = std::shared_ptr<const SocketRecord>;
+struct RouteEvidence {
+    std::string domain;
+    bool synthetic = false;
+};
 struct RouteDecision {
     FlowRoute route;
     OwnerRecord owner;
@@ -68,5 +72,6 @@ struct RouteDecision {
     bool resolutionPending = false;
     bool ownerIndependent = false;
     bool negativeDnsAnswer = false;
+    RouteEvidence evidence;
 };
 }

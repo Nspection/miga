@@ -110,7 +110,8 @@ void DnsClassifier::Reconfigure(const Configuration& config) {
     translationDeadlines_.Clear();
 }
 
-const Server* DnsClassifier::Select(const Configuration& config, const std::string& process, uint32_t ip, Clock::time_point now, const char** reason) {
+const Server* DnsClassifier::Select(const Configuration& config, const std::string& process, uint32_t ip,
+    Clock::time_point now, const char** reason, std::string* domain) {
     Reconfigure(config);
     if (const auto* server = config.Process(process)) {
         if (reason) *reason = "process_rule";
@@ -127,6 +128,7 @@ const Server* DnsClassifier::Select(const Configuration& config, const std::stri
         for (const auto& [name, expires] : found->second) {
             if (expires <= now || config.Domain(name) != &server) continue;
             if (reason) *reason = "dns_rule";
+            if (domain) *domain = name;
             return &server;
         }
     }
@@ -134,7 +136,7 @@ const Server* DnsClassifier::Select(const Configuration& config, const std::stri
 }
 
 const Server* DnsClassifier::Select6(const Configuration& config, const std::string& process, const Ip6& ip,
-                                     Clock::time_point now, const char** reason) {
+    Clock::time_point now, const char** reason, std::string* domain) {
     Reconfigure(config);
     if (const auto* server = config.Process(process)) {
         if (reason) *reason = "process_rule";
@@ -151,6 +153,7 @@ const Server* DnsClassifier::Select6(const Configuration& config, const std::str
         for (const auto& [name, expires] : found->second) {
             if (expires <= now || config.Domain(name) != &server) continue;
             if (reason) *reason = "dns_rule";
+            if (domain) *domain = name;
             return &server;
         }
     }

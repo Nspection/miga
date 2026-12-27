@@ -25,7 +25,9 @@ public:
     Decision Expire(const PacketView& packet, int64_t timestamp, Clock::time_point now);
     std::optional<uint32_t> Inbound(const PacketView& packet, int64_t timestamp, size_t server,
         Clock::time_point now, bool reverse = false, bool* conflict = nullptr);
-    void RecheckRoutes();
+    using KeepRoute = std::function<bool(const FlowKey&, const FlowRoute&, const OwnerRecord&, const RouteEvidence&)>;
+    void RecheckRoutes(const KeepRoute& keep = {});
+    bool StillRouted(const Packet& packet, const FlowRoute& route, Clock::time_point now);
     std::optional<FlowRoute> RouteToRecheck(const FlowKey& key) const;
     void Servers(const std::unordered_set<size_t>& live);
     void Cleanup(Clock::time_point now, size_t budget = 128);
@@ -48,6 +50,7 @@ private:
         int64_t first = 0;
         Clock::time_point lastSeen;
         FlowRoute route;
+        RouteEvidence evidence;
         OwnerRecord owner, successor;
         std::optional<uint32_t> syn;
         bool finOut = false, finIn = false, reset = false;

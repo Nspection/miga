@@ -32,8 +32,10 @@ public:
     std::optional<Packet> Failed(const std::shared_ptr<const Ticket>& ticket);
     void Poll(const Configuration& config, Clock::time_point now, std::vector<Output>& out);
     bool Pending() const { return !queries_.empty(); }
-    const Server* Select(const Configuration& config, const std::string& process, uint32_t ip, Clock::time_point now, const char** reason = nullptr);
-    const Server* Select6(const Configuration& config, const std::string& process, const Ip6& ip, Clock::time_point now, const char** reason);
+    const Server* Select(const Configuration& config, const std::string& process, uint32_t ip, Clock::time_point now,
+        const char** reason = nullptr, std::string* domain = nullptr);
+    const Server* Select6(const Configuration& config, const std::string& process, const Ip6& ip, Clock::time_point now,
+        const char** reason, std::string* domain = nullptr);
     uint32_t Translate(uint32_t ip, size_t server, Clock::time_point now) const;
     std::vector<Output> Query(const Packet& packet, const Configuration& config, const std::string& process,
         PacketBufferPool& pool, Clock::time_point now, std::optional<FlowRoute> passthrough = {});

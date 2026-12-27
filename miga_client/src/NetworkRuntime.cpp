@@ -64,6 +64,71 @@ bool BootstrapAddress(uint32_t address) {
     return address >= 0x01000000 && address < 0xe0000000 && !SyntheticDnsStore::Contains(address);
 }
 
+bool SameIpRules(const IPRule& left, const IPRule& right) {
+    return left.ranges6 == right.ranges6 && std::ranges::equal(left.ipRanges, right.ipRanges,
+        [](const IPRange& a, const IPRange& b) {return a.startIP == b.startIP && a.endIP == b.endIP;});
+}
+
+bool SameDomainRules(const ServerConfig& left, const ServerConfig& right) {
+    return left.domainRules == right.domainRules && left.wildcardDomainSuffixes == right.wildcardDomainSuffixes &&
+        left.explicitDomainPriority == right.explicitDomainPriority;
+}
+
+bool SameRules(const ServerConfig& left, const ServerConfig& right) {
+    return SameDomainRules(left, right) && left.processRules == right.processRules &&
+        SameIpRules(left.staticIPRule, right.staticIPRule);
+}
+
+bool SameDomainPolicy(const Configuration& left, const Configuration& right) {
+    if (!left.hasDomainRules && !right.hasDomainRules) return true;
+    return left.HasBlocks() == right.HasBlocks() && SameDomainRules(left.blockedRoutes, right.blockedRoutes) &&
+        std::ranges::equal(left.servers, right.servers, [](const Server& a, const Server& b) {
+            return a.transport->id == b.transport->id && SameDomainRules(a.rules, b.rules);
+        });
+}
+
+bool SameRoutingPolicy(const Configuration& left, const Configuration& right) {
+    return left.fullRoutingServerId == right.fullRoutingServerId && left.dnsResolverEnabled == right.dnsResolverEnabled &&
+        left.dnsResolverReserveRange == right.dnsResolverReserveRange &&
+        left.dnsResolverReservedThrough == right.dnsResolverReservedThrough &&
+        SameRules(left.blockedRoutes, right.blockedRoutes) &&
+        std::ranges::equal(left.servers, right.servers, [](const Server& a, const Server& b) {
+            return a.transport->id == b.transport->id && SameRules(a.rules, b.rules);
+        });
+}
+
+bool KeepExistingRoute(const Configuration& config, bool sameDomains, uint32_t ownPid,
+    const FlowKey& key, const FlowRoute& route, const OwnerRecord& owner, const RouteEvidence& evidence) {
+    const auto matches = [&](const Server* server) {
+        return server ? route.kind == FlowRoute::Kind::Tunnel && route.serverId == server->transport->id :
+            route.kind == FlowRoute::Kind::Direct;
+    };
+    const auto process = owner ? owner->owner->process : nullptr;
+    const auto name = process ? process->Name() : std::string{};
+    if (evidence.synthetic && (!config.dnsResolverEnabled || config.fullRoutingServerId)) return false;
+    if (process && (process->pid == 4 || process->pid == ownPid || _stricmp(name.c_str(), "MIGA Agent.exe") == 0))
+        return matches(nullptr);
+    if (config.BlocksProcess(name) || (!process && (!config.processes.empty() || !config.blockedProcesses.empty())))
+        return false;
+    if (const auto* server = config.Process(name)) return matches(server);
+    if (evidence.synthetic) {
+        if (evidence.domain.empty() || config.BlocksDomain(evidence.domain)) return false;
+        if (const auto* server = config.Domain(evidence.domain)) return matches(server);
+        if (!config.NeedsDirectLookup(nullptr)) return matches(nullptr);
+        const auto address = route.kind == FlowRoute::Kind::Direct ? route.translatedIp : route.policyAddress;
+        if (!address) return false;
+        const bool publicAddress = BootstrapAddress(address) && !Local(address) && (address & 0xffc00000) != 0x64400000;
+        if (publicAddress && config.BlocksStatic(address)) return false;
+        return matches(publicAddress ? config.Static(address) : nullptr);
+    }
+    if (key.ipv6 ? config.BlocksStatic(key.dst6) : config.BlocksStatic(key.dstIp)) return false;
+    if (const auto* server = key.ipv6 ? config.Static(key.dst6) : config.Static(key.dstIp)) return matches(server);
+    if (!key.ipv6 && !config.LegacyDnsMapping()) return matches(nullptr);
+    if (!evidence.domain.empty())
+        return !config.BlocksDomain(evidence.domain) && matches(config.Domain(evidence.domain));
+    return sameDomains && matches(nullptr);
+}
+
 std::vector<uint32_t> BootstrapDnsServers() {
     ULONG length = 0;
     if (GetNetworkParams(nullptr, &length) != ERROR_BUFFER_OVERFLOW || !length || length > 1024 * 1024)
@@ -932,9 +997,11 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                 } else if (dnsQuery) dnsOutput = dns.Query(packet, *current, processName, buffers, now);
                 else if (!bypass && !forced && (recheck || packet.view.tuple.ipv6 || packet.view.tuple.protocol != 6 || packet.view.syn)) {
                     if (packet.view.tuple.ipv6) {
-                        if (const auto* server = dns.Select6(*current, processName, packet.view.tuple.remote6, now, &decision.reason))
+                        if (const auto* server = dns.Select6(*current, processName, packet.view.tuple.remote6,
+                            now, &decision.reason, &decision.evidence.domain))
                             decision.route = {FlowRoute::Kind::Tunnel, server->transport->id};
-                    } else if (const auto* server = dns.Select(*current, processName, packet.view.tuple.remoteIp, now, &decision.reason))
+                    } else if (const auto* server = dns.Select(*current, processName, packet.view.tuple.remoteIp,
+                        now, &decision.reason, &decision.evidence.domain))
                         decision.route = {FlowRoute::Kind::Tunnel, server->transport->id,
                             current->LegacyDnsMapping() ? dns.Translate(packet.view.tuple.remoteIp, server->transport->id, now) : 0};
                 }
@@ -945,7 +1012,7 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
             decision.route = {FlowRoute::Kind::Unavailable};
             decision.reason = "overlap_owner_unavailable";
         } else if (!owner && !directOnly && finalPass && !synthetic && !packet.view.tuple.ipv6) {
-            if (const auto* server = dns.Select(*current, {}, packet.view.tuple.remoteIp, now, &decision.reason)) {
+            if (const auto* server = dns.Select(*current, {}, packet.view.tuple.remoteIp, now, &decision.reason, &decision.evidence.domain)) {
                 decision.ownerIndependent = true;
                 decision.route = {FlowRoute::Kind::Tunnel, server->transport->id,
                     current->LegacyDnsMapping() ? dns.Translate(packet.view.tuple.remoteIp, server->transport->id, now) : 0};
@@ -955,7 +1022,7 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
             decision.ownerIndependent = true;
             dnsQuery = packet.view.tuple.protocol == 17 && packet.view.tuple.remotePort == 53;
             if (dnsQuery) dnsOutput = dns.Query(packet, *current, {}, buffers, now);
-            else if (const auto* server = dns.Select6(*current, {}, packet.view.tuple.remote6, now, &decision.reason))
+            else if (const auto* server = dns.Select6(*current, {}, packet.view.tuple.remote6, now, &decision.reason, &decision.evidence.domain))
                 decision.route = {FlowRoute::Kind::Tunnel, server->transport->id};
         }
         // A forced DNS route can share a socket with classified queries. Track it by ID too.
@@ -1242,10 +1309,12 @@ void NetworkRuntime::Impl::ResumeRoutes() {
     size_t budget = routeWaiting.size();
     while (budget-- && !routeWaiting.empty()) {
         auto item = std::move(routeWaiting.front()); routeWaiting.pop_front();
-        const bool stale = item.configVersion != config->version;
+        const auto now = Clock::now();
+        const bool stale = item.routingEpoch != routingEpoch && !flows.StillRouted(item.packet, item.route, now);
         const auto found = routes.find(item.route.serverId);
         const bool valid = found != routes.end() && found->second.mtu && found->second.revision == windowsRoutes.Revision();
-        if (!stale && !valid && Clock::now() < item.expires && config->ById(item.route.serverId)) {
+        if (!stale && !valid && now < item.expires && config->ById(item.route.serverId)) {
+            item.routingEpoch = routingEpoch;
             routeWaiting.push_back(std::move(item)); continue;
         }
         routePendingBytes -= item.packet.bytes->size();
@@ -1283,7 +1352,7 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
         if (routeWaiting.size() >= 1024 || packet.bytes->size() > 4 * 1024 * 1024 - routePendingBytes) {
             Drop("interface_route_queue_full"); return;
         }
-        routeWaiting.push_back({packet, route, dirty, Clock::now() + std::chrono::seconds(5), config->version});
+        routeWaiting.push_back({packet, route, dirty, Clock::now() + std::chrono::seconds(5), routingEpoch});
         if (logger->isEnabled(LOGGER_LEVEL_WARNING))
             routeWaiting.back().packet.stages.Switch(PacketStages::Interface, routeWaiting.back().expires - std::chrono::seconds(5));
         routeResumeAt = (std::min)(routeResumeAt, routeWaiting.back().expires);
@@ -1364,7 +1433,7 @@ bool NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const
         if (registeredDns) return false;
         if (sessionWaiting.size() >= 1024 || view.length > 4 * 1024 * 1024 - sessionWaitingBytes) { Drop("session_queue_full"); return false; }
         sessionWaiting.push_back({{buffers.Copy(work, view.length), address, view, Clock::now(),
-            timing.received, timing.waitedForRoute}, route, dirty, config->version});
+            timing.received, timing.waitedForRoute}, route, dirty, routingEpoch});
         if (logger->isEnabled(LOGGER_LEVEL_WARNING)) {
             auto& queued = sessionWaiting.back().packet;
             queued.stages = timing.stages;
@@ -1395,7 +1464,7 @@ void NetworkRuntime::Impl::DrainSessions() {
         const auto flow = queues.find(FlowKey::From(packet.view.tuple));
         if (flow->second.front() != &*it) { ++it; continue; }
         const auto* server = config->ById(id);
-        const bool stale = it->configVersion != config->version;
+        const bool stale = it->routingEpoch != routingEpoch && !flows.StillRouted(packet, it->route, now);
         // Transmit may have rewritten these bytes. Let TCP retransmit through current classification.
         const bool currentRouteAllowed = !stale && (packet.view.tuple.ipv6 || !HandleFakeIpConflict(packet.view.tuple.remoteIp,
             packet.bytes->data(), packet.address, packet.view.length));
@@ -1403,6 +1472,7 @@ void NetworkRuntime::Impl::DrainSessions() {
         else if (currentRouteAllowed && (!server || now - packet.received >= std::chrono::seconds(30))) {
             Drop("session_not_ready");
         } else if (currentRouteAllowed) {
+            it->routingEpoch = routingEpoch;
             const auto ready = routes.find(id);
             if (ready == routes.end() || !ready->second.mtu || ready->second.revision != windowsRoutes.Revision()) {
                 QueueRouteRefresh();
@@ -1466,9 +1536,12 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, WINDIVERT_ADDRES
             Drop("full_routing_direct_inbound");
             return;
         }
-        if (auto original = flows.Inbound(view, address.Timestamp, 0, Clock::now(), config->dnsResolverEnabled)) {
+        bool conflict = false;
+        const bool tcp = view.tuple.protocol == 6;
+        if (auto original = flows.Inbound(view, address.Timestamp, 0, Clock::now(), tcp || config->dnsResolverEnabled, &conflict)) {
             TranslateDirect(bytes, view, address, *original, true);
         }
+        if (tcp && conflict) {Drop("tcp_reply_generation_conflict"); return;}
         if (view.tuple.protocol == 17 && view.tuple.localPort == 53 && config->hasDomainRules) {
             DnsMessage message;
             const bool guarded = message.Read(bytes, view) && !message.addresses6.empty() && config->Domain(message.question);
@@ -1538,9 +1611,10 @@ void NetworkRuntime::Impl::Deliver(const Server* remote,DecodedPacket payload,st
     bool conflict = false;
     const auto original = legacyDnsResponse ? flows.Reverse(decoded.IncomingTuple(), serverId, address.Timestamp, now)
         : flows.Inbound(decoded, address.Timestamp, serverId, now, true, &conflict);
-    if (conflict && !config->fullRoutingServerId && decoded.tuple.protocol == 17 &&
-        !(diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.TracksPort(decoded.IncomingTuple()))) {
-        Drop("udp_reply_generation_conflict");
+    const bool tcp = decoded.tuple.protocol == 6;
+    if (conflict && (tcp || (!config->fullRoutingServerId && decoded.tuple.protocol == 17 &&
+        !(diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.TracksPort(decoded.IncomingTuple()))))) {
+        Drop(tcp ? "tcp_reply_generation_conflict" : "udp_reply_generation_conflict");
         return;
     }
     if (original) {
@@ -2126,6 +2200,8 @@ void NetworkRuntime::Impl::ApplyPrepared() {
     const bool routingChanged = fullChanged ||
         config->dnsResolverReserveRange != prepared->config->dnsResolverReserveRange ||
         config->dnsResolverEnabled != prepared->config->dnsResolverEnabled;
+    const bool samePolicy = SameRoutingPolicy(*config, *prepared->config);
+    const bool sameDomains = samePolicy || SameDomainPolicy(*config, *prepared->config);
     selectedAcks.clear();
     ackSamples.clear();
     if (!UpdateReader(*prepared->config)) {
@@ -2142,12 +2218,9 @@ void NetworkRuntime::Impl::ApplyPrepared() {
         // existing tunnel and reverse mappings until normal generation expiry.
         if (fullChanged) flows.Clear();
         directIp.Clear();
-        dropped += pendingPackets + routeWaiting.size() + sessionWaiting.size();
+        dropped += pendingPackets;
         waiting.clear(); waitingPorts.clear(); waitingDeadlines.Clear(); pendingPackets = pendingBytes = 0;
         readyWaiting.clear(); classificationRetries.clear();
-        routeWaiting.clear(); routePendingServers.clear(); routePendingBytes = 0;
-        routeResumeAt = (Clock::time_point::max)();
-        sessionWaiting.clear(); sessionQueues.clear(); sessionWaitingBytes = 0;
     }
     restartBlockedRoutes = config->blockedRoutes;
     restartRules.emplace(); restartRules->reserve(config->servers.size());
@@ -2169,10 +2242,15 @@ void NetworkRuntime::Impl::ApplyPrepared() {
         if (std::all_of(sessions->begin(), sessions->end(), active))
             preparingSessions.compare_exchange_strong(sessions, {});
     }
-    std::unordered_set<size_t> ids;
-    for (const auto& server : config->servers) ids.insert(server.transport->id);
-    flows.Servers(ids);
-    flows.RecheckRoutes();
+    if (!samePolicy) {
+        ++routingEpoch;
+        std::unordered_set<size_t> ids;
+        for (const auto& server : config->servers) ids.insert(server.transport->id);
+        flows.Servers(ids);
+        flows.RecheckRoutes([&](const FlowKey& key, const FlowRoute& route, const OwnerRecord& owner, const RouteEvidence& evidence) {
+            return KeepExistingRoute(*config, sameDomains, ownPid, key, route, owner, evidence);
+        });
+    }
     logger->setLevel(config->logLevel);
     if (prepared->completion) prepared->completion->set_value(true);
     prepared.reset();

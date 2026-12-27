@@ -439,6 +439,7 @@ void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& conf
     const auto ip = packet.view.tuple.remoteIp;
     const auto name = store_.Lookup(ip);
     if (!name) return;
+    decision.evidence = {*name, true};
     const auto context = contexts_.find(ip);
     const bool bound = context != contexts_.end() && context->second.source == packet.view.tuple.localIp &&
         context->second.interfaceIndex == packet.address.Network.IfIdx;
