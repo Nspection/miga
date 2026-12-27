@@ -1889,6 +1889,14 @@ body.is-reference-stage .android-embedded-panel { display: none !important; }
   gap: 6px;
 }
 
+.transit42-path {
+  font-size: 0.94em;
+  line-height: 1.35;
+  font-weight: 400;
+}
+
+.transit42-path bdi { font-weight: 600; }
+
 .transit42-settings select {
   width: min(100%, 340px);
   min-height: 34px;
@@ -2783,6 +2791,14 @@ button.reset{border:0;background:transparent;padding:0;margin:0;color:inherit;te
   display: grid;
   gap: 6px;
 }
+
+.transit42-path {
+  font-size: 0.94em;
+  line-height: 1.35;
+  font-weight: 400;
+}
+
+.transit42-path bdi { font-weight: 600; }
 
 .transit42-settings select {
   width: min(100%, 340px);
@@ -4108,7 +4124,7 @@ window.recovery39 = (() =&gt; {
     };
   }
 
-  function setting(mode, demo, editing, pending) {
+  function setting(mode, demo, editing, pending, mirror, server) {
     const condition = demo.condition;
     const hint = unavailable(mode,condition) || (condition === 'legacy' &amp;&amp; mode === 'auto' ?
       'На этой паре сейчас работает TLS 1.3. Выбор «Автоматически» сохранится после обновления.' :
@@ -4117,6 +4133,7 @@ window.recovery39 = (() =&gt; {
       mode === 'https' ? 'Сначала H3. Если он недоступен, используется H2.' : 'При обрыве повторяем подключение в выбранном режиме.';
     return `&lt;section class=&quot;transit42-settings&quot; data-testid=&quot;transit42-settings&quot;&gt;
       &lt;label&gt;&lt;strong&gt;Протокол между серверами&lt;/strong&gt;
+        &lt;span class=&quot;transit42-path&quot; data-testid=&quot;transit42-path&quot;&gt;Зеркало &lt;bdi&gt;${esc(mirror)}&lt;/bdi&gt; → Сервер &lt;bdi&gt;${esc(server)}&lt;/bdi&gt;&lt;/span&gt;
         &lt;select data-testid=&quot;transit42-mode&quot; data-focus=&quot;transit42-mode&quot; ${locked(condition)||pending?'disabled':''}&gt;
           ${Object.entries(modes).map(([id,label])=&gt;`&lt;option value=&quot;${id}&quot; ${id===mode?'selected':''} ${id!==mode &amp;&amp; unavailable(id,condition)?'disabled':''}&gt;${label}&lt;/option&gt;`).join('')}
         &lt;/select&gt;
@@ -6164,7 +6181,7 @@ window.recovery39 = (() =&gt; {
     const readOnly=transit&amp;&amp;T.locked(transit.condition);
     const entry=row?.entry||f.entry;
     const details=transit&amp;&amp;row?.entry?marked42(button('Сведения о маршруте','details42'),'details'):'';
-    const settings=transit&amp;&amp;entry?T.setting(f.transit42Mode||(row?T.modeOf(row):'auto'),transit,!!row,working):'';
+    const settings=transit&amp;&amp;entry?T.setting(f.transit42Mode||(row?T.modeOf(row):'auto'),transit,!!row,working,entry.name,c.name):'';
     const operation=transit?T.operationText(op,label=&gt;marked42(button(label,'retry42'),'retry')):'';
     const detail = row ? row.name+' · '+status(row) + ' · ' + expiry(row) : c.name;
     if(readOnly&amp;&amp;row) return screen('Параметры доступа',detail,row.id,panel(
@@ -21876,7 +21893,7 @@ window.recovery39 = (() => {
     };
   }
 
-  function setting(mode, demo, editing, pending) {
+  function setting(mode, demo, editing, pending, mirror, server) {
     const condition = demo.condition;
     const hint = unavailable(mode,condition) || (condition === 'legacy' && mode === 'auto' ?
       'На этой паре сейчас работает TLS 1.3. Выбор «Автоматически» сохранится после обновления.' :
@@ -21885,6 +21902,7 @@ window.recovery39 = (() => {
       mode === 'https' ? 'Сначала H3. Если он недоступен, используется H2.' : 'При обрыве повторяем подключение в выбранном режиме.';
     return `<section class="transit42-settings" data-testid="transit42-settings">
       <label><strong>Протокол между серверами</strong>
+        <span class="transit42-path" data-testid="transit42-path">Зеркало <bdi>${esc(mirror)}</bdi> → Сервер <bdi>${esc(server)}</bdi></span>
         <select data-testid="transit42-mode" data-focus="transit42-mode" ${locked(condition)||pending?'disabled':''}>
           ${Object.entries(modes).map(([id,label])=>`<option value="${id}" ${id===mode?'selected':''} ${id!==mode && unavailable(id,condition)?'disabled':''}>${label}</option>`).join('')}
         </select>
@@ -22371,7 +22389,7 @@ window.recovery39 = (() => {
     const forRoute=transit&&d.via;
     const op=d.transit42Operation, busy=transit&&T.pending(op);
     const readOnly=transit&&T.locked(transit.condition);
-    const settings=forRoute?T.setting(d.transit42Mode || (r?T.modeOf(r):'auto'),transit,editing,busy):'';
+    const settings=forRoute?T.setting(d.transit42Mode || (r?T.modeOf(r):'auto'),transit,editing,busy,d.via,target()):'';
     const extra = editing ? '' : '<div class="a37-connection">'+select('protocol','Протокол',protocols.map((label,index)=>[index,label]),d.protocol,d.role)+
       mirrorField(d)+'</div>'+settings+
       (d.role?note('Одноразовое приглашение на одно устройство. Управление и удаление MIGA доступны только через MIGA.'):

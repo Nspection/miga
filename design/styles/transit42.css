@@ -16,6 +16,14 @@
   gap: 6px;
 }
 
+.transit42-path {
+  font-size: 0.94em;
+  line-height: 1.35;
+  font-weight: 400;
+}
+
+.transit42-path bdi { font-weight: 600; }
+
 .transit42-settings select {
   width: min(100%, 340px);
   min-height: 34px;

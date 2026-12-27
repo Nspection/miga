@@ -450,7 +450,7 @@
     const readOnly=transit&&T.locked(transit.condition);
     const entry=row?.entry||f.entry;
     const details=transit&&row?.entry?marked42(button('Сведения о маршруте','details42'),'details'):'';
-    const settings=transit&&entry?T.setting(f.transit42Mode||(row?T.modeOf(row):'auto'),transit,!!row,working):'';
+    const settings=transit&&entry?T.setting(f.transit42Mode||(row?T.modeOf(row):'auto'),transit,!!row,working,entry.name,c.name):'';
     const operation=transit?T.operationText(op,label=>marked42(button(label,'retry42'),'retry')):'';
     const detail = row ? row.name+' · '+status(row) + ' · ' + expiry(row) : c.name;
     if(readOnly&&row) return screen('Параметры доступа',detail,row.id,panel(

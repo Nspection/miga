@@ -340,7 +340,7 @@
     const forRoute=transit&&d.via;
     const op=d.transit42Operation, busy=transit&&T.pending(op);
     const readOnly=transit&&T.locked(transit.condition);
-    const settings=forRoute?T.setting(d.transit42Mode || (r?T.modeOf(r):'auto'),transit,editing,busy):'';
+    const settings=forRoute?T.setting(d.transit42Mode || (r?T.modeOf(r):'auto'),transit,editing,busy,d.via,target()):'';
     const extra = editing ? '' : '<div class="a37-connection">'+select('protocol','Протокол',protocols.map((label,index)=>[index,label]),d.protocol,d.role)+
       mirrorField(d)+'</div>'+settings+
       (d.role?note('Одноразовое приглашение на одно устройство. Управление и удаление MIGA доступны только через MIGA.'):

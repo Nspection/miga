@@ -88,6 +88,8 @@ try {
     await click('route');
     await wait('mode',/Автоматически/);
     assert.deepEqual(await run('return Array.from(item("mode").options,o=>o.value)'),['auto','miga','https','tls']);
+    assert.equal(await read('path'),'Зеркало Finland → Сервер NewYork');
+    await run('item("mode").scrollIntoView({block:"center"})');
     await capture('edit');
     await click('details');
     await wait('server-hop');
@@ -95,6 +97,7 @@ try {
     await wait('advanced');
     assert.equal(await run('return !!item("mode")'),false);
     await click('advanced');
+    assert.equal(await run('return !!item("path")'),false);
     await run(`const input=q(f?'[data-focus=access37-name]':'[data-field37=name]');
       input.value='Стенд 42';
       input.dispatchEvent(new doc.defaultView.Event('input',{bubbles:true}));
@@ -111,6 +114,7 @@ try {
     }`);
     await wait('mode',/Автоматически/);
     assert.equal(await run('return item("mode").value'),'auto');
+    assert.equal(await read('path'),'Зеркало Finland → Сервер NewYork');
     await run('item("mode").scrollIntoView({block:"center"})');
     await capture('create');
     await click('save');

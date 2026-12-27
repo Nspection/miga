@@ -61,7 +61,7 @@
     };
   }
 
-  function setting(mode, demo, editing, pending) {
+  function setting(mode, demo, editing, pending, mirror, server) {
     const condition = demo.condition;
     const hint = unavailable(mode,condition) || (condition === 'legacy' && mode === 'auto' ?
       'На этой паре сейчас работает TLS 1.3. Выбор «Автоматически» сохранится после обновления.' :
@@ -70,6 +70,7 @@
       mode === 'https' ? 'Сначала H3. Если он недоступен, используется H2.' : 'При обрыве повторяем подключение в выбранном режиме.';
     return `<section class="transit42-settings" data-testid="transit42-settings">
       <label><strong>Протокол между серверами</strong>
+        <span class="transit42-path" data-testid="transit42-path">Зеркало <bdi>${esc(mirror)}</bdi> → Сервер <bdi>${esc(server)}</bdi></span>
         <select data-testid="transit42-mode" data-focus="transit42-mode" ${locked(condition)||pending?'disabled':''}>
           ${Object.entries(modes).map(([id,label])=>`<option value="${id}" ${id===mode?'selected':''} ${id!==mode && unavailable(id,condition)?'disabled':''}>${label}</option>`).join('')}
         </select>
