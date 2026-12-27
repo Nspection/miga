@@ -97,7 +97,8 @@ void DnsClassifier::Reconfigure(const Configuration& config) {
     auto previous = std::move(dynamic_);
     dynamic_.clear();
     dynamicDeadlines_.Clear();
-    if (config.LegacyDnsMapping()) for (const auto& [key, names] : previous) {
+    for (const auto& [key, names] : previous) {
+        if (key.ip6 == Ip6{} && !config.LegacyDnsMapping()) continue;
         for (const auto& [name, expires] : names) {
             if (const auto* server = config.Domain(name))
                 Remember({key.ip, server->transport->id, key.ip6}, name, expires);
@@ -143,7 +144,7 @@ const Server* DnsClassifier::Select6(const Configuration& config, const std::str
         if (reason) *reason = "static_ip_rule";
         return server;
     }
-    if (!config.LegacyDnsMapping() || dynamic_.empty()) return nullptr;
+    if (dynamic_.empty()) return nullptr;
     for (const auto& server : config.servers) {
         auto found = dynamic_.find({0, server.transport->id, ip});
         if (found == dynamic_.end()) continue;
@@ -219,16 +220,22 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
         return {{packet, target ? FlowRoute{FlowRoute::Kind::Tunnel, target->transport->id, 0} : FlowRoute{}}};
     }
     if (passthrough && !primary) return {};
-    // A known question takes precedence over the IPv6 resolver address.
+    // IPv6 has no synthetic addresses. Keep the resolver's IP route ahead
+    // of the question, without allowing a denied name through that resolver.
+    if (!primary && config.HasBlocks() && config.BlocksDomain(message.question))
+        return {{Failure(packet), {}}};
+    if (!primary && packet.view.tuple.ipv6) {
+        if (blockedResolver) return {{Failure(packet), {}}};
+        primary = config.Static(packet.view.tuple.remote6);
+    }
     const bool domainDecision = !primary;
     if (domainDecision) primary = config.Domain(message.question);
     // A synthetic A query has already been handled by SyntheticDnsResolver.
     // For mandatory names never expose an unbound address on fallback.
     if (domainDecision && primary && !config.LegacyDnsMapping() &&
-        (message.type == 1 || message.type == 28 || message.type == 255 ||
+        (message.type == 1 || message.type == 255 ||
          message.type == 64 || message.type == 65)) return {{Failure(packet), {}}};
-    if (!primary && (blockedResolver || (config.HasBlocks() && config.BlocksDomain(message.question))))
-        return {{Failure(packet), {}}};
+    if (!primary && blockedResolver) return {{Failure(packet), {}}};
     if (!primary && packet.view.tuple.ipv6)
         primary = Select6(config, {}, packet.view.tuple.remote6, now, nullptr);
     if (!primary) return {{packet, {}}};
@@ -323,7 +330,6 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
             Write16(packet.bytes->data() + packet.view.header + 8, group.original);
         }
     }
-    if (!config.LegacyDnsMapping()) return packet;
     if (const auto* domain = config.Domain(message.question)) {
         for (const auto& address : message.addresses6) {
             const MappingKey key{0, domain->transport->id, address.first};
@@ -331,6 +337,7 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
             const auto expires = now + std::chrono::seconds(address.second ? address.second : 5u);
             if (!Remember(key, message.question, expires)) return {};
         }
+        if (!config.LegacyDnsMapping()) return packet;
         for (const auto& address : message.addresses) {
             const MappingKey key{address.first, domain->transport->id};
             const auto expires = now + std::chrono::seconds(address.second);

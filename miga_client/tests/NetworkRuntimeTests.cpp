@@ -441,8 +441,8 @@ void DnsTests() {
         assert(!scoped.Select(resolved, {}, 0xcb007110, now));
         auto query6 = DnsPacket(5558, false);
         Write16(query6.bytes->data() + query6.view.length - 4, 28);
-        auto refused = scoped.Query(query6, resolved, {}, pool, now);
-        assert(refused.size() == 1 && !refused.front().ticket && !refused.front().route.serverId);
+        auto ipv6Query = scoped.Query(query6, resolved, {}, pool, now);
+        assert(ipv6Query.size() == 1 && ipv6Query.front().ticket && ipv6Query.front().route.serverId == 1);
         auto blocked = resolved;
         ++blocked.version;
         blocked.blockedRoutes.domainRules = {"example.com"};
@@ -480,7 +480,7 @@ void DnsTests() {
     assert(aaaa.view.Read(bytes.data(), bytes.size()) && dns.Response(aaaa, 0, config, now));
     assert(dns.Select6(config, "unrelated.exe", destination, now, nullptr) == config.ById(2));
     {
-        // A reload must also retire pre-existing leases for literal IPv4/IPv6.
+        // Fake IP only covers IPv4. Preserve AAAA observations across reloads.
         auto policy = config;
         ++policy.version;
         policy.dnsResolverEnabled = true;
@@ -490,9 +490,13 @@ void DnsTests() {
         DnsClassifier after;
         assert(after.Response(aaaa, 0, config, now));
         assert(after.Select6(config, {}, destination, now, nullptr) == config.ById(2));
-        assert(!after.Select6(policy, {}, destination, now, nullptr));
+        assert(after.Select6(policy, {}, destination, now, nullptr) == policy.ById(2));
         assert(after.Response(aaaa, 0, policy, now));
-        assert(!after.Select6(policy, {}, destination, now, nullptr));
+        assert(after.Select6(policy, {}, destination, now, nullptr) == policy.ById(2));
+        policy.servers[0].rules.staticIPRule.ranges6.emplace_back(destination, destination);
+        policy.Index();
+        assert(after.Select6(policy, {}, destination, now, nullptr) == policy.ById(1));
+        assert(after.Select6(policy, "other.exe", destination, now, nullptr) == policy.ById(2));
         assert(after.Select6(policy, "chrome.exe", destination, now, nullptr) == policy.ById(1));
         for (const char first : {'e', 't'}) {
             auto shared = DnsPacket(5555, true, {0xcb007110});
@@ -1659,11 +1663,21 @@ struct NetworkRuntimeTests {
             assert(query.view.Read(data.data(), data.size()));
             const auto resolver = query.view.tuple.remote6;
             config.servers[1].rules.staticIPRule.ranges6.emplace_back(resolver, resolver);
+            config.servers[0].rules.domainRules = {"example.com"};
             config.Index();
             DnsClassifier dns;
             PacketBufferPool pool;
             const auto output = dns.Query(query, config, "direct.exe", pool, Clock::now());
             assert(output.size() == 1 && output.front().route.serverId == 2);
+            Write16(data.data() + data.size() - 4, 28);
+            for (bool fake : {false, true}) {
+                config.dnsResolverEnabled = fake;
+                ++config.version;
+                const auto resolverRoute = dns.Query(query, config, "direct.exe", pool, Clock::now());
+                assert(resolverRoute.size() == 1 && resolverRoute.front().route.serverId == 2);
+                const auto appRoute = dns.Query(query, config, "chrome.exe", pool, Clock::now());
+                assert(appRoute.size() == 1 && appRoute.front().route.serverId == 1);
+            }
         }
     }
 
@@ -1874,6 +1888,7 @@ struct NetworkRuntimeTests {
         runtime->Send(packet, {}, false); assert(pendingSends.size() == 1);
         runtime->reinject.RequestStop(); runtime->reinject.Drain(); assert(pendingSends.empty());
     }
+#include "NetworkRuntimeRouteChangeTests.inl"
     static void NoActiveServersTests(Logger& logger, ConfigManager& source) {
         auto runtime = Fixture(logger, source);
         runtime->config->dnsResolverEnabled = true;
@@ -2822,11 +2837,17 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories("Build/tests/runtime");
     assert(SetCurrentDirectoryW(L"Build/tests/runtime"));
     const std::string_view option = argc == 2 ? argv[1] : "";
+    if (option == "--route-change") {
+        Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+        NetworkRuntimeTests::RouteChangeTests(logger, source);
+        return 0;
+    }
     if (option == "--routing-recovery") {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
         NetworkRuntimeTests::V2PendingTests(logger, source);
         NetworkRuntimeTests::SummaryPreservesPendingTests(logger, source);
         NetworkRuntimeTests::ReloadTests(logger, source);
+        NetworkRuntimeTests::RouteChangeTests(logger, source);
         NetworkRuntimeTests::DualStackSessionTests(logger, source);
         NetworkRuntimeTests::Ipv6PolicyTests(logger, source);
         return NetworkRuntimeTests::RoutingRecovery(logger, source) ? 0 : 1;
