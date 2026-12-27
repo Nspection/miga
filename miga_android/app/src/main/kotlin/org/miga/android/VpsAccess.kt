@@ -30,7 +30,7 @@ internal fun sshPythonDispatch(script: String, probeRights: Boolean, stdin: Byte
 
 private val adminCommands = mapOf(
     "access" to setOf("inspect", "preflight", "dependencies", "receipt", "confirm", "ports", "check_ports", "set_ports", "create", "reserve", "commit", "list", "devices", "status", "router_status", "router", "reissue",
-        "revoke_device", "update", "revoke", "cancel", "delete", "delete_status"),
+        "revoke_device", "update", "revoke", "cancel", "delete", "delete_status", "transport_capabilities", "transport_v2"),
     "client" to setOf("capabilities", "list", "add", "update", "disconnect", "revoke", "delete", "delete_status"),
     "session" to setOf("list", "disconnect"),
     "server" to setOf("status", "version", "network", "time", "sync_time", "pause", "start"),
@@ -71,6 +71,13 @@ internal fun adminCliArguments(id: UUID, command: JSONObject): List<String> {
             }
         }
     }
+}
+
+internal fun adminCliDispatch(id: UUID, command: JSONObject): Pair<List<String>, ByteArray?> {
+    val arguments = adminCliArguments(id, command)
+    val params = if (command.optString("scope") == "access")
+        (command.getJSONObject("params").toString() + "\n").encodeToByteArray() else null
+    return arguments to params
 }
 
 internal fun outgoingInterfaces(names: List<String>) = names.filter {
@@ -161,9 +168,8 @@ internal object VpsAccess {
             requireAdministrationRoute(isCurrent)
             if (!connected) throw AdministrationPreflightError("admin_connection_unavailable")
             if (identity != null && identity != expected) throw AdministrationPreflightError("identity_changed")
-            val arguments = encodedArguments(adminCliArguments(id, command))
-            val params = if (command.optString("scope") == "access")
-                (command.getJSONObject("params").toString() + "\n").encodeToByteArray() else null
+            val (argv, params) = adminCliDispatch(id, command)
+            val arguments = encodedArguments(argv)
             val input = if (params != null) "input=__import__('sys').stdin.buffer.read()," else ""
             val script = requireIdentity(expected) + """
                 if subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", "miga_server.service"]).returncode != 0:
