@@ -55,6 +55,7 @@ internal static class Transit42Tests
         await ChangeAsync();
         await MixedPreferenceAsync();
         await ModeConfirmationAsync();
+        await DirectFormSpacingAsync();
     }
 
     private static async Task IssuanceAsync()
@@ -279,6 +280,40 @@ internal static class Transit42Tests
         routes.SelectedIndex = -1;
         routes.SelectedIndex = 0;
         Assert(TlsSelected() && hint.Text.Contains("поддерживает TLS 1.3"), "Explicitly confirmed legacy TLS remains visible");
+        view.Close();
+    }
+
+    private static async Task DirectFormSpacingAsync()
+    {
+        ServerAdminRequest handle = (_, scope, operation, _) => (scope, operation) switch
+        {
+            ("client", "list") => Reply(new[]
+            {
+                new { id = "MIGA-direct", name = "Work", limit = 1, sessions = 0, role = "user", revision = 1 }
+            }),
+            _ => throw new InvalidOperationException("Unexpected direct route request")
+        };
+        var view = new ServerClientsWindow(handle, _ => Task.CompletedTask, server: "NewYork");
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(ServerClientsWindow);
+        T Field<T>(string key) => (T)type.GetField(key, flags)!.GetValue(view)!;
+        void Check(string context)
+        {
+            foreach (var container in new FrameworkElement[]
+                { Field<WrapPanel>("transitHeading"), Field<TextBlock>("transitNotice"), Field<WrapPanel>("transitRetryActions") })
+            {
+                container.Measure(new Size(840, double.PositiveInfinity));
+                Assert(container.Visibility == Visibility.Collapsed && container.DesiredSize.Height == 0,
+                    $"{context}: collapsed transit controls must take no vertical space");
+            }
+        }
+
+        Field<Action>("showNew")();
+        Field<Expander>("extra").IsExpanded = true;
+        Check("Direct create with expanded settings");
+        await (Task)type.GetMethod("RefreshClientsOnlyAsync", flags)!.Invoke(view, null)!;
+        Field<ListBox>("clients").SelectedIndex = 0;
+        Check("Direct edit");
         view.Close();
     }
 

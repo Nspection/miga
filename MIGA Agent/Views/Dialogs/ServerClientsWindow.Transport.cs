@@ -18,9 +18,11 @@ public sealed partial class ServerClientsWindow
     private readonly TextBlock transitExplanation = AdminLayout.Caption("");
     private readonly TextBlock transitPreserves = AdminLayout.Caption(MirrorTransport.KeepEntry);
     private readonly TextBlock transitNotice = AdminLayout.Caption("");
+    private readonly WrapPanel transitRetryActions = new() { Visibility = Visibility.Collapsed };
     private readonly Grid transitDetails = new() { Margin = new Thickness(0, 8, 0, 8) };
     private readonly DispatcherTimer transitPoll = new() { Interval = TimeSpan.FromSeconds(2) };
     private Button transitDetailsButton = null!, transitRetry = null!, transitCancel = null!;
+    private WrapPanel transitHeading = null!;
     private ScrollViewer transitScroll = null!;
     private StackPanel transitEditor = null!, transitDetailsPage = null!;
     private TextBlock transitDetailsName = null!;
@@ -80,6 +82,8 @@ public sealed partial class ServerClientsWindow
 
     private void AddTransitActions(StackPanel fields, WrapPanel heading, ScrollViewer scroll)
     {
+        transitHeading = heading;
+        transitHeading.Visibility = Visibility.Collapsed;
         transitScroll = scroll;
         transitEditor = fields;
         transitDetailsPage = new StackPanel();
@@ -107,11 +111,11 @@ public sealed partial class ServerClientsWindow
             if (!closed && TransitDetailsOpen) transitPoll.Start();
         }, heading);
         AutomationProperties.SetLiveSetting(transitNotice, AutomationLiveSetting.Polite);
+        transitNotice.Visibility = Visibility.Collapsed;
         fields.Children.Add(transitNotice);
-        var retryActions = new WrapPanel();
-        transitRetry = AddButton("Проверить результат", RetryTransitChangeAsync, retryActions);
-        transitCancel = AddButton("Отменить изменение", CancelTransitChangeAsync, retryActions);
-        fields.Children.Add(retryActions);
+        transitRetry = AddButton("Проверить результат", RetryTransitChangeAsync, transitRetryActions);
+        transitCancel = AddButton("Отменить изменение", CancelTransitChangeAsync, transitRetryActions);
+        fields.Children.Add(transitRetryActions);
         transitPoll.Tick += async (_, _) =>
         {
             RenderTransitDetails();
@@ -147,7 +151,7 @@ public sealed partial class ServerClientsWindow
         transitModeUnconfirmed = false;
         transitPaused = false;
         transitDetails.Tag = null;
-        transitNotice.Text = "";
+        SetTransitNotice("");
         transitRouteId = row?.Route is { EntryIp: not null } route ? route.Id : null;
         SelectTransitMode(row == null ? attempt?.Draft.TransportMode ?? (attempt?.Draft.MirrorId == null ? "auto" : "tls") : null);
         if (transitRouteId is { } id)
@@ -239,7 +243,7 @@ public sealed partial class ServerClientsWindow
         bool editingRoute = route is { EntryIp: not null };
         transitFields.Visibility = creating || editingRoute ? Visibility.Visible : Visibility.Collapsed;
         transitPath.Text = $"Зеркало {routeMirror ?? "—"} → Сервер {target ?? "—"}";
-        transitDetailsButton.Visibility = editingRoute ? Visibility.Visible : Visibility.Collapsed;
+        transitHeading.Visibility = transitDetailsButton.Visibility = editingRoute ? Visibility.Visible : Visibility.Collapsed;
         var change = transitRouteId == null ? null : PeekTransitChange(transitRouteId);
         bool editable = route is { EntryIp: not null, Target: null, Issued: true, Revoked: false, Pending: false };
         bool checkingMode = editingRoute && (transitLoading || transitModeUnconfirmed);
@@ -251,6 +255,8 @@ public sealed partial class ServerClientsWindow
             ? Visibility.Visible : Visibility.Collapsed;
         transitCancel.Visibility = editable && change is { Cancel: null } &&
             transitChangePhase is "selecting" or "prepared" or "barrier" ? Visibility.Visible : Visibility.Collapsed;
+        transitRetryActions.Visibility = transitRetry.Visibility == Visibility.Visible || transitCancel.Visibility == Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
         transitRetry.Content = refresh ? "Обновить данные" : "Проверить результат";
         foreach (ComboBoxItem item in transitPicker.Items)
         {
@@ -416,6 +422,7 @@ public sealed partial class ServerClientsWindow
     private void SetTransitNotice(string notice)
     {
         transitNotice.Text = notice;
-        if (!string.IsNullOrEmpty(notice)) transitNotice.BringIntoView();
+        transitNotice.Visibility = notice.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (transitNotice.Visibility == Visibility.Visible) transitNotice.BringIntoView();
     }
 }
