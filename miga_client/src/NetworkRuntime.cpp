@@ -445,7 +445,7 @@ std::vector<uint32_t> NetworkRuntime::Impl::ControlEntryAddresses(std::string_vi
         std::vector<uint32_t>{*address} : std::vector<uint32_t>{};
 }
 
-std::shared_ptr<Configuration> NetworkRuntime::Impl::Prepare(const std::vector<ServerConfig>& servers, uint16_t mss, int level,
+std::shared_ptr<Configuration> NetworkRuntime::Impl::Prepare(const std::vector<ServerConfig>& servers, const ServerConfig& blockedRules, uint16_t mss, int level,
     const std::string& fullRoutingProfileId, bool dnsResolverEnabled, uint32_t dnsResolverReservedThrough, const std::shared_ptr<const Configuration>& previous, std::unordered_map<size_t, TunnelRouteCache::Route>& ready) {
     auto result = std::make_shared<Configuration>();
     result->version = ++nextConfiguration; result->mss = mss; result->logLevel = level;
@@ -528,6 +528,7 @@ std::shared_ptr<Configuration> NetworkRuntime::Impl::Prepare(const std::vector<S
         };
         if (!transport->session->Start(ntohl(ready.at(transport->id).path.source))) return {};
     }
+    result->blockedRoutes = blockedRules;
     result->Index();
     return result;
 }
@@ -867,6 +868,9 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
         const bool synthetic = syntheticDns.Issued(ip) || (SyntheticDnsResolver::Contains(*current, ip) &&
             windowsRoutes.FakeIpRoute(ip) != true);
         const bool directOnly = DirectIp::EchoProtocol(packet.view.tuple.protocol);
+        const bool blockedApps = !current->blockedRoutes.processRules.empty();
+        const bool blockedIp = current->HasBlocks() && !synthetic &&
+            (packet.view.tuple.ipv6 ? current->BlocksStatic(packet.view.tuple.remote6) : current->BlocksStatic(ip));
         auto owner = directOnly ? OwnerRecord{} : directory.Find(packet.view.tuple, packet.address.Timestamp, packet.view.syn, now);
         RouteDecision decision;
         decision.request = request; decision.configVersion = current->version;
@@ -877,7 +881,7 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
         if (directOnly) {
             decision.ownerIndependent = true;
             const auto& tuple = packet.view.tuple;
-            if (current->fullRoutingServerId || !current->processes.empty()) {
+            if (current->fullRoutingServerId || !current->processes.empty() || blockedApps || blockedIp) {
                 decision.route = {FlowRoute::Kind::Unavailable};
                 decision.reason = "echo_vpn_or_unknown_owner";
             } else if (synthetic) {
@@ -896,7 +900,10 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                     serverOverride = 0;
                 else if (diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.Route(process, forcedRoute))
                     serverOverride = forcedRoute.serverId;
-                if (recheck && key.proto == 6 && !packet.view.syn && recheck->kind == FlowRoute::Kind::Direct &&
+                if (!serverOverride && blockedApps && current->BlocksProcess(processName)) {
+                    decision.route = {FlowRoute::Kind::Unavailable};
+                    decision.reason = "overlap_process_unassigned";
+                } else if (recheck && key.proto == 6 && !packet.view.syn && recheck->kind == FlowRoute::Kind::Direct &&
                     recheck->translatedIp) {
                     syntheticDns.RecheckDirectTcp(key.dstIp, recheck->translatedIp, *current, processName, decision, serverOverride);
                 } else {
@@ -918,25 +925,34 @@ void NetworkRuntime::Impl::Request(const FlowKey& key) {
                 if (forced) decision.reason = "diagnostic_override";
                 if (bypass) decision.reason = "agent_control";
                 dnsQuery = !bypass && !forced && packet.view.tuple.protocol == 17 && packet.view.tuple.remotePort == 53;
-                if (dnsQuery) dnsOutput = dns.Query(packet, *current, processName, buffers, now);
+                if (!bypass && !forced && ((blockedApps && current->BlocksProcess(processName)) ||
+                    (!dnsQuery && blockedIp && !current->Process(processName)))) {
+                    dnsQuery = false;
+                    decision.route = {FlowRoute::Kind::Unavailable};
+                    decision.reason = "overlap_unassigned";
+                } else if (dnsQuery) dnsOutput = dns.Query(packet, *current, processName, buffers, now);
                 else if (!bypass && !forced && (recheck || packet.view.tuple.ipv6 || packet.view.tuple.protocol != 6 || packet.view.syn)) {
                     if (packet.view.tuple.ipv6) {
                         if (const auto* server = dns.Select6(*current, processName, packet.view.tuple.remote6, now, &decision.reason))
                             decision.route = {FlowRoute::Kind::Tunnel, server->transport->id};
                     } else if (const auto* server = dns.Select(*current, processName, packet.view.tuple.remoteIp, now, &decision.reason))
                         decision.route = {FlowRoute::Kind::Tunnel, server->transport->id,
-                            dns.Translate(packet.view.tuple.remoteIp, server->transport->id, now)};
+                            current->LegacyDnsMapping() ? dns.Translate(packet.view.tuple.remoteIp, server->transport->id, now) : 0};
                 }
             }
         }
-        if (!owner && finalPass && !synthetic && !packet.view.tuple.ipv6) {
+        if (!owner && !directOnly && finalPass && !synthetic && (blockedApps || blockedIp)) {
+            decision.ownerIndependent = true;
+            decision.route = {FlowRoute::Kind::Unavailable};
+            decision.reason = "overlap_owner_unavailable";
+        } else if (!owner && !directOnly && finalPass && !synthetic && !packet.view.tuple.ipv6) {
             if (const auto* server = dns.Select(*current, {}, packet.view.tuple.remoteIp, now, &decision.reason)) {
                 decision.ownerIndependent = true;
                 decision.route = {FlowRoute::Kind::Tunnel, server->transport->id,
-                    dns.Translate(packet.view.tuple.remoteIp, server->transport->id, now)};
+                    current->LegacyDnsMapping() ? dns.Translate(packet.view.tuple.remoteIp, server->transport->id, now) : 0};
             }
         }
-        if (!owner && packet.view.tuple.ipv6 && current->processes.empty()) {
+        if (!owner && !directOnly && !blockedApps && !blockedIp && packet.view.tuple.ipv6 && current->processes.empty()) {
             decision.ownerIndependent = true;
             dnsQuery = packet.view.tuple.protocol == 17 && packet.view.tuple.remotePort == 53;
             if (dnsQuery) dnsOutput = dns.Query(packet, *current, {}, buffers, now);
@@ -1184,7 +1200,9 @@ void NetworkRuntime::Impl::ExpireWaiting() {
             // Invalidate any outstanding result before retrying the same generation.
             if (!group.finalClassification && !group.readyGeneration && !head.failure &&
                 (directory.Find(head.view.tuple, head.address.Timestamp, head.view.syn, now) ||
-                 head.view.tuple.ipv6 || config->Static(head.view.tuple.remoteIp))) {
+                 head.view.tuple.ipv6 || config->Static(head.view.tuple.remoteIp) ||
+                 !config->blockedRoutes.processRules.empty() || config->BlocksStatic(head.view.tuple.remoteIp) ||
+                 (head.view.tuple.protocol == 17 && head.view.tuple.remotePort == 53 && config->HasBlocks()))) {
                 group.finalClassification = true;
                 Request(key);
                 break;
@@ -1747,6 +1765,8 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
             SyntheticDnsResolver::Outputs output;
             const auto now = Clock::now();
             const auto owner = directory.Find(packet.view.tuple, packet.address.Timestamp, false, now);
+            if (owner && !current->blockedRoutes.processRules.empty() &&
+                current->BlocksProcess(owner->owner->process->Name())) return;
             const auto* server = owner ? current->Process(owner->owner->process->Name()) : nullptr;
             syntheticDns.SetNetworkRevision(windowsRoutes);
             const auto handled = !PreserveSystemDns(packet.bytes->data(), packet.view, packet.address.Network.IfIdx) &&
@@ -1784,7 +1804,7 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, WINDIVERT_ADDRESS address, c
             diagnostics.RejectFallback(view.tuple, {})) { Drop("diagnostic_destination_local"); return; }
         const bool privateDns = view.tuple.protocol == 17 && view.tuple.remotePort == 53 &&
             PrivateIpv4(view.tuple.remoteIp) &&
-            (config->fullRoutingServerId || config->hasDomainRules || !config->processes.empty());
+            (config->fullRoutingServerId || config->hasDomainRules || !config->processes.empty() || !config->blockedRoutes.processRules.empty());
         if (!privateDns) {
             reinject.SendDirect(network, bytes, view.length, address); return;
         }
@@ -2112,6 +2132,7 @@ void NetworkRuntime::Impl::ApplyPrepared() {
         return;
     }
     config = std::move(prepared->config);
+    if (!routingChanged && config->HasBlocks()) directIp.Clear();
     ApplyRoutes(*config, std::move(prepared->routes));
     if (routingChanged) {
         // A DNS mode switch does not start new TCP connections. Preserve their
@@ -2125,6 +2146,7 @@ void NetworkRuntime::Impl::ApplyPrepared() {
         routeResumeAt = (Clock::time_point::max)();
         sessionWaiting.clear(); sessionQueues.clear(); sessionWaitingBytes = 0;
     }
+    restartBlockedRoutes = config->blockedRoutes;
     restartRules.emplace(); restartRules->reserve(config->servers.size());
     restartFullRoutingProfileId.clear();
     for (const auto& server : config->servers) {
@@ -2311,6 +2333,7 @@ bool NetworkRuntime::Impl::Start() {
         return false;
     }
     config = Prepare(restartRules ? *restartRules : initial->GetServers(),
+        restartRules ? restartBlockedRoutes : initial->GetBlockedRoutes(),
         restartRules ? restartMss : initial->GetTunnelMaxMss(),
         restartRules ? restartLogLevel : initial->GetLogLevel(),
         restartRules ? restartFullRoutingProfileId : initial->GetFullRoutingProfileId(),
@@ -2492,9 +2515,9 @@ bool NetworkRuntime::Impl::Reload(const std::string& path, std::string* revision
             completion->set_value(false);
             return;
         }
-        if (!windowsCommands.Push([this, servers = std::move(servers), mss, level, fullProfileId = std::move(fullProfileId), resolverEnabled, dnsGuard, previous, completion] {
+        if (!windowsCommands.Push([this, servers = std::move(servers), mss, level, fullProfileId = std::move(fullProfileId), resolverEnabled, dnsGuard, blockedRules = next.GetBlockedRoutes(), previous, completion] {
             Prepared next;
-            next.config = Prepare(servers, mss, level, fullProfileId, resolverEnabled, *dnsGuard, previous, next.routes); next.completion = completion;
+            next.config = Prepare(servers, blockedRules, mss, level, fullProfileId, resolverEnabled, *dnsGuard, previous, next.routes); next.completion = completion;
             if (!next.config) {completion->set_value(false); return;}
             if (!networkCommands.Push([this, next = std::move(next)]() mutable {
                 if (prepared) {next.completion->set_value(false); return;}

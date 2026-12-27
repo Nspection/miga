@@ -97,7 +97,7 @@ void DnsClassifier::Reconfigure(const Configuration& config) {
     auto previous = std::move(dynamic_);
     dynamic_.clear();
     dynamicDeadlines_.Clear();
-    for (const auto& [key, names] : previous) {
+    if (config.LegacyDnsMapping()) for (const auto& [key, names] : previous) {
         for (const auto& [name, expires] : names) {
             if (const auto* server = config.Domain(name))
                 Remember({key.ip, server->transport->id, key.ip6}, name, expires);
@@ -119,7 +119,7 @@ const Server* DnsClassifier::Select(const Configuration& config, const std::stri
         if (reason) *reason = "static_ip_rule";
         return server;
     }
-    if (dynamic_.empty()) return nullptr;
+    if (!config.LegacyDnsMapping() || dynamic_.empty()) return nullptr;
     for (const auto& server : config.servers) {
         auto found = dynamic_.find({ip, server.transport->id});
         if (found == dynamic_.end()) continue;
@@ -143,7 +143,7 @@ const Server* DnsClassifier::Select6(const Configuration& config, const std::str
         if (reason) *reason = "static_ip_rule";
         return server;
     }
-    if (dynamic_.empty()) return nullptr;
+    if (!config.LegacyDnsMapping() || dynamic_.empty()) return nullptr;
     for (const auto& server : config.servers) {
         auto found = dynamic_.find({0, server.transport->id, ip});
         if (found == dynamic_.end()) continue;
@@ -207,7 +207,11 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
     Reconfigure(config);
     DnsMessage message;
     const auto* primary = passthrough ? config.ById(passthrough->serverId) : config.Process(process);
+    if (!passthrough && config.HasBlocks() && config.BlocksProcess(process)) return {};
+    const bool blockedResolver = !primary && config.HasBlocks() && (packet.view.tuple.ipv6 ?
+        config.BlocksStatic(packet.view.tuple.remote6) : config.BlocksStatic(packet.view.tuple.remoteIp));
     if (!message.Read(packet) || message.response) {
+        if (blockedResolver) return {};
         if (passthrough) return {{packet, *passthrough}};
         if (PrivateIpv4(packet.view.tuple.remoteIp)) return {{packet, {}}};
         const auto* target = packet.view.tuple.ipv6 ? Select6(config, process, packet.view.tuple.remote6, now, nullptr)
@@ -218,6 +222,13 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
     // A known question takes precedence over the IPv6 resolver address.
     const bool domainDecision = !primary;
     if (domainDecision) primary = config.Domain(message.question);
+    // A synthetic A query has already been handled by SyntheticDnsResolver.
+    // For mandatory names never expose an unbound address on fallback.
+    if (domainDecision && primary && !config.LegacyDnsMapping() &&
+        (message.type == 1 || message.type == 28 || message.type == 255 ||
+         message.type == 64 || message.type == 65)) return {{Failure(packet), {}}};
+    if (!primary && (blockedResolver || (config.HasBlocks() && config.BlocksDomain(message.question))))
+        return {{Failure(packet), {}}};
     if (!primary && packet.view.tuple.ipv6)
         primary = Select6(config, {}, packet.view.tuple.remote6, now, nullptr);
     if (!primary) return {{packet, {}}};
@@ -256,7 +267,7 @@ std::vector<DnsClassifier::Output> DnsClassifier::Query(const Packet& packet, co
         return result;
     }
     // Only IPv4 translations can require auxiliary answers.
-    if (domainDecision && message.type == 1 && config.NeedsDirectLookup(primary)) {
+    if (config.LegacyDnsMapping() && domainDecision && message.type == 1 && config.NeedsDirectLookup(primary)) {
         for (const auto& server : config.servers)
             if (server.transport->id != group->primary && !server.rules.staticIPRule.ipRanges.empty() &&
                 server.transport->ReadyForDns()) append(server);
@@ -312,6 +323,7 @@ std::optional<Packet> DnsClassifier::Response(Packet packet, size_t serverId, co
             Write16(packet.bytes->data() + packet.view.header + 8, group.original);
         }
     }
+    if (!config.LegacyDnsMapping()) return packet;
     if (const auto* domain = config.Domain(message.question)) {
         for (const auto& address : message.addresses6) {
             const MappingKey key{0, domain->transport->id, address.first};

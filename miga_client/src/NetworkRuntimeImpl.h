@@ -101,6 +101,7 @@ struct NetworkRuntime::Impl {
     std::shared_ptr<Configuration> config;
     std::optional<Prepared> prepared;
     std::optional<std::vector<ServerConfig>> restartRules;
+    ServerConfig restartBlockedRoutes;
     uint16_t restartMss = 1400;
     std::string restartFullRoutingProfileId;
     bool restartDnsResolverEnabled = false;
@@ -150,7 +151,7 @@ struct NetworkRuntime::Impl {
     static std::optional<uint32_t> BootstrapHosts(std::string_view contents, std::string_view name);
     std::vector<uint32_t> ResolveBootstrapIpv4(std::string_view name);
     std::vector<uint32_t> ControlEntryAddresses(std::string_view host, const std::string& profile);
-    std::shared_ptr<Configuration> Prepare(const std::vector<ServerConfig>& servers, uint16_t mss, int level,
+    std::shared_ptr<Configuration> Prepare(const std::vector<ServerConfig>& servers, const ServerConfig& blockedRules, uint16_t mss, int level,
         const std::string& fullRoutingProfileId, bool dnsResolverEnabled, uint32_t dnsResolverReservedThrough,
         const std::shared_ptr<const Configuration>& previous, std::unordered_map<size_t, TunnelRouteCache::Route>& ready);
     DWORD DnsWait();
