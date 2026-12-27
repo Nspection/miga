@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import random
 import socket
 import ssl
 import time
@@ -137,7 +138,9 @@ class Runtime:
         return task
 
     async def open(self):
-        self.service = await transit.serve(dict(self.c, transport_plane=self.plane), self.role)
+        # Independent TLS sessions share the control listener. Legacy P stays unused.
+        managed = dict(self.c, transport_plane=self.plane, target_port=self.control_port)
+        self.service = await transit.serve(managed, self.role, shared_listener=True)
         self.service.transport_status = self.status
         self.service.prepare_issue = self.prepare_issue
         self.service.change_transport = self.change
@@ -205,7 +208,10 @@ class Runtime:
         return result
 
     def accept(self, reader, writer):
-        if self.paths or self.stopped:
+        tls = writer.get_extra_info("ssl_object")
+        if not self.stopped and tls and tls.selected_alpn_protocol() == "miga-service/1":
+            self.spawn(self.service._link(reader, writer))
+        elif self.paths or self.stopped:
             writer.close()
         else:
             self.spawn(self.session(reader, writer))
@@ -226,7 +232,7 @@ class Runtime:
                 await self.session(*pair)
             except (OSError, ValueError, asyncio.TimeoutError):
                 self.errors["control"] = "unreachable"
-            await asyncio.sleep(delay)
+            await asyncio.sleep(min(30, delay * random.uniform(.8, 1.2)))
             delay = min(30, delay * 2)
 
 
@@ -365,7 +371,7 @@ class Runtime:
                 if session and not paths.link.closed:
                     await paths.release(path, session)
                     await paths.link.request("retire", [path, session])
-            await asyncio.sleep(delay)
+            await asyncio.sleep(min(30, delay * random.uniform(.8, 1.2)))
             delay = min(30, 2 * delay)
 
     async def session(self, reader, writer):
@@ -381,6 +387,9 @@ class Runtime:
             self.peer_paths = self.allowed.intersection(await paths.link.request("supported", None))
             self.errors.pop("control", None)
             if self.target:
+                # Let a slower first handshake compete with an already warm TCP socket.
+                self.switch.first_paths = self.peer_paths
+                self.switch.first_until = time.monotonic() + 1.2
                 paths.spawn(self.publish(paths))
                 paths.spawn(self.rebuild(paths))
             else:

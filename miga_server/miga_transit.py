@@ -301,7 +301,7 @@ class Transit:
         if self.target or self.plane is not None:
             return False
         # The runtime binds the control listener before opening its TLS data listener.
-        listeners = ((0, "miga-service/1"), (2000, "miga-transit-data/1"))
+        listeners = ((1000, "miga-service/1"), (2000, "miga-transit-data/1"))
         for offset, alpn in listeners:
             context = _tls(self.config, False)
             context.set_alpn_protocols([alpn])
@@ -830,14 +830,15 @@ class Transit:
         self._clear()
 
 
-async def serve(config, mode):
+async def serve(config, mode, *, shared_listener=False):
     service = Transit(config, mode)
     try:
         service._refresh()
         if service.target:
-            service.listener = await asyncio.start_server(
-                service._link, config["target_ip"], config["target_port"],
-                ssl=service.context, ssl_handshake_timeout=TIMEOUT, backlog=16)
+            if not shared_listener:
+                service.listener = await asyncio.start_server(
+                    service._link, config["target_ip"], config["target_port"],
+                    ssl=service.context, ssl_handshake_timeout=TIMEOUT, backlog=16)
         else:
             if not config.get('control_only'):
                 service.entry, _ = await asyncio.get_running_loop().create_datagram_endpoint(

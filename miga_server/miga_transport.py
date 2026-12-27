@@ -40,7 +40,7 @@ class ProbeWindow:
         if rtt is None:
             self.misses += 1
             self.full_success = 0
-            if self.misses >= 3 or full_size:
+            if self.misses >= 3:
                 self.ready = False
                 self.reason = "working_size_failed" if full_size else "probe_timeout"
         else:

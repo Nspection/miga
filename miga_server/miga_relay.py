@@ -6,6 +6,7 @@ import secrets
 import ssl
 import struct
 import time
+import weakref
 from pathlib import Path
 
 CONTROL = "miga-transit/1"
@@ -85,7 +86,7 @@ class DatagramPipe:
 def control_context(config, target):
     from miga_transit import _tls
     ctx = _tls(config, target)
-    ctx.set_alpn_protocols([CONTROL])
+    ctx.set_alpn_protocols([CONTROL, "miga-service/1"] if target else [CONTROL])
     return ctx
 
 
@@ -382,6 +383,11 @@ class Candidate:
 
 
 
+# Each Access daemon runs a single event loop. Never queue rights or revocation
+# behind a measurement. Idle test loops must not retain other loops' semaphores.
+_probe_slots = weakref.WeakValueDictionary()
+
+
 class Switch:
     """Route-local half of a switch. Exchange barriers only on pinned control."""
     def __init__(self, plane, state, policy):
@@ -393,6 +399,8 @@ class Switch:
         self.available = set(self.controller.windows)
         self.lock = asyncio.Lock()
         self.manual = None
+        self.first_until = 0
+        self.first_paths = set()
 
     def refresh(self):
         revision, allowed, expires = self.policy()
@@ -469,7 +477,8 @@ class Switch:
             raise ValueError("stale_commit")
         self.state.peer_commit(self.route, proof[0])
         self.controller.setting(saved["mode"], saved["revision"])
-        self.controller.trial = None
+        if proof[5]:
+            self.controller.trial = None
         if not candidate.activate(proof[2]):
             raise PermissionError("activation_refused")
         return proof
@@ -519,7 +528,7 @@ class Switch:
             return self.state.cancel(self.route, request)["phase"]
         self.state.commit(self.route, request)
         result = self.state.peer_commit(self.route, request)["phase"]
-        self.restore_setting()
+        self.restore_setting(reset_trial=op["setting_change"])
         return result
 
     async def recover(self, link):
@@ -535,15 +544,16 @@ class Switch:
             self.state.cancel(self.route, op["request"])
         elif outcome == "peer_committed" and op["phase"] == "committed":
             self.state.peer_commit(self.route, op["request"])
-            self.restore_setting()
+            self.restore_setting(reset_trial=op["setting_change"])
         else:
             raise ValueError("recovery_conflict")
 
-    def restore_setting(self):
+    def restore_setting(self, *, reset_trial):
         saved = self.state.setting(self.route)
         self.controller.setting(saved["mode"], saved["revision"])
         self.controller.generation = saved["generation"]
-        self.controller.trial = None
+        if reset_trial:
+            self.controller.trial = None
 
     def handlers(self):
         operations = {"usable": self.usable,
@@ -559,6 +569,12 @@ class Switch:
         path = self.controller.choose()
         if not path:
             return False
+        if time.monotonic() < self.first_until:
+            from miga_transport import MODES
+            order = MODES[self.controller.mode]
+            if any(p in self.first_paths for p in order[:order.index(path)]):
+                return False
+        self.first_until = 0
         session = self.controller.windows[path].session
         candidate = self.candidates.get(session)
         if not candidate or not candidate.live() or candidate.pipe.closed:
@@ -580,14 +596,19 @@ class Switch:
                 if self.refresh():
                     if self.state.pending(self.route):
                         await self.recover(link)
-                    if not self.state.pending_mode(self.route):
+                    receipt = self.state.pending_mode(self.route)
+                    if receipt is None or receipt["phase"] == "selecting":
                         await self.select()
             await asyncio.sleep(.1)
 
     async def monitor(self, candidate):
+        loop = asyncio.get_running_loop()
+        slots = _probe_slots.setdefault(loop, asyncio.Semaphore(32))
         while candidate.live() and not candidate.pipe.closed:
             if self.preflight():
-                await candidate.measure()
+                async with slots:
+                    if self.preflight():
+                        await candidate.measure()
                 if self.plane.current is candidate and self.refresh():
                     await confirm_rights(candidate.link, self.controller, self.controller.local[0],
                                          candidate.path, candidate.session)

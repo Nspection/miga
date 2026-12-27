@@ -207,7 +207,10 @@ class TransportState:
                 raise TransportConflict("transport_change_pending")
             pending_mode = self.pending_mode(route)
             if pending_mode and pending_mode["request"] != mode_request:
-                raise TransportConflict("transport_change_pending")
+                # An unbound request has no barrier or decision yet. Keep the
+                # confirmed setting available while its candidate is prepared.
+                if setting_change or pending_mode["phase"] != "selecting":
+                    raise TransportConflict("transport_change_pending")
             self.sql("INSERT INTO access_transport_settings(route,mode) VALUES(?,'tls') "
                      "ON CONFLICT(route) DO NOTHING", (route,))
             allocated = self.sql("SELECT allocated FROM access_transport_settings WHERE route=?", (route,)).fetchone()[0]

@@ -76,7 +76,7 @@ class Gate(unittest.IsolatedAsyncioTestCase):
 
 
 class Recovery(unittest.IsolatedAsyncioTestCase):
-    def site(self, target):
+    def site(self, target, mode="tls"):
         import sqlite3
         from miga_relay import Switch
         from miga_transport_state import TransportState
@@ -85,9 +85,12 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         db.row_factory = sqlite3.Row
         db.executescript("""CREATE TABLE access_routes(id TEXT,revoked INT,disabled INT,expires_at INT);
                           INSERT INTO access_routes VALUES('r',0,0,0);""")
-        plane = RelayPlane(RouteTransport("r", str(target)))
-        plane.attach(SimpleNamespace(config={"route_id": "r"}, target=target))
-        return Switch(plane, TransportState(db), lambda: (1, True, 0))
+        state = TransportState(db)
+        with db:
+            state.set_initial("r", mode)
+        plane = RelayPlane(RouteTransport("r", str(target), mode))
+        plane.attach(SimpleNamespace(config={"route_id": "r"}, target=target, closed=False))
+        return Switch(plane, state, lambda: (1, True, 0))
 
     async def test_lost_ack_and_restart(self):
         for phase in ("prepare", "barrier", "commit", "finish"):
@@ -99,6 +102,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
 
             for site in (target, mirror):
                 site.state.prepare("r", "s", "target", 0, "tls", "tls")
+                site.controller.trial = "https"
                 if phase != "prepare":
                     site.state.barrier("r", "s", local=True, peer=True)
             if phase in ("commit", "finish"):
@@ -112,5 +116,49 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             for site in (target, mirror):
                 self.assertIsNone(site.state.pending("r"))
                 self.assertFalse(site.plane.ready())
+                self.assertEqual(site.controller.trial, "https")
                 self.assertEqual(site.state.setting("r")["generation"],
                                  int(phase in ("commit", "finish")))
+
+    async def test_auto_failover_preserves_unavailable_manual_trial(self):
+        target, mirror = self.site(True, "auto"), self.site(False, "auto")
+        finished = asyncio.Event()
+
+        async def request(operation, payload):
+            result = mirror.handlers()[operation](payload)
+            if operation == "finish":
+                finished.set()
+            return result
+
+        link = SimpleNamespace(route="r", closed=False, request=request)
+        for site in (target, mirror):
+            for path in ("miga", "tls"):
+                candidate = Candidate(site.plane, link, path, path, lambda _: True)
+                self.addCleanup(candidate.close)
+                site.candidates[path] = candidate
+                site.controller.report(path, "ready", rtt=10, full_size=True, control=True, session=path)
+
+        self.assertTrue(await target.select())
+        self.assertEqual(target.controller.active, ("miga", "miga"))
+        finished.clear()
+        receipt = target.state.request_mode("r", "manual-request", "owner", 0, "https")
+        for site in (target, mirror):
+            site.controller.trial = "https"
+            for _ in range(3):
+                site.controller.report("miga", "miss", full_size=True, session="miga")
+        task = asyncio.create_task(target.supervise(link))
+        try:
+            await asyncio.wait_for(finished.wait(), 1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        self.assertEqual(target.state.mode_request("manual-request"), receipt)
+        for site in (target, mirror):
+            self.assertEqual(site.controller.trial, "https")
+            self.assertEqual(site.controller.active, ("tls", "tls"))
+            setting = site.state.setting("r")
+            self.assertEqual((setting["mode"], setting["revision"], setting["generation"]), ("auto", 0, 2))
+            site.refresh()
+            self.assertTrue(site.controller.confirm_peer(site.controller.challenge("tls", "tls", 1)))
+            self.assertTrue(site.plane.ready())

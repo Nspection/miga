@@ -77,6 +77,10 @@ async def main():
             r, w = await asyncio.wait_for(connected, 50)
         offer = await rpc("create", mode="auto", params=dict(name="fixture", protocol="miga", mirror_ip=MIRROR))
         rid = offer["offer"]["route_id"]
+        # Occupy the old TCP port throughout issue, transfer and target restart.
+        guard = socket.socket()
+        guard.bind((ip, offer["offer"]["target_port"]))
+        print("PASS legacy TCP port occupied", guard.getsockname())
         await send(w, offer["offer"])
         reservation = await read(r)
         receipt = await rpc("commit", params=reservation, managed=True)
@@ -162,7 +166,9 @@ async def main():
     bg.cancel()
     await asyncio.gather(bg, return_exceptions=True)
     await service.close()
-    if not target:
+    if target:
+        guard.close()
+    else:
         print("PAIR PASS ACCESS")
 
 

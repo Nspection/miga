@@ -64,8 +64,29 @@ class RouteTransportTests(unittest.TestCase):
             self.assertIsNone(self.route.choose())
         self.ready(self.route, "miga", "session")
         self.assertTrue(self.route.allow_committed("miga", "session", 1))
-        self.route.report("miga", "miss", full_size=True, session="session")
+
+    def test_full_size_loss_requires_three_consecutive_misses(self):
+        self.ready(self.route, "miga")
+        self.ready(self.route, "tls")
+        self.assertTrue(self.route.allow_committed("miga", "miga", 1))
+
+        def miss():
+            probe = self.route.start_probe("miga", "miga", full_size=True)
+            self.clock.tick(.81)
+            self.assertFalse(self.route.finish_probe("miga", probe, reply=True))
+            self.ready(self.route, "tls")
+
+        miss()
+        self.assertEqual(self.route.active, ("miga", "miga"))
+        self.assertEqual(self.route.choose(), "miga")
+        self.ready(self.route, "miga")
+        for _ in range(2):
+            miss()
+            self.assertEqual(self.route.active, ("miga", "miga"))
+        miss()
         self.assertIsNone(self.route.active)
+        self.assertEqual(self.route.reason, "working_size_failed")
+        self.assertEqual(self.route.choose(), "tls")
 
     def test_late_duplicate_and_loss_metrics(self):
         for index in range(20):
@@ -197,14 +218,20 @@ class TransportJournalTests(unittest.TestCase):
             self.store.commit("route", "second")
         self.assertEqual(self.store.setting("route")["generation"], 0)
 
-    def test_manual_receipt_survives_restart_and_fences_automatic_and_late_commit(self):
+    def test_selecting_receipt_allows_automatic_until_manual_barrier_and_fences_late_commit(self):
         receipt = self.store.request_mode("route", "user-request", "owner", 0, "https")
         self.assertEqual(receipt["phase"], "selecting")
-        with self.assertRaisesRegex(TransportConflict, "transport_change_pending"):
-            self.store.prepare("route", "auto-transaction", "target", 0, "tls", "tls")
+        self.store.prepare("route", "auto-transaction", "target", 0, "tls", "tls")
+        self.store.barrier("route", "auto-transaction", local=True, peer=True)
+        self.store.commit("route", "auto-transaction")
+        self.store.peer_commit("route", "auto-transaction")
+        self.assertEqual(self.store.mode_request("user-request"), receipt)
+        self.assertEqual(self.store.setting("route")["revision"], 0)
         self.store.prepare("route", "internal", "owner", 0, "https", "https_h3",
                            setting_change=True, mode_request="user-request")
         self.store.barrier("route", "internal", local=True, peer=True)
+        with self.assertRaisesRegex(TransportConflict, "transport_change_pending"):
+            self.store.prepare("route", "later-auto", "target", 0, "tls", "tls")
         self.db.close()
         self.open()
         self.assertEqual(self.store.pending_mode("route")["phase"], "barrier")

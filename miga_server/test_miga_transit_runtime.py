@@ -149,7 +149,12 @@ class Managed(unittest.IsolatedAsyncioTestCase):
         self.policy.update(flags=1)
         self.peer.update(flags=1)
         routes = []
-        for index in range(4):
+        count = int(os.environ.get("MIGA_LAB_ROUTES", "4"))
+        if os.environ.get("MIGA_LAB_PERF") == "1":
+            # Use the daemon's normal loop without per-task traceback capture.
+            self.loop.set_debug(False)
+        print("lab routes", count, "asyncio debug", self.loop.get_debug(), flush=True)
+        for index in range(count):
             self.rid = secrets.token_hex(16)
             self.target = await self.node(True, ["tls", "auto"], index=index)
             self.mirror = await self.node(False, ["tls", "auto"], index=index)
@@ -168,7 +173,7 @@ class Managed(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.4)
         after = len(os.listdir("/proc/self/fd"))
         self.assertLessEqual(after, fds + 3)
-        print("4 routes, 3 control resets, fd before/after", fds, after,
+        print(count, "routes,", count-1, "control resets, fd before/after", fds, after,
               "elapsed including settle", round(time.monotonic()-started, 3))
 
     async def test_bad_profile_never_silently_enables_paths(self):
