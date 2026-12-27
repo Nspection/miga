@@ -61,9 +61,9 @@ public sealed partial class ServerClientsWindow
         {
             var item = new ComboBoxItem { Content = MirrorTransport.Label(mode), Tag = mode };
             if (mode == "auto")
-                item.PreviewMouseLeftButtonUp += (_, _) =>
+                item.PreviewMouseUp += (_, args) =>
                 {
-                    if (item.IsSelected && transitPicker.IsDropDownOpen) transitAutoConfirmed = true;
+                    if (args.ChangedButton == MouseButton.Left && item.IsSelected) transitAutoConfirmed = true;
                 };
             transitPicker.Items.Add(item);
         }
