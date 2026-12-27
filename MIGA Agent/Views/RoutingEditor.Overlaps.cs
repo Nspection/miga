@@ -33,7 +33,8 @@ public partial class RoutingEditor
     private void RefreshOverlapActions()
     {
         if (ListOverlaps == null || ManualOverlaps == null) return;
-        var rows = _model?.PlanLists().Conflicts ?? [];
+        var plan = _model?.PlanLists();
+        var rows = plan?.Conflicts ?? [];
         int remaining = rows.Count(row => row.Selected == null);
         int origins = rows.SelectMany(row => row.Origins).Select(source => source.Fingerprint).Distinct().Count();
         foreach (var (panel, summary, missing, all) in new[]
@@ -42,10 +43,12 @@ public partial class RoutingEditor
             (ManualOverlaps, ManualOverlapSummary, ManualNewOverlaps, ManualAllOverlaps)
         })
         {
-            panel.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            summary.Text = $"Пересечения маршрутов · Не назначено {remaining} из {rows.Count} · Исходных правил {origins}";
+            panel.Visibility = rows.Count == 0 && plan?.CompilationError == null ? Visibility.Collapsed : Visibility.Visible;
+            summary.Text = plan?.CompilationError ??
+                $"Пересечения маршрутов · Не назначено {remaining} из {rows.Count} · Исходных правил {origins}";
             missing.Visibility = remaining == 0 ? Visibility.Collapsed : Visibility.Visible;
             missing.Content = $"Открыть новые ({remaining})";
+            all.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             all.Content = $"Открыть все ({rows.Count})";
         }
     }

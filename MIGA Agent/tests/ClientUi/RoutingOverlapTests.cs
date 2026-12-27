@@ -14,6 +14,7 @@ internal static class RoutingOverlapTests
         DuplicateProfileIds();
         VerifyExternalChildren();
         foreach (int count in new[] { 99, 100, 101, 150 }) LargeSelection(count);
+        foreach (int count in new[] { 5000, 10000 }) NestedLimit(count).GetAwaiter().GetResult();
         Console.WriteLine("MIGA-24 Windows overlap fixtures passed");
     }
 
@@ -195,6 +196,42 @@ internal static class RoutingOverlapTests
         Check(RulePlan.Create(config).Conflicts.Count(row => row.Selected == null) == Math.Max(0, count - 100), "visible scope");
         config.Choices = new(1, plan.Conflicts.Select(row => row.Choose("profile-b")).ToArray());
         Check(RulePlan.Create(config).Routes[1].RedirectProcesses.Count == count, "all scope");
+    }
+
+    private static async Task NestedLimit(int count)
+    {
+        var config = Config();
+        config.Servers[0].RedirectIps = ["192.0.2.0"];
+        var directory = Directory.CreateTempSubdirectory("miga-overlap-limit-");
+        try
+        {
+            var store = new ClientConfigService(Path.Combine(directory.FullName, "config.json"));
+            await store.SaveAsync(config);
+            var original = await store.ReadSnapshotAsync();
+            config.Servers[0].RedirectIps = Enumerable.Range(0, count)
+                .Select(index => $"{Ip(index)}-{Ip(count * 2 - index)}").ToList();
+            var singleOwner = RulePlan.Create(config);
+            Check(singleOwner.HasSafeRoutes && singleOwner.Routes[0].RedirectIps.Count == 1,
+                $"{count} nested intervals on one VPS should compact");
+            config.Servers[1].RedirectIps = [$"{Ip(0)}-{Ip(count * 2)}"];
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var overlapping = RulePlan.Create(config);
+            timer.Stop();
+            Check(!overlapping.HasSafeRoutes && overlapping.Conflicts.Count == 0 &&
+                overlapping.CompilationError?.Contains("вложенных") == true, $"{count} nested intervals need a bounded diagnostic");
+            try
+            {
+                await store.TrySaveAsync(config, original);
+                throw new InvalidOperationException("oversized overlap plan was accepted");
+            }
+            catch (InvalidDataException error) when (error.Message == overlapping.CompilationError) { }
+            Check((await store.ReadSnapshotAsync()).Revision == original.Revision,
+                "oversized overlap plan changed the previously saved routes");
+            Console.WriteLine($"nested {count}: {timer.Elapsed.TotalMilliseconds:F1} ms, bounded before conflict rows, prior routes preserved");
+        }
+        finally { directory.Delete(recursive: true); }
+
+        static string Ip(int offset) => $"192.0.{offset / 256}.{offset % 256}";
     }
 
     private static void Check(bool condition, string name)

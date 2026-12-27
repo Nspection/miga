@@ -12,6 +12,10 @@ internal sealed class RulePlan
     internal List<string> Warnings { get; } = [];
     internal List<ServerEntry> Routes { get; } = [];
     private const int Limit = ClientConfigCodec.MaxRuleCount;
+    private const int MaxIpOverlapSources = 250_000;
+
+    internal string? CompilationError { get; private set; }
+    internal bool HasSafeRoutes => CompilationError == null && UnsafeWarnings.Count == 0;
 
     internal static void Validate(ClientConfig config)
     {
@@ -78,6 +82,7 @@ internal sealed class RulePlan
 
     internal void EnsureUnambiguous()
     {
+        if (CompilationError != null) throw new InvalidDataException(CompilationError);
         if (UnsafeWarnings.Count != 0)
             throw new InvalidDataException("Для этих участков нет прежнего безопасного маршрута. Выберите сервер. " +
                 string.Join(Environment.NewLine, UnsafeWarnings.Take(5)));
@@ -119,6 +124,7 @@ internal sealed class RulePlan
         var choices = (config.Choices?.Items ?? []).ToDictionary(choice => ChoiceKey(choice.Lists, choice.Category, choice.Area));
         var liveTargets = new Dictionary<string, int>(StringComparer.Ordinal);
         var targetIds = new string[config.Servers.Count];
+        var targetOwners = new int[config.Servers.Count];
         for (int i = 0; i < config.Servers.Count; i++)
         {
             var server = config.Servers[i];
@@ -127,6 +133,7 @@ internal sealed class RulePlan
             if (!checkPaused && config.RoutingMode == "full") continue;
             var target = targetIds[i] = Target(server);
             liveTargets.TryAdd(target, i);
+            targetOwners[i] = server.ProfileId == null ? i : liveTargets[target];
             bool lists = ListsEnabled(config, server);
             if (!lists || server.Binding.Manual)
                 Add(server.RedirectProcesses, server.RedirectDomains, server.RedirectIps, "Обычные правила", "manual");
@@ -159,6 +166,31 @@ internal sealed class RulePlan
                     start.Add((origin, true));
                     end.Add((origin, false));
                 }
+            }
+        }
+
+        // Count source-to-interval relationships without materializing a copy of the
+        // active set on every boundary. Nested ranges owned by one target need no rows.
+        var ipOwners = new Dictionary<int, int>();
+        int activeSources = 0;
+        long visitedSources = 0;
+        foreach (var changes in bounds.Values)
+        {
+            if (ipOwners.Count > 1)
+            {
+                visitedSources += activeSources;
+                if (visitedSources > MaxIpOverlapSources)
+                {
+                    plan.CompilationError = "Слишком много вложенных или перекрывающихся IP-диапазонов на разных серверах. " +
+                        "Сократите или объедините диапазоны в исходных правилах.";
+                    return plan;
+                }
+            }
+            foreach (var (source, starts) in changes)
+            {
+                int delta = starts ? 1 : -1;
+                activeSources += delta;
+                UpdateIpOwner(targetOwners[source.Server], delta);
             }
         }
 
@@ -237,7 +269,7 @@ internal sealed class RulePlan
         {
             if (current.Count > 0)
             {
-                int owner = current.Count == 1 ? current.Keys.First().Server :
+                int owner = ipOwners.Count == 1 ? ipOwners.Keys.First() :
                     Select(previous > uint.MaxValue ? "ipv6" : "ipv4", Interval(previous, point), current.Keys);
                 if (owner >= 0) EmitIp(previous, point, owner);
                 else
@@ -260,7 +292,9 @@ internal sealed class RulePlan
             }
             foreach (var (source, starts) in changes)
             {
-                int count = current.GetValueOrDefault(source) + (starts ? 1 : -1);
+                int delta = starts ? 1 : -1;
+                UpdateIpOwner(targetOwners[source.Server], delta);
+                int count = current.GetValueOrDefault(source) + delta;
                 if (count == 0) current.Remove(source);
                 else current[source] = count;
             }
@@ -268,6 +302,13 @@ internal sealed class RulePlan
         }
         if (lastOwner >= 0) plan.Routes[lastOwner].RedirectIps.Add(Interval(runStart, runEnd));
         return plan;
+
+        void UpdateIpOwner(int owner, int delta)
+        {
+            int count = ipOwners.GetValueOrDefault(owner) + delta;
+            if (count == 0) ipOwners.Remove(owner);
+            else ipOwners[owner] = count;
+        }
 
         void EmitIp(BigInteger start, BigInteger end, int owner)
         {

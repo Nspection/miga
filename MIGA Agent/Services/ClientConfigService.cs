@@ -150,7 +150,7 @@ namespace MIGA_Agent.Services
                 frozen = LegacyAdministrationProfiles.FreezeForSave(path, original, expected.LegacyAdministrationProfiles);
             }
             if (config.Choices?.RetainWorkingRoutes == true && original != null)
-                config.WorkingRoutes = RulePlan.Create(original).UnsafeWarnings.Count == 0
+                config.WorkingRoutes = RulePlan.Create(original).HasSafeRoutes
                     ? original.WorkingRoutes : null;
             byte[] data = RulePlan.Encode(config, SerializerOptions, frozen);
             if (string.Equals(path, installedPath, StringComparison.OrdinalIgnoreCase))

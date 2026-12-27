@@ -326,13 +326,16 @@ public partial class MainViewModel
         EnsureProfilesCanBeSaved();
         var desired = CaptureClientConfig();
         var priorPlan = RulePlan.Create(previous.Config);
-        desired.WorkingRoutes = priorPlan.UnsafeWarnings.Count == 0 ? previous.Config.WorkingRoutes : null;
+        desired.WorkingRoutes = priorPlan.HasSafeRoutes ? previous.Config.WorkingRoutes : null;
         var plan = RulePlan.Create(desired);
-        if (plan.UnsafeWarnings.Count != 0)
+        if (!plan.HasSafeRoutes)
         {
             SaveRoutingDraft(desired, previous.Config);
-            ApplyPreparedError = "Черновик сохранён. Прежние маршруты действуют. Выберите сервер для участков без безопасного прежнего маршрута.";
-            if (!saveOnly && reportRoutingErrors) _dialogService.ShowWarning(ApplyPreparedError + " " + string.Join(", ", plan.UnsafeWarnings.Take(5)));
+            ApplyPreparedError = "Черновик сохранён. Прежние маршруты действуют. " +
+                (plan.CompilationError ?? "Выберите сервер для участков без безопасного прежнего маршрута.");
+            if (!saveOnly && reportRoutingErrors)
+                _dialogService.ShowWarning(ApplyPreparedError +
+                    (plan.UnsafeWarnings.Count == 0 ? "" : " " + string.Join(", ", plan.UnsafeWarnings.Take(5))));
             return saveOnly;
         }
         if (plan.Warnings.Count == 0 && desired.Choices?.RetainWorkingRoutes == true)
