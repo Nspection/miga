@@ -462,6 +462,28 @@ void DnsTests() {
     Write16(bytes.data() + 24, uint16_t(bytes.size() - 20));
     assert(aaaa.view.Read(bytes.data(), bytes.size()) && dns.Response(aaaa, 0, config, now));
     assert(dns.Select6(config, "unrelated.exe", destination, now, nullptr) == config.ById(2));
+    {
+        // A reload must also retire pre-existing leases for literal IPv4/IPv6.
+        auto policy = config;
+        ++policy.version;
+        for (auto& server : policy.servers) server.rules.explicitDomainPriority = true;
+        policy.servers[0].rules.domainRules = {"txample.com"};
+        policy.Index();
+        DnsClassifier after;
+        assert(after.Response(aaaa, 0, config, now));
+        assert(after.Select6(config, {}, destination, now, nullptr) == config.ById(2));
+        assert(!after.Select6(policy, {}, destination, now, nullptr));
+        assert(after.Response(aaaa, 0, policy, now));
+        assert(!after.Select6(policy, {}, destination, now, nullptr));
+        assert(after.Select6(policy, "chrome.exe", destination, now, nullptr) == policy.ById(1));
+        for (const char first : {'e', 't'}) {
+            auto shared = DnsPacket(5555, true, {0xcb007110});
+            (*shared.bytes)[41] = first; // example.com and txample.com share a public address
+            assert(after.Response(shared, 0, policy, now));
+            assert(!after.Select(policy, {}, 0xcb007110, now));
+            assert(!after.Translate(0xcb007110, 2, now));
+        }
+    }
     Write16(bytes.data() + rr, 0xc014);
     DnsMessage unrelated;
     assert(unrelated.Read(aaaa) && unrelated.addresses6.empty());
