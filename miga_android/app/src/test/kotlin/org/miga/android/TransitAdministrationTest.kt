@@ -163,6 +163,65 @@ class TransitAdministrationTest {
     }
 
     @Test
+    fun explicitAutoUpgradesAReadyLegacyRouteEvenIfAutoWasAlreadySaved() {
+        val caps = modern.copy(upgrade = true)
+        val detail = JSONObject().put("mode", "tls").put("revision", 3)
+        assertEquals(TransitEditAction.UPGRADE, planTransitEdit(detail, TransitMode.AUTO, caps))
+        detail.put("mode", "auto")
+        assertEquals(3L, transitEditorRevision(detail, TransitMode.AUTO))
+        assertEquals(TransitEditAction.UPGRADE, planTransitEdit(detail, TransitMode.AUTO, caps))
+        assertEquals(TransitEditAction.NONE, planTransitEdit(detail.put("managed", true), TransitMode.AUTO, caps))
+    }
+
+    @Test
+    fun journaledAutoAfterUpgradeCanStartWhenTheEditorCannotReadIssueStatus() = runBlocking {
+        val change = TransitChange(id, "editor", TransitMode.AUTO, 4, commit, false, requiresManaged = true)
+        assertEquals(change, TransitChange.decode(change.encode().toString()))
+        val actions = mutableListOf<String>()
+        val result = settleTransitChange(change, resumed = true) { action, params, request ->
+            actions += action
+            if (action == "status") throw AdministrationError("permission_denied")
+            assertEquals(commit, request)
+            assertEquals(4L, params.getLong("revision"))
+            assertEquals("auto", params.getString("mode"))
+            JSONObject().put("version", 2).put("id", id).put("request_id", commit.accessId())
+                .put("phase", "peer_committed")
+        }
+        assertEquals(listOf("status", "set_mode"), actions)
+        assertEquals("peer_committed", result.getString("phase"))
+    }
+
+    @Test
+    fun genuinelyMixedRouteStoresAutoWithoutAttemptingAnUpgrade() {
+        val detail = JSONObject().put("mode", "tls").put("revision", 3)
+        assertEquals(TransitEditAction.SET_MODE, planTransitEdit(detail, TransitMode.AUTO, modern.copy(upgrade = false)))
+        val tlsOnly = TransitCapabilities(true, setOf(TransitMode.TLS), upgrade = true)
+        assertEquals(TransitEditAction.SET_MODE, planTransitEdit(detail, TransitMode.AUTO, tlsOnly))
+    }
+
+    @Test
+    fun ordinaryEditsDoNotRequestATransportChangeAndStaleDraftsCannotSendOne() {
+        val detail = JSONObject().put("mode", "tls").put("revision", 4)
+        assertFalse(transitModeSaveRequested(detail, null, false, false))
+        assertFalse(transitModeSaveRequested(null, 4L, false, false))
+        assertFalse(transitModeSaveRequested(detail, 3L, false, false))
+        assertFalse(transitModeSaveRequested(detail, 4L, true, false))
+        assertTrue(transitModeSaveRequested(detail, 4L, false, false))
+    }
+
+    @Test
+    fun delayedInspectDoesNotRefreshThePathOrItsMeasurements() {
+        val measure = JSONObject().put("age_ms", 100).put("samples", 20).put("window_seconds", 25)
+            .put("p50_ms", 29).put("loss", 0.05)
+        val detail = JSONObject().put("path", "miga").put("measurements", JSONObject().put("miga", measure))
+        assertEquals("miga", freshTransitPath(detail, 250L))
+        assertNotNull(transitSample(detail, 250L)?.medianMillis)
+        assertNull(freshTransitPath(detail, 5100L))
+        assertNull(transitSample(detail, 5100L)?.medianMillis)
+        assertNull(transitSample(detail, 5100L)?.loss)
+    }
+
+    @Test
     fun countersComeFromActivePathAndExpire() {
         val https = JSONObject().put("age_ms", 200).put("samples", 20).put("window_seconds", 25)
             .put("p50_ms", 42).put("loss", 0.15)

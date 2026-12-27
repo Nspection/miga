@@ -53,7 +53,8 @@ internal static class Transit42Tests
 
         await IssuanceAsync();
         await ChangeAsync();
-        await MixedPreferenceAsync();
+        await MixedPreferenceAsync(upgradeReady: false);
+        await MixedPreferenceAsync(upgradeReady: true);
         await ModeConfirmationAsync();
         await DirectFormSpacingAsync();
         MirrorEditorScrollbarSpacing();
@@ -351,49 +352,100 @@ internal static class Transit42Tests
         view.Close();
     }
 
-    private static async Task MixedPreferenceAsync()
+    private static async Task MixedPreferenceAsync(bool upgradeReady)
     {
         const string id = "abcdefabcdef01234567890123456789";
         const string entry = "192.0.2.15";
-        int writes = 0;
+        string name = "Work";
+        uint limit = 1;
+        ulong policyRevision = 5;
+        bool mirrorAdminAvailable = true, managed = false, automatic = false;
+        Guid upgradeId = Guid.Empty;
+        var writes = new List<string>();
         Task<JsonElement> Handle(bool peer, Guid request, string scope, string op, IReadOnlyDictionary<string, object?>? fields)
         {
             if (scope == "client") return Reply(Array.Empty<object>());
             if (op == "status") return Reply(new { max_sessions = 16 });
             if (op == "list") return Reply(new
             {
-                rows = new[] { new { id, protocol = "miga", name = "Work", role = "user", disabled = 0,
-                    issued = true, pending = 0, mirror_ip = entry, entry_port = 24123, revision = 5, limit = 1, expires_at = 0 } },
+                rows = new[] { new { id, protocol = "miga", name, role = "user", disabled = 0,
+                    issued = true, pending = 0, mirror_ip = entry, entry_port = 24123, revision = policyRevision, limit, expires_at = 0 } },
                 next = (string?)null
             });
             if (op == "transport_capabilities")
-                return Reply(new { version = 2, managed_modes = MirrorTransport.Modes, legacy_upgrade = true });
+                return Reply(new { version = 2, managed_modes = MirrorTransport.Modes, legacy_upgrade = upgradeReady });
+            if (op == "update")
+            {
+                Assert(!peer && fields!.Count == 4 && Equals(fields["id"], id) &&
+                    Equals(fields["revision"], policyRevision) && Equals(fields["name"], "Renamed") &&
+                    Equals(fields["limit"], 2U), "Ordinary update retains policy CAS and carries no transport fields");
+                name = "Renamed";
+                limit = 2;
+                policyRevision++;
+                writes.Add("update");
+                return Reply(new { ok = true });
+            }
             if (Equals(fields?["action"], "inspect"))
-                return Reply(new { version = 2, id, mode = !peer && writes == 0 ? "tls" : "auto",
-                    path = "tls", managed = false, revision = peer ? 0 : writes });
+                return Reply(new { version = 2, id, mode = peer || automatic ? "auto" : "tls",
+                    path = managed && automatic ? "miga" : "tls", managed, revision = automatic ? 1 : 0 });
+            if (Equals(fields?["action"], "upgrade"))
+            {
+                Assert(!peer && upgradeReady && upgradeId == Guid.Empty && Equals(fields!["revision"], 0UL) &&
+                    !fields.ContainsKey("mode"), "Upgrade the existing TLS route first");
+                upgradeId = request;
+                writes.Add("upgrade");
+                return Reply(new { version = 2, id, mode = "tls", phase = "prepared", revision = 0, request_id = request.ToString("N") });
+            }
+            if (Equals(fields?["action"], "status"))
+            {
+                Assert(!peer && upgradeReady && upgradeId != Guid.Empty && Equals(fields!["request"], upgradeId.ToString("N")),
+                    "Poll the same upgrade until managed is confirmed");
+                managed = true;
+                return Reply(new { version = 2, id, mode = "tls", phase = "managed", revision = 0, request_id = upgradeId.ToString("N") });
+            }
             Assert(!peer && Equals(fields?["action"], "set_mode") && Equals(fields?["mode"], "auto"),
-                "Explicitly reconcile Auto without upgrading");
-            writes++;
-            return Reply(new { version = 2, id, mode = "auto", phase = "legacy_committed", revision = writes, request_id = request.ToString("N") });
+                "Apply the explicit Auto selection");
+            Assert(managed == upgradeReady && request != upgradeId && Equals(fields!["revision"], 0UL),
+                "Use a new operation after confirmation or preserve legacy on a mixed pair");
+            writes.Add("set_mode");
+            automatic = true;
+            return Reply(new { version = 2, id, mode = "auto", phase = managed ? "peer_committed" : "legacy_committed",
+                revision = 1, request_id = request.ToString("N") });
         }
 
         var view = new ServerClientsWindow((req, scope, op, fields) => Handle(false, req, scope, op, fields),
             _ => Task.CompletedTask, server: "NewYork")
         {
             Mirrors = [new("finland", "Finland", entry)],
-            MirrorChannel = _ => Task.FromResult<ServerAdminRequest>((req, scope, op, fields) => Handle(true, req, scope, op, fields))
+            MirrorChannel = _ => mirrorAdminAvailable
+                ? Task.FromResult<ServerAdminRequest>((req, scope, op, fields) => Handle(true, req, scope, op, fields))
+                : throw new TimeoutException()
         };
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = typeof(ServerClientsWindow);
         type.GetField("supportsAccess", flags)!.SetValue(view, true);
         await (Task)type.GetMethod("RefreshClientsOnlyAsync", flags)!.Invoke(view, null)!;
-        ((ListBox)type.GetField("clients", flags)!.GetValue(view)!).SelectedIndex = 0;
+        var routes = (ListBox)type.GetField("clients", flags)!.GetValue(view)!;
+        routes.SelectedIndex = 0;
         var hint = (TextBlock)type.GetField("transitHint", flags)!.GetValue(view)!;
-        Assert(hint.Text.Contains("Зеркало — Автоматически") && hint.Text.Contains("Сервер — TLS 1.3") && writes == 0,
+        Assert(hint.Text.Contains("Зеркало — Автоматически") && hint.Text.Contains("Сервер — TLS 1.3") && writes.Count == 0,
             "Different saved preferences shown without changing either side");
+        mirrorAdminAvailable = false;
+        ((TextBox)type.GetField("name", flags)!.GetValue(view)!).Text = "Renamed";
+        ((TextBox)type.GetField("limit", flags)!.GetValue(view)!).Text = "2";
+        await (Task)type.GetMethod("UpdateAsync", flags)!.Invoke(view, null)!;
+        Assert(writes.SequenceEqual(["update"]) && !managed && !automatic && name == "Renamed" && limit == 2,
+            "Ordinary edits work despite the legacy mismatch and inaccessible mirror management");
+
+        mirrorAdminAvailable = true;
+        routes.SelectedIndex = 0;
         type.GetMethod("SelectTransitMode", flags)!.Invoke(view, ["auto"]);
         await (Task)type.GetMethod("UpdateAsync", flags)!.Invoke(view, null)!;
-        Assert(writes == 1 && hint.Text.Contains("Выбор «Автоматически» сохранён"), "Explicit Auto retained on both peers");
+        Assert(automatic && managed == upgradeReady &&
+            writes.SequenceEqual(upgradeReady ? ["update", "upgrade", "set_mode"] : ["update", "set_mode"]),
+            "Only the ready pair upgrades before applying Auto");
+        Assert(hint.Text.Contains("Выбор «Автоматически» сохранён") != upgradeReady,
+            "Mixed pair displays saved Auto explicitly alongside actual TLS");
         view.Close();
     }
 }

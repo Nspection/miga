@@ -43,6 +43,9 @@ internal fun TransitModePicker(mode: TransitMode?, mirror: String, target: Strin
     if (editing) VpsHint("Адрес входа, протокол устройства, QR-код и профиль Keenetic сохранятся.")
 }
 
+internal fun freshTransitPath(detail: JSONObject?, elapsedSinceRequest: Long): String? =
+    (detail?.opt("path") as? String).takeIf { elapsedSinceRequest <= 5000L }
+
 internal data class TransitSample(val count: Int, val windowSeconds: Int, val ageMillis: Long,
                                   val medianMillis: Double?, val loss: Double?)
 
@@ -119,11 +122,10 @@ internal fun TransitDiagnostics(row: JSONObject, mirror: String, target: String,
     VpsPanel {
         VpsTitle("Зеркало → Сервер")
         VpsHint("$mirror → $target")
-        val path = detail?.opt("path") as? String
         val reason = detail?.opt("reason") as? String
-        val elapsed = (now - readAt).coerceAtLeast(0)
+        val elapsed = (maxOf(now, SystemClock.elapsedRealtime()) - readAt).coerceAtLeast(0)
         val stale = detail != null && elapsed > 5000L
-        val confirmedPath = path.takeUnless { denied || paused || stale || networkError != null }
+        val confirmedPath = freshTransitPath(detail, elapsed).takeUnless { denied || paused || networkError != null }
         Text(when {
             denied -> "Доступ закрыт"
             paused -> "VPN на паузе"

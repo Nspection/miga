@@ -119,10 +119,9 @@ public sealed partial class ServerClientsWindow
     {
         if (row.Route is not { EntryIp: not null, Target: null, Issued: true, Revoked: false, Pending: false } route)
             return true;
-        if (transitConflict) return false;
         var change = GetTransitChange(route.Id);
         if (change == null && !HasTransitDraft) return true;
-        if (transitSnapshot is not { } current) return false;
+        if (transitConflict || transitSnapshot is not { } current) return false;
         bool recovering = change != null;
         if (change?.Cancel != null)
         {
@@ -134,7 +133,7 @@ public sealed partial class ServerClientsWindow
             string mode = SelectedTransitMode;
             bool upgrade = !current.Managed && transitCapabilities is { Upgrade: true } capability &&
                 capability.Managed.Contains(mode) && capability.Managed.Contains(current.Mode) &&
-                (mode is "miga" or "https" || mode == "auto" && transitPeerSnapshot?.Mode != "auto");
+                mode is "auto" or "miga" or "https";
             if (!current.Managed && !upgrade && mode is "miga" or "https")
             {
                 SetTransitNotice("Обновите оба сервера и подтвердите готовность маршрута к смене протокола.");

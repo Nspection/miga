@@ -146,9 +146,35 @@ internal suspend fun runTransitIssueStep(
     return waitTransit { checkTransitIssue(id, commitId, ::status) } ?: throw TransitPending(true)
 }
 
+internal fun transitEditorRevision(detail: JSONObject, mode: TransitMode): Long? =
+    detail.getLong("revision").takeIf {
+        detail.getString("mode") != mode.wire || mode == TransitMode.AUTO && !detail.flag("managed")
+    }
+
+internal fun transitModeSaveRequested(detail: JSONObject?, editedRevision: Long?, conflict: Boolean, loading: Boolean): Boolean =
+    editedRevision != null && detail != null && !conflict && !loading &&
+        !detail.flag("pending") && detail.getLong("revision") == editedRevision
+
+internal enum class TransitEditAction { NONE, SET_MODE, UPGRADE }
+
+internal fun planTransitEdit(detail: JSONObject, mode: TransitMode, caps: TransitCapabilities?): TransitEditAction {
+    val current = checkNotNull(TransitMode.read(detail.getString("mode")))
+    if (!detail.flag("managed")) {
+        val canUpgrade = caps?.upgrade == true && TransitMode.TLS in caps.modes && current in caps.modes
+        if (mode == TransitMode.AUTO && canUpgrade && mode in caps.modes) return TransitEditAction.UPGRADE
+        if (mode == TransitMode.MIGA || mode == TransitMode.HTTPS) {
+            if (!canUpgrade) throw AdministrationError("transport_upgrade_unavailable")
+            if (mode !in checkNotNull(caps).modes)
+                throw AdministrationError(if (mode == TransitMode.HTTPS) "https_not_configured" else "transport_unavailable")
+            return TransitEditAction.UPGRADE
+        }
+    }
+    return if (mode == current) TransitEditAction.NONE else TransitEditAction.SET_MODE
+}
+
 internal data class TransitChange(
     val id: String, val initiator: String, val mode: TransitMode, val revision: Long,
-    val request: UUID, val upgrade: Boolean,
+    val request: UUID, val upgrade: Boolean, val requiresManaged: Boolean = false,
 ) {
     fun fields() = JSONObject().put("id", id).put("revision", revision).apply {
         if (!upgrade) put("mode", mode.wire)
@@ -156,13 +182,13 @@ internal data class TransitChange(
 
     fun query() = JSONObject().put("id", id).put("request", request.accessId())
     fun encode() = fields().put("mode", mode.wire).put("request", request.toString())
-        .put("initiator", initiator).put("upgrade", upgrade)
+        .put("initiator", initiator).put("upgrade", upgrade).put("requires_managed", requiresManaged)
 
     companion object {
         fun decode(raw: String) = JSONObject(raw).let {
             TransitChange(it.getString("id"), it.getString("initiator"),
                 checkNotNull(TransitMode.read(it.getString("mode"))), it.getLong("revision"),
-                UUID.fromString(it.getString("request")), it.getBoolean("upgrade"))
+                UUID.fromString(it.getString("request")), it.getBoolean("upgrade"), it.optBoolean("requires_managed"))
         }
     }
 }
@@ -172,7 +198,11 @@ internal suspend fun settleTransitChange(
     call: suspend (String, JSONObject, UUID?) -> JSONObject,
 ): JSONObject {
     suspend fun read() = call("status", change.query(), null)
-    var receipt = if (resumed) read() else null
+    var receipt = if (resumed) try { read() } catch (failure: AdministrationError) {
+        // An absent request falls through to issue status, which this route's editor may not read.
+        // The same request can be replayed under the server's write authorization.
+        if (failure.code == "permission_denied" && change.requiresManaged) null else throw failure
+    } else null
     if (receipt == null || receipt.optString("phase") == "unknown") {
         receipt = call(if (change.upgrade) "upgrade" else "set_mode", change.fields(), change.request)
     }
