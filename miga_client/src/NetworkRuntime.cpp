@@ -1114,6 +1114,8 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
         diagnostics.Observe(first.view.tuple, decision.owner->owner->process, decision.route, decision.reason);
     if (SyntheticAddress(first.view.tuple.remoteIp) &&
         decision.route.kind == FlowRoute::Kind::Unavailable && !(key.proto == 6 && flows.RouteToRecheck(key))) {
+        if (key.proto == 17 && flows.RouteToRecheck(key))
+            flows.Commit(first.view, first.address.Timestamp, decision, Clock::now());
         bool firstRejected = true;
         while (!group.packets.empty()) {
             auto rejected = Take(group);
@@ -2011,7 +2013,8 @@ bool NetworkRuntime::Impl::UpdateReader(const Configuration& next, uint8_t proto
 
     const auto makePlan = [&](bool useEndpoints) {
         ReplyFilter plan;
-        plan.broad = next.fullRoutingServerId || next.inboundPorts.size() >= ReplyFilter::Limit;
+        plan.broad = next.fullRoutingServerId || next.inboundPorts.size() >= ReplyFilter::Limit ||
+            flows.RetiredDirectReplyCount() >= ReplyFilter::Limit;
         if (plan.broad) return plan;
         for (const auto& entry : next.inboundPorts) plan.localUdp.insert(entry.first);
         if (auto dnsPort = syntheticDns.Port()) plan.localUdp.insert(dnsPort);

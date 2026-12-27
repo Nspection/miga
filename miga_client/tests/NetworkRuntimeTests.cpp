@@ -590,6 +590,12 @@ struct SyntheticDnsResolverTestAccess {
     static void SetMockPort(SyntheticDnsResolver& resolver, uint16_t port) {
         resolver.port_.store(port, std::memory_order_relaxed);
     }
+    static void CacheAnswer(SyntheticDnsResolver& resolver, const Configuration& config, const std::string& domain,
+        size_t server, uint32_t address) {
+        assert(resolver.Configure(config));
+        resolver.cache_[{domain, server, 0x08080808, 0xc0000201, 7}] =
+            {Clock::now() + std::chrono::minutes(1), {address}, 60};
+    }
 };
 }
 

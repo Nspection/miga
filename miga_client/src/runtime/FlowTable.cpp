@@ -1,13 +1,16 @@
 #include "runtime/FlowTable.h"
 
 namespace miga::runtime {
+namespace {
+constexpr auto udpIdleTimeout = std::chrono::minutes(20);
+}
 FlowTable::FlowTable(SocketDirectory& sockets) : sockets_(sockets) { flows_.reserve(65536); }
 
 void FlowTable::SetProbeHandler(ProbeHandler handler) { probe_ = std::move(handler); }
 
 void FlowTable::RecheckRoutes(const KeepRoute& keep) {
     for (auto& [key, flow] : flows_) {
-        if (flow.route.kind != FlowRoute::Kind::Unavailable)
+        if (key.proto == 17 || flow.route.kind != FlowRoute::Kind::Unavailable)
             flow.recheck = !keep || !keep(key, flow.route, flow.owner, flow.evidence);
     }
 }
@@ -124,7 +127,15 @@ bool FlowTable::Commit(const PacketView& packet, int64_t timestamp, const RouteD
         if (native != flows_.end() && native->second.route.serverId == route.serverId &&
             !native->second.route.translatedIp) return reject("native_collision");
     }
-    if (existing != flows_.end()) RemoveReverse(key, existing->second);
+    if (existing != flows_.end()) {
+        auto& old = existing->second;
+        if (!RetireUdpWire(key, old.route, route, now)) {
+            // Leave the previous wire mapping in place and deny its use until the change can be recorded.
+            old.recheck = true;
+            return reject("retired_udp_wire_capacity");
+        }
+        RemoveReverse(key, old);
+    }
     Flow flow;
     flow.id = ++nextId_;
     flow.first = timestamp;
@@ -164,12 +175,23 @@ std::optional<uint32_t> FlowTable::Inbound(const PacketView& packet, int64_t tim
     auto tuple = packet.IncomingTuple();
     auto key = FlowKey::From(tuple);
     bool translated = false;
+    bool retired = false;
     if (reverse) {
-        const auto mapping = reverse_.find({key, server});
+        const ReverseKey wire{key, server};
+        const auto mapping = reverse_.find(wire);
         if (mapping != reverse_.end()) {
             key = mapping->second;
             tuple.remoteIp = key.dstIp;
             translated = true;
+        } else if (tuple.protocol == 17) {
+            if (server) {
+                const auto previous = retiredTunnelUdpWires_.find(wire);
+                retired = previous != retiredTunnelUdpWires_.end() && now < previous->second;
+            } else {
+                const auto previous = retiredDirectUdpWires_.find(wire.flow);
+                retired = previous != retiredDirectUdpWires_.end() && now < previous->second;
+            }
+            if (retired && conflict) *conflict = ReplyConflict::Policy;
         }
     }
     auto found = flows_.find(key);
@@ -182,7 +204,7 @@ std::optional<uint32_t> FlowTable::Inbound(const PacketView& packet, int64_t tim
     }
     // A missing mapping alone is inconclusive. Only report a conflict
     // against a live generation, including the interval before its next send.
-    if (conflict) *conflict = ReplyConflict::Generation;
+    if (!retired && conflict) *conflict = ReplyConflict::Generation;
     if (timestamp < flow.first) return {};
     if ((flow.route.kind == FlowRoute::Kind::Tunnel ? flow.route.serverId != server : server != 0) ||
         (reverse && !translated && flow.route.translatedIp)) return {};
@@ -205,10 +227,6 @@ std::optional<uint32_t> FlowTable::Inbound(const PacketView& packet, int64_t tim
 void FlowTable::Servers(const std::unordered_set<size_t>& live) {
     for (auto& item : flows_) if (item.second.route.kind == FlowRoute::Kind::Tunnel &&
         !live.count(item.second.route.serverId)) {
-        if (item.first.proto != 6) {
-            RemoveReverse(item.first, item.second);
-            item.second.route = {};
-        }
         item.second.route.kind = FlowRoute::Kind::Unavailable;
         item.second.recheck = false;
         item.second.policyRejected = item.first.proto == 6;
@@ -216,6 +234,7 @@ void FlowTable::Servers(const std::unordered_set<size_t>& live) {
 }
 
 void FlowTable::Cleanup(Clock::time_point now, size_t budget) {
+    ExpireRetiredUdpWires(now, budget);
     FlowKey key{};
     std::vector<Probe> probes;
     while (budget-- && deadlines_.PopDue(now, key)) {
@@ -250,11 +269,14 @@ std::optional<uint32_t> FlowTable::Reverse(const SocketTuple& wire, size_t serve
 
 size_t FlowTable::Size() const { return flows_.size(); }
 
-void FlowTable::Clear() { flows_.clear(); deadlines_.Clear(); reverse_.clear(); }
+void FlowTable::Clear() {
+    flows_.clear(); deadlines_.Clear(); reverse_.clear();
+    retiredTunnelUdpWires_.clear(); retiredDirectUdpWires_.clear(); retiredUdpDeadlines_.Clear();
+}
 
 Clock::time_point FlowTable::Due(const Flow& flow, uint8_t protocol) {
-    return flow.lastSeen + std::chrono::minutes(protocol == 17 ? 20 :
-        (flow.reset || (flow.finIn && flow.finOut) ? 4 : 124));
+    return flow.lastSeen + (protocol == 17 ? udpIdleTimeout :
+        std::chrono::minutes(flow.reset || (flow.finIn && flow.finOut) ? 4 : 124));
 }
 
 bool FlowTable::CanProbe(const Flow& flow, uint8_t protocol) const {
@@ -290,6 +312,32 @@ void FlowTable::RemoveReverse(const FlowKey& key, const Flow& flow) {
     auto wire = key; wire.dstIp = flow.route.translatedIp;
     auto found = reverse_.find({wire, flow.route.serverId});
     if (found != reverse_.end() && found->second == key) reverse_.erase(found);
+}
+
+bool FlowTable::RetireUdpWire(const FlowKey& key, const FlowRoute& old, const FlowRoute& next, Clock::time_point now) {
+    if (key.proto != 17 || !old.translatedIp || (next.kind != FlowRoute::Kind::Unavailable &&
+        next.serverId == old.serverId && next.translatedIp == old.translatedIp)) return true;
+
+    ReverseKey wire{key, old.serverId};
+    wire.flow.dstIp = old.translatedIp;
+    const bool recorded = wire.server ? retiredTunnelUdpWires_.contains(wire) : retiredDirectUdpWires_.contains(wire.flow);
+    if (!recorded && retiredUdpDeadlines_.Size() >= MaximumRetiredUdpWires) {
+        ExpireRetiredUdpWires(now, 1);
+        if (retiredUdpDeadlines_.Size() >= MaximumRetiredUdpWires) return false;
+    }
+    const auto deadline = now + udpIdleTimeout;
+    if (wire.server) retiredTunnelUdpWires_.insert_or_assign(wire, deadline);
+    else retiredDirectUdpWires_.insert_or_assign(wire.flow, deadline);
+    retiredUdpDeadlines_.Set(wire, deadline);
+    return true;
+}
+
+void FlowTable::ExpireRetiredUdpWires(Clock::time_point now, size_t budget) {
+    ReverseKey wire{};
+    while (budget-- && retiredUdpDeadlines_.PopDue(now, wire)) {
+        if (wire.server) retiredTunnelUdpWires_.erase(wire);
+        else retiredDirectUdpWires_.erase(wire.flow);
+    }
 }
 
 void FlowTable::Touch(Flow& flow, const SocketTuple& tuple, int64_t timestamp, Clock::time_point now,
