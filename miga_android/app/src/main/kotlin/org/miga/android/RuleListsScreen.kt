@@ -185,6 +185,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
                     }
                 }, enabled = !locked) { Text(if (mode == RoutesMode.LISTS) "Перейти к обычным правилам" else "Вернуться к спискам") }
             }
+            plan?.diagnostic?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (plan != null && plan.sections.isNotEmpty()) {
                 RouteNotice(plan, draft, locked) { onlyNew = it }
             }

@@ -1390,6 +1390,7 @@ class SettingsRepository(
         }
         // App-only routing must leave unassigned UIDs on their physical network.
         val plan = RoutePlan(saved, packageUids)
+        plan.diagnostic?.let { throw IllegalArgumentException(it) }
         require(!plan.noRouteAfterConflicts(directAvailable)) { "Назначьте сервер хотя бы одному участку в «Маршрутизации»." }
         val assignments = plan.apps
         val ipRules = plan.ips

@@ -142,4 +142,27 @@ class RouteDecisionsTest {
         assertEquals(listOf("11.0.0.95" to a.id, "11.0.0.100" to a.id),
             chosen.neighbors(chosen.sections.single { it.value.startsWith("11.") }))
     }
+
+    @Test fun tenThousandNestedRangesAreBoundedBeforeSortingConflictSets() {
+        fun address(i: Int) = "11.0.${i / 256}.${i % 256}"
+        val lists = List(10) { group ->
+            RuleList(name = "nested-$group", ips = List(1000) { offset ->
+                val i = group * 1000 + offset
+                "${address(i)}-${address(20000 - i)}"
+            })
+        }
+        fun settings(two: Boolean) = base.copy(library = RuleLibrary(lists, mode = RoutesMode.LISTS,
+            assignments = lists.withIndex().groupBy { if (two && it.index % 2 == 1) b.id else a.id }
+                .mapValues { (_, group) -> group.associate { it.value.id to true } }))
+        val safe = settings(false)
+        val prior = RoutePlan(safe)
+        assertNull(prior.diagnostic)
+        assertEquals(19999, prior.ips.size)
+        val excessive = settings(true)
+        val failed = RoutePlan(excessive)
+        assertTrue(failed.diagnostic.orEmpty().contains("вложенных пересечений IP"))
+        assertTrue(failed.sections.isEmpty() && failed.ips.isEmpty() && failed.apps.isEmpty())
+        assertThrows(IllegalArgumentException::class.java) { excessive.withPreviousRoutes(safe) }
+        assertEquals(a.id, prior.at(96))
+    }
 }

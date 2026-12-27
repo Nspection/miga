@@ -28,6 +28,8 @@ internal data class RouteSection(
     }
 }
 
+private const val MAX_IP_ORIGINS = 200_000L
+
 private fun fingerprint(values: List<String>): String {
     val digest = MessageDigest.getInstance("SHA-256")
     values.forEach { value ->
@@ -91,7 +93,12 @@ internal class RoutePlan(saved: SavedSettings, packageUids: Map<String, Int> = e
         RouteTab.APPS -> emptyList()
     }
 
-    init {
+    var diagnostic: String? = null
+        private set
+
+    init { compile(saved, packageUids) }
+
+    private fun compile(saved: SavedSettings, packageUids: Map<String, Int>) {
         val names = serverLabels(saved.profiles)
         val profiles = saved.profiles.associateBy { it.id }
         val manualDomains = saved.domainRules.associateBy { it.profileId to it.pattern }
@@ -115,12 +122,34 @@ internal class RoutePlan(saved: SavedSettings, packageUids: Map<String, Int> = e
                 }
             }
         }
+        // A staircase of N nested ranges can expand to O(N²) origin references even for
+        // only 2N endpoints. Count before copying, ordering or hashing any disputed set.
+        val counts = mutableMapOf<String, Int>()
+        fun adjust(source: RouteOrigin, add: Boolean) {
+            val n = counts.getOrDefault(source.server, 0) + if (add) 1 else -1
+            if (n == 0) counts.remove(source.server) else counts[source.server] = n
+        }
+        var depth = 0
+        var references = 0L
+        for (changes in points.values) {
+            if (counts.size > 1) references += depth
+            if (references > MAX_IP_ORIGINS) {
+                diagnostic = "Слишком много вложенных пересечений IP. Сократите перекрывающиеся диапазоны или отключите часть списков. Прежние настройки сохранены."
+                conflicts.add(checkNotNull(diagnostic))
+                return
+            }
+            for ((source, add) in changes) {
+                adjust(source, add)
+                depth += if (add) 1 else -1
+            }
+        }
+        val order = compareBy<RouteOrigin>({ it.server }, { it.list.id }, { it.value })
         fun resolve(tab: RouteTab, value: String, sources: Collection<RouteOrigin>, excluded: List<String> = emptyList()): String? {
             val owners = sources.mapTo(sortedSetOf()) { it.server }
             if (owners.size == 1) return owners.single()
             val scope = if (tab == RouteTab.APPS) fingerprint(listOf(value)) else value
             val key = "$modePrefix$tab/$scope"
-            val ordered = sources.sortedWith(compareBy({ it.server }, { it.list.id }, { it.value }))
+            val ordered = if (tab == RouteTab.IP) sources.toList() else sources.sortedWith(order)
             val signature = fingerprint(buildList {
                 add(key)
                 ordered.forEach {
@@ -164,18 +193,23 @@ internal class RoutePlan(saved: SavedSettings, packageUids: Map<String, Int> = e
             if (owner.isNotEmpty() || sources.size > rows.size)
                 domains.add(manualDomains[owner to name] ?: SavedDomainRule("domain-" + domains.size, owner, name))
         }
-        // Identity, rather than data-class equality, avoids repeatedly hashing an entire source list.
-        val current = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<RouteOrigin, Boolean>())
+        // Maintain canonical order across boundaries. Same-owner coverage needs only
+        // the counted owner, regardless of the depth of its overlapping sources.
+        val current = sortedSetOf(order)
         var start = BigInteger.ZERO
         points.forEach { (point, changes) ->
             if (current.isNotEmpty()) {
                 val interval = Ipv4Interval(start, point - BigInteger.ONE)
                 val range = Ipv4Interval.canonical(interval)
-                resolve(RouteTab.IP, range, current)?.let { owner ->
+                val target = if (counts.size == 1) counts.keys.first() else resolve(RouteTab.IP, range, current)
+                target?.let { owner ->
                     ips.add(manualIps[owner to interval] ?: SavedIpv4Rule("ip-" + ips.size, owner, range))
                 }
             }
-            changes.forEach { (source, add) -> if (add) current.add(source) else current.remove(source) }
+            changes.forEach { (source, add) ->
+                adjust(source, add)
+                if (add) current.add(source) else current.remove(source)
+            }
             start = point
         }
     }
@@ -184,6 +218,7 @@ internal class RoutePlan(saved: SavedSettings, packageUids: Map<String, Int> = e
 /** A fallback is never inferred from source order. Only carry forward a covering route with unchanged access. */
 internal fun SavedSettings.withPreviousRoutes(baseline: SavedSettings, uids: Map<String, Int> = emptyMap()): SavedSettings {
     val plan = RoutePlan(this, uids)
+    plan.diagnostic?.let { throw IllegalArgumentException(it) }
     val decisions = library.decisions.filterKeys { !it.startsWith(plan.modePrefix) }.toMutableMap()
     if (plan.sections.isNotEmpty()) {
         val old = RoutePlan(baseline.copy(library = baseline.library.copy(mode = library.mode)), uids)
