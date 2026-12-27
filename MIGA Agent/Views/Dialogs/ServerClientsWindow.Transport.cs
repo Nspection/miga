@@ -89,8 +89,8 @@ public sealed partial class ServerClientsWindow
         transitEditor = fields;
         var editorStyle = new Style(typeof(StackPanel), fields.Style);
         var avoidOverlay = new MultiDataTrigger();
-        avoidOverlay.Conditions.Add(new Condition(new Binding(nameof(UIElement.Visibility)) { Source = transitFields }, Visibility.Visible));
-        avoidOverlay.Conditions.Add(new Condition(
+        avoidOverlay.Conditions.Add(new System.Windows.Condition(new Binding(nameof(UIElement.Visibility)) { Source = transitFields }, Visibility.Visible));
+        avoidOverlay.Conditions.Add(new System.Windows.Condition(
             new Binding(nameof(ScrollViewer.ComputedVerticalScrollBarVisibility)) { Source = scroll }, Visibility.Visible));
         avoidOverlay.Setters.Add(new Setter(MarginProperty, new Thickness(0, 0, SystemParameters.VerticalScrollBarWidth, 0)));
         editorStyle.Triggers.Add(avoidOverlay);
