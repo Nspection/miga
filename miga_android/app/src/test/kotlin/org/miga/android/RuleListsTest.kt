@@ -2,7 +2,6 @@ package org.miga.android
 
 import org.junit.Assert.*
 import org.junit.Test
-import org.miga.core.DomainRule
 import org.miga.core.DomainRuleSet
 import java.util.UUID
 
@@ -36,7 +35,7 @@ class RuleListsTest {
             assertEquals(library, restored.library)
             val plan = RoutePlan(restored)
             assertTrue(plan.conflicts.isEmpty())
-            val names = DomainRuleSet(plan.domains.map { DomainRule(it.id, it.profileId, it.pattern) }, skipConflicts = true)
+            val names = DomainRuleSet(plan.dnsRules(), skipConflicts = true)
             val ips = org.miga.core.StaticIpv4RuleSet(plan.ips.map {
                 org.miga.core.StaticIpv4Rule(it.id, it.profileId, org.miga.core.Ipv4Interval.parse(it.expression))
             })
@@ -76,7 +75,8 @@ class RuleListsTest {
         assertEquals(3, plan.conflicts.size)
         assertEquals(mapOf("org.example.work" to one.id), plan.apps)
         assertEquals(listOf("9.9.9.1-9.9.9.3", "9.9.9.7-9.9.9.10"), plan.ips.map { it.expression })
-        val domains = DomainRuleSet(plan.domains.map { DomainRule(it.id, it.profileId, it.pattern) }, skipConflicts = true)
+        assertEquals("", plan.dnsRules().single { it.pattern == "chat.example.org" }.profileId)
+        val domains = DomainRuleSet(plan.dnsRules(), skipConflicts = true)
         assertNull(domains.profileFor("chat.example.org"))
         assertEquals(one.id, domains.profileFor("mail.example.org"))
     }
