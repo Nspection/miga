@@ -148,7 +148,8 @@ struct MockWinpkBatch {
     static inline std::vector<std::vector<unsigned>> writes;
     static inline DWORD available = 0;
     static inline unsigned reads = 0, queueQueries = 0;
-    static inline bool partial = false, rawFrame = false;
+    static inline DWORD partialDirection = 0, failedDirection = 0;
+    static inline bool rawFrame = false;
 
     static WinpkPacketIo::Api Api() {
         auto api = MockWinpk::Api();
@@ -199,12 +200,16 @@ struct MockWinpkBatch {
                 assert(frame->m_IBuffer[13] == 6 && frame->m_Flags == 0x35 && frame->m_Reserved[0] == 17);
             }
             const auto id = frame->m_IBuffer[19];
-            assert(id >= 1 && id <= 6);
+            assert(id >= 1 && id <= 71);
             if (id <= 5) assert(frame == captured[id - 1]);
             else assert(std::find(captured.begin(), captured.end(), frame) == captured.end());
             ids.push_back(id);
         }
-        *sent = partial ? size - 1 : size;
+        if (direction == failedDirection) {
+            *sent = 0;
+            return FALSE;
+        }
+        *sent = direction == partialDirection ? size - 1 : size;
         return TRUE;
     }
 };
@@ -221,10 +226,8 @@ void WinpkBatchTests() {
     assert(io.Read([&](uint8_t* ip, size_t length, PacketContext context, auto) {
         assert(io.Queue(ip, length, context) == Result::Queued);
         const auto id = ip[5];
-        if (id < 3) assert(!io.Sent() && MockWinpkBatch::writes.empty());
-        if (id == 3) assert((MockWinpkBatch::writes == Batches{{1, 2}}));
+        assert(!io.Sent() && MockWinpkBatch::writes.empty());
         if (id == 5) {
-            assert((MockWinpkBatch::writes == Batches{{1, 2}, {3, 4}}));
             std::array<uint8_t, 28> reply;
             std::copy_n(ip, length, reply.begin());
             reply[5] = 6;
@@ -233,23 +236,64 @@ void WinpkBatchTests() {
         return true;
     }, received));
     assert(io.Sent() && received);
-    assert((MockWinpkBatch::writes == Batches{{1, 2}, {3, 4}, {5}, {6}}));
+    assert((MockWinpkBatch::writes == Batches{{3, 4}, {1, 2, 5}, {6}}));
 
-    MockWinpkBatch::writes.clear();
-    MockWinpkBatch::available = 2;
-    assert(SetEvent(MockWinpk::activeEvent));
     auto queue = [&](uint8_t* ip, size_t length, PacketContext context, auto) {
         assert(io.Queue(ip, length, context) == Result::Queued);
         return true;
     };
+    MockWinpkBatch::writes.clear();
+    assert(SetEvent(MockWinpk::activeEvent));
     assert(io.Read(queue, received));
-    assert((MockWinpkBatch::writes == Batches{{1, 2}}));
+    assert((MockWinpkBatch::writes == Batches{{3, 4}, {1, 2, 5}}));
+
+    // An outbound capacity flush cannot overwrite a materialized inbound
+    // frame or advance its queue. Short-lived source bytes must be copied.
+    MockWinpkBatch::writes.clear();
+    MockWinpkBatch::available = 3;
+    assert(SetEvent(MockWinpk::activeEvent));
+    std::vector<unsigned> fullBatch;
+    for (unsigned id = 6; id < 70; ++id) fullBatch.push_back(id);
+    assert(io.Read([&](uint8_t* ip, size_t length, PacketContext context, auto) {
+        if (ip[5] == 2) return queue(ip, length, context, WinpkPacketIo::Clock::time_point{});
+        std::array<uint8_t, 28> copy;
+        std::copy_n(ip, length, copy.begin());
+        if (!context.Outbound) {
+            copy[5] = 71;
+            assert(io.Queue(copy.data(), copy.size(), context) == Result::Queued);
+        } else {
+            for (unsigned id = 6; id <= 70; ++id) {
+                copy[5] = static_cast<uint8_t>(id);
+                assert(io.Queue(copy.data(), copy.size(), context) == Result::Queued);
+            }
+            assert(MockWinpkBatch::writes == Batches{fullBatch});
+        }
+        return true;
+    }, received));
+    assert((MockWinpkBatch::writes == Batches{fullBatch, {70}, {71, 2}}));
+
+    MockWinpkBatch::available = 5;
+    MockWinpkBatch::writes.clear();
+    assert(SetEvent(MockWinpk::activeEvent));
+    assert(io.Read([&](uint8_t* ip, size_t length, PacketContext context, auto observed) {
+        queue(ip, length, context, observed);
+        return ip[5] != 3;
+    }, received));
+    assert(MockWinpkBatch::writes.empty());
 
     MockWinpkBatch::writes.clear();
-    MockWinpkBatch::partial = true;
+    MockWinpkBatch::partialDirection = PACKET_FLAG_ON_SEND;
     assert(SetEvent(MockWinpk::activeEvent));
     assert(!io.Read(queue, received));
-    assert((MockWinpkBatch::writes == Batches{{1, 2}}));
+    assert((MockWinpkBatch::writes == Batches{{3, 4}}));
+
+    MockWinpkBatch::writes.clear();
+    MockWinpkBatch::partialDirection = 0;
+    MockWinpkBatch::failedDirection = PACKET_FLAG_ON_RECEIVE;
+    assert(SetEvent(MockWinpk::activeEvent));
+    assert(!io.Read(queue, received));
+    assert((MockWinpkBatch::writes == Batches{{3, 4}, {1, 2, 5}}));
+
     MockWinpkBatch::available = 0;
     const auto lastQueries = MockWinpkBatch::queueQueries;
     const auto lastReads = MockWinpkBatch::reads;
@@ -257,9 +301,9 @@ void WinpkBatchTests() {
     assert(io.Read(queue, received));
     assert(io.Read(queue, received));
     assert(MockWinpkBatch::queueQueries == lastQueries + 1 && MockWinpkBatch::reads == lastReads + 1);
-    assert((MockWinpkBatch::writes == Batches{{1, 2}}));
+    assert((MockWinpkBatch::writes == Batches{{3, 4}, {1, 2, 5}}));
     MockWinpkBatch::writes.clear();
-    MockWinpkBatch::partial = false;
+    MockWinpkBatch::failedDirection = 0;
     MockWinpkBatch::rawFrame = true;
     MockWinpkBatch::available = 1;
     assert(SetEvent(MockWinpk::activeEvent));
