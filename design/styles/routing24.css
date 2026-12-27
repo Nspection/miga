@@ -103,3 +103,56 @@ body:not(.focus24) #r24{margin-bottom:12px}
 #r24 .rphone .roptions .rsub{margin-top:3px}
 #r24 .rphone .rfoot:has([data-r24=cancel]:only-child){padding-top:6px}
 #r24 .rphone .rscroll{scrollbar-width:thin}
+
+/* Route assignments use the same control sizes as the list editor. */
+#r24[data-screen=list] .rhead{margin-bottom:6px}
+#r24[data-screen=list] .rscroll{gap:8px}
+#r24 .w1412-app[data-theme=dark] .rpanel:has(.rsearch){
+  --fill:#393939;--line:#464e5b;--blue:#096cbb;background:#2b2b2b;border-radius:12px
+}
+#r24 .rsearch{font-size:13px}
+#r24 .rsearch select{width:170px}
+#r24 .rselect,#r24 .rbulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#r24 .rselect{margin-top:9px}
+#r24 .rbulk{position:sticky;top:0;z-index:1;padding:9px 0;background:var(--panel)}
+#r24[data-total="3"] .rbulk,#r24[data-selected="0"] .rbulk{position:static}
+#r24 .w1412-app[data-theme=dark] .rbulk{background:#2b2b2b}
+#r24 .rbulk span{flex:1;min-width:100px;color:var(--sub);font-size:13px}
+#r24 .rbulk select{width:266px}
+#r24 .w1412-app #r24-results .rbtn{font-size:13px;padding-inline:10px}
+#r24 .w1412-app .rpanel:has(.rsearch) :is(input[type=search],select){
+  font-size:13px;border-bottom-color:#939393;padding-inline:9px;border-radius:5px
+}
+#r24 .rcolumns,#r24 .rassign{display:grid;grid-template-columns:34px minmax(0,1fr) minmax(220px,36%);gap:8px;align-items:center}
+#r24 .rcolumns{padding:2px 0 6px;font-size:13px;color:var(--sub)}
+#r24 .rcolumns span:first-child{grid-column:2;padding-left:6px}
+#r24 .rassign{border-top:1px solid var(--line);padding:6px 0}
+#r24 .rassign label{display:grid;align-items:center;justify-content:center;align-self:stretch;min-height:44px;cursor:pointer}
+#r24 .rassign input[type=checkbox]{min-height:0;width:20px;height:20px;margin:0;padding:0;accent-color:var(--link);cursor:pointer}
+#r24 .rdetail{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding:4px 6px;
+  border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;font:inherit;overflow-wrap:anywhere}
+#r24 .rdetail span:first-child{min-width:0}
+#r24 .rdetail span:last-child{color:var(--link);font-size:20px}
+#r24 .rdetail .rsub{margin-top:1px;font-size:12px}
+#r24 .rdetail b{text-wrap:balance}
+#r24 .rdetail:hover{background:var(--tint)}
+#r24 .rassign:has(input:checked) .rdetail b{color:var(--link)}
+#r24 .rphone .rpanel:has(.rsearch){padding:10px}
+#r24 .rphone .rsearch label,#r24 .rphone .rcolumns{display:none}
+#r24 .rphone .rsearch select{width:117px}
+#r24 .rphone .rsearch input{padding-inline:8px}
+#r24 .rphone .rselect{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#r24 .rphone .rselect [data-r24=unassigned]:not(:has(+button)){grid-column:1/-1}
+#r24 .rphone .rselect .rsub{grid-column:1/-1}
+#r24 .rphone .rselect .rbtn{padding:5px;line-height:17px}
+#r24 .rphone .rbulk{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}
+#r24 .rphone .rbulk span{grid-column:1/-1}
+#r24 .rphone .rbulk select{width:100%;padding-inline:5px}
+#r24 .rphone .rbulk:has(option:checked:not([value=""])) select{grid-column:1/-1}
+#r24 .rphone .rbulk:has(option:checked:not([value=""])) .rbtn{grid-column:1/-1}
+#r24 .rphone .rassign{grid-template-columns:48px minmax(0,1fr);padding:8px 0;gap:5px 0}
+#r24 .rphone .rassign select{grid-column:1/-1;padding-inline:7px}
+#r24 .rphone .rassign label{min-height:48px}
+#r24 .rphone .rassign input[type=checkbox]{width:22px;height:22px}
+#r24 .rphone .rdetail{min-height:48px}
+#r24 .rphone #r24-results .rline{justify-content:space-between}

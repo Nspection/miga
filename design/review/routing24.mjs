@@ -28,7 +28,7 @@ const click = async key => {
     'return b.width>0&&b.height>0&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));})()');
   assert.ok(hit,'missing, disabled or covered '+key);
   if (!touch) return page.click(sel,{wait:60});
-  const box=await read('document.querySelector('+js(sel)+').getBoundingClientRect().toJSON()');
+  const box=await read('(()=>{const el=document.querySelector('+js(sel)+');return (el.closest("label")||el).getBoundingClientRect().toJSON()})()');
   if(await read('f.contains(document.querySelector('+js(sel)+'))')) {
     assert.ok(box.height>=47 && box.width>=47,'touch target '+key+': '+box.width+'x'+box.height);
   }
@@ -39,6 +39,20 @@ const click = async key => {
 async function setCase(value) {
   await page.eval('(()=>{const s=document.querySelector("#r24-case");s.value='+js(value)+';if(!s.value)throw Error("case");s.dispatchEvent(new Event("change",{bubbles:true}));})()');
   await delay(80);
+}
+const value = key => read('r.querySelector('+js(selector(key))+').value');
+async function choose(key, option){
+  const ok=await read('(()=>{const e=r.querySelector('+js(selector(key))+');if(!e||e.disabled||!e.offsetWidth)return false;'+
+    'e.value='+js(option)+';if(e.selectedIndex<0)return false;e.dispatchEvent(new Event("change",{bubbles:true}));return true})()');
+  assert.ok(ok,'select '+key+' '+option);
+  await delay(60);
+}
+async function selected(count){
+  assert.equal(await read('Number(r.dataset.selected)'),count,'marked rows');
+}
+async function fill(option){
+  await choose('bulk-server',option);
+  await click('fill');
 }
 async function capture(name) {
   if (!shots) return;
@@ -69,9 +83,45 @@ try {
     assert.equal(await read('Number(r.dataset.rules)'),7);
     assert.ok(await read('r.querySelector("[data-r24=to-apply]").disabled'));
     await capture(platform+'-list');
+    await selected(0);
+    await click('check-0');
+    await selected(1);
+    await click('check-2');
+    await selected(2);
+    await choose('server-1','b');
+    await state('list',2);
+    assert.equal(await value('server-0'),'');
+    assert.equal(await value('server-1'),'b');
+    await click('all');
+    await selected(3);
+    await click('none');
+    await selected(0);
+    assert.equal(await value('server-1'),'b');
+    await click('unassigned');
+    await selected(2);
+    assert.deepEqual(await read('Array.from(r.querySelectorAll("input[type=checkbox]"),e=>e.checked).slice(-3)'),[true,false,true]);
+    await choose('bulk-server','a');
+    await capture(platform+'-marked');
+    await click('fill');
+    await state('preview',2);
+    await click('cancel');
+    await state('list',2);
+    await selected(2);
+    await fill('a');
+    await click('confirm');
+    await state('list',0);
+    await selected(0);
+    assert.deepEqual(await Promise.all([0,1,2].map(i=>value('server-'+i))),['a','b','a']);
+    await capture(platform+'-assigned');
+    await choose('server-1','');
+    await state('list',1);
+    await click('restart');
+    await click('open');
+    await click('all');
     await page.click('#r24-search');
     await page.send('Input.insertText',{text:'google.com'});
     assert.equal(await read('f.querySelectorAll("[data-r24^=row-]").length'),1);
+    await selected(0);
     await click('row-0');
     await state('choice',3);
     assert.match(await read('f.innerText'),/accounts\.google\.com/);
@@ -110,7 +160,7 @@ try {
     await capture(platform+'-subnet');
     await click('back');
     await click('all');
-    await click('a');
+    await fill('a');
     await click('confirm');
     await state('list',0);
     await click('summary');
@@ -128,7 +178,8 @@ try {
       await click('open');
       await state('list',count);
       await click(count>100?'visible':'all');
-      await click('a');
+      await selected(Math.min(count,100));
+      await fill('a');
       await state('preview',count);
       if(count===101) {
         assert.match(await read('f.innerText'),/100 из 101/);
@@ -140,7 +191,15 @@ try {
     await setCase('101');
     await click('open');
     await click('all');
-    await click('b');
+    await selected(101);
+    await click('next');
+    await selected(101);
+    await click('check-100');
+    await selected(100);
+    await click('prev');
+    await selected(100);
+    await click('all');
+    await fill('b');
     await state('preview',101);
     await click('confirm');
     await state('list',0);
@@ -157,12 +216,12 @@ try {
     await setCase('101');
     await click('open');
     await click('all');
-    await click('b');
+    await fill('b');
     await click('change');
     await state('list',102);
     await capture(platform+'-updated');
     await click('all');
-    await click('b');
+    await fill('b');
     await click('confirm');
     await state('list',0);
     await setCase('empty');
