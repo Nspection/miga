@@ -70,6 +70,12 @@ internal class LocalDnsTcp(private val clock: Clock) {
         closeIfFinished(client, write)
     }
 
+    fun cancel(client: Client, write: (ByteArray) -> Unit) {
+        if (clients[client.key] !== client || client.pending <= 0) return
+        client.pending--
+        closeIfFinished(client, write)
+    }
+
     private fun closeIfFinished(client: Client, write: (ByteArray) -> Unit) {
         if (client.finished && client.pending == 0) {
             clients.remove(client.key)

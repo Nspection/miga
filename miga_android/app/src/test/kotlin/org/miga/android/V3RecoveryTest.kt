@@ -8,6 +8,33 @@ import org.miga.android.V3Recovery.Action
 import org.miga.android.MirrorCascade.Action as RouteAction
 
 class V3RecoveryTest {
+    @Test fun directIpTimeoutIsIndependentOfLiveControlReplies() {
+        val health = DataPathHealth()
+        val recovery = V3DataRecovery()
+        health.usePath(1)
+        for (now in 5_000L..20_000L step 5_000) {
+            health.sent(now)
+            health.replied()
+            assertFalse(health.noResponse(now))
+            assertEquals(now < 20_000L, recovery.checkActivePath { now < 20_000L })
+        }
+        assertTrue(recovery.pending)
+        assertEquals(V3DataRecovery.Action.WAIT, recovery.check(dataReply = true, discoveryExpired = false))
+        recovery.replacement()
+        assertEquals(V3DataRecovery.Action.CHECK_IP, recovery.check(dataReply = false, discoveryExpired = false))
+        assertEquals(V3DataRecovery.Action.VERIFIED, recovery.check(dataReply = true, discoveryExpired = false))
+        assertFalse(recovery.pending)
+    }
+
+    @Test fun unsupportedIpProbesDoNotCauseAnotherReopen() {
+        val recovery = V3DataRecovery()
+        recovery.replacement()
+        assertEquals(V3DataRecovery.Action.COMPATIBILITY, recovery.check(dataReply = false, discoveryExpired = true))
+        // The native checker returns success while discovering and after an older server ignores discovery.
+        repeat(4) { assertTrue(recovery.checkActivePath { true }) }
+        assertFalse(recovery.pending)
+    }
+
     @Test fun failedDirectRouteCannotReusePreviousReadinessOrTheResumeHandshake() {
         val recovery = V3DataRecovery()
         assertFalse(recovery.pending)

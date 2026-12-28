@@ -50,6 +50,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     private val cascade = MirrorCascade()
     private val directDataRecovery = V3DataRecovery()
     private val directVpn get() = service != null && mirror == null && purposeRole.isEmpty()
+    private var nextDirectIpCheck = 0L
     private var verifyRouteOnActivation = false
 
     fun requireRouteVerification() = synchronized(lock) {
@@ -681,9 +682,18 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         return true
     }
 
-    private fun verifyDirectRecovery(path: ProtocolV3Path): Boolean {
-        if (!directDataRecovery.pending || candidate3 != null || recovery3.verifying ||
-            !confirmed || path.generation == 0L) return true
+    private fun checkDirectIpPath(path: ProtocolV3Path, now: Long): Boolean {
+        if (!directVpn || candidate3 != null || recovery3.verifying ||
+            !confirmed || now < nextDirectIpCheck) return true
+        nextDirectIpCheck = now + 250
+        if (path.generation == 0L) return true
+        if (!directDataRecovery.pending) {
+            return directDataRecovery.checkActivePath {
+                path.checkIpDataPath(verifyNow = false).also { healthy ->
+                    if (!healthy) Log.w(TAG, "Direct IP probes timed out, reopening this route")
+                }
+            }
+        }
         return when (directDataRecovery.check(path.hasDataReply(), path.discoveryExpired())) {
             V3DataRecovery.Action.REOPEN -> false
             V3DataRecovery.Action.CHECK_IP -> path.checkIpDataPath(verifyNow = true)
@@ -732,7 +742,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                         }
                         else -> Unit
                     }
-                    if (!verifyDirectRecovery(it)) return null
+                    if (!checkDirectIpPath(it, now)) return null
                     it.tick()
                     if (it.failed && !cascade.closing) throw SocketException("MIGA 3.0 " + it.status)
                 }

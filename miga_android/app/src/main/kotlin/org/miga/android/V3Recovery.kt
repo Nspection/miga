@@ -122,6 +122,12 @@ internal class V3DataRecovery {
         if (!pending) phase = Phase.RESUMING
     }
 
+    fun checkActivePath(checkIp: () -> Boolean): Boolean {
+        if (checkIp()) return true
+        failed()
+        return false
+    }
+
     fun replacement() {
         phase = Phase.CHECKING_REPLACEMENT
     }

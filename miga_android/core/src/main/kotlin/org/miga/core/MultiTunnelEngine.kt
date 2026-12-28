@@ -166,6 +166,25 @@ class MultiTunnelEngine(
         if (!poolAvailable) removePins { key, _ -> SyntheticPool.contains(key.destination) }
     }
 
+    fun resetRouteDns(id: String, generation: Long, retireSockets: () -> Unit = {}) = synchronized(lock) {
+        if (active[id]?.server?.generation != generation) return@synchronized
+        discardRouteDns(id, generation)
+        // Release the old sockets before another lookup can use the unchanged generation.
+        retireSockets()
+    }
+
+    private fun discardRouteDns(id: String, generation: Long) {
+        lookups.values.removeIf { request ->
+            if (request.zone.profile != id || request.zone.generation != generation) false
+            else {
+                request.client?.let { localDns.cancel(it, ::writeLocal) }
+                true
+            }
+        }
+        synthetic?.discardRoute(id, generation)
+        dnsRouting.detach(id, generation)
+    }
+
     private val dnsRules = domainRules ?: DomainRuleSet(emptyList())
     private val dnsRouting = DnsRouting(clock, dnsRules, dnsProfileId)
     private val pins = LinkedHashMap<FlowKey, Pin>(16, .75f, true)
@@ -294,8 +313,7 @@ class MultiTunnelEngine(
                     retireAuxiliaryPort(it.key); true
                 } else false
             }
-            lookups.values.removeIf { it.zone.profile == id && it.zone.generation == generation }
-            synthetic?.discardRefresh(id, generation)
+            discardRouteDns(id, generation)
             removePins { _, pin -> pin.id == id && pin.generation == generation }
             deferredChecks.removeAll { it.id == id && it.generation == generation }
             checking.values.removeAll { batch ->
@@ -311,7 +329,6 @@ class MultiTunnelEngine(
                 detachedReplies++
                 true
             }
-            dnsRouting?.detach(id, generation)
             current
         }
         try { old.server.transport.close() }

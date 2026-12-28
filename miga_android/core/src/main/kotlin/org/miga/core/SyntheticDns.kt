@@ -40,7 +40,8 @@ internal class SyntheticDns(private val clock: Clock, private val slots: Synthet
         refreshing.clear()
     }
 
-    @Synchronized fun discardRefresh(profile: String, generation: Long) {
+    @Synchronized fun discardRoute(profile: String, generation: Long) {
+        answers.keys.removeIf { it.profile == profile && it.generation == generation }
         refreshing.keys.removeIf { it.profile == profile && it.generation == generation }
     }
 

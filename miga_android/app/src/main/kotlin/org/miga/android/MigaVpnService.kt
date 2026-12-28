@@ -677,7 +677,9 @@ class MigaVpnService : VpnService() {
         if (!force && !transport.updatePhysicalPath(network, path)) return true
         if (!transport.canRebind()) return false
         return try {
-            updateSyntheticDns(poolCaptured && poolAvailable(getSystemService(ConnectivityManager::class.java)))
+            val enabled = poolCaptured && poolAvailable(getSystemService(ConnectivityManager::class.java))
+            if (!force || enabled != syntheticDnsEnabled) updateSyntheticDns(enabled)
+            if (force) engine?.resetRouteDns(id, token) { auxiliaryDnsTcp?.retire(id, token) }
             transport.rebind(network, path)
             true
         } catch (ex: Exception) {

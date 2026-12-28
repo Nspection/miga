@@ -1638,8 +1638,15 @@ class MultiTunnelEngineTest {
         } finally { engine.close() }
     }
 
-    @Test fun detachingSyntheticDnsReleasesOnlyThatGenerationsLookupSlots() {
+    @Test fun detachingSyntheticDnsReleasesOnlyThatGenerationsLookupSlots() =
+        checkSyntheticDnsRouteReset(replaceTransport = true)
+
+    @Test fun resumingOneRouteKeepsOtherProfilesTcpDnsAndCachedAddress() =
+        checkSyntheticDnsRouteReset(replaceTransport = false)
+
+    private fun checkSyntheticDnsRouteReset(replaceTransport: Boolean) {
         val device = Device()
+        val controlTransport = Transport()
         val requests = LinkedBlockingQueue<DnsRouting.TcpQuery>()
         val source = 0x0afe5302
         val dnsAddress = 0x01010101
@@ -1650,14 +1657,21 @@ class MultiTunnelEngineTest {
             domainRules = DomainRuleSet(listOf(DomainRule("a", "one", a), DomainRule("b", "two", b))),
             syntheticSlots = SyntheticSlots { name, _ -> if (name == a) 1 else 2 },
             auxiliaryDnsTcp = { requests.add(it) })
-        fun query(port: Int, name: String, count: Int): List<DnsRouting.TcpQuery> {
-            device.input.add(tcpPacket(source, dnsAddress, port, 53, 100, 2))
-            assertEquals(0x12, assertNotNull(device.output.poll(2, TimeUnit.SECONDS))[33].toInt())
-            val payload = (1..count).map { framed(dnsSet(it, false, emptyList(), name)) }.reduce(ByteArray::plus)
-            device.input.add(tcpPacket(source, dnsAddress, port, 53, 101, payload = payload))
+        val sequences = mutableMapOf<Int, Long>()
+        fun query(port: Int, names: List<String>): List<DnsRouting.TcpQuery> {
+            val sequence = sequences[port] ?: run {
+                device.input.add(tcpPacket(source, dnsAddress, port, 53, 100, 2))
+                assertEquals(0x12, assertNotNull(device.output.poll(2, TimeUnit.SECONDS))[33].toInt())
+                101L
+            }
+            val payload = names.mapIndexed { index, name -> framed(dnsSet(index + 1, false, emptyList(), name)) }
+                .reduce(ByteArray::plus)
+            device.input.add(tcpPacket(source, dnsAddress, port, 53, sequence, payload = payload))
             assertEquals(0x10, assertNotNull(device.output.poll(2, TimeUnit.SECONDS))[33].toInt())
-            return List(count) { assertNotNull(requests.poll(2, TimeUnit.SECONDS)) }
+            sequences[port] = sequence + payload.size
+            return List(names.size) { assertNotNull(requests.poll(2, TimeUnit.SECONDS)) }
         }
+        fun query(port: Int, name: String, count: Int) = query(port, List(count) { name })
         fun answer(query: DnsRouting.TcpQuery, name: String) {
             val id = Ipv4Packet.u16(query.message, 0)
             assertTrue(engine.auxiliaryDnsAnswer(query, dnsSet(id, true, listOf(0x08080808), name)))
@@ -1671,24 +1685,37 @@ class MultiTunnelEngineTest {
         engine.start()
         try {
             engine.attach(server("one", 1, Transport(), 0x08080808, 6000))
-            engine.attach(server("two", 1, Transport(), 0x09090909, 7000))
-            val retired = query(13000, a, 16) + query(13001, a, 15)
-            val control = query(13002, b, 1).single()
-            engine.detach("one", 1)
-            engine.attach(server("one", 2, Transport(), 0x08080808, 6000))
+            engine.attach(server("two", 1, controlTransport, 0x09090909, 7000))
+            answer(query(13005, b, 1).single(), b)
+            expectAnswer(13005, 2)
+            val mixed = query(13000, List(15) { a } + b)
+            val retired = mixed.dropLast(1) + query(13001, a, 16)
+            val control = mixed.last()
+            if (replaceTransport) {
+                engine.detach("one", 1)
+                engine.attach(server("one", 2, Transport(), 0x08080808, 6000))
+            } else {
+                var socketResets = 0
+                engine.resetRouteDns("one", 0) { socketResets++ }
+                assertEquals(0, socketResets)
+                engine.resetRouteDns("one", 1) { socketResets++ }
+                assertEquals(1, socketResets)
+            }
+            device.input.add(packet(source, SyntheticPool.address(2, false).ipv4, 14000, 443))
+            val outbound = assertNotNull(controlTransport.output.poll(2, TimeUnit.SECONDS))
+            assertEquals(0x08080808, FlowKey.from(assertNotNull(Ipv4Packet.parse(codec.decode(outbound, 7000)))).destinationIp)
 
-            val freshControl = query(13003, b, 1).single()
+            val freshControl = query(13000, b, 2)
             val replacement = query(13004, a, 1).single()
-            assertEquals(1L, freshControl.generation)
-            assertEquals(2L, replacement.generation)
-            engine.detach("one", 1)
+            assertTrue(freshControl.all { it.generation == 1L })
+            assertEquals(if (replaceTransport) 2L else 1L, replacement.generation)
+            if (replaceTransport) engine.detach("one", 1)
 
             answer(retired.first(), a)
             answer(control, b)
-            answer(freshControl, b)
+            freshControl.forEach { answer(it, b) }
             answer(replacement, a)
-            expectAnswer(13002, 2)
-            expectAnswer(13003, 2)
+            repeat(3) { expectAnswer(13000, 2) }
             expectAnswer(13004, 1)
             assertNull(device.output.poll(100, TimeUnit.MILLISECONDS))
         } finally { engine.close() }
