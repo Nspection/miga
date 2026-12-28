@@ -1346,6 +1346,10 @@ void NetworkRuntime::Impl::ResumeRoutes() {
 }
 
 void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bool dirty, bool resumed) {
+    if (packetIo.UsingWinpk() && !packetIo.winpk.ContextCurrent(packet.address)) {
+        Drop("winpk_stale_packet_context");
+        return;
+    }
     if (diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.TracksPort(packet.view.tuple) &&
         diagnostics.RejectFallback(packet.view.tuple, route)) { Drop("diagnostic_route_unconfirmed"); return; }
     auto* bytes = packet.bytes->data();
@@ -1384,6 +1388,10 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
 
 bool NetworkRuntime::Impl::Transmit(uint8_t* work, const PacketView& view, const PacketContext& address, const FlowRoute& route,
     bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing, bool registeredDns, bool* retryPending) {
+    if (packetIo.UsingWinpk() && !packetIo.winpk.ContextCurrent(address)) {
+        Drop("winpk_stale_packet_context");
+        return false;
+    }
     if (config->fullRoutingServerId && route.serverId != config->fullRoutingServerId &&
         !diagnostics.MatchesForcedFlow(view.tuple, route.serverId)) {
         Drop("full_routing_wrong_server");
@@ -1481,11 +1489,13 @@ void NetworkRuntime::Impl::DrainSessions() {
         const auto flow = queues.find(FlowKey::From(packet.view.tuple));
         if (flow->second.front() != &*it) { ++it; continue; }
         const auto* server = config->ById(id);
-        const bool stale = it->routingEpoch != routingEpoch && !flows.StillRouted(packet, it->route, now);
+        const bool staleContext = packetIo.UsingWinpk() && !packetIo.winpk.ContextCurrent(packet.address);
+        const bool stale = staleContext ||
+            (it->routingEpoch != routingEpoch && !flows.StillRouted(packet, it->route, now));
         // Transmit may have rewritten these bytes. Let TCP retransmit through current classification.
         const bool currentRouteAllowed = !stale && (packet.view.tuple.ipv6 || !HandleFakeIpConflict(packet.view.tuple.remoteIp,
             packet.bytes->data(), packet.address, packet.view.length));
-        if (stale) Drop("session_route_policy_changed");
+        if (stale) Drop(staleContext ? "winpk_stale_packet_context" : "session_route_policy_changed");
         else if (currentRouteAllowed && (!server || now - packet.received >= std::chrono::seconds(30))) {
             Drop("session_not_ready");
         } else if (currentRouteAllowed) {
@@ -2204,6 +2214,13 @@ std::string NetworkRuntime::Impl::RequestProfileAdmin(const std::string& profile
 
 void NetworkRuntime::Impl::ApplyPrepared() {
     if (!prepared) return;
+    if (packetIo.UsingWinpk() && !packetIo.winpk.TopologyCurrent()) return;
+    if (packetIo.UsingWinpk() && prepared->config->fullRoutingServerId && packetIo.winpk.HasPpp()) {
+        logger->log(LOGGER_LEVEL_ERROR, "winpk_full_routing_with_ppp");
+        if (prepared->completion) prepared->completion->set_value(false);
+        prepared.reset();
+        return;
+    }
     packetIo.tunnel.Reap(); packetIo.reinject.Reap();
     if (packetIo.tunnel.Busy() || packetIo.reinject.Busy()) return;
     if (!prepared->config->dnsResolverEnabled) {
@@ -2226,6 +2243,7 @@ void NetworkRuntime::Impl::ApplyPrepared() {
         return;
     }
     config = std::move(prepared->config);
+    if (packetIo.UsingWinpk()) packetIo.winpk.SetFullRouting(config->fullRoutingServerId != 0);
     if (!routingChanged && config->HasBlocks()) directIp.Clear();
     ApplyRoutes(*config, std::move(prepared->routes));
     if (routingChanged) {
@@ -2280,10 +2298,23 @@ void NetworkRuntime::Impl::NetworkLoop() {
     const bool useWinpk = packetIo.UsingWinpk();
     if (!useWinpk && !Issue(receive[index])) {Halt(); return;}
     auto checkWinpk = Clock::now();
-    auto observedRoute = windowsRoutes.Revision();
     size_t consecutiveBatchErrors = 0;
     uint64_t totalBatchErrors = 0;
     while (WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) {
+        if (useWinpk) {
+            const auto now = Clock::now();
+            if (now >= checkWinpk || !packetIo.winpk.TopologyCurrent()) {
+                if (!packetIo.winpk.RefreshTopology()) {
+                    packetIo.Fail();
+                    break;
+                }
+                checkWinpk = now + std::chrono::milliseconds(500);
+            }
+            if (!packetIo.winpk.TopologyCurrent()) {
+                WaitForSingleObject(stop, 1);
+                continue;
+            }
+        }
         packetIo.tunnel.Reap(); packetIo.reinject.Reap();
         std::function<void()> command;
         for (size_t i = 0; i < 32 && networkCommands.Pop(command); ++i) {command(); command = {};}
@@ -2302,17 +2333,6 @@ void NetworkRuntime::Impl::NetworkLoop() {
             if (Clock::now() >= routeResumeAt) ResumeRoutes();
         }
         if (useWinpk) {
-            const auto now = Clock::now();
-            const auto routeRevision = windowsRoutes.Revision();
-            if (now >= checkWinpk || routeRevision != observedRoute) {
-                if (!packetIo.winpk.Check() || !packetIo.winpk.TopologyUnchanged()) {
-                    packetIo.Fail();
-                    break;
-                }
-                if (routeRevision != observedRoute) packetIo.winpk.InvalidatePath();
-                observedRoute = routeRevision;
-                checkWinpk = now + std::chrono::milliseconds(500);
-            }
             if (!prepared && !packetIo.ReadWinpk([&](auto* bytes, auto length, auto context, auto observed) {
                 if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return false;
                 PacketReceived(bytes, length, context, observed);
@@ -2430,7 +2450,7 @@ bool NetworkRuntime::Impl::Start(bool winpk) {
     SeedSockets(winpk);
     if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return false;
     if (winpk) {
-        const auto state = packetIo.OpenWinpk();
+        const auto state = packetIo.OpenWinpk(config->fullRoutingServerId != 0);
         if (std::strcmp(state, "ready")) {
             logger->log(LOGGER_LEVEL_ERROR, std::string("winpk_open_failed state=") + state);
             packetIo.Fail();

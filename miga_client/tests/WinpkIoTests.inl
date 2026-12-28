@@ -1,4 +1,8 @@
 namespace {
+using RouteChangeCallback = void (CALLBACK*)(PVOID, PMIB_IPFORWARD_ROW2, MIB_NOTIFICATION_TYPE);
+using AddressChangeCallback = void (CALLBACK*)(PVOID, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE);
+using InterfaceChangeCallback = void (CALLBACK*)(PVOID, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE);
+
 struct MockWinpk {
     static inline HANDLE adapter = reinterpret_cast<HANDLE>(11);
     static inline HANDLE activeEvent = nullptr;
@@ -7,6 +11,10 @@ struct MockWinpk {
     static inline unsigned offloadFamily = 0;
     static inline unsigned activations = 0, sends = 0, reads = 0;
     static inline std::array<uint8_t, 6> mac{2, 12, 5, 7, 10, 20};
+    static inline RouteChangeCallback routeChanged = nullptr;
+    static inline AddressChangeCallback addressChanged = nullptr;
+    static inline InterfaceChangeCallback interfaceChanged = nullptr;
+    static inline bool failRegisterAddress = false, failCancel = false;
 
     static WinpkPacketIo::Api Api() {
         WinpkPacketIo::Api api;
@@ -33,6 +41,40 @@ struct MockWinpk {
             return TRUE;
         };
         api.queueSize = [](HANDLE, HANDLE, DWORD* queued) -> BOOL { *queued = 0; return TRUE; };
+        api.notifyRoute = [](ADDRESS_FAMILY family, RouteChangeCallback callback, PVOID context, BOOLEAN initial,
+            HANDLE* handle) -> DWORD {
+            assert(family == AF_UNSPEC && !context && !initial && !routeChanged);
+            routeChanged = callback;
+            *handle = reinterpret_cast<HANDLE>(101);
+            return NO_ERROR;
+        };
+        api.notifyAddress = [](ADDRESS_FAMILY family, AddressChangeCallback callback, PVOID context, BOOLEAN initial,
+            HANDLE* handle) -> DWORD {
+            assert(family == AF_UNSPEC && !context && !initial && !addressChanged);
+            if (failRegisterAddress) return ERROR_ACCESS_DENIED;
+            addressChanged = callback;
+            *handle = reinterpret_cast<HANDLE>(102);
+            return NO_ERROR;
+        };
+        api.notifyInterface = [](ADDRESS_FAMILY family, InterfaceChangeCallback callback, PVOID context, BOOLEAN initial,
+            HANDLE* handle) -> DWORD {
+            assert(family == AF_UNSPEC && !context && !initial && !interfaceChanged);
+            interfaceChanged = callback;
+            *handle = reinterpret_cast<HANDLE>(103);
+            return NO_ERROR;
+        };
+        api.cancel = [](HANDLE handle) -> DWORD {
+            switch (reinterpret_cast<uintptr_t>(handle)) {
+            case 101:
+                if (failCancel) return ERROR_ACCESS_DENIED;
+                routeChanged = nullptr;
+                break;
+            case 102: addressChanged = nullptr; break;
+            case 103: interfaceChanged = nullptr; break;
+            default: assert(false);
+            }
+            return NO_ERROR;
+        };
         api.addresses = [](ULONG, ULONG, PVOID, PIP_ADAPTER_ADDRESSES row, PULONG) -> ULONG {
             static IP_ADAPTER_UNICAST_ADDRESS unicast{};
             *row = {};

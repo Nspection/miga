@@ -21,8 +21,9 @@ struct PacketContext {
     bool TCPChecksum : 1 = false;
     bool UDPChecksum : 1 = false;
     struct {
+        uint64_t generation = 0;
         std::array<uint8_t, 14> header{};
-        uint32_t destination = 0;
+        std::array<uint8_t, 16> destination{};
         bool valid = false;
         bool outbound = false;
     } link;

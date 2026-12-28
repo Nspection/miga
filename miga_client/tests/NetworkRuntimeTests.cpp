@@ -2875,6 +2875,7 @@ struct NetworkRuntimeTests {
 #include "RouteIndexBenchmark.inl"
 
 #include "WinpkIoTests.inl"
+#include "WinpkPppTests.inl"
 
 int main(int argc, char** argv) {
     assert(miga::v2::Initialize());
@@ -2918,6 +2919,7 @@ int main(int argc, char** argv) {
     if (option == "--winpk-io") {
         WinpkIoTests();
         WinpkBatchTests();
+        WinpkPppTests();
         std::cout << "Winpk packet I/O fixtures passed\n";
         return 0;
     }
