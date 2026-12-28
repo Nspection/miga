@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace MIGA_Agent.Models;
 
@@ -21,7 +22,10 @@ public static class NetworkAppliedState
         {
             var path = PathFor(configPath);
             var recoveryPath = path + ".recovery";
-            var data = JsonSerializer.Serialize(applied);
+            var json = JsonSerializer.SerializeToNode(applied)!.AsObject();
+            json["working_routes"] = JsonSerializer.SerializeToNode(applied.WorkingRoutes);
+            json["working_domain_blocks"] = JsonSerializer.SerializeToNode(applied.WorkingDomainBlocks);
+            var data = json.ToJsonString();
             if (!File.Exists(recoveryPath))
             {
                 try
@@ -55,7 +59,15 @@ public static class NetworkAppliedState
         {
             var path = PathFor(configPath);
             var recoveryPath = path + ".recovery";
-            return JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(File.Exists(recoveryPath) ? recoveryPath : path));
+            if (JsonNode.Parse(File.ReadAllText(File.Exists(recoveryPath) ? recoveryPath : path)) is not JsonObject json)
+                return null;
+            var config = json.Deserialize<ClientConfig>();
+            if (config != null)
+            {
+                config.WorkingRoutes = json["working_routes"]?.Deserialize<WorkingRoute[]>();
+                config.WorkingDomainBlocks = json["working_domain_blocks"]?.Deserialize<List<string>>();
+            }
+            return config;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {

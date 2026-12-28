@@ -95,8 +95,7 @@ internal static class RoutingEditTests
                 text.Text.Contains("1380") && text.Text.Contains("другие ожидающие изменения")),
                 "an unrelated pending change must be shown before the same Apply can save it");
             Click(apply);
-            await Wait(() => Program.VisualDescendants(overlaps).OfType<TextBlock>()
-                .Any(text => text.Text == "Маршруты сохранены."));
+            await WaitForOverlapStatus(overlaps, "Маршруты сохранены.", exact: true);
             Check(((Panel)editor.FindName("ManualPanel")).Visibility == Visibility.Collapsed,
                 "applying should keep the underlying editor hidden");
             var saved = (await settings.ReadSnapshotAsync()).Config;
@@ -182,8 +181,7 @@ internal static class RoutingEditTests
                 "changed source invalidates its choice and Undo without discarding an unchanged choice");
             service.FailNext = true;
             Click(Apply());
-            await Wait(() => Program.VisualDescendants(overlaps).OfType<TextBlock>().Any(text =>
-                text.Text.Contains("Локальная служба не подтвердила применение")));
+            await WaitForOverlapStatus(overlaps, "Локальная служба не подтвердила применение");
             Back();
             Check(newOverlaps.IsVisible && Equals(newOverlaps.Content, "Открыть новые (3)") &&
                 summary.Text.Contains("Будет заблокирован · 1") &&
@@ -196,14 +194,23 @@ internal static class RoutingEditTests
             Check(Picker("accounts.example.com").SelectedIndex == 2 && Apply().IsVisible &&
                 RowHeader("editor.exe").Contains("Будет заблокирован"), "reopening after rejection lost the retry draft or showed an active block");
             Click(Apply());
-            await Wait(() => Program.VisualDescendants(overlaps).OfType<TextBlock>()
-                .Any(text => text.Text.StartsWith("Маршруты сохранены.")));
+            await WaitForOverlapStatus(overlaps, "Маршруты сохранены.");
             Back();
             Check(summary.Text.Contains("Сохранится прежний маршрут · 1") &&
                 summary.Text.Contains("Заблокирован до назначения сервера · 1"), "overview reflects the partial apply");
             var active = RulePlan.Create((await settings.ReadSnapshotAsync()).Config);
             Check(active.Routes[0].RedirectProcesses.SequenceEqual(["browser.exe"]) &&
                 active.BlockedRoutes.RedirectProcesses.SequenceEqual(["editor.exe"]), "displayed outcomes match the saved routes");
+            var cached = RulePlan.Create(NetworkAppliedState.Load(settings.ConfigFilePath)!);
+            Check(cached.Routes[0].RedirectProcesses.SequenceEqual(["browser.exe"]) &&
+                cached.BlockedRoutes.RedirectProcesses.SequenceEqual(["editor.exe"]),
+                "the confirmed sidecar lost the retained route or the block after reading it back");
+            var legacyCacheKey = Path.Combine(directory, "legacy-applied-ui.json");
+            var legacyConfig = (await settings.ReadSnapshotAsync()).Config;
+            File.WriteAllText(NetworkAppliedState.PathFor(legacyCacheKey), System.Text.Json.JsonSerializer.Serialize(legacyConfig));
+            var legacyCache = NetworkAppliedState.Load(legacyCacheKey);
+            Check(legacyCache?.Choices?.Items.Single().Profile == SecondId && legacyCache.WorkingRoutes == null,
+                "the existing applied sidecar format must remain readable without working route fields");
 
             Click(all);
             await Layout(shell);
@@ -238,12 +245,155 @@ internal static class RoutingEditTests
         }
         finally { shell.Close(); }
 
+        await CheckOverlapAppliedModesAndReopenAsync(directory);
+
         void Stage(string profile, RedirectKind kind, string rule)
         {
             var server = model.RouteClientProfiles.Single(row => row.ProfileId == profile);
             Check(model.AssignRoutingRules(kind, server, [], rule, (_, _) => false, out _, allowOverlaps: true),
                 $"failed to stage {rule}");
         }
+    }
+
+    private static async Task CheckOverlapAppliedModesAndReopenAsync(string directory)
+    {
+        const string area = "shared.exe";
+        var ordinary = new RoutingState(1, false, true);
+        var firstList = new RuleList(Guid.NewGuid().ToString("D"), "Первый список", [area], [], []);
+        var secondList = new RuleList(Guid.NewGuid().ToString("D"), "Второй список", [area], [], []);
+        var config = new ClientConfig
+        {
+            PrimaryProfileId = FirstId,
+            RoutingState = ordinary,
+            RuleLists = [firstList, secondList],
+            Servers =
+            [
+                new() { ProfileId = FirstId, ConnectionName = "Хельсинки", ServerIp = "192.0.2.18",
+                    RedirectProcesses = [area], Binding = new(false, new() { [firstList.Id] = true }) },
+                new() { ProfileId = SecondId, ConnectionName = "Берлин", ServerIp = "192.0.2.41",
+                    RedirectProcesses = [area], Binding = new(false, new() { [secondList.Id] = true }) }
+            ]
+        };
+        var manualChoice = RulePlan.Create(config).Conflicts.Single().Choose(FirstId);
+        config.RoutingState = ordinary with { Enabled = true };
+        var listChoice = RulePlan.Create(config).Conflicts.Single().Choose(SecondId);
+        config.RoutingState = ordinary;
+        config.Choices = new(1, [manualChoice, listChoice]);
+        var settings = new ClientConfigService(Path.Combine(directory, "overlap-confirmed-ui.json"));
+        await settings.SaveAsync(config);
+        var service = new Runtime(ServiceControllerStatus.Running, settings);
+        var dialogs = DispatchProxy.Create<IDialogService, Dialogs>();
+        var model = await OpenAsync(service, settings, dialogs);
+        var shell = new MainWindow(model, new NotificationCenter(), dialogs);
+        try
+        {
+            shell.Show();
+            await Layout(shell);
+            Click((RadioButton)shell.FindName("NavRoutes"));
+            await Layout(shell);
+            var editor = (RoutingEditor)shell.FindName("RoutesPanel");
+            await ChangeModeAsync(lists: true, selected: 2);
+            await ChangeModeAsync(lists: false, selected: 1);
+
+            Click((Button)editor.FindName("ManualAllOverlaps"));
+            await Layout(shell);
+            Picker(editor).SelectedIndex = 2;
+            await Layout(shell);
+            service.FailNext = true;
+            Click(Apply(editor));
+            await WaitForOverlapStatus(editor, "Локальная служба не подтвердила применение");
+            Check(Header(editor).Contains("Действует: Хельсинки") && Header(editor).Contains("В черновике") &&
+                service.Applied.Last().Choices?.Items.Single(item => !item.Lists).Profile == FirstId,
+                "a rejected replacement must display the confirmed destination and the pending selection");
+            UnifiedServersTests.Capture(shell, "windows-overlaps-rejected.png");
+            foreach (var server in model.RouteClientProfiles)
+                Check(model.AssignRoutingRules(RedirectKind.Process, server, [], "fresh.exe", (_, _) => false, out _, allowOverlaps: true),
+                    "could not stage the overlap to be blocked on the next apply");
+            int reloadsBeforeClose = service.Applied.Count;
+            ((Dialogs)(object)dialogs).CloseDecision = UnsavedChangesDecision.Save;
+            Check(await model.ConfirmClosingAsync() && service.Applied.Count == reloadsBeforeClose &&
+                (await settings.LoadAsync()).Choices?.Items.Single(item => !item.Lists).Profile == SecondId,
+                "saving a rejected replacement on close must persist the selection without applying it");
+
+            async Task ChangeModeAsync(bool lists, int selected)
+            {
+                model.SwitchRoutingLibrary(lists);
+                await Layout(shell);
+                string prefix = lists ? "List" : "Manual";
+                var newButton = (Button)editor.FindName(prefix + "NewOverlaps");
+                Check(newButton.IsVisible && Equals(newButton.Content, "Открыть новые (1)"),
+                    "the overview counted an inactive mode's saved assignment as applied");
+                Click(newButton);
+                await Layout(shell);
+                Check(Picker(editor).SelectedIndex == selected && Header(editor).Contains("В черновике") &&
+                    !Header(editor).Contains("Применено") && Apply(editor).IsEnabled,
+                    "the inactive assignment must appear selected and pending in the editor");
+                UnifiedServersTests.Capture(shell, $"windows-overlaps-switch-{prefix}.png");
+                service.FailNext = true;
+                Click(Apply(editor));
+                await WaitForOverlapStatus(editor, "Локальная служба не подтвердила применение");
+                Check(Header(editor).Contains("В черновике") && Apply(editor).IsEnabled &&
+                    model.PlanAppliedRoutes()!.Conflicts.Single().Lists != lists,
+                    "a rejected switch changed the confirmed routing mode or disabled retry");
+                Back(editor);
+                await Layout(shell);
+                Check(newButton.IsVisible, "the overview lost the pending assignment after a rejected switch");
+                Click(newButton);
+                await Layout(shell);
+                Click(Apply(editor));
+                await WaitForOverlapStatus(editor, "Маршруты сохранены.");
+                Check(Header(editor).Contains("Применено") && model.PlanAppliedRoutes()!.Conflicts.Single().Lists == lists,
+                    "the confirmed switch did not activate the target mode's saved choice");
+                Back(editor);
+                await Layout(shell);
+                Check(!newButton.IsVisible && (await settings.LoadAsync()).Choices?.Items.Length == 2,
+                    "applying the switch should update the overview and preserve the inactive choice");
+            }
+        }
+        finally { shell.Close(); }
+
+        model = await OpenAsync(service, settings, dialogs);
+        Check(model.HasAppliedLag && !model.HasUnsavedNetworkDraft && model.ApplyConfigurationCommand.CanExecute(null) &&
+            model.PlanAppliedRoutes()!.Conflicts.Single().Selected == FirstId,
+            "reopening while connected must keep the confirmed destination and enable retry of the saved selection");
+        shell = new MainWindow(model, new NotificationCenter(), dialogs);
+        try
+        {
+            shell.Show();
+            await Layout(shell);
+            Click((RadioButton)shell.FindName("NavRoutes"));
+            await Layout(shell);
+            var editor = (RoutingEditor)shell.FindName("RoutesPanel");
+            var summary = (TextBlock)editor.FindName("ManualOverlapSummary");
+            Check(summary.Text.Contains("Будет заблокирован · 1") && !summary.Text.Contains("Заблокирован до назначения сервера"),
+                "the overview counted a saved block as active before acknowledgment");
+            Click((Button)editor.FindName("ManualAllOverlaps"));
+            await Layout(shell);
+            Check(Picker(editor).SelectedIndex == 2 && Header(editor).Contains("Сохранено, ждёт применения") &&
+                Header(editor).Contains("Действует: Хельсинки") && Header(editor, "fresh.exe").Contains("Будет заблокирован") &&
+                Apply(editor).IsEnabled,
+                "the editor hid the current destination or the saved retry after reopen");
+            UnifiedServersTests.Capture(shell, "windows-overlaps-reopened.png");
+            Click(Apply(editor));
+            await WaitForOverlapStatus(editor, "Маршруты сохранены.");
+            Check(Header(editor).Contains("Применено") && Header(editor, "fresh.exe").Contains("Заблокирован до назначения сервера") &&
+                !model.HasAppliedLag && model.PlanAppliedRoutes()!.Conflicts.Single(row => row.Area == area).Selected == SecondId,
+                "the acknowledged retry did not update the open editor or clear the applied lag");
+            UnifiedServersTests.Capture(shell, "windows-overlaps-confirmed.png");
+            Console.WriteLine("MIGA-53 Windows confirmed routing modes, save-only and retry passed");
+        }
+        finally { shell.Close(); }
+
+        static IEnumerable<DependencyObject> OverlapElements(RoutingEditor editor) =>
+            Program.VisualDescendants((Panel)editor.FindName("OverlapView"));
+        static ComboBox Picker(RoutingEditor editor) => OverlapElements(editor).OfType<ComboBox>().Single(box =>
+            System.Windows.Automation.AutomationProperties.GetName(box) == "Сервер для shared.exe");
+        static string Header(RoutingEditor editor, string area = "shared.exe") => OverlapElements(editor).OfType<Expander>()
+            .Select(row => row.Header is TextBlock text ? text.Text : (string)row.Header)
+            .Single(header => header.StartsWith(area + " ·", StringComparison.Ordinal));
+        static Button Apply(RoutingEditor editor) => OverlapElements(editor).OfType<Button>().Single(button => Equals(button.Content, "Применить (1)"));
+        static void Back(RoutingEditor editor) => Click(OverlapElements(editor).OfType<Button>().Single(button =>
+            System.Windows.Automation.AutomationProperties.GetName(button) == "Назад к правилам"));
     }
 
     internal static async Task CheckDisjointOverlapSelectionAsync(string directory)
@@ -1222,11 +1372,19 @@ internal static class RoutingEditTests
     }
 
     private static Task Layout(Window window) => window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle).Task;
-    private static async Task Wait(Func<bool> done)
+    private static Task WaitForOverlapStatus(DependencyObject screen, string expected, bool exact = false)
+    {
+        if (screen is RoutingEditor editor) screen = (Panel)editor.FindName("OverlapView");
+        IEnumerable<string> Texts() => Program.VisualDescendants(screen).OfType<TextBlock>().Select(text => text.Text);
+        return Wait(() => Texts().Any(text => exact ? text == expected : text.StartsWith(expected, StringComparison.Ordinal)),
+            () => $"Expected '{expected}'. Visible overlap text: {string.Join(" | ", Texts().Where(text => text.Length > 0).Take(40))}");
+    }
+
+    private static async Task Wait(Func<bool> done, Func<string>? details = null)
     {
         var timeout = DateTime.UtcNow.AddSeconds(5);
         while (!done() && DateTime.UtcNow < timeout) await Task.Delay(15);
-        Check(done(), "WPF action timed out");
+        if (!done()) throw new InvalidOperationException("WPF action timed out. " + details?.Invoke());
     }
 
     private static void Capture(Window window, string file)
@@ -1252,25 +1410,31 @@ internal static class RoutingEditTests
 
     public class Dialogs : DispatchProxy
     {
+        public UnsavedChangesDecision CloseDecision { get; set; } = UnsavedChangesDecision.Discard;
+
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            if (method?.Name == nameof(IDialogService.ShowUnsavedChangesDialog)) return UnsavedChangesDecision.Discard;
+            if (method?.Name == nameof(IDialogService.ShowUnsavedChangesDialog)) return CloseDecision;
             return method?.ReturnType == typeof(bool) ? true : null;
         }
     }
 
     private sealed class Runtime(ServiceControllerStatus status, ClientConfigService config) : ILocalServiceManager
     {
+        private string? _appliedRevision = status == ServiceControllerStatus.Running
+            ? Task.Run(config.ReadSnapshotAsync).GetAwaiter().GetResult().Revision : null;
         public bool FailNext { get; set; }
         public List<ClientConfig> Applied { get; } = [];
         public ClientConfig? StartedConfig { get; private set; }
         public ServiceControllerStatus? GetStatus() => status;
-        public async Task<bool> HasAppliedConfigurationAsync(string path, string revision) =>
-            status == ServiceControllerStatus.Running && (await config.ReadSnapshotAsync()).Revision == revision;
+        public Task<bool> HasAppliedConfigurationAsync(string path, string revision) =>
+            Task.FromResult(status == ServiceControllerStatus.Running && _appliedRevision == revision);
         public void Start()
         {
             if (FailNext) { FailNext = false; throw new IOException("simulated reconnect failure"); }
-            StartedConfig = config.ReadSnapshotAsync().GetAwaiter().GetResult().Config;
+            var snapshot = config.ReadSnapshotAsync().GetAwaiter().GetResult();
+            StartedConfig = snapshot.Config;
+            _appliedRevision = snapshot.Revision;
             status = ServiceControllerStatus.Running;
         }
         public void Stop() => status = ServiceControllerStatus.Stopped;
@@ -1281,6 +1445,7 @@ internal static class RoutingEditTests
             var snapshot = await config.ReadSnapshotAsync();
             Check(snapshot.Revision == revision, "sent wrong revision");
             if (FailNext) { FailNext = false; throw new OperationCanceledException(); }
+            _appliedRevision = snapshot.Revision;
             Applied.Add(snapshot.Config);
         }
     }

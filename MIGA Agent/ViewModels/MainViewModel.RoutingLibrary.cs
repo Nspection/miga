@@ -8,6 +8,8 @@ public partial class MainViewModel
 {
     private RoutingState? _routingState;
     private RoutingChoices? _routingChoices;
+    private ClientConfig? _plannedAppliedRouting;
+    private RulePlan? _appliedRoutingPlan;
 
     private sealed record RoutingDraft(string Base, ClientConfig Config);
 
@@ -61,8 +63,31 @@ public partial class MainViewModel
     }
 
     internal RoutingChoices? StagedRoutingChoices => _routingChoices;
-    internal RoutingChoices? AppliedRoutingChoices => _effectiveConfig?.Choices;
-    internal RulePlan? PlanAppliedRoutes() => _effectiveConfig is { } config ? RulePlan.Create(config) : null;
+    internal IEnumerable<RoutingChoice> SavedActiveRoutingChoices => _effectiveConfig is { RoutingMode: "split" } saved
+        ? (saved.Choices?.Items ?? []).Where(choice => choice.Lists == (saved.RoutingState?.Enabled ?? saved.RuleLists.Count > 0))
+        : [];
+    private ClientConfig? AppliedRoutingConfig => _appliedNetwork ??
+        (_localState == System.ServiceProcess.ServiceControllerStatus.Running ? null : _effectiveConfig);
+
+    internal RulePlan? PlanAppliedRoutes()
+    {
+        var config = AppliedRoutingConfig;
+        if (!ReferenceEquals(_plannedAppliedRouting, config))
+        {
+            _plannedAppliedRouting = config;
+            _appliedRoutingPlan = config == null ? null : RulePlan.Create(config);
+        }
+        return _appliedRoutingPlan;
+    }
+
+    internal ClientConfig OverlapFallbackSnapshot()
+    {
+        var snapshot = RoutingSnapshot();
+        var applied = AppliedRoutingConfig;
+        snapshot.WorkingRoutes = applied?.WorkingRoutes;
+        snapshot.WorkingDomainBlocks = applied?.WorkingDomainBlocks;
+        return snapshot;
+    }
 
     internal async Task<bool> ApplyRoutingChoicesAsync(RoutingChoices choices)
     {

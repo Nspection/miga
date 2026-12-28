@@ -181,11 +181,10 @@ namespace MIGA_Agent.ViewModels
         {
             try
             {
-                await LoadClientConfigAsync();
                 _appliedNetwork = NetworkAppliedState.Load(_configService.ConfigFilePath);
-                // F10: the applied cache is loaded AFTER the initial UpdatePendingEdits; notify
-                // so an applied-lag is visible immediately at startup, not after the next edit.
-                RaisePendingStateChanged();
+                var snapshot = await _configService.ReadSnapshotAsync();
+                ShowClientConfig(LoadRoutingDraft(snapshot.Config) ?? snapshot.Config, snapshot.Config);
+                _legacyAdministrationProfiles = LegacyAdministrationProfiles.Load(_configService.ConfigFilePath, snapshot);
                 await RecoverAccessJournalAsync();
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("не установлена"))
@@ -203,17 +202,27 @@ namespace MIGA_Agent.ViewModels
             await UpdateServiceStatusAsync();
             if (_localState == ServiceControllerStatus.Running)
             {
+                await RefreshAppliedNetworkFromReceiptAsync();
                 _runningRoutingMode = await _localService.ReadAppliedRoutingModeAsync(_configService.ConfigFilePath);
                 NotifyHomeStatus();
                 await RefreshHomeSessionAsync();
             }
+            RaisePendingStateChanged();
         }
 
-        private async Task LoadClientConfigAsync()
+        private async Task RefreshAppliedNetworkFromReceiptAsync()
         {
-            var snapshot = await _configService.ReadSnapshotAsync();
-            ShowClientConfig(LoadRoutingDraft(snapshot.Config) ?? snapshot.Config, snapshot.Config);
-            _legacyAdministrationProfiles = LegacyAdministrationProfiles.Load(_configService.ConfigFilePath, snapshot);
+            try
+            {
+                var snapshot = await _configService.ReadSnapshotAsync();
+                if (snapshot.Revision is { } revision &&
+                    await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, revision))
+                    RecordAppliedNetwork(snapshot.Config);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+            {
+                System.Diagnostics.Trace.TraceWarning("Could not read the applied network receipt: {0}", error.Message);
+            }
         }
 
         private void ShowClientConfig(ClientConfig config, ClientConfig? persisted = null, bool offerSplit = false)
@@ -753,7 +762,8 @@ namespace MIGA_Agent.ViewModels
                 try
                 {
                     var loaded = await _configService.ReadSnapshotAsync();
-                    if (revision is null || loaded.Revision == revision)
+                    if (loaded.Revision is { } loadedRevision && (loadedRevision == revision || revision == null &&
+                        await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, loadedRevision)))
                     {
                         RecordAppliedNetwork(loaded.Config);
                     }
@@ -773,6 +783,8 @@ namespace MIGA_Agent.ViewModels
         private void RecordAppliedNetwork(ClientConfig config)
         {
             _appliedNetwork = CloneConfig(config);
+            _appliedNetwork.WorkingRoutes = config.WorkingRoutes;
+            _appliedNetwork.WorkingDomainBlocks = config.WorkingDomainBlocks;
             NetworkAppliedState.Save(_configService.ConfigFilePath, _appliedNetwork);
         }
 

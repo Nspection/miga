@@ -414,7 +414,10 @@ public partial class MainViewModel
                         if (reconnect || stopWithoutRoute && _localState == ServiceControllerStatus.Stopped)
                             _exchangeNeedsReload = !await RestartTunnelAsync(priorRevision);
                         else if (_localState == ServiceControllerStatus.Running)
+                        {
                             _exchangeNeedsReload = !await ReloadLocalServiceAsync(expectedRevision: priorRevision, reportOutcome: false);
+                            if (!_exchangeNeedsReload) RecordAppliedNetwork(previous.Config);
+                        }
                     }
                     ApplyPreparedError = "Локальная служба не подтвердила применение. Правки остались в открытом окне.";
                     if (reportRoutingErrors) _dialogService.ShowWarning(ApplyPreparedError);

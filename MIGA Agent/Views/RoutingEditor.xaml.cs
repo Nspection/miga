@@ -46,6 +46,7 @@ public partial class RoutingEditor : UserControl
         _drafts.Clear();
         _overlapDrafts.Clear();
         _fallbacksForPlan = null;
+        _fallbacksForAppliedPlan = null;
         _overlapFallbacks.Clear();
         _inputContext = null;
         _model = e.NewValue as MainViewModel;
@@ -89,7 +90,11 @@ public partial class RoutingEditor : UserControl
             RefreshServers();
         }
         else if (IsVisible && e.PropertyName == nameof(MainViewModel.RouteClientProfiles)) RefreshServers();
-        else if (IsVisible && e.PropertyName == nameof(MainViewModel.HasPendingVpnChanges)) RefreshOverlapActions();
+        else if (IsVisible && e.PropertyName == nameof(MainViewModel.HasPendingVpnChanges))
+        {
+            RefreshOverlapActions();
+            _refreshOpenOverlaps?.Invoke();
+        }
     }
 
     internal void ShowProfile(string profileKey)
