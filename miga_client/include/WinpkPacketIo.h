@@ -28,8 +28,8 @@ public:
         decltype(&SetPacketEvent) setEvent = &SetPacketEvent;
         decltype(&GetAdapterPacketQueueSize) queueSize = &GetAdapterPacketQueueSize;
         decltype(&ReadPackets) read = &ReadPackets;
-        decltype(&SendPacketsToAdaptersUnsorted) send = &SendPacketsToAdaptersUnsorted;
-        decltype(&SendPacketsToMstcpUnsorted) receive = &SendPacketsToMstcpUnsorted;
+        decltype(&SendPacketsToAdapter) send = &SendPacketsToAdapter;
+        decltype(&SendPacketsToMstcp) receive = &SendPacketsToMstcp;
         decltype(&GetAdaptersAddresses) addresses = &GetAdaptersAddresses;
         decltype(&GetBestRoute2) route = &GetBestRoute2;
         decltype(&GetIpNetEntry2) neighbor = &GetIpNetEntry2;
@@ -144,7 +144,7 @@ public:
                 owner.reading_ = false;
                 owner.activeFrame_ = nullptr;
                 owner.activeLength_ = 0;
-                owner.sendCount_ = 0;
+                owner.pendingSend_.count = 0;
             }
         } scope{*this};
         reading_ = true;
@@ -172,15 +172,17 @@ public:
         if (!MakeRoom(context.Outbound)) return SendResult::Failed;
         if (borrow) PrepareFrame(*frame, size, context.Outbound);
         else {
-            frame = &frames_->send[sendCount_];
+            frame = &frames_->send[pendingSend_.count];
             if (!Materialize(*frame, bytes, size, context, context.Outbound)) return SendResult::Rejected;
         }
-        pendingSend_[sendCount_++] = frame;
+        pendingSend_.packets[pendingSend_.count++].Buffer = frame;
         return SendResult::Queued;
     }
 
 private:
     bool VisitFrames(DWORD count, Clock::time_point observed, auto& dispatch, bool& received, bool& stopped) {
+        LARGE_INTEGER timestamp{};
+        QueryPerformanceCounter(&timestamp);
         for (DWORD i = 0; i < count; ++i) {
             auto& frame = frames_->receive[i];
             if (frame.m_Length < 14 || frame.m_Length > sizeof(frame.m_IBuffer) || frame.m_8021q ||
@@ -219,8 +221,6 @@ private:
                     }
                 }
             }
-            LARGE_INTEGER timestamp{};
-            QueryPerformanceCounter(&timestamp);
             PacketContext context{};
             context.Timestamp = timestamp.QuadPart;
             context.Network.IfIdx = binding_.index;
@@ -264,28 +264,28 @@ public:
             v2::Bytes icmp;
             if (!v2::FragmentInner(bytes, size, parts, icmp, binding_.mtu) ||
                 parts.empty() || parts.size() > Capacity) return SendResult::Rejected;
-            std::array<PINTERMEDIATE_BUFFER, Capacity> fragments;
+            Request request(binding_.adapter, static_cast<DWORD>(parts.size()));
             const auto outbound = contexts[0].Outbound;
             for (size_t i = 0; i < parts.size(); ++i) {
                 if (!Materialize(frames_->send[i], parts[i].data(), parts[i].size(), contexts[0], outbound))
                     return SendResult::Rejected;
-                fragments[i] = &frames_->send[i];
+                request.packets[i].Buffer = &frames_->send[i];
             }
-            return Submit(fragments.data(), static_cast<DWORD>(parts.size()), outbound, submitted)
+            return Submit(request, outbound, submitted)
                 ? SendResult::Sent : SendResult::Failed;
         }
         const bool outbound = contexts[0].Outbound;
-        std::array<PINTERMEDIATE_BUFFER, Capacity> batch;
+        Request request(binding_.adapter, static_cast<DWORD>(count));
         size_t offset = 0;
         for (size_t i = 0; i < count; ++i) {
             const auto length = Ipv4BatchPacketLength(bytes, size, offset);
             if (!length || !Materialize(frames_->send[i], bytes + offset, length, contexts[i], outbound))
                 return SendResult::Rejected;
-            batch[i] = &frames_->send[i];
+            request.packets[i].Buffer = &frames_->send[i];
             offset += length;
         }
         if (offset != size) return SendResult::Rejected;
-        return Submit(batch.data(), static_cast<DWORD>(count), outbound, submitted) ? SendResult::Sent : SendResult::Failed;
+        return Submit(request, outbound, submitted) ? SendResult::Sent : SendResult::Failed;
     }
 
 private:
@@ -321,8 +321,7 @@ private:
     bool modeAttempted_ = false, modeOwned_ = false, eventOwned_ = false;
     bool activated_ = false, readRetry_ = false;
     std::unique_ptr<Buffers> frames_;
-    std::array<PINTERMEDIATE_BUFFER, Capacity> pendingSend_;
-    DWORD sendCount_ = 0;
+    Request pendingSend_{nullptr, 0};
     bool reading_ = false, sendOutbound_ = false, sent_ = false;
     INTERMEDIATE_BUFFER* activeFrame_ = nullptr;
     size_t activeLength_ = 0;
@@ -477,7 +476,7 @@ private:
     }
 
     bool MakeRoom(bool outbound) {
-        if (sendCount_ && (sendCount_ == Capacity || sendOutbound_ != outbound) && !Flush()) return false;
+        if (pendingSend_.count && (pendingSend_.count == Capacity || sendOutbound_ != outbound) && !Flush()) return false;
         sendOutbound_ = outbound;
         return true;
     }
@@ -485,20 +484,24 @@ private:
     bool QueueFrame(INTERMEDIATE_BUFFER& frame, bool outbound) {
         if (!MakeRoom(outbound)) return false;
         frame.m_hAdapter = binding_.adapter;
-        pendingSend_[sendCount_++] = &frame;
+        pendingSend_.packets[pendingSend_.count++].Buffer = &frame;
         return true;
     }
 
     bool Flush() {
-        const auto count = std::exchange(sendCount_, 0);
-        return !count || Submit(pendingSend_.data(), count, sendOutbound_);
+        if (!pendingSend_.count) return true;
+        const bool sent = Submit(pendingSend_, sendOutbound_);
+        pendingSend_.count = 0;
+        return sent;
     }
 
-    bool Submit(PINTERMEDIATE_BUFFER* packets, DWORD count, bool outbound, Clock::time_point* submitted = nullptr) {
+    bool Submit(Request& request, bool outbound, Clock::time_point* submitted = nullptr) {
         const auto fn = outbound ? api.send : api.receive;
-        DWORD completed = 0;
+        request.adapter = binding_.adapter;
         if (submitted) *submitted = Clock::now();
-        const bool success = fn(driver_, packets, count, &completed) && completed == count;
+        // The adapter-bound send IOCTL has no output buffer. FALSE leaves
+        // packet acceptance unknown, so the request must never be retried.
+        const bool success = fn(driver_, request.Native()) != FALSE;
         if (success) sent_ = true;
         return success;
     }

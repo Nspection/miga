@@ -74,13 +74,15 @@ struct MockWinpk {
             }
             return TRUE;
         };
-        api.receive = [](HANDLE, PINTERMEDIATE_BUFFER* frames, DWORD count, DWORD* sent) -> BOOL {
-            assert(count == 1 && frames[0]->m_hAdapter == adapter);
-            assert(frames[0]->m_Length == 34 && frames[0]->m_dwDeviceFlags == PACKET_FLAG_ON_RECEIVE);
-            assert(frames[0]->m_IBuffer[6] == 4 && frames[0]->m_IBuffer[12] == 8 && frames[0]->m_IBuffer[14] == 0x45);
+        api.receive = [](HANDLE, PETH_M_REQUEST request) -> BOOL {
+            assert(request->dwPacketsNumber == 1 && request->hAdapterHandle == adapter);
+            assert(request->dwPacketsSuccess == 0);
+            auto* frame = request->EthPacket[0].Buffer;
+            assert(frame->m_hAdapter == adapter);
+            assert(frame->m_Length == 34 && frame->m_dwDeviceFlags == PACKET_FLAG_ON_RECEIVE);
+            assert(frame->m_IBuffer[6] == 4 && frame->m_IBuffer[12] == 8 && frame->m_IBuffer[14] == 0x45);
             ++sends;
-            *sent = complete ? count : 0;
-            return TRUE;
+            return complete ? TRUE : FALSE;
         };
         return api;
     }
@@ -148,7 +150,7 @@ struct MockWinpkBatch {
     static inline std::vector<std::vector<unsigned>> writes;
     static inline DWORD available = 0;
     static inline unsigned reads = 0, queueQueries = 0;
-    static inline bool partial = false, rawFrame = false;
+    static inline bool fail = false, rawFrame = false;
 
     static WinpkPacketIo::Api Api() {
         auto api = MockWinpk::Api();
@@ -181,19 +183,20 @@ struct MockWinpkBatch {
             return TRUE;
         };
         api.queueSize = [](HANDLE, HANDLE, DWORD* queued) -> BOOL { ++queueQueries; *queued = 0; return TRUE; };
-        api.send = [](HANDLE, PINTERMEDIATE_BUFFER* frames, DWORD size, DWORD* sent) -> BOOL {
-            return Submit(frames, size, sent, PACKET_FLAG_ON_SEND);
+        api.send = [](HANDLE, PETH_M_REQUEST request) -> BOOL {
+            return Submit(request, PACKET_FLAG_ON_SEND);
         };
-        api.receive = [](HANDLE, PINTERMEDIATE_BUFFER* frames, DWORD size, DWORD* sent) -> BOOL {
-            return Submit(frames, size, sent, PACKET_FLAG_ON_RECEIVE);
+        api.receive = [](HANDLE, PETH_M_REQUEST request) -> BOOL {
+            return Submit(request, PACKET_FLAG_ON_RECEIVE);
         };
         return api;
     }
 
-    static BOOL Submit(PINTERMEDIATE_BUFFER* frames, DWORD size, DWORD* sent, DWORD direction) {
+    static BOOL Submit(PETH_M_REQUEST request, DWORD direction) {
+        assert(request->hAdapterHandle == MockWinpk::adapter && request->dwPacketsSuccess == 0);
         auto& ids = writes.emplace_back();
-        for (DWORD i = 0; i < size; ++i) {
-            const auto* frame = frames[i];
+        for (DWORD i = 0; i < request->dwPacketsNumber; ++i) {
+            const auto* frame = request->EthPacket[i].Buffer;
             assert(frame->m_dwDeviceFlags == direction && frame->m_hAdapter == MockWinpk::adapter);
             if (rawFrame) {
                 assert(frame->m_IBuffer[13] == 6 && frame->m_Flags == 0x35 && frame->m_Reserved[0] == 17);
@@ -204,8 +207,7 @@ struct MockWinpkBatch {
             else assert(std::find(captured.begin(), captured.end(), frame) == captured.end());
             ids.push_back(id);
         }
-        *sent = partial ? size - 1 : size;
-        return TRUE;
+        return fail ? FALSE : TRUE;
     }
 };
 
@@ -218,9 +220,12 @@ void WinpkBatchTests() {
     MockWinpkBatch::available = 5;
     assert(SetEvent(MockWinpk::activeEvent));
     bool received = false;
+    int64_t batchTimestamp = 0;
     assert(io.Read([&](uint8_t* ip, size_t length, PacketContext context, auto) {
         assert(io.Queue(ip, length, context) == Result::Queued);
         const auto id = ip[5];
+        if (id == 1) batchTimestamp = context.Timestamp;
+        assert(batchTimestamp && context.Timestamp == batchTimestamp);
         if (id < 3) assert(!io.Sent() && MockWinpkBatch::writes.empty());
         if (id == 3) assert((MockWinpkBatch::writes == Batches{{1, 2}}));
         if (id == 5) {
@@ -246,7 +251,7 @@ void WinpkBatchTests() {
     assert((MockWinpkBatch::writes == Batches{{1, 2}}));
 
     MockWinpkBatch::writes.clear();
-    MockWinpkBatch::partial = true;
+    MockWinpkBatch::fail = true;
     assert(SetEvent(MockWinpk::activeEvent));
     assert(!io.Read(queue, received));
     assert((MockWinpkBatch::writes == Batches{{1, 2}}));
@@ -259,7 +264,7 @@ void WinpkBatchTests() {
     assert(MockWinpkBatch::queueQueries == lastQueries + 1 && MockWinpkBatch::reads == lastReads + 1);
     assert((MockWinpkBatch::writes == Batches{{1, 2}}));
     MockWinpkBatch::writes.clear();
-    MockWinpkBatch::partial = false;
+    MockWinpkBatch::fail = false;
     MockWinpkBatch::rawFrame = true;
     MockWinpkBatch::available = 1;
     assert(SetEvent(MockWinpk::activeEvent));
