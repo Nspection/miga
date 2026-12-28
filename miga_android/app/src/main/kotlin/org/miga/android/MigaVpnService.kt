@@ -54,6 +54,7 @@ class MigaVpnService : VpnService() {
     private val history = lazy { SyntheticHistory(applicationContext) }
     private val syntheticHistory by history
     private var poolCaptured = false
+    private var syntheticDnsEnabled = false
     private var engine: MultiTunnelEngine? = null
     private var auxiliaryDnsTcp: AuxiliaryDnsTcpClient? = null
     private var eventDispatcher: ServerEventDispatcher? = null
@@ -299,18 +300,17 @@ class MigaVpnService : VpnService() {
         }
     }
 
-    private fun prepareCapture(settings: SessionSettings): PreparedCapture {
+    private fun prepareCapture(settings: SessionSettings, syntheticPoolAvailable: Boolean? = null): PreparedCapture {
         val builder = Builder().setSession("M.I.G.A.").setMtu(TunnelPacketLimits.TUN_MTU)
-            .setBlocking(false).addAddress("10.254.83.2", 32).addDnsServer("1.1.1.1")
+            .setBlocking(false).addAddress(TUN_IPV4_ADDRESS, 32).addDnsServer("1.1.1.1")
             .setUnderlyingNetworks(null)
         // Always capture public IPv6 for apps covered by this VPN, even before
         // the server is ready. The engine gates selected packets on capability.
-        builder.addAddress("fd53:4d49:4741:1::2", 128).addRoute("2000::", 3)
+        builder.addAddress(TUN_IPV6_ADDRESS, 128).addRoute("2000::", 3)
         for (route in PublicRoutes.publicCidrs()) builder.addRoute(route.address.toAddress(), route.prefix)
-        // Keep stale addresses under capture in every mode without changing the app allowlist.
-        val capturePool = syntheticHistory.hasReservations ||
-            settings.domainRules.isNotEmpty() && poolAvailable(getSystemService(ConnectivityManager::class.java))
-        if (capturePool) builder.addRoute("198.18.0.0", 15).addRoute("fd53:4d49:4741:24::", 64)
+        val hasDomainRules = settings.domainRules.isNotEmpty()
+        val available = syntheticPoolAvailable ?: (hasDomainRules && poolAvailable(getSystemService(ConnectivityManager::class.java)))
+        val capturePool = shouldCaptureSyntheticPool(available, hasDomainRules, syntheticHistory.hasReservations)
         val installedPackages = packageManager.getInstalledApplications(0).associate { it.packageName to it.uid }
         val assignments = settings.captureAssignments(installedPackages)
         val captured = assignments.toMutableMap()
@@ -325,6 +325,21 @@ class MigaVpnService : VpnService() {
         }
         val uidProfiles = assignedUidProfiles(captured, installedPackages)
         return PreparedCapture(builder, uidProfiles.toMap(), installedPackages.filterKeys { it in captured }, capturePool)
+    }
+
+    private fun establishPreparedCapture(prepared: PreparedCapture): Pair<ParcelFileDescriptor, Boolean> {
+        val pauseDns = !prepared.capturePool && syntheticDnsEnabled
+        if (pauseDns) updateSyntheticDns(false)
+        // A DNS worker may have reserved its first slot while the builder was being prepared.
+        val capturePool = prepared.capturePool || syntheticHistory.hasReservations
+        try {
+            if (capturePool) prepared.builder.addRoute("198.18.0.0", 15).addRoute("fd53:4d49:4741:24::", 64)
+            val replacement = prepared.builder.establish() ?: throw EstablishNullException()
+            return replacement to capturePool
+        } catch (failure: Exception) {
+            if (pauseDns) updateSyntheticDns(poolCaptured && poolAvailable(getSystemService(ConnectivityManager::class.java)))
+            throw failure
+        }
     }
 
     private fun mayKeepTransport(previous: SessionSettings, next: SessionSettings): Boolean {
@@ -376,10 +391,10 @@ class MigaVpnService : VpnService() {
     private fun installCapture(settings: SessionSettings, prepared: PreparedCapture, id: String, token: Long,
                                transport: ProtocolTransport, delivery: ServerEventDispatcher) {
         val previousTun = checkNotNull(tun)
-        val replacement = prepared.builder.establish() ?: error("VPN TUN was not established")
+        val (replacement, capturePool) = establishPreparedCapture(prepared)
         tun = replacement
         previousTun.close()
-        poolCaptured = prepared.capturePool
+        poolCaptured = capturePool
         val created = createEngine(settings, prepared.uidProfiles, delivery)
         created.attach(ServerTransport(id, token, transport.lease(), transport, settings.profiles.getValue(id).serverIp))
         if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created) { socket -> protect(socket) }
@@ -395,7 +410,7 @@ class MigaVpnService : VpnService() {
         if (settings.captureMode == CaptureMode.PUBLIC_IPV4_RULES)
             check(DirectSupport.available(this)) { "DIRECT native library is missing for this ABI" }
         ensureForeground()
-        val replacement = prepared.builder.establish() ?: throw EstablishNullException()
+        val (replacement, capturePool) = establishPreparedCapture(prepared)
         val cleanup = if (tun != null) release(keepForeground = true) else null
         tun = replacement
         check(cleanup == null) { cleanup.orEmpty() }
@@ -427,7 +442,7 @@ class MigaVpnService : VpnService() {
             }
         })
         eventDispatcher = delivery
-        poolCaptured = prepared.capturePool
+        poolCaptured = capturePool
         val created = createEngine(settings, prepared.uidProfiles, delivery)
         if (settings.domainRules.isNotEmpty()) auxiliaryDnsTcp = AuxiliaryDnsTcpClient(created) { socket -> protect(socket) }
         val scheduler = RetryScheduler { delay, task ->
@@ -550,6 +565,7 @@ class MigaVpnService : VpnService() {
                 if (generation != session) return
                 val now = SystemClock.elapsedRealtime()
                 safeConnectionEvent {
+                    // getAllNetworks also checks visible VPNs outside the physical-network callback.
                     refreshSyntheticCapture(manager, session, networkChanged = false)
                     if (generation != session) return@safeConnectionEvent
                     ranks.keys.forEach(::measure)
@@ -588,23 +604,22 @@ class MigaVpnService : VpnService() {
     private fun refreshSyntheticCapture(manager: ConnectivityManager, session: Long, networkChanged: Boolean = true) {
         if (generation != session) return
         val settings = installed ?: return
-        val previousEngine = engine ?: return
+        if (engine == null) return
         val hasDomainRules = settings.domainRules.isNotEmpty()
-        if (!networkChanged && (poolCaptured || !hasDomainRules)) return
-        val available = poolAvailable(manager)
-        if (!networkChanged && !available) return
-        reconcileSyntheticCapture(poolCaptured, available, hasDomainRules, previousEngine::networkChanged) {
+        if (!networkChanged && !poolCaptured && !hasDomainRules) return
+        val availability = syntheticPoolAvailability(manager)
+        reconcileSyntheticCapture(poolCaptured, availability, hasDomainRules, syntheticDnsEnabled, networkChanged,
+            hasReservations = { syntheticHistory.hasReservations }, updateDns = ::updateSyntheticDns) {
             val previousTun = tun
             try {
-                // VPN routes are fixed at establish(). Recheck the physical routes while
-                // preparing the replacement and keep the same applied settings.
-                val prepared = prepareCapture(settings)
-                if (prepared.capturePool) install(settings, prepared)
+                // VPN routes are fixed at establish(). Keep the applied settings and app allowlist.
+                val prepared = prepareCapture(settings, availability == SyntheticPoolAvailability.AVAILABLE)
+                if (prepared.capturePool != poolCaptured) install(settings, prepared)
             } catch (failure: Exception) {
                 if (generation != session || tun !== previousTun) throw failure
                 // The old capture is still active with synthetic DNS disabled. Retry
                 // on the next network event or the existing periodic connection check.
-                Log.w("MigaVpnService", "Synthetic DNS capture recovery failed", failure)
+                Log.w("MigaVpnService", "Synthetic DNS capture update failed", failure)
             }
         }
     }
@@ -640,10 +655,15 @@ class MigaVpnService : VpnService() {
             exchangeEcho = { request -> exchangeDirectEcho(this, request) },
             syntheticSlots = syntheticHistory,
             auxiliaryDnsTcp = { query -> auxiliaryDnsTcp?.submit(query) })
-        created.networkChanged(poolCaptured && poolAvailable(manager))
         engine = created
+        updateSyntheticDns(poolCaptured && poolAvailable(manager))
         created.start()
         return created
+    }
+
+    private fun updateSyntheticDns(enabled: Boolean) {
+        engine?.networkChanged(enabled)
+        syntheticDnsEnabled = enabled
     }
 
     internal fun readyPath3(id: String): Pair<Network, Long>? =
@@ -657,7 +677,7 @@ class MigaVpnService : VpnService() {
         if (!force && !transport.updatePhysicalPath(network, path)) return true
         if (!transport.canRebind()) return false
         return try {
-            engine?.networkChanged(poolCaptured && poolAvailable(getSystemService(ConnectivityManager::class.java)))
+            updateSyntheticDns(poolCaptured && poolAvailable(getSystemService(ConnectivityManager::class.java)))
             transport.rebind(network, path)
             true
         } catch (ex: Exception) {
@@ -809,6 +829,7 @@ class MigaVpnService : VpnService() {
         oldControllers.forEach { runCatching { it.close() }.onFailure { ex -> problems.add("transport ${ex.javaClass.simpleName}") } }
         runCatching { engine?.close() }.onFailure { problems.add("engine ${it.javaClass.simpleName}") }
         engine = null
+        syntheticDnsEnabled = false
         captureMode = CaptureMode.ASSIGNED_APPS
         VpnState.updateDirectState(null)
         val original = tun

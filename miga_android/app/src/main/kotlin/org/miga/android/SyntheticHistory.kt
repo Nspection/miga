@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import org.miga.core.SyntheticPool
 import org.miga.core.SyntheticSlots
+import java.net.InetAddress
 import java.security.MessageDigest
 
 /** Local tombstones only. Never store a DNS answer, server, profile or UID.
@@ -45,27 +46,55 @@ internal class SyntheticHistory(context: Context) : SyntheticSlots {
     }
 }
 
-internal fun reconcileSyntheticCapture(captured: Boolean, available: Boolean, hasDomainRules: Boolean,
-                                       updateDns: (Boolean) -> Unit, restoreCapture: () -> Unit) {
-    updateDns(captured && available)
-    if (!captured && available && hasDomainRules) restoreCapture()
+internal fun shouldCaptureSyntheticPool(available: Boolean, hasDomainRules: Boolean, hasReservations: Boolean): Boolean =
+    hasReservations || available && hasDomainRules
+
+internal enum class SyntheticPoolAvailability { AVAILABLE, CONFLICT, UNKNOWN }
+
+internal fun reconcileSyntheticCapture(captured: Boolean, availability: SyntheticPoolAvailability, hasDomainRules: Boolean,
+                                       dnsEnabled: Boolean, networkChanged: Boolean,
+                                       hasReservations: () -> Boolean, updateDns: (Boolean) -> Unit,
+                                       replaceCapture: () -> Unit) {
+    val available = availability == SyntheticPoolAvailability.AVAILABLE
+    val enableDns = captured && available
+    if (networkChanged || dnsEnabled != enableDns) updateDns(enableDns)
+    // A network can disappear between snapshots, including during TUN replacement.
+    if (availability == SyntheticPoolAvailability.UNKNOWN) return
+    // Disabling DNS waits for in-flight answers. Read history after that barrier.
+    val shouldCapture = shouldCaptureSyntheticPool(available, hasDomainRules, hasReservations())
+    if (captured != shouldCapture) replaceCapture()
 }
 
+internal const val TUN_IPV4_ADDRESS = "10.254.83.2"
+internal const val TUN_IPV6_ADDRESS = "fd53:4d49:4741:1::2"
+private val tunAddresses = listOf(TUN_IPV4_ADDRESS, TUN_IPV6_ADDRESS).map(InetAddress::getByName)
+
 @Suppress("DEPRECATION")
-internal fun poolAvailable(manager: ConnectivityManager): Boolean = runCatching {
+internal fun syntheticPoolAvailability(manager: ConnectivityManager): SyntheticPoolAvailability = runCatching {
     val first = listOf(false, true).map { SyntheticPool.address(1, it).inet() }
-    manager.allNetworks.all { network ->
-        val properties = manager.getLinkProperties(network) ?: return@all false
-        val caps = manager.getNetworkCapabilities(network) ?: return@all false
+    var complete = true
+    for (network in manager.allNetworks) {
+        val properties = manager.getLinkProperties(network)
+        val caps = manager.getNetworkCapabilities(network)
+        if (properties == null || caps == null) {
+            complete = false
+            continue
+        }
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-            properties.linkAddresses.any { it.address.hostAddress == "10.254.83.2" }) return@all true
-        properties.routes.none { route ->
+            tunAddresses.all { address -> properties.linkAddresses.any { it.address == address } }) continue
+        val routeConflict = properties.routes.any { route ->
             val prefix = route.destination
             prefix.prefixLength > 0 && (first.any { prefix.contains(it) } ||
                 SyntheticPool.contains(org.miga.core.IpAddress.read(prefix.address.address, 0,
                     prefix.address.address.size == 16)))
-        } && (properties.linkAddresses.map { it.address } + properties.dnsServers).none {
+        }
+        val addressConflict = (properties.linkAddresses.map { it.address } + properties.dnsServers).any {
             SyntheticPool.contains(org.miga.core.IpAddress.read(it.address, 0, it.address.size == 16))
         }
+        if (routeConflict || addressConflict) return@runCatching SyntheticPoolAvailability.CONFLICT
     }
-}.getOrDefault(false)
+    if (complete) SyntheticPoolAvailability.AVAILABLE else SyntheticPoolAvailability.UNKNOWN
+}.getOrDefault(SyntheticPoolAvailability.UNKNOWN)
+
+internal fun poolAvailable(manager: ConnectivityManager): Boolean =
+    syntheticPoolAvailability(manager) == SyntheticPoolAvailability.AVAILABLE
