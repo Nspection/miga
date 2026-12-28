@@ -554,7 +554,7 @@ public partial class MainViewModel
     private static bool RoutingPlanChanged(ClientConfig previous, ClientConfig desired, RulePlan desiredPlan)
     {
         if (previous.RoutingMode != desired.RoutingMode || previous.FullRoutingProfileId != desired.FullRoutingProfileId ||
-            PrimaryTarget(previous) != PrimaryTarget(desired)) return true;
+            PrimaryTransport(previous) != PrimaryTransport(desired)) return true;
 
         var previousPlan = RulePlan.Create(previous);
         if (!SameRules(previousPlan.BlockedRoutes, desiredPlan.BlockedRoutes)) return true;
@@ -562,29 +562,47 @@ public partial class MainViewModel
         var previousRoutes = RoutesByTarget(previous, previousPlan);
         var desiredRoutes = RoutesByTarget(desired, desiredPlan);
         return previousRoutes.Length != desiredRoutes.Length || previousRoutes.Zip(desiredRoutes).Any(pair =>
-            pair.First.Target != pair.Second.Target || !SameRules(pair.First.Rules, pair.Second.Rules));
+            pair.First.Transport != pair.Second.Transport || !SameRules(pair.First.Rules, pair.Second.Rules));
 
-        static string? PrimaryTarget(ClientConfig config)
+        static RouteTransport? PrimaryTransport(ClientConfig config)
         {
             bool full = config.RoutingMode == "full";
             string id = full ? config.FullRoutingProfileId : config.PrimaryProfileId;
             var eligible = config.Servers.Where(server => HasVpnAccess(server) && (full || !server.HiddenFromRoutes));
             var server = eligible.FirstOrDefault(row => row.ProfileId == id) ?? (full ? null : eligible.FirstOrDefault());
-            return server == null ? null : RulePlan.Target(server);
+            return server == null ? null : Transport(config, server);
         }
 
-        static (string Target, ServerEntry Rules)[] RoutesByTarget(ClientConfig config, RulePlan plan) => plan.Routes
+        static (RouteTransport Transport, ServerEntry Rules)[] RoutesByTarget(ClientConfig config, RulePlan plan) => plan.Routes
             .Select((rules, index) => (Server: config.Servers[index], Rules: rules))
             .Where(pair => pair.Rules.RedirectProcesses.Count != 0 || pair.Rules.RedirectDomains.Count != 0 ||
                 pair.Rules.RedirectIps.Count != 0)
-            .Select(pair => (Target: RulePlan.Target(pair.Server), pair.Rules))
-            .OrderBy(pair => pair.Target, StringComparer.Ordinal).ToArray();
+            .Select(pair => (Transport: Transport(config, pair.Server), pair.Rules))
+            .OrderBy(pair => pair.Transport.Server.Target, StringComparer.Ordinal).ToArray();
+
+        static RouteTransport Transport(ClientConfig config, ServerEntry server)
+        {
+            // A mirror can supply VPN access even when it has no active routes of its own.
+            var mirror = server.MirrorProfileId is { } id ? config.Servers.FirstOrDefault(row =>
+                row.ProfileId == id && !row.HiddenFromRoutes && !row.RequiresInvitation) : null;
+            return new(Endpoint(server), config.MaxProtocolVersion, server.MirrorProfileId,
+                mirror == null ? null : Endpoint(mirror));
+        }
+
+        static TransportEndpoint Endpoint(ServerEntry server) => new(RulePlan.Target(server), server.Protocol,
+            server.ControlPorts.Start, server.ControlPorts.End, server.PinnedPort);
 
         static bool SameRules(ServerEntry left, ServerEntry right) =>
             RulesEqual(left.RedirectProcesses, right.RedirectProcesses) &&
             RulesEqual(left.RedirectDomains, right.RedirectDomains) &&
             RulesEqual(left.RedirectIps, right.RedirectIps);
     }
+
+    private readonly record struct RouteTransport(TransportEndpoint Server, string MaxProtocolVersion,
+        string? MirrorProfileId, TransportEndpoint? Mirror);
+
+    private readonly record struct TransportEndpoint(string Target, ServerProtocol Protocol, int PortStart, int PortEnd,
+        int PinnedPort);
 
     private async Task<string> RestoreConfigurationAsync(ClientConfigSnapshot original, ClientConfigSnapshot written) =>
         await _configService.TryRestoreAsync(original, written) ??

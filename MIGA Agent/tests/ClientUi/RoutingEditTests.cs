@@ -401,6 +401,7 @@ internal static class RoutingEditTests
     private static async Task CheckFirstDeferredRoutingChangeAsync(string directory)
     {
         string thirdId = new('c', 32);
+        string mirrorId = new('d', 32);
         const string app = "bound.exe";
         const string newAddress = "replacement.example.com";
         var dialogs = DispatchProxy.Create<IDialogService, Dialogs>();
@@ -436,6 +437,57 @@ internal static class RoutingEditTests
         Check(target.RedirectProcesses.Select(item => item.Value).SequenceEqual([app]), "the rule target fixture changed the rules");
         await CheckRefusedAsync(model, runtime, store, saved, "new target with the same compiled rules");
 
+        (model, runtime, store, saved) = await OpenWithoutReceiptAsync("full-mirror", full: true);
+        var fullTarget = model.Servers.Single(server => server.ProfileId == FirstId);
+        fullTarget.MirrorProfileId = mirrorId;
+        await CheckRefusedAsync(model, runtime, store, saved, "VPN mirror addition");
+        Check(fullTarget.MirrorProfileId == mirrorId && (await store.LoadAsync()).Servers
+            .Single(server => server.ProfileId == FirstId).MirrorProfileId == null,
+            "refusing the VPN mirror change must leave the direct target on disk and the mirror in the draft");
+
+        Check(await model.ChooseHomeProfileAsync(model.Servers.Single(server => server.ProfileId == thirdId)),
+            "could not select full routing profile C after the refused mirror save");
+        runtime.FailNext = true;
+        Check(!await model.SaveAndApplyConfigurationAsync() && runtime.ReloadRequests == 2 &&
+            runtime.Applied.Single().Servers.Single(server => server.ProfileId == FirstId).MirrorProfileId == null &&
+            (await store.ReadSnapshotAsync()).Revision == saved.Revision && fullTarget.MirrorProfileId == mirrorId &&
+            model.HomePrimary?.ProfileId == thirdId && model.HasUnsavedNetworkDraft,
+            "a failed Apply of C must restore the direct target A and keep the mirror edit in the draft");
+
+        foreach (string version in new[] { "3.0", "2.1", "2.0" })
+        {
+            (model, runtime, store, saved) = await OpenWithoutReceiptAsync($"full-protocol-{version}", full: true);
+            model.MaxProtocolVersion = version;
+            await CheckRefusedAsync(model, runtime, store, saved, $"protocol mode {version}");
+            Check(model.MaxProtocolVersion == version && (await store.LoadAsync()).MaxProtocolVersion == "auto",
+                "refusing a forced protocol mode must leave auto on disk and the forced mode in the draft");
+        }
+
+        (string Name, Action<ServerTabViewModel> Edit)[] transportEdits =
+        [
+            ("profile-protocol", tab => tab.ObserveNegotiatedProtocol(ServerProtocol.V20)),
+            ("control-ports", tab => tab.ControlPortsStart++),
+            ("pinned-port", tab => tab.PinnedPort = 12345)
+        ];
+        foreach (var (name, edit) in transportEdits)
+        {
+            (model, runtime, store, saved) = await OpenWithoutReceiptAsync(name, withRule: true);
+            edit(model.Servers.Single(server => server.ProfileId == SecondId));
+            await CheckRefusedAsync(model, runtime, store, saved, name);
+        }
+
+        (string Name, Action<ServerTabViewModel> Edit)[] mirrorEdits =
+        [
+            ("mirror-address", tab => tab.ServerIp = newAddress),
+            ("mirror-credential", tab => tab.CredentialId = new string('e', 32))
+        ];
+        foreach (var (name, edit) in mirrorEdits)
+        {
+            (model, runtime, store, saved) = await OpenWithoutReceiptAsync(name, full: true, withMirror: true);
+            edit(model.Servers.Single(server => server.ProfileId == mirrorId));
+            await CheckRefusedAsync(model, runtime, store, saved, name);
+        }
+
         (model, runtime, store, saved) = await OpenWithoutReceiptAsync("unused-profile-metadata");
         var spare = model.Servers.Single(server => server.ProfileId == thirdId);
         spare.HiddenFromRoutes = false;
@@ -444,10 +496,10 @@ internal static class RoutingEditTests
             runtime.StopRequests == 0 && runtime.StartedConfig == null &&
             !(await store.LoadAsync()).Servers.Single(server => server.ProfileId == thirdId).HiddenFromRoutes,
             "save-only must still persist ruleless profile visibility changes without restarting the tunnel");
-        Console.WriteLine("MIGA-53 Windows first deferred full profile, mode and routing target protection passed");
+        Console.WriteLine("MIGA-53 Windows first deferred routing plan and VPN transport protection passed");
 
         async Task<(MainViewModel, Runtime, ClientConfigService, ClientConfigSnapshot)> OpenWithoutReceiptAsync(
-            string name, bool full = false, bool withRule = false)
+            string name, bool full = false, bool withRule = false, bool withMirror = false)
         {
             var settings = new ClientConfigService(Path.Combine(directory, $"first-deferred-{name}.json"));
             await settings.SaveAsync(new ClientConfig
@@ -457,9 +509,10 @@ internal static class RoutingEditTests
                 PrimaryProfileId = FirstId,
                 Servers =
                 [
-                    new() { ProfileId = FirstId, ServerIp = "192.0.2.18" },
+                    new() { ProfileId = FirstId, ServerIp = "192.0.2.18", MirrorProfileId = withMirror ? mirrorId : null },
                     new() { ProfileId = SecondId, ServerIp = "192.0.2.41", RedirectProcesses = withRule ? [app] : [] },
-                    new() { ProfileId = thirdId, ServerIp = "192.0.2.62", Enabled = full, HiddenFromRoutes = !full }
+                    new() { ProfileId = thirdId, ServerIp = "192.0.2.62", Enabled = full, HiddenFromRoutes = !full },
+                    new() { ProfileId = mirrorId, ServerIp = "192.0.2.85", Enabled = false }
                 ]
             });
             var initial = await settings.ReadSnapshotAsync();
