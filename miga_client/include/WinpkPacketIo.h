@@ -32,6 +32,7 @@ public:
         decltype(&SendPacketsToAdapter) send = &SendPacketsToAdapter;
         decltype(&SendPacketsToMstcp) receive = &SendPacketsToMstcp;
         decltype(&GetAdaptersAddresses) addresses = &GetAdaptersAddresses;
+        decltype(&GetIfEntry2) interfaceEntry = &GetIfEntry2;
         decltype(&GetBestRoute2) route = &GetBestRoute2;
         decltype(&GetIpNetEntry2) neighbor = &GetIpNetEntry2;
     } api;
@@ -381,15 +382,13 @@ private:
             if (api.version(probe.get()) != MAKELONG(NDISRD_MAJOR_VERSION << 12, NDISRD_MINOR_VERSION))
                 return ERROR_NOT_SUPPORTED;
 
-            Binding current;
-            const auto status = Discover(probe.get(), current);
-            if (!std::strcmp(status, "unknown")) return ERROR_DEVICE_NOT_AVAILABLE;
-            if (std::strcmp(status, "ready") || current != binding_) return ERROR_BUSY;
+            const auto identity = ConfirmBinding(probe.get());
+            if (identity != ERROR_SUCCESS) return identity;
 
             DWORD filters = 0, queued = 0;
-            ADAPTER_MODE mode{current.adapter, 0};
+            ADAPTER_MODE mode{binding_.adapter, 0};
             if (!api.filters(probe.get(), &filters) || !api.mode(probe.get(), &mode) ||
-                !api.queueSize(probe.get(), current.adapter, &queued)) return ERROR_DEVICE_NOT_AVAILABLE;
+                !api.queueSize(probe.get(), binding_.adapter, &queued)) return ERROR_DEVICE_NOT_AVAILABLE;
             if (filters || mode.dwFlags || queued) return ERROR_BUSY;
 
             binding_ = {};
@@ -398,6 +397,32 @@ private:
         } catch (const std::bad_alloc&) {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
+    }
+
+    DWORD ConfirmBinding(HANDLE driver) const {
+        if (!binding_.luid || !binding_.adapter) return ERROR_BUSY;
+
+        // Cleanup identifies the former binding without applying the startup
+        // policy for MTU, IP addresses, link state or other interfaces.
+        MIB_IF_ROW2 row{};
+        row.InterfaceLuid.Value = binding_.luid;
+        if (const auto error = api.interfaceEntry(&row); error != NO_ERROR) return error;
+        if (row.InterfaceLuid.Value != binding_.luid || row.PhysicalAddressLength != binding_.mac.size() ||
+            std::memcmp(row.PhysicalAddress, binding_.mac.data(), binding_.mac.size()))
+            return ERROR_BUSY;
+
+        TCP_AdapterList adapters{};
+        if (!api.adapters(driver, &adapters) || adapters.m_nAdapterCount > ADAPTER_LIST_SIZE)
+            return ERROR_DEVICE_NOT_AVAILABLE;
+        bool found = false;
+        for (DWORD i = 0; i < adapters.m_nAdapterCount; ++i) {
+            const bool sameHandle = adapters.m_nAdapterHandle[i] == binding_.adapter;
+            const bool sameMac = !std::memcmp(adapters.m_czCurrentAddress[i], binding_.mac.data(), binding_.mac.size());
+            if (!sameHandle && !sameMac) continue;
+            if (found || !sameHandle || !sameMac) return ERROR_BUSY;
+            found = true;
+        }
+        return found ? ERROR_SUCCESS : ERROR_BUSY;
     }
 
     bool IsUnfiltered() const {

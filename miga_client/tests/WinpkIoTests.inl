@@ -95,8 +95,12 @@ struct MockWinpkCleanup {
         HANDLE adapter = reinterpret_cast<HANDLE>(11);
         HANDLE event = nullptr;
         DWORD mode = 0, queued = 0, filters = 0;
+        ULONG mtu = 1500, mtuOnClose = 0;
+        uint64_t luid = 12;
         unsigned opens = 0, closes = 0, modeWrites = 0, eventWrites = 0;
         bool drainOnClose = false, failOpen = false, failQueueRead = false;
+        bool extraInterface = false, extraInterfaceOnClose = false, duplicateAdapter = false;
+        DWORD interfaceError = NO_ERROR;
     };
     static State state;
 
@@ -114,14 +118,45 @@ struct MockWinpkCleanup {
             assert(handle && handle == state.openHandle);
             ++state.closes;
             state.openHandle = nullptr;
-            if (handle == state.owner && state.drainOnClose) state.queued = 0;
+            if (handle == state.owner && state.drainOnClose) {
+                state.queued = 0;
+                if (state.mtuOnClose) state.mtu = state.mtuOnClose;
+                state.extraInterface = state.extraInterfaceOnClose;
+            }
         };
         api.adapters = [](HANDLE handle, TCP_AdapterList* result) -> BOOL {
             assert(handle == state.openHandle);
             result->m_nAdapterCount = 1;
             result->m_nAdapterHandle[0] = state.adapter;
             std::copy(MockWinpk::mac.begin(), MockWinpk::mac.end(), result->m_czCurrentAddress[0]);
+            if (state.duplicateAdapter) {
+                result->m_nAdapterCount = 2;
+                result->m_nAdapterHandle[1] = reinterpret_cast<HANDLE>(99);
+                std::copy(MockWinpk::mac.begin(), MockWinpk::mac.end(), result->m_czCurrentAddress[1]);
+            }
             return TRUE;
+        };
+        api.addresses = [](ULONG family, ULONG flags, PVOID reserved, PIP_ADAPTER_ADDRESSES row, PULONG size) -> ULONG {
+            const auto result = MockWinpk::Api().addresses(family, flags, reserved, row, size);
+            if (result != NO_ERROR) return result;
+            row->Mtu = state.mtu;
+            row->Luid.Value = state.luid;
+            if (state.extraInterface) {
+                static IP_ADAPTER_ADDRESSES extra{};
+                extra = *row;
+                extra.IfIndex = extra.Ipv6IfIndex = 8;
+                extra.Luid.Value = 13;
+                row->Next = &extra;
+            }
+            return NO_ERROR;
+        };
+        api.interfaceEntry = [](PMIB_IF_ROW2 row) -> DWORD {
+            if (state.interfaceError) return state.interfaceError;
+            if (row->InterfaceLuid.Value != state.luid) return ERROR_NOT_FOUND;
+            row->Mtu = state.mtu;
+            row->PhysicalAddressLength = static_cast<ULONG>(MockWinpk::mac.size());
+            std::copy(MockWinpk::mac.begin(), MockWinpk::mac.end(), row->PhysicalAddress);
+            return NO_ERROR;
         };
         api.filters = [](HANDLE handle, DWORD* count) -> BOOL {
             assert(handle == state.openHandle);
@@ -159,16 +194,21 @@ MockWinpkCleanup::State MockWinpkCleanup::state{};
 
 void WinpkCleanupTests() {
     auto& state = MockWinpkCleanup::state;
-    {
+    for (const bool newInterface : {false, true}) {
         state = {};
         WinpkPacketIo io;
         io.api = MockWinpkCleanup::Api();
         assert(std::string_view(io.Open()) == "ready");
         state.queued = 2;
         state.drainOnClose = true;
+        if (newInterface) state.extraInterfaceOnClose = true;
+        else state.mtuOnClose = 1492;
         assert(io.Close() == ERROR_SUCCESS);
         assert(state.opens == 2 && state.closes == 2 && !state.openHandle);
         assert(state.modeWrites == 2 && state.eventWrites == 2 && !state.event);
+        assert(std::string_view(io.Open(true)) == (newInterface ? "isolation" : "ready"));
+        assert(io.Close() == ERROR_SUCCESS && !state.openHandle);
+        assert(state.modeWrites == 2 && state.eventWrites == 2);
     }
 
     state = {};
@@ -203,6 +243,20 @@ void WinpkCleanupTests() {
     state.adapter = reinterpret_cast<HANDLE>(12);
     assert(io.Close() == ERROR_BUSY && !state.openHandle);
     state.adapter = originalAdapter;
+
+    state.duplicateAdapter = true;
+    assert(io.Close() == ERROR_BUSY && !state.openHandle);
+    state.duplicateAdapter = false;
+
+    const auto originalLuid = state.luid;
+    state.luid = 20;
+    assert(io.Close() == ERROR_NOT_FOUND && !state.openHandle);
+    state.luid = originalLuid;
+
+    state.interfaceError = ERROR_ACCESS_DENIED;
+    assert(io.Close() == ERROR_ACCESS_DENIED && !state.openHandle);
+    assert(std::string_view(io.Open()) == "busy");
+    state.interfaceError = NO_ERROR;
 
     state.failOpen = true;
     assert(io.Close() == ERROR_DEVICE_NOT_AVAILABLE && !state.openHandle);
