@@ -24,6 +24,19 @@ internal enum class UnassignedRoute(val label: String) {
     RESET("Будет заблокирован")
 }
 
+// The editor can already contain the new decision when updating the VPN or saving fails.
+internal class AppliedDecisions(
+    private val committed: Map<String, RouteDecision>,
+    private val live: Map<String, RouteDecision>?
+) {
+    private fun Map<String, RouteDecision>.choice(row: RouteSection) =
+        get(row.key)?.takeIf { it.signature == row.signature }?.destination?.takeIf { it in row.candidates }
+
+    fun current(row: RouteSection) = (live ?: committed).choice(row)
+    fun pending(row: RouteSection) = row.selected != committed.choice(row) || row.selected != current(row)
+    fun unresolved(rows: List<RouteSection>) = rows.count { current(it) == null }
+}
+
 internal class RouteDraft {
     private var revision: Map<String, String> = emptyMap()
     private val history = ArrayDeque<Map<String, RouteDecision>>()
@@ -101,15 +114,18 @@ private fun List<RouteSection>.ruleCount() = flatMap { row ->
 }.toSet().size
 
 @Composable
-internal fun RouteNotice(plan: RoutePlan, draft: RouteDraft, locked: Boolean, open: (Boolean) -> Unit) {
+internal fun RouteNotice(plan: RoutePlan, draft: RouteDraft, applied: AppliedDecisions, locked: Boolean, open: (Boolean) -> Unit) {
     val count = plan.sections.size
-    val left = remember(plan, draft.edits) { plan.sections.count { draft.destination(it).isEmpty() } }
-    val summary = remember(plan, draft.edits) { draft.summary(plan.sections) }
+    val left = applied.unresolved(plan.sections)
+    val pending = plan.sections.count { it.key in draft.edits || applied.pending(it) }
+    val summary = remember(plan, draft.edits, applied) {
+        draft.summary(plan.sections.filter { applied.current(it) == null && !applied.pending(it) })
+    }
     val rules = remember(plan) { plan.sections.ruleCount() }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(if (left == 0) "Пересечения" else "Пересечения маршрутов", style = MaterialTheme.typography.titleMedium)
         if (left > 0) Text("Не решено $left из $count · Исходных правил $rules")
-        if (draft.edits.isNotEmpty()) Text("В черновике · ${draft.edits.size}")
+        if (pending > 0) Text("В черновике · $pending")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (left > 0) RoutePrimaryButton({ open(true) }, enabled = !locked, compact = true, modifier = Modifier.weight(1.1f)) {
                 Text("Открыть новые ($left)")
@@ -122,7 +138,7 @@ internal fun RouteNotice(plan: RoutePlan, draft: RouteDraft, locked: Boolean, op
 }
 
 @Composable
-internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteDraft, onlyNew: Boolean, locked: Boolean,
+internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteDraft, applied: AppliedDecisions, onlyNew: Boolean, locked: Boolean,
                             model: MigaViewModel, apply: () -> Unit, close: () -> Unit) {
     val rows = plan.sections
     val labels = remember(saved.profiles) { serverLabels(saved.profiles) }
@@ -160,7 +176,9 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
                 Text(current.value, style = MaterialTheme.typography.titleLarge)
                 Text("Исходных правил ${current.sources.size}")
                 if (current.stale) Text("Выбор устарел. Состав правил или доступ изменились.", color = MaterialTheme.colorScheme.error)
-                current.selected?.let { Text("Применено · ${labels[it]}") }
+                applied.current(current)?.let { Text("Применено · ${labels[it]}") }
+                if (applied.pending(current) || current.key in draft.edits)
+                    Text("Черновик · ${draft.outcomeText(current, labels)}")
                 if (draft.destination(current).isEmpty()) Text(draft.outcomeText(current, labels))
                 Text("Через какой сервер направить трафик?")
             }
@@ -193,9 +211,9 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
         }
         return
     }
-    val found = remember(plan, query, filter, draft.edits) {
+    val found = remember(plan, query, filter, draft.edits, applied) {
         rows.filter { row ->
-            val assigned = draft.destination(row).isNotEmpty()
+            val assigned = applied.current(row) != null
             (filter == "Все" || assigned == (filter == "Назначен")) &&
                 (row.value.contains(query.trim(), true) || row.sources.any {
                     it.description.contains(query.trim(), true) || it.value.contains(query.trim(), true) ||
@@ -211,10 +229,10 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
     val scroll = rememberLazyListState()
     LaunchedEffect(offset, filter) { scroll.scrollToItem(0) }
     val changes = draft.edits
-    val left = rows.count { draft.destination(it).isEmpty() }
+    val left = applied.unresolved(rows)
     val count = remember(plan) { rows.ruleCount() }
     val retry = draft.staged && error.isNotBlank()
-    val complete = draft.staged && !busy && !retry && plan.conflicts.isEmpty() && changes.isEmpty()
+    val complete = draft.staged && !busy && !retry && left == 0 && changes.isEmpty() && rows.none(applied::pending)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         VpsButton(::back, primary = complete) { Text(if (complete) "Готово" else "← Назад") }
         Text("Пересечения маршрутов", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -296,12 +314,14 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
                 Column(Modifier.weight(1f).clickable { detail = row }.padding(vertical = 8.dp)) {
                     Text(row.value + " ›", style = MaterialTheme.typography.titleSmall)
                     val state = when {
-                        row.key in changes -> if (destination.isEmpty()) "К сбросу · " else "Черновик · "
+                        row.key in changes || applied.pending(row) -> if (destination.isEmpty()) "К сбросу · " else "Черновик · "
                         row.stale -> "Выбор устарел · "
                         row.selected != null -> "Применено · "
                         else -> ""
                     }
                     Text(state + "Исходных правил ${row.sources.size}", style = MaterialTheme.typography.bodySmall)
+                    if (applied.pending(row) || row.key in changes)
+                        applied.current(row)?.let { Text("Применено · ${labels[it]}", style = MaterialTheme.typography.bodySmall) }
                     if (destination.isEmpty()) Text(draft.outcomeText(row, labels), style = MaterialTheme.typography.bodySmall)
                 }
             }

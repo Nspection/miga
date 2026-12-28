@@ -51,6 +51,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal val pendingManual = androidx.compose.runtime.mutableStateOf<PendingResolution?>(null)
     private val mutableSettings = MutableStateFlow<SavedSettings?>(null)
     val settings = mutableSettings.asStateFlow()
+    internal val committedDecisions = MutableStateFlow<Map<String, RouteDecision>>(emptyMap())
     private val mutableVpnDirectoryProfiles = MutableStateFlow(VpnDirectoryProfiles())
     internal val vpnDirectoryProfiles = mutableVpnDirectoryProfiles.asStateFlow()
     private val mutableDirty = MutableStateFlow(false)
@@ -989,6 +990,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun publish(settings: SavedSettings) {
         val previousSettings = mutableSettings.value
         mutableRouting.value = editor.routingView()
+        committedDecisions.value = editor.original.library.decisions
         mutableSettings.value = settings
         mutableTheme.value = editor.theme
         mutableDirty.value = editor.networkChanged || hasUdpWarmupDraft()

@@ -98,6 +98,10 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
     }
     val plan = planState
     val draft = model.routeDrafts.getOrPut(lib.mode) { RouteDraft() }
+    val committed by model.committedDecisions.collectAsState()
+    val live by VpnState.applied.collectAsState()
+    val liveDecisions = live?.library?.decisions
+    val applied = remember(committed, liveDecisions) { AppliedDecisions(committed, liveDecisions) }
     var onlyNew by rememberSaveable(lib.mode) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(plan) { if (plan != null) draft.reconcile(plan.sections) }
     if (onlyNew != null && plan == null) {
@@ -105,7 +109,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
         return
     }
     if (onlyNew != null && plan != null && plan.sections.isNotEmpty()) {
-        RouteDecisions(saved, plan, draft, onlyNew == true, locked, model, applyRoutes) { onlyNew = null }
+        RouteDecisions(saved, plan, draft, applied, onlyNew == true, locked, model, applyRoutes) { onlyNew = null }
         return
     }
     val rows = remember(saved) { saved.routingRows() }
@@ -187,7 +191,7 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
             }
             plan?.diagnostic?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (plan != null && plan.sections.isNotEmpty()) {
-                RouteNotice(plan, draft, locked) { onlyNew = it }
+                RouteNotice(plan, draft, applied, locked) { onlyNew = it }
             }
             if (profiles.isEmpty()) {
                 Text("Добавьте сервер, чтобы назначить списки.")

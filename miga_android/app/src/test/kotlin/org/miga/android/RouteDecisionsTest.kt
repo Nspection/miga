@@ -133,6 +133,26 @@ class RouteDecisionsTest {
         assertTrue(RoutePlan(reissued, uids).sections.single().stale)
     }
 
+    @Test fun editorChangesAreNotAppliedUntilCommitAndLiveUpdateSucceed() {
+        val row = RoutePlan(mixed).sections.first()
+        val chosen = row.copy(selected = a.id)
+        val next = mapOf(row.key to row.decision(a.id))
+        val old = mapOf(row.key to row.decision(b.id))
+        val failed = AppliedDecisions(emptyMap(), null)
+        assertTrue(failed.pending(chosen))
+        assertEquals(1, failed.unresolved(listOf(chosen)))
+        val rolledBack = AppliedDecisions(old, old)
+        assertEquals(b.id, rolledBack.current(chosen))
+        assertTrue(rolledBack.pending(chosen))
+        assertTrue(AppliedDecisions(old, next).pending(chosen))
+        assertTrue(AppliedDecisions(next, old).pending(chosen))
+        assertTrue(rolledBack.pending(row.copy(selected = null)))
+        val retried = AppliedDecisions(next, next)
+        assertFalse(retried.pending(chosen))
+        assertEquals(0, retried.unresolved(listOf(chosen)))
+        assertEquals(a.id, AppliedDecisions(next, null).current(chosen))
+    }
+
     @Test fun identicalLegacyRangesOnDifferentProfilesAreNotSilentlyCollapsed() {
         val legacy = base.copy(ipv4Rules = listOf(ip(a, "11.0.0.0/24"), ip(b, "11.0.0.0-11.0.0.255")),
             domainRules = listOf(rule(a, "accounts.google.com"), rule(b, "accounts.google.com")))

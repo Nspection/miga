@@ -40,6 +40,9 @@ public partial class RoutingEditor : UserControl
     {
         if (_model != null) _model.PropertyChanged -= ModelChanged;
         _drafts.Clear();
+        _overlapDrafts.Clear();
+        _fallbacksForPlan = null;
+        _overlapFallbacks.Clear();
         _inputContext = null;
         _model = e.NewValue as MainViewModel;
         if (OverlapView?.Visibility == Visibility.Visible) CloseOverlaps();

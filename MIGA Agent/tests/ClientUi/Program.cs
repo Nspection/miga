@@ -292,6 +292,7 @@ internal static class Program
                     RuleCatalog.FileName = Path.Combine(directory.FullName, "rules-source");
                     RoutingEditor.HideDisabledPath = Path.Combine(directory.FullName, "hide-disabled-lists");
                     await RoutingEditTests.CheckOverlapScreenAsync(directory.FullName);
+                    await RoutingEditTests.CheckOverlapDraftAndOutcomesAsync(directory.FullName);
                     await RoutingEditTests.CheckDisjointOverlapSelectionAsync(directory.FullName);
                     app.Shutdown();
                     return;

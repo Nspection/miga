@@ -128,6 +128,9 @@ internal static class RoutingOverlapTests
             partial.Routes[0].RedirectDomains.SequenceEqual(["*.example.com"]) &&
             partial.Routes[0].RedirectIps.SequenceEqual(["192.0.2.0-192.0.2.255"]) &&
             partial.Routes[1].RedirectProcesses.SequenceEqual(["one.exe"]), "single working assignment");
+        var domain = partial.Conflicts.Single(row => row.Area == "one.example.com");
+        Check(RulePlan.DescribeOverlapFallbacks(config)[domain.Key].SequenceEqual([new("one.example.com", 0)]),
+            "fallback preview uses the owner of a broader saved domain mask");
         var reopened = ClientConfigCodec.Decode(Encoding.UTF8.GetString(RulePlan.Encode(config, new())), out _);
         Check(RulePlan.Create(reopened).UnsafeWarnings.Count == 0, "partial reopens with the same working rules");
         config.WorkingRoutes = null;
@@ -154,6 +157,11 @@ internal static class RoutingOverlapTests
         var gap = RulePlan.Create(config);
         Check(gap.BlockedRoutes.RedirectIps.SequenceEqual(["192.0.2.32-192.0.2.39", "192.0.2.50-192.0.2.63"]) &&
             gap.Routes[0].RedirectIps.Contains("192.0.2.40-192.0.2.49"), "safe middle of contested range is preserved");
+        var fallback = RulePlan.DescribeOverlapFallbacks(config);
+        string gapKey = gap.Conflicts.Single(row => row.Area == "192.0.2.32-192.0.2.63").Key;
+        Check(fallback[gapKey].SequenceEqual([
+            new("192.0.2.32-192.0.2.39", null), new("192.0.2.40-192.0.2.49", 0), new("192.0.2.50-192.0.2.63", null)
+        ]) && config.Choices?.Items.Single().Profile == "profile-b", "fallback preview labels each piece without changing staged choices");
         config.Choices = new(1, [], RetainWorkingRoutes: true);
         Check(RulePlan.Create(config).BlockedRoutes.RedirectProcesses.SequenceEqual(["one.exe", "two.exe"]),
             "clearing all choices cannot restore direct traffic");

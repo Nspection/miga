@@ -17,6 +17,12 @@ public partial class RoutingEditor
     private bool _applyingOverlapChoices;
     private bool _returnToManualRules;
     private bool _overlapListsMode;
+    private readonly Dictionary<bool, OverlapDraft> _overlapDrafts = [];
+    private RulePlan? _fallbacksForPlan;
+    private Dictionary<string, List<RulePlan.Fallback>> _overlapFallbacks = [];
+
+    private sealed record OverlapDraft(Dictionary<string, string> Stamps, Dictionary<string, string?> Saved,
+        Dictionary<string, string?> Choices, Stack<(string Key, string? Before)[]> History);
 
     private void CloseOverlaps()
     {
@@ -37,6 +43,7 @@ public partial class RoutingEditor
         var rows = plan?.Conflicts ?? [];
         int remaining = rows.Count(row => row.Selected == null);
         int origins = rows.SelectMany(row => row.Origins).Select(source => source.Fingerprint).Distinct().Count();
+        string outcomes = remaining == 0 ? "" : FormatOverlapOutcomes(rows.Where(row => row.Selected == null), OverlapFallbacks(plan!));
         foreach (var (panel, summary, missing, all) in new[]
         {
             (ListOverlaps, ListOverlapSummary, ListNewOverlaps, ListAllOverlaps),
@@ -45,7 +52,8 @@ public partial class RoutingEditor
         {
             panel.Visibility = rows.Count == 0 && plan?.CompilationError == null ? Visibility.Collapsed : Visibility.Visible;
             summary.Text = plan?.CompilationError ??
-                $"Пересечения маршрутов · Не назначено {remaining} из {rows.Count} · Исходных правил {origins}";
+                $"Пересечения маршрутов · Не назначено {remaining} из {rows.Count} · Исходных правил {origins}" +
+                (outcomes.Length == 0 ? "" : Environment.NewLine + outcomes);
             missing.Visibility = remaining == 0 ? Visibility.Collapsed : Visibility.Visible;
             missing.Content = $"Открыть новые ({remaining})";
             all.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -60,7 +68,8 @@ public partial class RoutingEditor
     {
         var model = _model!;
         var snapshot = model.RoutingSnapshot();
-        var conflicts = model.PlanLists().Conflicts;
+        var plan = model.PlanLists();
+        var conflicts = plan.Conflicts;
         if (conflicts.Count == 0) return;
         int originCount = conflicts.SelectMany(row => row.Origins).Select(origin => origin.Fingerprint).Distinct().Count();
         var labels = model.SavedClientProfiles.Select(model.RoutingServerLabel).ToArray();
@@ -70,9 +79,25 @@ public partial class RoutingEditor
         var saved = conflicts.ToDictionary(row => row.Key, row =>
             applied.TryGetValue((row.Lists, row.Category, row.Area), out var prior) && prior.Sources == row.Stamp
                 ? prior.Profile : null);
+        bool listsMode = model.UsingRoutingLibrary;
+        var stamps = conflicts.ToDictionary(row => row.Key, row => row.Stamp);
         var choices = conflicts.ToDictionary(row => row.Key, row => row.Selected);
-        var selected = new HashSet<string>();
         var history = new Stack<(string Key, string? Before)[]>();
+        if (_overlapDrafts.TryGetValue(listsMode, out var draft))
+        {
+            int matching = 0;
+            foreach (var row in conflicts)
+            {
+                if (!draft.Stamps.TryGetValue(row.Key, out var stamp) || stamp != row.Stamp ||
+                    draft.Saved[row.Key] != saved[row.Key]) continue;
+                choices[row.Key] = draft.Choices[row.Key];
+                matching++;
+            }
+            if (matching == conflicts.Count && matching == draft.Stamps.Count) history = draft.History;
+        }
+        _overlapDrafts[listsMode] = new(stamps, saved, choices, history);
+        var fallbacks = OverlapFallbacks(plan);
+        var selected = new HashSet<string>();
         const int pageSize = 100;
         int page = 0;
         _returnToManualRules = ManualPanel.Visibility == Visibility.Visible;
@@ -148,6 +173,9 @@ public partial class RoutingEditor
         AutomationProperties.SetLiveSetting(message, AutomationLiveSetting.Polite);
         status.Children.Add(message);
         controls.Children.Add(status);
+        var outcomes = LabelText("");
+        AutomationProperties.SetLiveSetting(outcomes, AutomationLiveSetting.Polite);
+        controls.Children.Add(outcomes);
         var additional = LabelText("");
         AutomationProperties.SetLiveSetting(additional, AutomationLiveSetting.Polite);
         controls.Children.Add(additional);
@@ -235,6 +263,7 @@ public partial class RoutingEditor
                 foreach (var row in changed) saved[row.Key] = choices[row.Key];
                 initial = picks;
                 history.Clear();
+                fallbacks = OverlapFallbacks(model.PlanLists());
                 Render();
                 message.Text = model.PlanLists().HasBlocks
                     ? "Маршруты сохранены. Участки без безопасного маршрута заблокированы до назначения сервера."
@@ -328,6 +357,8 @@ public partial class RoutingEditor
             int pending = conflicts.Count(row => choices[row.Key] != saved[row.Key]);
             int notAssigned = conflicts.Count(row => choices[row.Key] == null);
             message.Text = $"Участков {conflicts.Count} · Исходных правил {originCount} · Не назначено {notAssigned} · В черновике {pending}";
+            outcomes.Text = FormatOverlapOutcomes(conflicts.Where(row => choices[row.Key] == null), fallbacks);
+            outcomes.Visibility = outcomes.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             apply.Content = $"Применить ({pending})";
             apply.Visibility = pending != 0 ? Visibility.Visible : Visibility.Collapsed;
             apply.IsEnabled = pending != 0;
@@ -368,18 +399,58 @@ public partial class RoutingEditor
                 };
                 DockPanel.SetDock(picker, Dock.Right);
                 line.Children.Add(picker);
+                var effects = choices[row.Key] == null ? fallbacks.GetValueOrDefault(row.Key) : null;
+                var owners = effects?.Select(effect => effect.Server).Distinct().ToArray();
+                var origins = row.Origins.Select(origin => $"{origin.Value} · {origin.Label} · {labels[origin.Server]}");
+                string headerText = $"{row.Area} · Исходных правил {row.Origins.Length}" +
+                    (choices[row.Key] == null ? "" : choices[row.Key] == saved[row.Key] ? " · Применено" : " · В черновике") +
+                    (row.Stale ? " · Выберите сервер заново: источники или доступ изменились" : "");
                 var detail = new Expander
                 {
-                    Header = $"{row.Area} · Исходных правил {row.Origins.Length}" +
-                        (choices[row.Key] == null ? "" : choices[row.Key] == saved[row.Key] ? " · Применено" : " · В черновике") +
-                        (row.Stale ? " · Выберите сервер заново: источники или доступ изменились" : ""),
-                    Content = LabelText(string.Join(Environment.NewLine, row.Origins.Select(origin =>
-                        $"{origin.Value} · {origin.Label} · {labels[origin.Server]}")))
+                    Header = owners == null ? headerText : LabelText(headerText + Environment.NewLine +
+                        string.Join(Environment.NewLine, owners.Select(DescribeOwner))),
+                    Content = LabelText(string.Join(Environment.NewLine, owners is { Length: > 1 }
+                        ? effects!.Select(effect => $"{effect.Area} · {DescribeOwner(effect.Server)}").Concat(origins)
+                        : origins))
                 };
                 line.Children.Add(detail);
                 list.Children.Add(line);
+
+                string DescribeOwner(int? server) => server is int index
+                    ? $"{RetainedOverlapRoute} · {labels[index]}"
+                    : saved[row.Key] != null ? "Будет заблокирован" : BlockedOverlapRoute;
             }
         }
+    }
+
+    private const string RetainedOverlapRoute = "Сохранится прежний маршрут";
+    private const string BlockedOverlapRoute = "Заблокирован до назначения сервера";
+
+    private Dictionary<string, List<RulePlan.Fallback>> OverlapFallbacks(RulePlan plan)
+    {
+        if (!ReferenceEquals(_fallbacksForPlan, plan))
+        {
+            _overlapFallbacks = RulePlan.DescribeOverlapFallbacks(_model!.RoutingSnapshot());
+            _fallbacksForPlan = plan;
+        }
+        return _overlapFallbacks;
+    }
+
+    private static string FormatOverlapOutcomes(IEnumerable<RulePlan.Conflict> rows,
+        Dictionary<string, List<RulePlan.Fallback>> fallbacks)
+    {
+        int retained = 0;
+        int blocked = 0;
+        foreach (var row in rows)
+        {
+            if (!fallbacks.TryGetValue(row.Key, out var areas)) continue;
+            if (areas.Any(area => area.Server != null)) retained++;
+            if (areas.Any(area => area.Server == null)) blocked++;
+        }
+        var statuses = new List<string>();
+        if (retained > 0) statuses.Add($"{RetainedOverlapRoute} · {retained}");
+        if (blocked > 0) statuses.Add($"{BlockedOverlapRoute} · {blocked}");
+        return string.Join(Environment.NewLine, statuses);
     }
 
     private sealed record Destination(string Label, string? Profile);

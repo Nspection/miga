@@ -114,6 +114,7 @@ internal sealed class RulePlan
     }
 
     internal List<Conflict> Conflicts { get; } = [];
+    internal sealed record Fallback(string Area, int? Server);
     internal List<string> UnsafeWarnings { get; } = [];
     internal bool RequiresPolicy { get; private set; }
 
@@ -128,14 +129,26 @@ internal sealed class RulePlan
 
     private static string ChoiceKey(bool lists, string category, string area) => $"{lists}/{category}/{area}";
 
-    internal static RulePlan Create(ClientConfig config, bool checkPaused = false)
+    // Preview the outcomes for unassigned areas using the same compiler as Apply.
+    internal static Dictionary<string, List<Fallback>> DescribeOverlapFallbacks(ClientConfig snapshot)
+    {
+        var fallbacks = new Dictionary<string, List<Fallback>>();
+        Create(snapshot, checkPaused: true, fallbacks: fallbacks);
+        return fallbacks;
+    }
+
+    internal static RulePlan Create(ClientConfig config, bool checkPaused = false) => Create(config, checkPaused, null);
+
+    private static RulePlan Create(ClientConfig config, bool checkPaused, Dictionary<string, List<Fallback>>? fallbacks)
     {
         var plan = new RulePlan();
         var apps = new Dictionary<string, List<Origin>>(StringComparer.OrdinalIgnoreCase);
         var domains = new Dictionary<string, List<Origin>>(StringComparer.OrdinalIgnoreCase);
         var bounds = new SortedDictionary<BigInteger, List<(Origin Source, bool Starts)>>();
         var byId = config.RuleLists.ToDictionary(list => list.Id);
-        var choices = (config.Choices?.Items ?? []).ToDictionary(choice => ChoiceKey(choice.Lists, choice.Category, choice.Area));
+        bool listsMode = config.RoutingState?.Enabled ?? config.RuleLists.Count > 0;
+        var choices = (fallbacks == null ? config.Choices?.Items ?? [] : [])
+            .ToDictionary(choice => ChoiceKey(choice.Lists, choice.Category, choice.Area));
         var liveTargets = new Dictionary<string, int>(StringComparer.Ordinal);
         var targetIds = new string[config.Servers.Count];
         var targetOwners = new int[config.Servers.Count];
@@ -211,7 +224,8 @@ internal sealed class RulePlan
         var oldApps = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var oldDomains = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var oldIps = new List<(BigInteger First, BigInteger Last, int Owner)>();
-        if (config.Choices?.RetainWorkingRoutes == true && config.WorkingRoutes != null)
+        bool canBlock = fallbacks != null || config.Choices?.RetainWorkingRoutes == true;
+        if (canBlock && config.WorkingRoutes != null)
             foreach (var old in config.WorkingRoutes)
             {
                 if (!liveTargets.TryGetValue(old.Target, out int i)) continue;
@@ -224,7 +238,6 @@ internal sealed class RulePlan
                 }
             }
         oldIps.Sort();
-        bool canBlock = config.Choices?.RetainWorkingRoutes == true;
         const int block = -2;
         if (canBlock && config.WorkingDomainBlocks != null)
             foreach (var domain in config.WorkingDomainBlocks) oldDomains[domain] = block;
@@ -232,11 +245,16 @@ internal sealed class RulePlan
         foreach (var (app, sources) in apps.OrderBy(row => row.Key, StringComparer.Ordinal))
         {
             int owner = sources.Count == 1 ? sources[0].Server : Select("app", app, sources);
-            if (owner < 0 && !oldApps.TryGetValue(app, out owner))
+            if (owner < 0)
             {
-                if (canBlock) plan.BlockedRoutes.RedirectProcesses.Add(app);
-                else plan.UnsafeWarnings.Add(app);
-                continue;
+                if (!oldApps.TryGetValue(app, out owner))
+                {
+                    Describe("app", app, app, block);
+                    if (canBlock) plan.BlockedRoutes.RedirectProcesses.Add(app);
+                    else plan.UnsafeWarnings.Add(app);
+                    continue;
+                }
+                Describe("app", app, app, owner);
             }
             plan.Routes[owner].RedirectProcesses.Add(app);
         }
@@ -276,6 +294,7 @@ internal sealed class RulePlan
                     owner = block;
                 }
                 else owner = oldDomains[prior];
+                Describe("domain", source, domain, owner);
             }
             var broader = Parent(domain, emitted);
             if (broader != null && emitted[broader] == owner) continue;
@@ -292,8 +311,9 @@ internal sealed class RulePlan
         {
             if (current.Count > 0)
             {
-                int owner = ipOwners.Count == 1 ? ipOwners.Keys.First() :
-                    Select(previous > uint.MaxValue ? "ipv6" : "ipv4", Interval(previous, point), current.Keys);
+                string category = previous > uint.MaxValue ? "ipv6" : "ipv4";
+                string? area = ipOwners.Count == 1 ? null : Interval(previous, point);
+                int owner = area == null ? ipOwners.Keys.First() : Select(category, area, current.Keys);
                 if (owner >= 0) EmitIp(previous, point, owner);
                 else
                 {
@@ -304,6 +324,7 @@ internal sealed class RulePlan
                         if (priorIndex == oldIps.Count || oldIps[priorIndex].First > cursor)
                         {
                             var gapEnd = priorIndex == oldIps.Count ? point : BigInteger.Min(point, oldIps[priorIndex].First);
+                            if (fallbacks != null) Describe(category, area!, Interval(cursor, gapEnd), block);
                             if (canBlock) EmitIp(cursor, gapEnd, block);
                             else plan.UnsafeWarnings.Add(Interval(cursor, gapEnd));
                             cursor = gapEnd;
@@ -311,6 +332,7 @@ internal sealed class RulePlan
                         }
                         var old = oldIps[priorIndex];
                         var end = BigInteger.Min(point, old.Last + 1);
+                        if (fallbacks != null) Describe(category, area!, Interval(cursor, end), old.Owner);
                         EmitIp(cursor, end, old.Owner);
                         cursor = end;
                     }
@@ -328,6 +350,14 @@ internal sealed class RulePlan
         }
         if (lastOwner != -1) (lastOwner == block ? plan.BlockedRoutes : plan.Routes[lastOwner]).RedirectIps.Add(Interval(runStart, runEnd));
         return plan;
+
+        void Describe(string category, string conflict, string area, int owner)
+        {
+            if (fallbacks == null) return;
+            string key = ChoiceKey(listsMode, category, conflict);
+            if (!fallbacks.TryGetValue(key, out var areas)) fallbacks[key] = areas = [];
+            areas.Add(new(area, owner == block ? null : owner));
+        }
 
         void UpdateIpOwner(int owner, int delta)
         {
@@ -355,17 +385,16 @@ internal sealed class RulePlan
                 .DistinctBy(index => config.Servers[index].ProfileId == null ? $"anonymous/{index}" : targetIds[index])
                 .Order().ToArray();
             if (candidates.Length == 1) return candidates[0];
-            bool lists = config.RoutingState?.Enabled ?? config.RuleLists.Count > 0;
             var stamp = Digest(new
             {
                 Origins = origins.Select(o => o.Fingerprint).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
                 Exclusions = exclusions?.Order(StringComparer.Ordinal).ToArray() ?? []
             });
-            var choice = choices.GetValueOrDefault(ChoiceKey(lists, category, value));
+            var choice = choices.GetValueOrDefault(ChoiceKey(listsMode, category, value));
             var matching = choice?.Sources == stamp
                 ? candidates.Where(index => config.Servers[index].ProfileId == choice.Profile).Take(2).ToArray() : [];
             int selected = matching.Length == 1 ? matching[0] : -1;
-            plan.Conflicts.Add(new(lists, category, value, stamp, origins, candidates,
+            plan.Conflicts.Add(new(listsMode, category, value, stamp, origins, candidates,
                 selected < 0 ? null : choice!.Profile, choice != null && selected < 0));
             if (selected >= 0) return selected;
             if (plan.Warnings.Count < 100)

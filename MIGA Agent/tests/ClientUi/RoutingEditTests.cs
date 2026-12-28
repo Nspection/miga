@@ -113,6 +113,98 @@ internal static class RoutingEditTests
         Console.WriteLine("MIGA-24 Windows embedded overlap screen passed");
     }
 
+    internal static async Task CheckOverlapDraftAndOutcomesAsync(string directory)
+    {
+        string thirdId = new('c', 32);
+        var settings = new ClientConfigService(Path.Combine(directory, "overlap-draft-ui.json"));
+        await settings.SaveAsync(new ClientConfig
+        {
+            PrimaryProfileId = FirstId,
+            Servers =
+            [
+                new() { ProfileId = FirstId, ConnectionName = "Хельсинки", ServerIp = "192.0.2.18",
+                    RedirectDomains = ["*.example.com"], RedirectProcesses = ["browser.exe"] },
+                new() { ProfileId = SecondId, ConnectionName = "Берлин", ServerIp = "192.0.2.41" },
+                new() { ProfileId = thirdId, ConnectionName = "Прага", ServerIp = "192.0.2.62" }
+            ]
+        });
+        var dialogs = DispatchProxy.Create<IDialogService, Dialogs>();
+        var model = await OpenAsync(new Runtime(ServiceControllerStatus.Stopped, settings), settings, dialogs);
+        Stage(SecondId, RedirectKind.Domain, "accounts.example.com");
+        Stage(SecondId, RedirectKind.Process, "browser.exe");
+        Stage(FirstId, RedirectKind.Process, "editor.exe");
+        Stage(SecondId, RedirectKind.Process, "editor.exe");
+
+        var shell = new MainWindow(model, new NotificationCenter(), dialogs);
+        try
+        {
+            shell.Show();
+            await Layout(shell);
+            Click((RadioButton)shell.FindName("NavRoutes"));
+            await Layout(shell);
+            var editor = (RoutingEditor)shell.FindName("RoutesPanel");
+            var all = (Button)editor.FindName("ManualAllOverlaps");
+            var summary = (TextBlock)editor.FindName("ManualOverlapSummary");
+            var overlaps = (Panel)editor.FindName("OverlapView");
+            Check(summary.Text.Contains("Сохранится прежний маршрут · 2") &&
+                summary.Text.Contains("Заблокирован до назначения сервера · 1"), "overview distinguishes retained and blocked areas");
+            Click(all);
+            await Layout(shell);
+            Check(RowHeader("accounts.example.com").Contains("Сохранится прежний маршрут · Хельсинки") &&
+                RowHeader("editor.exe").Contains("Заблокирован до назначения сервера"), "row outcomes identify the previous exit");
+
+            Picker("browser.exe").SelectedIndex = 2;
+            await Layout(shell);
+            Picker("accounts.example.com").SelectedIndex = 2;
+            await Layout(shell);
+            Back();
+            Check((await settings.ReadSnapshotAsync()).Config.Choices == null, "Back must not persist pending choices");
+            Click(all);
+            await Layout(shell);
+            Check(Picker("browser.exe").SelectedIndex == 2 && Picker("accounts.example.com").SelectedIndex == 2,
+                "reopening preserves pending assignments");
+            Click(Undo());
+            await Layout(shell);
+            Check(Picker("browser.exe").SelectedIndex == 2 && Picker("accounts.example.com").SelectedIndex == 0,
+                "Undo remains available after Back and affects only the last change");
+
+            Picker("accounts.example.com").SelectedIndex = 2;
+            await Layout(shell);
+            Back();
+            Stage(thirdId, RedirectKind.Process, "browser.exe");
+            Click(all);
+            await Layout(shell);
+            Check(Picker("browser.exe").SelectedIndex == 0 && Picker("accounts.example.com").SelectedIndex == 2 && !Undo().IsVisible,
+                "changed source invalidates its choice and Undo without discarding an unchanged choice");
+            Click(Program.VisualDescendants(overlaps).OfType<Button>().Single(button => Equals(button.Content, "Применить (1)")));
+            await Wait(() => Program.VisualDescendants(overlaps).OfType<TextBlock>()
+                .Any(text => text.Text.StartsWith("Маршруты сохранены.")));
+            Back();
+            Check(summary.Text.Contains("Сохранится прежний маршрут · 1") &&
+                summary.Text.Contains("Заблокирован до назначения сервера · 1"), "overview reflects the partial apply");
+            var active = RulePlan.Create((await settings.ReadSnapshotAsync()).Config);
+            Check(active.Routes[0].RedirectProcesses.SequenceEqual(["browser.exe"]) &&
+                active.BlockedRoutes.RedirectProcesses.SequenceEqual(["editor.exe"]), "displayed outcomes match the saved routes");
+
+            ComboBox Picker(string area) => Program.VisualDescendants(overlaps).OfType<ComboBox>().Single(box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == $"Сервер для {area}");
+            string RowHeader(string area) => Program.VisualDescendants(overlaps).OfType<Expander>()
+                .Select(row => row.Header).OfType<TextBlock>().Select(text => text.Text)
+                .Single(text => text.StartsWith(area + " ·", StringComparison.Ordinal));
+            Button Undo() => Program.VisualDescendants(overlaps).OfType<Button>().Single(button => Equals(button.Content, "Отменить выбор"));
+            void Back() => Click(Program.VisualDescendants(overlaps).OfType<Button>().Single(button =>
+                System.Windows.Automation.AutomationProperties.GetName(button) == "Назад к правилам"));
+        }
+        finally { shell.Close(); }
+
+        void Stage(string profile, RedirectKind kind, string rule)
+        {
+            var server = model.RouteClientProfiles.Single(row => row.ProfileId == profile);
+            Check(model.AssignRoutingRules(kind, server, [], rule, (_, _) => false, out _, allowOverlaps: true),
+                $"failed to stage {rule}");
+        }
+    }
+
     internal static async Task CheckDisjointOverlapSelectionAsync(string directory)
     {
         string thirdId = new('c', 32);
