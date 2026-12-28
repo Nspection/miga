@@ -125,7 +125,12 @@ internal sealed class ServerAdministrationCard : ObservableObject
     internal ServerUpdateJob SiteUpdate { get; } = new();
     public bool CanUpdateViaInvitation => !HasConfirmedSsh && ActiveFeatures?.Supports("vpn_update") == true;
     public bool CanTransferSite => !HasConfirmedSsh && ActiveFeatures?.Supports("site_transfer") == true;
-    public bool SiteAvailable => ShowSiteStatus || CanRemoveViaSsh || CanTransferSite;
+    internal ManagedServerViewModel? SiteSsh => SshActionServer is { RightsDenied: false, ShowVpsActions: true } server ? server : null;
+    public bool SiteAvailable => !TimedOut && !BlockedByKeyChange && (SiteSsh != null || CanTransferSite || ShowSiteStatus);
+    public string SiteUnavailableReason => SiteAvailable ? "" :
+        !TimedOut && CanStartDirectSession && Profiles.All(profile => profile.Profile.HiddenFromRoutes && !profile.Profile.Enabled)
+            ? "Откройте сеанс управления по MIGA или подключитесь по SSH."
+            : UnavailableCommand("site_status");
     public string RemovalHint => CanRemoveViaSsh || CanRemoveByInvitation ? "Требуется подтверждение плана удаления" :
         ShowRemovalPlan ? "Можно проверить план. Для удаления требуется SSH владельца." :
         "Для удаления требуется SSH владельца.";
@@ -175,6 +180,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
         OnPropertyChanged(nameof(ShowLookupFailure));
         OnPropertyChanged(nameof(CanRemoveViaSsh));
         OnPropertyChanged(nameof(SiteAvailable));
+        OnPropertyChanged(nameof(SiteUnavailableReason));
         OnPropertyChanged(nameof(RemovalHint));
         OnPropertyChanged(nameof(OwnerSummary));
         OnPropertyChanged(nameof(OwnerAction));
@@ -311,6 +317,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
             {
                 OnPropertyChanged(nameof(ListStatus));
                 OnPropertyChanged(nameof(ConnectionHint));
+                OnPropertyChanged(nameof(SiteUnavailableReason));
                 OnPropertyChanged(nameof(Situation));
                 OnPropertyChanged(nameof(ChannelLabel));
             }

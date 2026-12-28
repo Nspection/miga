@@ -1185,7 +1185,8 @@ internal static class AdministrationCardTests
                 var labels = Buttons(editor).Where(b => b.IsVisible).Select(b => b.Content).OfType<string>().ToArray();
                 Require(editor.IsVisible && labels.Contains(state ? "Возобновить VPN" : "Остановить VPN") &&
                     !labels.Contains(state ? "Остановить VPN" : "Возобновить VPN") &&
-                    labels.Contains("Проверить состояние") && !labels.Contains("Настройки") && !labels.Contains("Остановить службу"),
+                    labels.Contains("Проверить состояние") && !labels.Contains("Настройки") &&
+                    Buttons(editor).Where(b => b.Content is "Запустить службу" or "Остановить службу").All(b => !b.IsEnabled),
                     "incorrect VPN commands for invitation: " + string.Join(", ", labels));
                 UnifiedServersTests.Capture(window, $"miga18-vpn-{state}-{theme}.png");
                 Click(Buttons(editor).Single(b => b.IsVisible && Equals(b.Content, state ? "Возобновить VPN" : "Остановить VPN")));
@@ -1391,6 +1392,34 @@ internal static class AdministrationCardTests
             foreach (var caption in new[] { "Приглашения и настройки", "Служба MIGA", "Сайт загрузок" })
                 Require(Buttons(details).Count(b => b.IsVisible && Equals(b.Content, caption)) == 1,
                     $"expected one visible action {caption}");
+            var sectionHost = (ContentControl)panel.FindName("SectionHost");
+            Button SiteButton() => Buttons(details).Single(b => b.IsVisible && Equals(b.Content, "Сайт загрузок"));
+            Require(!SiteButton().IsEnabled && Walk(details).OfType<TextBlock>().Any(text => text.IsVisible &&
+                text.Text == "Эта команда не поддерживается сервером."), "unsupported site opened without an available channel");
+            Click(SiteButton());
+            Require(!sectionHost.IsVisible, "site handler ignored unavailable access");
+            int siteReads = 0;
+            access.SectionReply = (_, scope, operation, _) =>
+            {
+                Require(scope == "site" && operation == "status", "read-only site opened a write channel");
+                siteReads++;
+                return Task.FromResult(Json("""{"enabled":true,"origin":"https://fixture.invalid","mode":"read","channel":"stable","revision":1}"""));
+            };
+            access.Reply = () => Json("""{"management":1,"site_status":true}""");
+            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
+            await RenderAsync(window);
+            Require(SiteButton().IsEnabled && card.SiteUnavailableReason == "", "restored read-only site access stayed disabled");
+            card.TimedOut = true;
+            Require(!SiteButton().IsEnabled && card.SiteUnavailableReason.Contains("временно недоступен"),
+                "stale site capabilities opened a timed-out route");
+            card.TimedOut = false;
+            Click(SiteButton());
+            await RenderAsync(window);
+            Require(sectionHost.IsVisible && siteReads == 1 && Walk(sectionHost).OfType<TextBlock>().Any(text =>
+                text.Text.Contains("https://fixture.invalid")), "restored site access did not open its read-only summary");
+            Require(panel.NavigateBack(), "site summary back");
+            await RenderAsync(window);
+            access.SectionReply = null;
             if (Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY") != null)
             {
                 access.Reply = () => Json("""{"management":1,"control_ports":1,"udp_probe_report":true,"udp_probe_port":true,"client_expiry":true,"client_roles":true,"admin_claim":true,"site_status":true,"removal_preview":true,"removal_receipt":true,"server_restart":true,"vpn_control":true}""");
@@ -1408,6 +1437,16 @@ internal static class AdministrationCardTests
             await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
             Require(!card.ShowOperations && card.VpnStatus.Contains("недостаточно прав"),
                 "role demotion was not detected while the local service was running");
+            Require(!SiteButton().IsEnabled && card.SiteUnavailableReason.Contains("недостаточно прав"),
+                "VPN role demotion kept access to the site");
+            Click(Buttons(details).Single(b => b.IsVisible && Equals(b.Content, "Служба MIGA")));
+            await RenderAsync(window);
+            var lifecycle = new[] { "Перезапустить MIGA", "Запустить службу", "Остановить службу" };
+            Require(sectionHost.IsVisible && lifecycle.All(label => Buttons(sectionHost).Count(b => b.IsVisible &&
+                Equals(b.Content, label) && !b.IsEnabled) == 1) && Walk(sectionHost).OfType<TextBlock>().Any(text =>
+                text.IsVisible && text.Text.Contains("недостаточно прав")), "denied service commands were missing or enabled");
+            Require(panel.NavigateBack(), "denied service back");
+            await RenderAsync(window);
 
             access.Reply = () => Json("""{"management":1}""");
             await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
@@ -1621,7 +1660,10 @@ internal static class AdministrationCardTests
                 UnifiedServersTests.Capture(hostWindow, $"ssh-vpn-{theme}.png");
                 Require(editor.IsVisible && labels.Contains("Остановить VPN") && labels.Contains("Остановить службу") &&
                     labels.Contains("Обновить MIGA") && labels.Contains("Переустановить с сохранением данных") &&
-                    labels.Contains("Перезапустить MIGA") && !labels.Contains("Настройки") && labels.Contains("Проверить состояние"),
+                    labels.Contains("Перезапустить MIGA") && !labels.Contains("Настройки") && labels.Contains("Проверить состояние") &&
+                    Buttons(editor).Single(b => b.IsVisible && Equals(b.Content, "Перезапустить MIGA")).IsEnabled &&
+                    Buttons(editor).Single(b => b.IsVisible && Equals(b.Content, "Остановить службу")).IsEnabled &&
+                    !Buttons(editor).Single(b => b.IsVisible && Equals(b.Content, "Запустить службу")).IsEnabled,
                     "SSH commands: " + string.Join(", ", labels));
                 Require(panel.NavigateBack(), "SSH VPN back");
                 await RenderAsync(hostWindow);
@@ -1689,6 +1731,8 @@ internal static class AdministrationCardTests
                     .Zip(sections.Skip(1).Select(button => button.TranslatePoint(new Point(), view).Y)).All(pair => pair.First < pair.Second) &&
                 !Buttons(view).Any(button => button.IsVisible && Equals(button.Content, "Сайт загрузок…")),
                 "VPS sections moved or were duplicated for " + state);
+            if (state == "ssh") Require(sections[^1].IsEnabled && card.SiteUnavailableReason == "",
+                "legacy owner SSH lost access to download site management");
             if (modern)
             {
                 Require(card.ShowDashboard && !card.ShowLegacySshSettings && card.ShowModernSettings &&

@@ -265,7 +265,19 @@
                       <Button Content="Служба MIGA" CommandParameter="↻" Tag="vpn" Click="OpenVpn_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,12"
                               ToolTip="Состояние, запуск и обслуживание"/>
                       <Button Content="Сайт загрузок" CommandParameter="↗" Tag="site_status" Click="OpenSite_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36"
-                              ToolTip="HTTPS и публикации"/>
+                              IsEnabled="{Binding SiteAvailable}" ToolTip="HTTPS и публикации"
+                              AutomationProperties.HelpText="{Binding SiteUnavailableReason}"/>
+                      <TextBlock Text="{Binding SiteUnavailableReason}">
+                        <TextBlock.Style>
+                          <Style TargetType="TextBlock" BasedOn="{StaticResource VpsHint}">
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding SiteAvailable}" Value="True">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </TextBlock.Style>
+                      </TextBlock>
                       </StackPanel>
                     </StackPanel>
                   </Border>

@@ -756,7 +756,7 @@ public partial class AdminPanel
     private async void OpenSite_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: ServerAdministrationCard card } ||
-            card.Busy || sectionEditor != null || !ReferenceEquals(VpsDetails.Content, card)) return;
+            !card.IsAvailable || !card.SiteAvailable || sectionEditor != null || !ReferenceEquals(VpsDetails.Content, card)) return;
         var selection = cardSelection;
         async Task ShowSiteAsync(DownloadSiteWindow site)
         {
@@ -768,7 +768,7 @@ public partial class AdminPanel
             finally { if (sectionEditor == null) LeaveSection(); }
         }
 
-        if (!card.BlockedByKeyChange && card.SshActionServer is { ShowVpsActions: true } server)
+        if (card.SiteSsh is { } server)
             await WithCardAsync(card, () => server.OpenDownloadSiteAsync(ShowSiteAsync));
         else if (card.CanTransferSite)
             await WithCardAsync(card, async () =>
@@ -777,7 +777,7 @@ public partial class AdminPanel
                 var transfer = new SiteTransfer(channel.Host, channel.Request, token => card.SiteUpdate.RunAsync(channel, true, token));
                 await ShowSiteAsync(new DownloadSiteWindow(null, card.DisplayName, channel.Host, null, transfer: transfer));
             }, viaMiga: true);
-        else
+        else if (card.ShowSiteStatus)
         {
             await WithCardAsync(card, async () =>
             {
@@ -857,19 +857,35 @@ public partial class AdminPanel
         {
             var choose = new Button { Content = label, Style = (Style)FindResource("VpsButton") };
             if (label == "Остановить службу") choose.SetResourceReference(Control.ForegroundProperty, "SiteBadIcon");
-            choose.Click += (_, _) => { pending = action; editor.Close(); };
+            choose.Click += (_, _) =>
+            {
+                if (!choose.IsEnabled || card.BlockedByKeyChange) return;
+                pending = action;
+                editor.Close();
+            };
             group.Children.Add(choose);
             return choose;
         }
         var controls = Group(card.ShowDashboard ? card.ServiceStatus : card.SshActionServer?.ServerDemoStatus ?? "Состояние службы",
             card.ShowDashboard || card.SshActionServer?.ShowVpsActions == true
                 ? "Состояние и действия службы MIGA" : card.UnavailableCommand("management"));
-        if (card.ShowRestart) Add(controls, "Перезапустить MIGA", () => RestartServer_Click(button, e));
+        var restart = Add(controls, "Перезапустить MIGA", () => RestartServer_Click(button, e));
+        restart.IsEnabled = card.ShowRestart && !card.TimedOut && !card.BlockedByKeyChange;
+        if (!restart.IsEnabled)
+            ((StackPanel)controls.Parent).Children.Add(AdminLayout.Caption(card.UnavailableCommand("server_restart")));
         var refresh = new Button { Content = "Проверить состояние", Style = (Style)FindResource("VpsButton") };
         refresh.Click += async (_, _) =>
         {
             if (card.ShowDashboard) await WithCardAsync(card, () => ReadServiceStatusAsync(card));
-            else if (card.SshActionServer is { IsSshConnected: true } owner) await owner.CheckCardStatusCommand.ExecuteAsync(null);
+            else if (card.SshActionServer is { IsSshConnected: true } owner)
+            {
+                await owner.CheckCardStatusCommand.ExecuteAsync(null);
+                if (ReferenceEquals(sectionEditor, editor))
+                {
+                    pending = () => OpenVpn_Click(button, e);
+                    editor.Close();
+                }
+            }
             else { editor.Close(); await RunAccessAsync(card); }
             if (ReferenceEquals(sectionEditor, editor) && !card.ShowDashboard && card.SshActionServer is { } ssh)
                 ((TextBlock)((StackPanel)controls.Parent).Children[0]).Text = ssh.ServerDemoStatus;
@@ -908,7 +924,9 @@ public partial class AdminPanel
             controls.Children.Add(toggle);
         }
         var maintenance = Group("Обслуживание", "Ключи, настройки и доступы сохранятся. При аварии или после полного удаления нужен SSH владельца.");
-        if (!card.BlockedByKeyChange && card.SshActionServer is { IsSshConnected: true } server)
+        Action? startService = null;
+        Action? stopService = null;
+        if (!card.TimedOut && !card.BlockedByKeyChange && card.SshActionServer is { IsSshConnected: true } server)
         {
             var installed = server.CanManageInstalled && server.DynamicDemoButtonText is
                 "Остановить службу" or "Запустить службу" or "Обновить службу";
@@ -932,21 +950,17 @@ public partial class AdminPanel
                 bool differing = installed && server.DynamicDemoButtonText == "Обновить службу";
                 bool active = server.InstalledServiceActive;
                 var label = differing ? active ? "Остановить службу" : "Запустить службу" : server.DynamicDemoButtonText;
-                var service = Add(maintenance, label, async () =>
+                async void ChangeServiceState()
                 {
                     if (card.Action == ServerAdministrationCard.ActionKind.Start)
                         await RunAccessAsync(card, false, server.StartStoppedServiceAsync, "Запускаем службу…", true);
                     else if (differing) await server.ToggleDifferentBuildAsync(active);
                     else if (server.IsSshConnected && server.DynamicDemoButtonText == label)
                         server.DynamicDemoCommand.Execute(null);
-                });
-                if (installed)
-                {
-                    service.HorizontalAlignment = HorizontalAlignment.Stretch;
-                    var parent = (StackPanel)maintenance.Parent;
-                    maintenance.Children.Remove(service);
-                    parent.Children.Add(service);
                 }
+                if (label == "Запустить службу") startService = ChangeServiceState;
+                else if (label == "Остановить службу") stopService = ChangeServiceState;
+                else Add(maintenance, label, ChangeServiceState);
             }
             if (server.CanReinstallFound) Add(maintenance, "Переустановить службу…", () => server.ReinstallFoundCommand.Execute(null));
             if (card.Action == ServerAdministrationCard.ActionKind.Update && !installed)
@@ -962,6 +976,14 @@ public partial class AdminPanel
                 Add(maintenance, "Переустановить с сохранением данных", () => UpdateVpnAsync(card, true));
             }
         }
+        var lifecycleButtons = new WrapPanel();
+        var lifecycleBlock = (StackPanel)maintenance.Parent;
+        lifecycleBlock.Children.Add(lifecycleButtons);
+        Add(lifecycleButtons, "Запустить службу", () => startService?.Invoke()).IsEnabled = startService != null;
+        Add(lifecycleButtons, "Остановить службу", () => stopService?.Invoke()).IsEnabled = stopService != null;
+        lifecycleBlock.Children.Add(AdminLayout.Caption(startService != null ? "Служба остановлена. Доступен запуск." :
+            stopService != null ? "Служба работает. Доступна остановка." :
+            card.ShowDashboard ? "Запуск и остановка службы требуют подключения по SSH владельца." : card.UnavailableCommand(null)));
         if (card.OfferRemoval)
         {
             var removal = Group("Полное удаление MIGA", card.RemovalHint);

@@ -9,6 +9,20 @@ import org.json.JSONObject
 import java.util.UUID
 
 class VpsDirectoryTest {
+    @Test fun sshServiceCommandsStayInOrderWhenAccessChanges() {
+        val order = listOf(SshServiceCommand.START, SshServiceCommand.STOP, SshServiceCommand.RESTART)
+        val disconnected = sshServiceControls(null, ownerConfirmed = false, blocked = false)
+        val stale = sshServiceControls(true, ownerConfirmed = false, blocked = false)
+        val unknown = sshServiceControls(null, ownerConfirmed = true, blocked = false)
+        val pending = sshServiceControls(true, ownerConfirmed = true, blocked = true)
+        val stopped = sshServiceControls(false, ownerConfirmed = true, blocked = false)
+        val running = sshServiceControls(true, ownerConfirmed = true, blocked = false)
+        for (controls in listOf(disconnected, stale, unknown, pending, stopped, running)) assertEquals(order, controls.keys.toList())
+        for (controls in listOf(disconnected, stale, unknown, pending)) assertEquals(listOf(false, false, false), controls.values.toList())
+        assertEquals(listOf(true, false, false), stopped.values.toList())
+        assertEquals(listOf(false, true, true), running.values.toList())
+    }
+
     @Test fun onlyOriginalCredentialCanRecoverPositiveLegacyGrant() {
         val old = ServerProfile("old", "VPN", "192.0.2.1", 12000, 12001, "stored")
         val cohort = setOf(old.adminCredentialKey)

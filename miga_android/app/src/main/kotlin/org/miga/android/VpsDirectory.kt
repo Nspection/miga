@@ -42,6 +42,15 @@ private fun MaintenanceHeader() {
 
 private const val removeLocal = "Удалить из администрирования"
 
+internal enum class SshServiceCommand(val operation: String, val title: String, val running: Boolean) {
+    START("start", "Запустить службу", false),
+    STOP("stop", "Остановить службу", true),
+    RESTART("restart", "Перезапустить MIGA", true),
+}
+
+internal fun sshServiceControls(serviceActive: Boolean?, ownerConfirmed: Boolean, blocked: Boolean) =
+    SshServiceCommand.entries.associateWith { ownerConfirmed && !blocked && serviceActive == it.running }
+
 internal data class Vps(val id: String, val name: String, val host: String, val port: Int, val user: String,
                         val identity: VpnIdentity? = null, val pin: String = "", val verified: Boolean = true,
                         val credentialRef: String? = legacySshCredentialRef(id), val adminMirrorId: String? = null) {
@@ -760,18 +769,30 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         }
         if (directConnecting || opening != null || vpn.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (serviceDetails) {
+            val ownerConfirmed = row?.confirmedIdentity != null && connection?.connected == true &&
+                connection.identity == row.confirmedIdentity && changedHost == null
+            val serviceActive = if (stopped) false else connection?.serviceActive
+            val serviceControls = sshServiceControls(serviceActive, ownerConfirmed,
+                pendingAction != null || opening != null || verifying != null)
+            val invitationRoute = access.route != null && access.route !is AdministrationRoute.Ssh
             VpsPanel {
                 VpsTitle("Состояние службы")
                 VpsHint(statusLine.ifBlank { "Проверяем состояние службы…" })
                 VpsButton({ if (access.route != null) scope.launch { vpn.refresh() } else checkCapabilities() },
                     enabled = !access.checking && !vpn.busy && opening == null) { Text("Проверить состояние") }
                 if (!stopped && access.route != null) VpsHint("Встроенное управление доступно")
-                if (!stopped) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                if (invitationRoute && !ownerConfirmed) VpsHint("Для запуска и остановки службы войдите по SSH владельца.")
+                if (pendingAction != null) VpsHint("Сначала получите результат предыдущего действия.")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (sshConnected && connection?.serviceActive == true) {
-                        val allowed = row?.confirmedIdentity != null && connection.identity == row.confirmedIdentity &&
-                            changedHost == null && pendingAction == null && opening == null && verifying == null
-                        VpsButton({ serviceAction = "restart" }, enabled = allowed) { Text("Перезапустить MIGA") }
+                    serviceControls.forEach { (command, enabled) ->
+                        if (command != SshServiceCommand.RESTART || !invitationRoute) {
+                            VpsButton({ serviceAction = command.operation }, enabled = enabled,
+                                primary = command == SshServiceCommand.START && enabled) {
+                                Text(command.title, color = if (command == SshServiceCommand.STOP && enabled)
+                                    MaterialTheme.colorScheme.error else LocalContentColor.current)
+                            }
+                        }
                     }
                     ServerActions(card, access, model, controller, vpn, VpsSection.VPN, ::isCurrent)
                 }
@@ -1041,7 +1062,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         val lifecycleJournal = model.lifecycleJournal
         val pendingLifecycle = lifecycleJournal.pending(card.id, card.ssh)
         val clean = connection?.connected == true && connection.status.contains("Есть права на установку")
-        val active = connection?.serviceActive
         val lifecycleIdentity = row.confirmedIdentity?.takeIf {
             connection?.connected == true && connection.identity == it && changedHost == null
         }
@@ -1146,9 +1166,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 val canControl = lifecycleIdentity != null && pendingLifecycle == null && opening == null && verifying == null
                 if (clean && kitAvailable && pendingLifecycle == null) {
                     VpsButton({ install = true }, enabled = opening == null, primary = true) { Text("Установить MIGA") }
-                } else if (stopped) {
-                    VpsButton({ serviceAction = "start" }, enabled = canControl, primary = true) { Text("Запустить службу") }
-                } else {
+                } else if (!stopped) {
                     MaintenanceHeader()
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         VpsButton({ serviceAction = "update" }, enabled = canControl && kitAvailable) { Text("Обновить MIGA") }
@@ -1157,9 +1175,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         }
                     }
                     VpsHint("Выходной интерфейс · " + (connection?.outgoing?.ifBlank { null } ?: "Автоматически"))
-                    VpsButton({ serviceAction = "stop" }, enabled = canControl && active == true, modifier = Modifier.fillMaxWidth()) {
-                        Text("Остановить службу", color = MaterialTheme.colorScheme.error)
-                    }
                 }
                 if (lifecycleIdentity != null && pendingLifecycle == null) {
                     VariantRow("Полностью удалить MIGA с VPS", destructive = true,
