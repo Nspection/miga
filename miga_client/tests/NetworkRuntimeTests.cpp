@@ -2920,6 +2920,7 @@ int main(int argc, char** argv) {
         WinpkIoTests();
         WinpkBatchTests();
         WinpkPppTests();
+        WinpkPppSettlingTests();
         std::cout << "Winpk packet I/O fixtures passed\n";
         return 0;
     }

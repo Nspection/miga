@@ -19,9 +19,9 @@ public:
     bool Receiving() const { return receiving_.load(std::memory_order_acquire); }
     bool Sending() const { return sending_.load(std::memory_order_acquire); }
 
-    const char* OpenWinpk(bool fullRouting) {
+    const char* OpenWinpk(bool fullRouting, HANDLE stop) {
         enabled_ = true;
-        return winpk.Open(false, fullRouting);
+        return winpk.Open(false, fullRouting, stop);
     }
 
     void ResetStatus() {

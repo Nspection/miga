@@ -17,6 +17,11 @@
 
 namespace miga::runtime {
 class WinpkPacketIo {
+    enum class TopologyIssue {
+        None, Changed, AddressQuery, EthernetPending, PppAddressPending, RoutesPending, RouteQuery,
+        BindingPending, ForeignInterface, FullPpp, Mtu, Driver, DifferentBinding
+    };
+
 public:
     using Clock = AsyncTunnelSender::Clock;
     struct Api {
@@ -43,6 +48,7 @@ public:
         decltype(&CancelMibChangeNotify2) cancel = &CancelMibChangeNotify2;
         decltype(&GetBestRoute2) route = &GetBestRoute2;
         decltype(&GetIpNetEntry2) neighbor = &GetIpNetEntry2;
+        decltype(&ResetEvent) resetEvent = &ResetEvent;
     } api;
 
     ~WinpkPacketIo() { Close(); }
@@ -51,19 +57,30 @@ public:
         return io.Open(true);
     }
 
-    const char* Open(bool probe = false, bool fullRouting = false) {
+    const char* Open(bool probe = false, bool fullRouting = false, HANDLE stop = nullptr) {
         if (driver_ || cleanupPending_ || routeNotification_ || addressNotification_ || interfaceNotification_) return "busy";
         driver_ = api.open(_T(DRIVER_NAME_A));
         if (!driver_ || !api.loaded(driver_)) return "missing";
         if (api.version(driver_) != MAKELONG(NDISRD_MAJOR_VERSION << 12, NDISRD_MINOR_VERSION))
             return "incompatible";
-        if (!probe && !StartNotifications()) return "unknown";
+        if (!probe && !StartNotifications()) {
+            IoFailure("notification_registration");
+            return "unknown";
+        }
         fullRouting_ = fullRouting;
-        observedGeneration_ = generation_.load();
-        auto status = Discover(driver_, binding_, ppp_);
-        if (std::strcmp(status, "ready")) return status;
+        const auto deadline = Clock::now() + SettleWindow;
+        for (;;) {
+            binding_ = {};
+            ppp_.clear();
+            observedGeneration_ = generation_.load();
+            topologyIssue_ = Discover(driver_, binding_, ppp_);
+            if (!probe && topologyIssue_ == TopologyIssue::None && generation_.load() != observedGeneration_)
+                topologyIssue_ = TopologyIssue::Changed;
+            if (topologyIssue_ == TopologyIssue::None) break;
+            if (probe || !stop || !CanSettle(topologyIssue_) || Clock::now() >= deadline ||
+                WaitForSingleObject(stop, SettlePoll) != WAIT_TIMEOUT) return OpenStatus(topologyIssue_);
+        }
         topologyAccepted_ = true;
-        if (!TopologyCurrent()) return "isolation";
         DWORD queued = 0;
         ADAPTER_MODE mode{binding_.adapter, 0};
         if (!IsUnfiltered() || !api.mode(driver_, &mode) || mode.dwFlags ||
@@ -76,10 +93,15 @@ public:
         eventOwned_ = api.setEvent(driver_, binding_.adapter, ready_) != FALSE;
         if (!eventOwned_) return "unknown";
         if (!IsUnfiltered() || !api.mode(driver_, &mode) || mode.dwFlags) return "busy";
+        if (stop && WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return "unknown";
         modeAttempted_ = true;
         mode.dwFlags = Capture;
         modeOwned_ = activated_ = api.setMode(driver_, &mode) != FALSE;
-        if (!modeOwned_ || !Check() || !TopologyCurrent()) return "unknown";
+        if (!modeOwned_ || !Check()) {
+            IoFailure("driver_open_health");
+            return "unknown";
+        }
+        // A late change is handled before the worker touches the queue.
         return "ready";
     }
 
@@ -133,31 +155,64 @@ public:
     bool HasPpp() const { return !ppp_.empty(); }
     void SetFullRouting(bool enabled) { fullRouting_ = enabled; }
 
-    bool RefreshTopology() {
+    bool RefreshTopology(Clock::time_point now = Clock::now()) {
+        if (now >= settleDeadline_) return false;
         auto generation = generation_.load();
         Binding current;
         std::vector<uint64_t> ppp;
-        const auto status = Discover(driver_, current, ppp);
-        if (generation_.load() != generation) return true;
-        topologyAccepted_ = !std::strcmp(status, "ready") && current == binding_ && Check();
-        if (!topologyAccepted_) return false;
+        auto issue = Discover(driver_, current, ppp, !ppp_.empty());
+        if (issue == TopologyIssue::None && current != binding_)
+            issue = current.luid != binding_.luid || current.mac != binding_.mac ?
+                TopologyIssue::DifferentBinding : TopologyIssue::BindingPending;
+        if (issue != TopologyIssue::None && !CanSettle(issue)) return LoseTopology(issue);
+        if (!Check()) return LoseTopology(TopologyIssue::Driver);
+        if (generation_.load() != generation) issue = TopologyIssue::Changed;
+        if (issue != TopologyIssue::None) return Settle(now, issue);
         if (ppp != ppp_ && generation == observedGeneration_) {
             // Polling also catches a PPP identity change without a notification.
-            if (!generation_.compare_exchange_strong(generation, generation + 1)) return true;
+            if (!generation_.compare_exchange_strong(generation, generation + 1)) return Settle(now, TopologyIssue::Changed);
             ++generation;
         }
-        if (generation != observedGeneration_) {
+        if (generation != observedGeneration_ || settleDeadline_ != (Clock::time_point::max)()) {
+            if (generation == observedGeneration_) {
+                // A paused snapshot invalidates queued frames even if its
+                // change notification is missing.
+                if (!generation_.compare_exchange_strong(generation, generation + 1))
+                    return Settle(now, TopologyIssue::Changed);
+                ++generation;
+            }
             path_ = {};
             // Driver frames already in the FIFO may carry the previous link
             // headers, even though we have yet to give them a packet context.
-            if (!api.queueSize(driver_, binding_.adapter, &discardFrames_)) {
-                topologyAccepted_ = false;
-                return false;
-            }
+            if (!api.queueSize(driver_, binding_.adapter, &discardFrames_)) return LoseTopology(TopologyIssue::Driver);
             ppp_ = std::move(ppp);
             observedGeneration_ = generation;
+            readRetry_ = false;
         }
+        if (generation_.load() != generation) return Settle(now, TopologyIssue::Changed);
+        topologyIssue_ = TopologyIssue::None;
+        topologyAccepted_ = true;
+        settleDeadline_ = (Clock::time_point::max)();
         return true;
+    }
+    static constexpr DWORD SettlePoll = 50;
+    const char* Diagnostic() const {
+        if (ioIssue_) return ioIssue_;
+        switch (topologyIssue_) {
+        case TopologyIssue::Changed: return "snapshot_changed";
+        case TopologyIssue::AddressQuery: return "address_query";
+        case TopologyIssue::EthernetPending: return "ethernet_pending";
+        case TopologyIssue::PppAddressPending: return "ppp_address_pending";
+        case TopologyIssue::RoutesPending: return "routes_pending";
+        case TopologyIssue::RouteQuery: return "route_query";
+        case TopologyIssue::BindingPending: return "binding_pending";
+        case TopologyIssue::ForeignInterface: return "foreign_interface";
+        case TopologyIssue::FullPpp: return "full_ppp";
+        case TopologyIssue::Mtu: return "ethernet_mtu";
+        case TopologyIssue::Driver: return "driver_health";
+        case TopologyIssue::DifferentBinding: return "binding_changed";
+        default: return "none";
+        }
     }
     HANDLE Event() const { return ready_; }
     bool Sent() const { return sent_; }
@@ -167,30 +222,33 @@ public:
     bool Read(auto&& dispatch, bool& received) {
         if (!TopologyCurrent()) return true;
         if (!ready_ || WaitForSingleObject(ready_, 0) != WAIT_OBJECT_0) return true;
+        ioIssue_ = nullptr;
         Request request(binding_.adapter, Capacity);
         for (DWORD i = 0; i < Capacity; ++i) request.packets[i].Buffer = &frames_->receive[i];
-        if (!ResetEvent(ready_)) return false;
+        if (!api.resetEvent(ready_)) return IoFailure("event_reset");
+        if (!TopologyCurrent()) return true;
         SetLastError(ERROR_SUCCESS);
         if (!api.read(driver_, request.Native())) {
             const auto error = GetLastError();
-            if (error == ERROR_INVALID_HANDLE || error == ERROR_DEVICE_NOT_CONNECTED ||
-                error == ERROR_NOT_READY || error == ERROR_ACCESS_DENIED) return false;
+            if (DriverError(error)) return IoFailure("driver_read");
+            if (!TopologyCurrent()) return true;
             DWORD queued = 0;
-            if (!api.queueSize(driver_, binding_.adapter, &queued)) return false;
+            if (!api.queueSize(driver_, binding_.adapter, &queued)) return IoFailure("driver_queue");
+            if (!TopologyCurrent()) return true;
             if (!queued) {
                 readRetry_ = false;
                 discardFrames_ = 0;
                 return true;
             }
-            if (readRetry_) return false;
+            if (readRetry_) return IoFailure("read_retry");
             readRetry_ = true;
-            return SetEvent(ready_) != FALSE;
+            return SetEvent(ready_) || IoFailure("event_signal");
         }
         readRetry_ = false;
         const auto count = request.success;
-        if (count > Capacity) return false;
+        if (count > Capacity) return IoFailure("read_count");
         if (!count) discardFrames_ = 0;
-        if (count == Capacity && !SetEvent(ready_)) return false;
+        if (count == Capacity && !SetEvent(ready_)) return IoFailure("event_signal");
         struct ReadScope {
             WinpkPacketIo& owner;
             ~ReadScope() {
@@ -208,7 +266,8 @@ public:
         const bool valid = VisitFrames(skip, count, observed, dispatch, received, stopped);
         // Preserve the prefix already accepted by routing. A stop discards
         // the pending tail, and a failed submission is never replayed.
-        return (stopped || Flush()) && valid;
+        if (!stopped && !Flush()) return false;
+        return valid || (!ioIssue_ && (!TopologyCurrent() || IoFailure("frame")));
     }
 
     enum class SendResult { Sent, Queued, Rejected, Failed };
@@ -346,6 +405,7 @@ public:
 private:
     static constexpr DWORD Capture = MSTCP_FLAG_SENT_TUNNEL | MSTCP_FLAG_RECV_TUNNEL;
     static constexpr DWORD Capacity = 64;
+    static constexpr auto SettleWindow = std::chrono::milliseconds(750);
     struct Binding {
         HANDLE adapter = nullptr;
         uint32_t index = 0, mtu = 0;
@@ -381,6 +441,9 @@ private:
     DWORD discardFrames_ = 0;
     std::vector<uint64_t> ppp_;
     bool fullRouting_ = false, topologyAccepted_ = false;
+    TopologyIssue topologyIssue_ = TopologyIssue::None;
+    Clock::time_point settleDeadline_ = (Clock::time_point::max)();
+    const char* ioIssue_ = nullptr;
     bool modeAttempted_ = false, modeOwned_ = false, eventOwned_ = false;
     bool activated_ = false, readRetry_ = false, cleanupPending_ = false;
     std::unique_ptr<Buffers> frames_;
@@ -388,6 +451,59 @@ private:
     bool reading_ = false, sendOutbound_ = false, sent_ = false;
     INTERMEDIATE_BUFFER* activeFrame_ = nullptr;
     size_t activeLength_ = 0;
+
+    static bool CanSettle(TopologyIssue issue) {
+        switch (issue) {
+        case TopologyIssue::Changed:
+        case TopologyIssue::AddressQuery:
+        case TopologyIssue::EthernetPending:
+        case TopologyIssue::PppAddressPending:
+        case TopologyIssue::RoutesPending:
+        case TopologyIssue::RouteQuery:
+        case TopologyIssue::BindingPending:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    static const char* OpenStatus(TopologyIssue issue) {
+        switch (issue) {
+        case TopologyIssue::PppAddressPending:
+        case TopologyIssue::BindingPending:
+        case TopologyIssue::ForeignInterface:
+        case TopologyIssue::FullPpp:
+        case TopologyIssue::DifferentBinding:
+        case TopologyIssue::Changed:
+            return "isolation";
+        case TopologyIssue::EthernetPending: return "network";
+        case TopologyIssue::Mtu: return "mtu";
+        default: return "unknown";
+        }
+    }
+
+    bool Settle(Clock::time_point now, TopologyIssue issue) {
+        topologyAccepted_ = false;
+        topologyIssue_ = issue;
+        if (settleDeadline_ == (Clock::time_point::max)()) settleDeadline_ = now + SettleWindow;
+        return true;
+    }
+
+    bool LoseTopology(TopologyIssue issue) {
+        topologyAccepted_ = false;
+        topologyIssue_ = issue;
+        return false;
+    }
+
+    bool IoFailure(const char* issue) {
+        ioIssue_ = issue;
+        return false;
+    }
+
+    static bool DriverError(DWORD error) {
+        return error == ERROR_INVALID_HANDLE || error == ERROR_DEVICE_NOT_CONNECTED ||
+            error == ERROR_NOT_READY || error == ERROR_ACCESS_DENIED;
+    }
 
     static VOID CALLBACK RouteChanged(PVOID, PMIB_IPFORWARD_ROW2 row, MIB_NOTIFICATION_TYPE) {
         if (!row || row->InterfaceLuid.Info.IfType != IF_TYPE_SOFTWARE_LOOPBACK) ++generation_;
@@ -461,6 +577,9 @@ private:
         discardFrames_ = 0;
         ppp_.clear();
         topologyAccepted_ = false;
+        topologyIssue_ = TopologyIssue::None;
+        settleDeadline_ = (Clock::time_point::max)();
+        ioIssue_ = nullptr;
     }
 
     DWORD ConfirmReleased() {
@@ -520,7 +639,8 @@ private:
         return api.filters(driver_, &filters) && !filters;
     }
 
-    const char* Discover(HANDLE driver, Binding& binding, std::vector<uint64_t>& ppp) const {
+    TopologyIssue Discover(HANDLE driver, Binding& binding, std::vector<uint64_t>& ppp,
+        bool verifyDepartingPpp = false) const {
         ULONG size = 16 * 1024;
         std::vector<uint8_t> data(size);
         auto* row = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());
@@ -532,48 +652,58 @@ private:
             result = api.addresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
                 GAA_FLAG_SKIP_DNS_SERVER, nullptr, row, &size);
         }
-        if (result != NO_ERROR) return result == ERROR_NO_DATA ? "network" : "unknown";
+        if (result != NO_ERROR)
+            return result == ERROR_NO_DATA ? TopologyIssue::EthernetPending : TopologyIssue::AddressQuery;
+        auto pending = TopologyIssue::None;
+        bool ethernetSeen = false;
         const auto* first = row;
         for (; row; row = row->Next) {
             if (row->OperStatus != IfOperStatusUp || row->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
             if (WinpkPppRoutes::IsPpp(*row)) {
-                if (fullRouting_ || !row->Luid.Value || !row->FirstUnicastAddress) return "isolation";
-                ppp.push_back(row->Luid.Value);
+                if (fullRouting_) return TopologyIssue::FullPpp;
+                if (!row->Luid.Value || !row->FirstUnicastAddress) pending = TopologyIssue::PppAddressPending;
+                else ppp.push_back(row->Luid.Value);
                 continue;
             }
-            if (binding.index || row->IfType != IF_TYPE_ETHERNET_CSMACD || !row->IfIndex ||
-                (row->Ipv6IfIndex && row->Ipv6IfIndex != row->IfIndex) || row->PhysicalAddressLength != 6)
-                return "isolation";
-            if (!row->FirstUnicastAddress) return "network";
-            if (row->Mtu < 1280 || row->Mtu > 1500 || row->Mtu > MAX_ETHER_FRAME - 14) return "mtu";
+            if (row->IfType != IF_TYPE_ETHERNET_CSMACD || ethernetSeen) return TopologyIssue::ForeignInterface;
+            ethernetSeen = true;
+            if (!row->IfIndex ||
+                (row->Ipv6IfIndex && row->Ipv6IfIndex != row->IfIndex) || row->PhysicalAddressLength != 6) {
+                pending = TopologyIssue::BindingPending;
+                continue;
+            }
+            if (!row->FirstUnicastAddress) pending = TopologyIssue::EthernetPending;
+            if (row->Mtu < 1280 || row->Mtu > 1500 || row->Mtu > MAX_ETHER_FRAME - 14) return TopologyIssue::Mtu;
             binding.index = row->IfIndex;
             binding.luid = row->Luid.Value;
             binding.mtu = row->Mtu;
             std::copy_n(row->PhysicalAddress, 6, binding.mac.begin());
         }
-        if (!binding.index) return "network";
+        if (pending != TopologyIssue::None) return pending;
+        if (!binding.index) return TopologyIssue::EthernetPending;
         if (std::all_of(binding.mac.begin(), binding.mac.end(), [](uint8_t value) { return value == 0; }))
-            return "isolation";
-        if (!ppp.empty()) {
-            if (!binding.luid) return "isolation";
+            return TopologyIssue::BindingPending;
+        if (!ppp.empty() || verifyDepartingPpp) {
+            if (!binding.luid) return TopologyIssue::BindingPending;
             std::sort(ppp.begin(), ppp.end());
             PMIB_IPFORWARD_TABLE2 raw = nullptr;
             const auto error = api.routes(AF_UNSPEC, &raw);
             const std::unique_ptr<MIB_IPFORWARD_TABLE2, decltype(api.freeTable)> routes(raw, api.freeTable);
-            if (error != NO_ERROR || !routes) return "unknown";
-            const auto split = WinpkPppRoutes::Check(first, *routes);
-            if (split != WinpkPppRoutes::Result::Split)
-                return split == WinpkPppRoutes::Result::Coverage ? "isolation" : "unknown";
+            if (error != NO_ERROR || !routes) return TopologyIssue::RouteQuery;
+            const auto split = WinpkPppRoutes::Check(first, *routes, ppp_);
+            if (split == WinpkPppRoutes::Result::Coverage) return TopologyIssue::FullPpp;
+            if (split != WinpkPppRoutes::Result::Split) return TopologyIssue::RoutesPending;
         }
 
         TCP_AdapterList adapters{};
-        if (!api.adapters(driver, &adapters) || adapters.m_nAdapterCount > ADAPTER_LIST_SIZE) return "unknown";
+        if (!api.adapters(driver, &adapters) || adapters.m_nAdapterCount > ADAPTER_LIST_SIZE)
+            return TopologyIssue::Driver;
         for (DWORD i = 0; i < adapters.m_nAdapterCount; ++i) {
             if (std::memcmp(adapters.m_czCurrentAddress[i], binding.mac.data(), binding.mac.size())) continue;
-            if (binding.adapter) return "isolation";
+            if (binding.adapter) return TopologyIssue::ForeignInterface;
             binding.adapter = adapters.m_nAdapterHandle[i];
         }
-        return binding.adapter ? "ready" : "isolation";
+        return binding.adapter ? TopologyIssue::None : TopologyIssue::BindingPending;
     }
 
     bool RouteMac(const uint8_t* packet, uint8_t* mac) {
@@ -671,9 +801,15 @@ private:
         if (submitted) *submitted = Clock::now();
         // The adapter-bound send IOCTL has no output buffer. FALSE leaves
         // packet acceptance unknown, so the request must never be retried.
-        const bool success = fn(driver_, request.Native()) != FALSE;
-        if (success) sent_ = true;
-        return success ? SendResult::Sent : SendResult::Failed;
+        SetLastError(ERROR_SUCCESS);
+        if (fn(driver_, request.Native())) {
+            sent_ = true;
+            return SendResult::Sent;
+        }
+        const auto error = GetLastError();
+        if (!TopologyCurrent() && !DriverError(error)) return SendResult::Rejected;
+        IoFailure(outbound ? "driver_send" : "driver_inject");
+        return SendResult::Failed;
     }
 };
 }

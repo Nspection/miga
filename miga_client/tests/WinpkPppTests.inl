@@ -19,6 +19,9 @@ struct MockWinpkPpp {
     static inline bool pppLinkLocal6 = false, ethernetGlobal6 = false;
     static inline bool failRoutes = false, nullRoutes = false, otherInterface = false;
     static inline bool pppHasMac = false, routeUsesPpp = false;
+    static inline bool pppDown = false, adapterPending = false, raceInTable = false, failDriverHealth = false;
+    static inline bool notifyInReset = false, failReset = false;
+    static inline DWORD raceSendError = NO_ERROR;
     static inline BYTE nextHopMac = 9, sentMac = 0;
     static inline DWORD queued = 0;
     static inline ULONG pppMetric = 20, ethernetMetric = 20;
@@ -44,6 +47,14 @@ struct MockWinpkPpp {
 
     static WinpkPacketIo::Api Api() {
         auto api = MockWinpk::Api();
+        api.adapters = [](HANDLE driver, TCP_AdapterList* result) -> BOOL {
+            if (!adapterPending) return MockWinpk::Api().adapters(driver, result);
+            result->m_nAdapterCount = 0;
+            return TRUE;
+        };
+        api.filters = [](HANDLE driver, DWORD* count) -> BOOL {
+            return !failDriverHealth && MockWinpk::Api().filters(driver, count);
+        };
         api.addresses = [](ULONG family, ULONG flags, PVOID reserved, PIP_ADAPTER_ADDRESSES row, PULONG size) -> ULONG {
             static Address eth4, eth6, vpn4, vpn6;
             static IP_ADAPTER_ADDRESSES vpn, other;
@@ -56,7 +67,7 @@ struct MockWinpkPpp {
             row->FirstUnicastAddress = ethernet4 ? &eth4.row : (ethernet6 ? &eth6.row : nullptr);
             row->Ipv4Metric = row->Ipv6Metric = ethernetMetric;
             vpn = {};
-            vpn.OperStatus = IfOperStatusUp;
+            vpn.OperStatus = pppDown ? IfOperStatusDown : IfOperStatusUp;
             vpn.IfType = IF_TYPE_PPP;
             vpn.IfIndex = vpn.Ipv6IfIndex = 8;
             vpn.Ipv4Metric = vpn.Ipv6Metric = pppMetric;
@@ -73,6 +84,7 @@ struct MockWinpkPpp {
         api.routes = [](ADDRESS_FAMILY family, PMIB_IPFORWARD_TABLE2* result) -> DWORD {
             assert(family == AF_UNSPEC);
             ++routeTables;
+            if (raceInTable) RouteChanged(AF_INET6);
             *result = nullptr;
             if (failRoutes) return ERROR_ACCESS_DENIED;
             if (nullRoutes) return NO_ERROR;
@@ -109,9 +121,22 @@ struct MockWinpkPpp {
             assert(request->hAdapterHandle == MockWinpk::adapter);
             ++submissions;
             sentMac = request->EthPacket[0].Buffer->m_IBuffer[0];
+            if (raceSendError) {
+                RouteChanged(AF_INET);
+                SetLastError(raceSendError);
+                return FALSE;
+            }
             return TRUE;
         };
         api.receive = api.send;
+        api.resetEvent = [](HANDLE ready) -> BOOL {
+            if (notifyInReset) RouteChanged(AF_INET6);
+            if (failReset) {
+                SetLastError(ERROR_INVALID_HANDLE);
+                return FALSE;
+            }
+            return ResetEvent(ready);
+        };
         return api;
     }
 
@@ -306,5 +331,115 @@ void WinpkPppTests() {
     Vpn::InterfaceChanged(AF_INET);
     assert(!io.RefreshTopology()); // MIGA Full cannot bypass PPP traffic.
     assert(io.Close() == ERROR_SUCCESS);
+}
+
+void WinpkPppSettlingTests() {
+    using namespace std::chrono_literals;
+    using Vpn = MockWinpkPpp;
+    using Result = WinpkPacketIo::SendResult;
+    const auto eth = Vpn::Route(false, AF_INET, 0);
+    const auto split = Vpn::Route(true, AF_INET, 24, {10, 16, 30});
+    Vpn::routes = {eth, split};
+    WinpkPacketIo io;
+    io.api = Vpn::Api();
+    assert(std::string_view(io.Open()) == "ready");
+
+    const auto now = WinpkPacketIo::Clock::now();
+    bool received = false;
+    auto noDispatch = [](auto...) { assert(false); return false; };
+    std::array<uint8_t, 20> ip{0x45, 0, 0, 20};
+    ip[12] = 192;
+    ip[16] = 8;
+    PacketContext outbound{};
+    outbound.Outbound = true;
+    auto pending = [&](auto time, std::string_view expected) {
+        assert(io.RefreshTopology(time) && !io.TopologyCurrent());
+        assert(io.Diagnostic() == expected);
+        assert(io.Read(noDispatch, received));
+        assert(io.Send(ip.data(), ip.size(), &outbound, 1) == Result::Rejected);
+    };
+
+    Vpn::ppp4 = false;
+    Vpn::InterfaceChanged(AF_INET);
+    pending(now, "ppp_address_pending");
+    Vpn::pppDown = true;
+    pending(now + 50ms, "routes_pending"); // GAA marks PPP down before deleting its IPv4 routes.
+    Vpn::ppp = false;
+    pending(now + 100ms, "routes_pending"); // GAA removes PPP while the forwarding table still lists it.
+    Vpn::routes = {eth};
+    Vpn::adapterPending = true;
+    pending(now + 150ms, "binding_pending");
+    Vpn::adapterPending = Vpn::pppDown = false;
+    assert(io.RefreshTopology(now + 200ms) && io.TopologyCurrent() && !io.HasPpp());
+    assert(std::string_view(io.Diagnostic()) == "none");
+
+    Vpn::ppp = Vpn::ppp4 = true;
+    Vpn::routes = {eth, split};
+    Vpn::InterfaceChanged(AF_INET);
+    assert(io.RefreshTopology(now + 250ms) && io.TopologyCurrent() && io.HasPpp());
+    Vpn::failRoutes = true;
+    Vpn::RouteChanged(AF_INET);
+    pending(now + 300ms, "route_query");
+    Vpn::failRoutes = false;
+    Vpn::raceInTable = true;
+    pending(now + 900ms, "snapshot_changed");
+    assert(!io.RefreshTopology(now + 1050ms) && !io.TopologyCurrent()); // New notifications did not extend the deadline.
+    Vpn::raceInTable = false;
+    assert(io.Close() == ERROR_SUCCESS);
+
+    assert(std::string_view(io.Open()) == "ready");
+    Vpn::failRoutes = true;
+    pending(now, "route_query");
+    Vpn::failDriverHealth = true;
+    assert(!io.RefreshTopology(now + 50ms) && std::string_view(io.Diagnostic()) == "driver_health");
+    Vpn::failRoutes = Vpn::failDriverHealth = false;
+    assert(io.Close() == ERROR_SUCCESS);
+
+    assert(std::string_view(io.Open()) == "ready");
+    Vpn::otherInterface = true;
+    Vpn::InterfaceChanged(AF_INET);
+    assert(!io.RefreshTopology(now) && std::string_view(io.Diagnostic()) == "foreign_interface");
+    Vpn::otherInterface = false;
+    assert(io.Close() == ERROR_SUCCESS);
+
+    assert(std::string_view(io.Open()) == "ready");
+    Vpn::routes.push_back(Vpn::Route(true, AF_INET, 0));
+    Vpn::RouteChanged(AF_INET);
+    assert(!io.RefreshTopology(now) && std::string_view(io.Diagnostic()) == "full_ppp");
+    Vpn::routes.pop_back();
+    assert(io.Close() == ERROR_SUCCESS);
+
+    assert(std::string_view(io.Open()) == "ready");
+    const auto submissions = Vpn::submissions;
+    Vpn::raceSendError = ERROR_OPERATION_ABORTED;
+    assert(io.Send(ip.data(), ip.size(), &outbound, 1) == Result::Rejected);
+    assert(Vpn::submissions == submissions + 1 && !io.TopologyCurrent());
+    Vpn::raceSendError = NO_ERROR;
+    assert(io.RefreshTopology(now) && io.TopologyCurrent());
+    assert(Vpn::submissions == submissions + 1); // Ambiguous send was not replayed.
+    Vpn::notifyInReset = true;
+    assert(SetEvent(MockWinpk::activeEvent) && io.Read(noDispatch, received));
+    assert(!io.TopologyCurrent() && !received);
+    assert(io.RefreshTopology(now + 50ms) && io.TopologyCurrent());
+    Vpn::failReset = true;
+    assert(SetEvent(MockWinpk::activeEvent) && !io.Read(noDispatch, received));
+    assert(std::string_view(io.Diagnostic()) == "event_reset");
+    Vpn::notifyInReset = Vpn::failReset = false;
+    assert(io.Close() == ERROR_SUCCESS);
+
+    assert(std::string_view(io.Open()) == "ready");
+    Vpn::raceSendError = ERROR_INVALID_HANDLE;
+    assert(io.Send(ip.data(), ip.size(), &outbound, 1) == Result::Failed);
+    assert(std::string_view(io.Diagnostic()) == "driver_send");
+    Vpn::raceSendError = NO_ERROR;
+    assert(io.Close() == ERROR_SUCCESS);
+
+    // A signaled stop prevents sleeping through a temporary discovery error.
+    HANDLE stop = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+    assert(stop);
+    Vpn::ppp4 = false;
+    assert(std::string_view(io.Open(false, false, stop)) == "isolation" && !MockWinpk::mode);
+    Vpn::ppp4 = true;
+    assert(CloseHandle(stop) && io.Close() == ERROR_SUCCESS);
 }
 }

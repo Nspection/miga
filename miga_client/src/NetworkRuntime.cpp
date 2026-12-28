@@ -242,7 +242,8 @@ NetworkRuntime::Impl::Impl(ConfigManager* source, Logger* output) : initial(sour
     packetIo.winpkInbound = [this](auto packets, auto submitted) {inboundDelay.Record(packets, submitted);};
     packetIo.captureLost = [this] {
         Halt();
-        Error("winpk_capture_lost", ERROR_DEVICE_NOT_AVAILABLE);
+        logger->log(LOGGER_LEVEL_ERROR,
+            std::string("winpk_capture_lost reason=") + packetIo.winpk.Diagnostic());
     };
 }
 
@@ -2298,21 +2299,31 @@ void NetworkRuntime::Impl::NetworkLoop() {
     const bool useWinpk = packetIo.UsingWinpk();
     if (!useWinpk && !Issue(receive[index])) {Halt(); return;}
     auto checkWinpk = Clock::now();
+    bool winpkSettling = false;
     size_t consecutiveBatchErrors = 0;
     uint64_t totalBatchErrors = 0;
     while (WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) {
         if (useWinpk) {
             const auto now = Clock::now();
             if (now >= checkWinpk || !packetIo.winpk.TopologyCurrent()) {
-                if (!packetIo.winpk.RefreshTopology()) {
+                if (!packetIo.winpk.RefreshTopology(now)) {
                     packetIo.Fail();
                     break;
                 }
                 checkWinpk = now + std::chrono::milliseconds(500);
             }
             if (!packetIo.winpk.TopologyCurrent()) {
-                WaitForSingleObject(stop, 1);
+                if (!winpkSettling) {
+                    logger->log(LOGGER_LEVEL_WARNING,
+                        std::string("winpk_topology_pending reason=") + packetIo.winpk.Diagnostic());
+                    winpkSettling = true;
+                }
+                WaitForSingleObject(stop, WinpkPacketIo::SettlePoll);
                 continue;
+            }
+            if (winpkSettling) {
+                logger->log(LOGGER_LEVEL_WARNING, "winpk_topology_restored");
+                winpkSettling = false;
             }
         }
         packetIo.tunnel.Reap(); packetIo.reinject.Reap();
@@ -2450,7 +2461,7 @@ bool NetworkRuntime::Impl::Start(bool winpk) {
     SeedSockets(winpk);
     if (WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return false;
     if (winpk) {
-        const auto state = packetIo.OpenWinpk(config->fullRoutingServerId != 0);
+        const auto state = packetIo.OpenWinpk(config->fullRoutingServerId != 0, stop);
         if (std::strcmp(state, "ready")) {
             logger->log(LOGGER_LEVEL_ERROR, std::string("winpk_open_failed state=") + state);
             packetIo.Fail();

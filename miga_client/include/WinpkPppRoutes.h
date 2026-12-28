@@ -7,6 +7,7 @@
 #include <climits>
 #include <cstdint>
 #include <map>
+#include <span>
 #include <utility>
 
 namespace miga::runtime {
@@ -16,12 +17,13 @@ class WinpkPppRoutes {
 public:
     enum class Result { Split, Coverage, Unknown };
 
-    static Result Check(const IP_ADAPTER_ADDRESSES* adapters, const MIB_IPFORWARD_TABLE2& routes) {
-        const auto v4 = CheckFamily(adapters, routes, AF_INET, {1}, {223, 255, 255, 255});
-        const auto v6 = CheckFamily(adapters, routes, AF_INET6, {0x20},
+    static Result Check(const IP_ADAPTER_ADDRESSES* adapters, const MIB_IPFORWARD_TABLE2& routes,
+        std::span<const uint64_t> previousPpp) {
+        const auto v4 = CheckFamily(adapters, routes, previousPpp, AF_INET, {1}, {223, 255, 255, 255});
+        const auto v6 = CheckFamily(adapters, routes, previousPpp, AF_INET6, {0x20},
             {0x3f, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255});
-        if (v4 == Result::Unknown || v6 == Result::Unknown) return Result::Unknown;
         if (v4 == Result::Coverage || v6 == Result::Coverage) return Result::Coverage;
+        if (v4 == Result::Unknown || v6 == Result::Unknown) return Result::Unknown;
         return Result::Split;
     }
 
@@ -78,7 +80,8 @@ private:
     }
 
     static Result CheckFamily(const IP_ADAPTER_ADDRESSES* first, const MIB_IPFORWARD_TABLE2& routes,
-        ADDRESS_FAMILY family, const Address& internetFirst, const Address& internetLast) {
+        std::span<const uint64_t> previousPpp, ADDRESS_FAMILY family, const Address& internetFirst,
+        const Address& internetLast) {
         struct Interface {
             ULONG index, metric;
             Source source;
@@ -106,12 +109,19 @@ private:
             if (!route.ValidLifetime || prefix.Prefix.si_family != family) continue;
             if (prefix.PrefixLength > bytes * 8) return Result::Unknown;
             const auto range = Range(prefix, bytes);
-            if (range.second < internetFirst || internetLast < range.first) continue;
             const auto match = interfaces.find(route.InterfaceLuid.Value);
+            const bool departing = std::find(previousPpp.begin(), previousPpp.end(), route.InterfaceLuid.Value) !=
+                previousPpp.end() && (match == interfaces.end() || !match->second.active);
+            if (departing && family == AF_INET6 && range.first[0] >= 0xfc && range.second[0] < 0xfe)
+                return Result::Unknown; // ULA routes can also outlive their PPP adapter snapshot.
+            if (range.second < internetFirst || internetLast < range.first) continue;
             if (route.InterfaceLuid.Info.IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
             if (match == interfaces.end()) return Result::Unknown;
             const auto& link = match->second;
-            if (!link.active) continue;
+            if (!link.active) {
+                if (departing) return Result::Unknown;
+                continue;
+            }
             if (family == AF_INET && range.first[0] == 169 && range.first[1] == 254 &&
                 range.second[0] == 169 && range.second[1] == 254)
                 continue;
