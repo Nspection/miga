@@ -67,7 +67,7 @@ public partial class MainViewModel
         ? (saved.Choices?.Items ?? []).Where(choice => choice.Lists == (saved.RoutingState?.Enabled ?? saved.RuleLists.Count > 0))
         : [];
     private ClientConfig? _confirmedRoutingAtOpen;
-    private ClientConfig? AppliedRoutingConfig => _appliedNetwork ?? _confirmedRoutingAtOpen ??
+    private ClientConfig? AppliedRoutingConfig => _confirmedRoutingAtOpen ?? _appliedNetwork ??
         (_localState == System.ServiceProcess.ServiceControllerStatus.Running ? null : _effectiveConfig);
 
     internal RulePlan? PlanAppliedRoutes()

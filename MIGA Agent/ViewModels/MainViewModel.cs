@@ -220,7 +220,7 @@ namespace MIGA_Agent.ViewModels
                 {
                     // Even the first overlap needs the running routes as a baseline.
                     // Opening an unrelated profile must not create a pending-edits file.
-                    if (snapshot.Config.Choices == null && _appliedNetwork == null)
+                    if (snapshot.Config.Choices == null && _appliedNetwork?.Choices == null)
                         _confirmedRoutingAtOpen = snapshot.Config;
                     else
                         RecordAppliedNetwork(snapshot.Config);
