@@ -22,6 +22,7 @@ internal static class CaptureCardTests
     internal static async Task RunAsync()
     {
         var active = new CaptureSnapshot(7, "default", "windivert", "active", "", false, true, true, false, true, false);
+        await DriverInstallTests.RunAsync();
         await VerifyControlAsync(active);
         var snapshot = active;
         int saves = 0;
@@ -70,8 +71,27 @@ internal static class CaptureCardTests
             snapshot = active with { Ready = false, Reason = reason };
             await card.RefreshAsync();
             var dialog = new CaptureDialog(new(snapshot, false), false);
-            Require(!dialog.Filter.IsEnabled && card.Warning.Text.Length > 0, reason);
-            Require((card.Site.Visibility == Visibility.Visible) == (reason == "missing"), "manual site");
+            if (reason == "missing")
+            {
+                Require(dialog.Filter.IsEnabled && card.Warning.Text.Length == 0 && card.Check.Visibility == Visibility.Collapsed, "quiet default");
+                Require(dialog.Install.Visibility == Visibility.Collapsed, "no unsolicited install");
+                dialog.Filter.IsChecked = true;
+                Require(!dialog.Save.IsEnabled && dialog.Install.Visibility == Visibility.Visible, "install only");
+                var consent = new CaptureDialog(new(snapshot, false), false, read: _ => Task.FromResult(snapshot));
+                consent.Filter.IsChecked = true;
+                Click(consent.Install);
+                Require(consent.Consent.Visibility == Visibility.Visible && consent.Save.Visibility == Visibility.Collapsed, "consent before download");
+                consent.Close();
+                var changed = new CaptureDialog(new(snapshot, false), false, read: _ => Task.FromResult(active));
+                changed.Filter.IsChecked = true;
+                Click(changed.Install);
+                Click(changed.Install);
+                Require(changed.Probed && changed.Latest.Ready && changed.Install.Content.Equals("К выбору драйвера"), "driver now present");
+                Click(changed.Install);
+                Require(changed.Save.IsEnabled && changed.Selection == "winpkfilter", "explicit selection after probe");
+                changed.Close();
+            }
+            else Require(!dialog.Filter.IsEnabled && card.Warning.Text.Length > 0, reason);
             dialog.Close();
         }
 

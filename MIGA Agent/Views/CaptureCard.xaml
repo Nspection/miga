@@ -48,7 +48,6 @@
                 </WrapPanel.Resources>
                 <Button x:Name="Undo" Content="Отменить выбор" Click="UndoClick"/>
                 <Button x:Name="Return" Content="Вернуться на WinDivert" Click="ReturnClick"/>
-                <Button x:Name="Site" Content="Официальный сайт" Click="SiteClick"/>
                 <Button x:Name="Check" Content="Проверить снова" Click="CheckClick"/>
             </WrapPanel>
         </StackPanel>

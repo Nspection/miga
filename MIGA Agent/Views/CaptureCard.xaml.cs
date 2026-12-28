@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -57,10 +56,9 @@ public partial class CaptureCard : UserControl
         Return.Visibility = ShowWhen(current is { Preference: "winpkfilter", State: not "legacy" });
         Undo.Visibility = ShowWhen(previous != null && current?.State is not ("service" or "legacy")
             && (previous.Preference != "winpkfilter" || previous.Held || view?.CanChooseFilter == true));
-        Site.Visibility = ShowWhen(current?.Reason == "missing");
         Check.Content = current?.Held == true ? "Проверить WinpkFilter" : "Проверить снова";
         Check.Visibility = ShowWhen(current == null || current.Held || current.State is not ("service" or "legacy" or "pending")
-            && (Warning.Text.Length > 0 || !current.Ready));
+            && (Warning.Text.Length > 0 || !current.Ready && view?.OptionalMissing != true));
         Choose.IsEnabled = Details.IsEnabled = current != null && !busy;
         Undo.IsEnabled = Return.IsEnabled = Check.IsEnabled = !busy;
     }
@@ -159,12 +157,19 @@ public partial class CaptureCard : UserControl
     {
         if (busy || modal || current == null || Window.GetWindow(this) is not { } owner) return;
         DiscardPoll();
-        var dialog = new CaptureDialog(new(current, Empty), diagnostics, retry)
+        var dialog = new CaptureDialog(new(current, Empty), diagnostics, retry, read)
             { Owner = owner, Width = owner.ActualWidth, Height = owner.ActualHeight };
         modal = true;
         bool accepted;
         try { accepted = dialog.ShowDialog() == true; }
         finally { modal = false; }
+        if (dialog.Probed)
+        {
+            previous = null;
+            current = dialog.Latest;
+            feedback = "";
+            Render();
+        }
         if (accepted) await StoreAsync(dialog.Selection);
     }
 
@@ -183,18 +188,5 @@ public partial class CaptureCard : UserControl
         await RefreshAsync(check: true);
         if (retry && IsVisible && current is { Held: true } && new CapturePresentation(current, Empty).CanChooseFilter)
             await ShowDialogAsync(false, retry: true);
-    }
-
-    private void SiteClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo("https://www.ntkernel.com/windows-packet-filter/") { UseShellExecute = true })?.Dispose();
-        }
-        catch (Win32Exception)
-        {
-            feedback = "Не удалось открыть сайт разработчика ntkernel.com в браузере.";
-            Render();
-        }
     }
 }

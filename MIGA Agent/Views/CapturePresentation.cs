@@ -15,6 +15,8 @@ internal sealed record CapturePresentation(CaptureSnapshot Snapshot, bool Empty)
     internal bool Connected => Actual.Length > 0 && Snapshot.Captured && Snapshot.Applied;
     internal bool CanChooseFilter => Snapshot is { Ready: true, State: "off" or "active" } && !Empty
         && (Snapshot.Reason is "" or "ready" || Snapshot.Held && Snapshot.Reason == "fallback");
+    internal bool CanInstall => Snapshot is { Ready: false, Reason: "missing", State: "off" or "active" } && !Empty;
+    internal bool OptionalMissing => CanInstall && !Snapshot.Held && Snapshot.Preference != "winpkfilter";
     internal string Next => Snapshot.Held || Snapshot.Preference != "winpkfilter" || Snapshot.State == "legacy"
         ? "WinDivert" : "WinpkFilter";
 
@@ -41,7 +43,7 @@ internal sealed record CapturePresentation(CaptureSnapshot Snapshot, bool Empty)
     };
     internal string Reason => Snapshot.Reason switch
     {
-        "missing" => "Драйвер WinpkFilter не установлен. Установите его вручную с официального сайта и повторите проверку.",
+        "missing" => "Драйвер WinpkFilter не установлен.",
         "incompatible" => "Версия WinpkFilter несовместима с MIGA. Обновите драйвер вручную.",
         "busy" => "WinpkFilter занят другой программой. Закройте её и повторите проверку.",
         "reboot" => "Чтобы завершить настройку WinpkFilter, перезагрузите компьютер.",
@@ -53,7 +55,7 @@ internal sealed record CapturePresentation(CaptureSnapshot Snapshot, bool Empty)
         _ => "Совместимость WinpkFilter не подтверждена. Повторите проверку."
     };
     internal string Warning => string.Join(" ", new[] {
-        Status, Status == Reason ? "" : Reason,
+        Status, OptionalMissing || Status == Reason ? "" : Reason,
         Empty && Snapshot.Reason != "empty" ? "Нет профилей. Для подключения добавьте сервер." : "",
         Snapshot.Held ? (Connected && Actual == "WinDivert" ? "MIGA вернулась на WinDivert. " : "Повтор WinpkFilter приостановлен. ")
             + "Для новой попытки проверьте WinpkFilter и подтвердите выбор." : ""

@@ -28,6 +28,9 @@
         <DockPanel KeyboardNavigation.TabNavigation="Cycle">
             <Border DockPanel.Dock="Bottom" Padding="24,15" CornerRadius="0,0,9,9" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="Install" Visibility="Collapsed" Click="InstallClick" Content="Установить драйвер"
+                            Padding="12,4" MinHeight="32" Margin="0,0,8,0" Background="{DynamicResource MigaPrimaryActionBrush}"
+                            Foreground="{DynamicResource MigaPrimaryTextBrush}" Template="{StaticResource PrimaryActionTemplate}"/>
                     <Button x:Name="Save" Content="Сохранить" Click="SaveClick" MinWidth="110" MinHeight="32" Margin="0,0,8,0"
                             Background="{DynamicResource MigaPrimaryActionBrush}" Foreground="{DynamicResource MigaPrimaryTextBrush}"
                             Template="{StaticResource PrimaryActionTemplate}">
@@ -62,6 +65,15 @@
                             </RadioButton>
                         </Border>
                     </StackPanel>
+                    <StackPanel x:Name="Consent" Visibility="Collapsed">
+                        <TextBlock Style="{StaticResource Explanation}" Text="MIGA скачает Windows Packet Filter 3.6.2.1 для Windows x64 с официальной страницы выпуска NT KERNEL на GitHub и проверит пакет и подпись издателя."/>
+                        <WrapPanel Margin="0,10,0,0">
+                            <Button Content="Источник" Click="SourceClick" Margin="0,0,8,0"/>
+                            <Button Content="Условия использования NT KERNEL" Click="TermsClick"/>
+                        </WrapPanel>
+                        <TextBlock Style="{StaticResource Explanation}" Text="Для установки потребуются права администратора. Возможен краткий перерыв связи. MIGA не переключит текущий туннель и не заменит общий драйвер."/>
+                    </StackPanel>
+                    <ProgressBar x:Name="Progress" Height="4" Visibility="Collapsed" Margin="0,10,0,0" IsIndeterminate="True"/>
                     <Grid x:Name="Rows">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
                     </Grid>
