@@ -66,8 +66,10 @@ internal static class AdministrationCardTests
 
     internal static async Task VerifyPartialPortsAsync()
     {
+        ThemePreference.Apply(Application.Current, "Light");
         const string operationId = "0123456789abcdef0123456789abcdef";
         bool accessFailed = true;
+        Func<bool>? openedImport = null;
         int writes = 0;
         ServerAdminRequest request = (_, scope, operation, _) => Task.FromResult((scope, operation) switch
         {
@@ -77,23 +79,129 @@ internal static class AdministrationCardTests
             ("access", "ports") => Json("""{"awg2":51820,"awg31":51821}"""),
             _ => throw new InvalidOperationException("Unexpected command " + ++writes)
         });
-        var ports = new OnlineControlPortsWindow(request, "192.0.2.1", null, supportsAwg: true);
+        var ports = new OnlineControlPortsWindow(request, "192.0.2.1", _ => throw new InvalidOperationException(),
+            profileId: "fixture-profile", importProfile: (_, valid) => { openedImport = valid; return Task.CompletedTask; }, supportsAwg: true);
         ports.Show();
         try
         {
             await RenderAsync(ports);
+            Button Action(string label) => Buttons(ports).Single(button => Equals(button.Content, label));
+            bool CanChange() => Action("Обновить диапазон").IsEnabled;
             Require(Walk(ports).OfType<TextBlock>().Any(text => text.Text.Contains("10000–15000")) &&
                 Buttons(ports).Single(button => Equals(button.Content, "Сохранить пакет…")).IsEnabled &&
                 Buttons(ports).Single(button => Equals(button.Content, "Проверить исход")).IsVisible &&
                 !Buttons(ports).Single(button => Equals(button.Content, "Применить")).IsEnabled,
                 "AWG failure hid MIGA ports or opened unconfirmed writes");
             accessFailed = false;
-            Click(Buttons(ports).Single(button => Equals(button.Content, "Обновить данные")));
+            Click(Action("Обновить данные"));
             await RenderAsync(ports);
-            Require(Walk(ports).OfType<TextBlock>().Any(text => text.Text.Contains("51820")) && writes == 0,
+            Require(Walk(ports).OfType<TextBlock>().Any(text => text.Text.Contains("51820")) &&
+                Action("Импорт обновления портов").IsEnabled && Action("Обновить профиль").IsEnabled && writes == 0,
                 "retry did not restore the AWG read");
+            Click(Action("Импорт обновления портов"));
+            Require(openedImport?.Invoke() == true, "confirmed import did not open");
+            accessFailed = true;
+            for (int i = 0; i < 2; i++)
+            {
+                Click(Action("Обновить данные"));
+                await RenderAsync(ports);
+                Require(Walk(ports).OfType<TextBlock>().Any(text => text.Text.Contains("Последние подтверждённые порты") &&
+                    text.Text.Contains("51820") && text.Text.Contains("51821")), "repeated failure hid the last confirmed AWG range");
+                Require(!CanChange() && !Action("Применить").IsEnabled && !Action("Импорт обновления портов").IsEnabled &&
+                    !Action("Обновить профиль").IsEnabled && Action("Сохранить пакет…").IsEnabled && openedImport?.Invoke() == false,
+                    "partial read left a write or an open import authorized");
+                Click(Action("Обновить профиль"));
+                Require(writes == 0, "partial read attempted to load a package for a profile write");
+            }
+            UnifiedServersTests.Capture(ports, "miga34-ports-partial.png");
+            accessFailed = false;
+            Click(Action("Обновить данные"));
+            await RenderAsync(ports);
+            Require(Action("Импорт обновления портов").IsEnabled && Action("Обновить профиль").IsEnabled &&
+                Walk(ports).OfType<TextBlock>().Any(text => text.Text.StartsWith("Сейчас 2.0")), "complete refresh did not restore port actions");
         }
         finally { ports.Close(); }
+    }
+
+    internal static async Task VerifyPortRetryAsync()
+    {
+        var operations = new ServerAdminOperations();
+        var attempts = new List<(Guid Id, ushort First, long Revision)>();
+        long revision = 1;
+        bool current = true;
+        var channel = new ServerAdminChannel("fixture", "vpn:fixture", "192.0.2.1", Json("""{"control_ports":1}"""),
+            (id, scope, command, fields) =>
+            {
+                if (command == "get") return Task.FromResult(JsonSerializer.SerializeToElement(new
+                    { control_ports = new[] { 10000, 15000 }, revision }));
+                Require(scope == "control_ports" && command == "begin", "unexpected port request");
+                attempts.Add((id, (ushort)fields!["first_port"]!, (long)fields["revision"]!));
+                return attempts.Count switch
+                {
+                    1 => throw new SshCommandFailure("""{"error":"control_ports_unchanged"}"""),
+                    2 => throw new IOException("reply lost"),
+                    3 => throw new SshCommandFailure("""{"error":"revision_conflict"}"""),
+                    _ => Task.FromResult(JsonSerializer.SerializeToElement(new { id = id.ToString("N"), state = "rolled_back" }))
+                };
+            });
+        var view = new OnlineControlPortsWindow((id, scope, command, fields) => operations.ExecuteAsync(channel, id, scope, command, fields),
+            channel.Host, null, readPendingOperation: () => operations.GetPendingPortId(channel.Initiator), isCurrent: () => current);
+        view.Show();
+        try
+        {
+            await RenderAsync(view);
+            Button Action(string label) => Buttons(view).Single(button => Equals(button.Content, label));
+            var inputs = Walk(view).OfType<TextBox>().ToArray();
+            async Task Change() { Click(Action("Обновить диапазон")); await RenderAsync(view); }
+            view.ConfirmRange = _ => { current = false; return true; };
+            await Change();
+            Require(attempts.Count == 0, "lost authority during confirmation sent a write");
+            current = true;
+            Click(Action("Обновить данные"));
+            await RenderAsync(view);
+            view.ConfirmRange = _ => true;
+            await Change();
+            Require(attempts.Count == 1 && !operations.HasPending && !Action("Проверить исход").IsVisible &&
+                Action("Обновить диапазон").IsEnabled, "definite rejection left a pending operation");
+            inputs[0].Text = "11000";
+            await Change();
+            Require(attempts.Count == 2 && attempts[0].Id != attempts[1].Id && operations.HasPending,
+                "new range did not get its own operation after rejection");
+            inputs[0].Text = "12000";
+            await Change();
+            Require(attempts.Count == 2 && operations.HasPending, "pending operation accepted a modified range");
+            revision++;
+            Click(Action("Обновить данные"));
+            await RenderAsync(view);
+            Require(inputs[0].Text == "11000" && Action("Проверить исход").IsVisible, "refresh lost the original pending range");
+            await Change();
+            Require(attempts.Count == 3 && attempts[1] == attempts[2] && operations.HasPending && Action("Проверить исход").IsVisible,
+                "a rejected replay erased the unknown original operation");
+            await Change();
+            Require(attempts.Count == 4 && attempts[2] == attempts[3] && !operations.HasPending && !Action("Проверить исход").IsVisible,
+                "retry did not preserve its ID and original parameters");
+        }
+        finally { view.Close(); }
+        var legacyJournal = new ServerAdminOperations();
+        using var ssh = DispatchProxy.Create<ISshManager, UnifiedServersTests.SimulatedSsh>();
+        var dialogs = DispatchProxy.Create<IDialogService, ConnectionDialogs>();
+        int legacyWrites = 0;
+        var legacy = channel with
+        {
+            Initiator = "ssh",
+            Ssh = new ManagedServerViewModel(dialogs, ssh, _ => Task.FromResult(false)),
+            Request = (id, _, _, _) =>
+            {
+                Require(id == Guid.Empty, "legacy fixture unexpectedly supports request IDs");
+                legacyWrites++;
+                throw new IOException("legacy reply lost");
+            }
+        };
+        var legacyId = Guid.NewGuid();
+        var fields = new Dictionary<string, object?> { ["first_port"] = (ushort)11000, ["last_port"] = (ushort)15000, ["revision"] = 1L };
+        await ExpectUnknown(() => legacyJournal.ExecuteAsync(legacy, legacyId, "control_ports", "begin", fields));
+        await ExpectUnknown(() => legacyJournal.ExecuteAsync(legacy, legacyId, "control_ports", "begin", fields));
+        Require(legacyWrites == 1 && legacyJournal.HasPending, "legacy SSH replayed an untracked write");
     }
 
     internal static async Task RunAsync(string directory)

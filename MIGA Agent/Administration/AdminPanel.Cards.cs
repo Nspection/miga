@@ -586,7 +586,8 @@ public partial class AdminPanel
         await ChoosePortProfileAsync(button, owner, null);
     }
 
-    private async Task ChoosePortProfileAsync(Button button, Window owner, ServerAdministrationCard? card)
+    private async Task ChoosePortProfileAsync(Button button, Window owner, ServerAdministrationCard? card,
+        Func<bool>? canImport = null, Func<Task>? verifyAccess = null)
     {
         var choices = cardProfiles.Where(p => card == null ||
             string.Equals(p.Fingerprint, card.Fingerprint, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -597,24 +598,25 @@ public partial class AdminPanel
         }
         if (choices.Length == 1)
         {
-            await ImportPortsAsync(owner, choices[0]);
+            await ImportPortsAsync(owner, choices[0], canImport, verifyAccess);
             return;
         }
         var menu = new ContextMenu { PlacementTarget = button };
         foreach (var target in choices)
         {
             var item = new MenuItem { Header = $"{target.Profile.DisplayName} · {target.Host} · {target.Id[^6..]}" };
-            item.Click += async (_, _) => await ImportPortsAsync(owner, target);
+            item.Click += async (_, _) => await ImportPortsAsync(owner, target, canImport, verifyAccess);
             menu.Items.Add(item);
         }
         button.ContextMenu = menu;
         menu.IsOpen = true;
     }
 
-    private async Task ImportPortsAsync(Window owner, AdminCardProfile target)
+    private async Task ImportPortsAsync(Window owner, AdminCardProfile target, Func<bool>? canImport = null, Func<Task>? verifyAccess = null)
     {
         try
         {
+            if (canImport?.Invoke() == false) return;
             var picker = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "Импорт обновления портов", Filter = "Обновление портов MIGA (*.miga-ports)|*.miga-ports"
@@ -623,7 +625,9 @@ public partial class AdminPanel
             if (new FileInfo(picker.FileName).Length > 16384)
                 throw new InvalidDataException("Файл обновления портов слишком большой.");
             var portPackage = await File.ReadAllTextAsync(picker.FileName);
-            if (cardProfiles.Contains(target) && target.Id == target.Profile.ProfileId)
+            if (canImport?.Invoke() == false) return;
+            if (verifyAccess != null) await verifyAccess();
+            if (canImport?.Invoke() != false && cardProfiles.Contains(target) && target.Id == target.Profile.ProfileId)
                 await target.Profile.StageControlPortUpdateAsync(portPackage.Trim());
         }
         catch (Exception error) when (IsChannelUnavailable(error) || error is InvalidOperationException or ControlPortsProfileException)
@@ -1305,7 +1309,7 @@ public partial class AdminPanel
                     return await channel.Request(id, scope, operation, fields);
                 return await RequestAsync(card, id, scope, operation, fields, channel.Initiator, ShowChannel,
                     binding: confirmedBinding, isCurrent: Current,
-                    requireAccessVersion: section == "clients" ? channel.Supports("access_v1") : null);
+                    requireAccessVersion: section is "clients" or "ports" ? channel.Supports("access_v1") : null);
             }
             ServerAdminRequest request = RequestSectionAsync;
             if (section == "clients")
@@ -1395,14 +1399,11 @@ public partial class AdminPanel
                 await ShowAsync(new OnlineControlPortsWindow(request, channel.Host, apply, channel.ProfileId,
                     () => card.Operations.GetPendingPortId(activeChannel.Initiator),
                     () => (activeChannel.Host, activeChannel.ProfileId), () => activeChannel.Direct,
-                    importButton =>
+                    (importButton, canImport) => ChoosePortProfileAsync(importButton, owner!, card, canImport, async () =>
                     {
-                        importButton.Click += async (_, _) =>
-                        {
-                            if (ReferenceEquals(VpsDetails.Content, card) && importButton.IsVisible)
-                                await ChoosePortProfileAsync(importButton, owner!, card);
-                        };
-                    }, supportsAwg: channel.Supports("access_v1")));
+                        await FindChannelAsync(card, candidate => candidate.RemovalBinding == confirmedBinding &&
+                            candidate.Supports("control_ports") && candidate.Supports("access_v1") == channel.Supports("access_v1"), channel.Initiator);
+                    }), supportsAwg: channel.Supports("access_v1"), isCurrent: Current));
             }
             else if (section == "diagnostics" && !channel.Supports("management") && channel.Ssh != null)
             {

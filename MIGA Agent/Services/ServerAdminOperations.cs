@@ -100,18 +100,27 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
                 Complete(matching);
             return result;
         }
-        if (working || pending.Any(item => item.Scope == scope &&
-            (scope is not ("client" or "session") || Equals(item.Fields?.GetValueOrDefault("id"), fields?.GetValueOrDefault("id")))))
+        var existing = pending.FirstOrDefault(item => item.Scope == scope &&
+            (scope is not ("client" or "session") || Equals(item.Fields?.GetValueOrDefault("id"), fields?.GetValueOrDefault("id"))));
+        bool samePortBegin = existing is { Scope: "control_ports", Operation: "begin", Fields: { } original } &&
+            operation == existing.Operation && channel.Supports("control_ports") &&
+            (channel.Ssh == null || channel.Supports("management")) && id != Guid.Empty && existing.Id == id &&
+            existing.Binding == channel.RemovalBinding && fields != null && fields.Count == original.Count &&
+            original.All(pair => fields.TryGetValue(pair.Key, out var value) && Equals(value, pair.Value));
+        if (working || existing != null && !samePortBegin)
             throw new ServerAdminOutcomeUnknownException();
 
         working = true;
         var issuedId = id == Guid.Empty ? Guid.NewGuid() : id;
         bool deduplicatesAdd = channel.Supports("add_request_id") && scope == "client" && operation == "add";
         bool usesRequestId = channel.Ssh is null || channel.Supports("management") || deduplicatesAdd;
-        var item = new Pending(issuedId, scope, operation, fields is null ? null : new(fields),
+        var item = existing ?? new Pending(issuedId, scope, operation, fields is null ? null : new(fields),
             channel.Initiator, channel.RemovalBinding, deduplicatesAdd) { InitialInstance = initialInstance };
-        pending.Add(item);
-        Changed?.Invoke();
+        if (existing == null)
+        {
+            pending.Add(item);
+            Changed?.Invoke();
+        }
         try
         {
             var result = await channel.Request(usesRequestId ? issuedId : Guid.Empty, scope, operation, fields);
@@ -135,6 +144,7 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         catch (SshCommandFailure error) when (IsRejected(error) ||
             (item is { Scope: "server", Operation: "sync_time", Initiator: "ssh" } && error.ServerErrorCode == "admin_busy"))
         {
+            if (samePortBegin) throw new ServerAdminOutcomeUnknownException();
             Complete(item);
             throw;
         }
@@ -338,7 +348,7 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         operation is "restart" or "pause" or "start" or "add" or "update" or "revoke" or "disconnect" or "set" or "sync_time" ||
         scope == "control_ports" && operation == "begin";
 
-    private static bool IsRejected(SshCommandFailure error) =>
+    internal static bool IsRejected(SshCommandFailure error) =>
         error.ServerErrorCode is "admin_identity_changed" or "session_not_ready" or "session_admin_unsupported" or
             "profile_not_configured" or "unknown_scope" or "unknown_operation" or
             "control_entry_target_unavailable" or "control_entry_route_unavailable" ||

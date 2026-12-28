@@ -276,6 +276,7 @@ internal static class Program
                 {
                     await AdministrationCardTests.VerifyPartialInvitationsAsync();
                     await AdministrationCardTests.VerifyPartialPortsAsync();
+                    await AdministrationCardTests.VerifyPortRetryAsync();
                     Console.WriteLine("MIGA-34 partial invitation and port fixtures passed");
                     app.Shutdown();
                     return;

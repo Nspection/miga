@@ -24,21 +24,31 @@ internal sealed class OnlineControlPortsWindow : Window
     private readonly Button checkRange;
     private readonly Button changeRange;
     private readonly Button? apply;
+    private readonly Button? import;
+    private readonly TextBlock writeHint = AdminLayout.Caption("");
     private readonly Func<JsonElement, Task>? applyProfile;
     private readonly ServerAdminRequest request;
     private readonly Func<Guid?>? readPendingOperation;
     private readonly Func<(string Host, string? ProfileId)> controlEntryTarget;
     private long revision;
     private bool rangeConfirmed;
+    private bool awgConfirmed;
+    private readonly bool supportsAwg;
+    private readonly Func<bool>? isCurrent;
+    private long readGeneration;
+    private bool CanWrite => rangeConfirmed && (!supportsAwg || awgConfirmed) && isCurrent?.Invoke() != false;
     private Guid? pendingId;
     private Dictionary<string, object?>? pendingCommand;
     private string? packageId;
 
     internal OnlineControlPortsWindow(ServerAdminRequest request, string host, Func<JsonElement, Task>? applyProfile,
         string? profileId = null, Func<Guid?>? readPendingOperation = null,
-        Func<(string Host, string? ProfileId)>? readControlEntryTarget = null, Func<bool>? directSession = null, Action<Button>? configureImport = null, bool supportsAwg = false)
+        Func<(string Host, string? ProfileId)>? readControlEntryTarget = null, Func<bool>? directSession = null,
+        Func<Button, Func<bool>, Task>? importProfile = null, bool supportsAwg = false, Func<bool>? isCurrent = null)
     {
         this.request = request;
+        this.supportsAwg = supportsAwg;
+        this.isCurrent = isCurrent;
         this.readPendingOperation = readPendingOperation;
         controlEntryTarget = readControlEntryTarget ?? (() => (host, profileId));
         this.applyProfile = applyProfile;
@@ -72,22 +82,34 @@ internal sealed class OnlineControlPortsWindow : Window
         });
         changeRange = Add(actions, "Обновить диапазон", async () =>
         {
-            if (!rangeConfirmed || (pendingId != null && pendingCommand == null)) return;
+            if (!CanWrite || (pendingId != null && (pendingCommand == null || readPendingOperation == null))) return;
+            bool retrying = pendingId != null;
             var fields = ReadRange();
-            fields["revision"] = revision;
+            fields["revision"] = pendingCommand?.GetValueOrDefault("revision") ?? revision;
             if (pendingId != null && !pendingCommand!.SequenceEqual(fields))
                 throw new ServerAdminOutcomeUnknownException();
-            if (!MessageDialog.Confirm(DialogOwner, "Сменить управляющие порты после проверки входа через новый диапазон?", Title))
+            var currentWrite = CaptureWrite();
+            const string message = "Сменить управляющие порты после проверки входа через новый диапазон?";
+            if (!(ConfirmRange?.Invoke(message) ?? MessageDialog.Confirm(DialogOwner, message, Title)) || !currentWrite())
                 return;
             if (pendingCommand == null || !pendingCommand.SequenceEqual(fields))
             {
                 pendingCommand = fields;
-                ShowOutcome();
                 pendingId = Guid.NewGuid();
+                ShowOutcome();
             }
-            var response = await request(pendingId!.Value, Scope, "begin", fields);
+            JsonElement response;
+            try { response = await request(pendingId!.Value, Scope, "begin", fields); }
+            catch (SshCommandFailure error) when (ServerAdminOperations.IsRejected(error))
+            {
+                if (retrying) throw new ServerAdminOutcomeUnknownException();
+                ClearPending();
+                await Refresh();
+                throw;
+            }
             if (response.TryGetProperty("ticket", out var ticket))
             {
+                if (!currentWrite()) return;
                 if (progress is { } active)
                     notifications.UpdateProgress(active, "Управляющие порты", "Проверяется вход через новый диапазон…");
                 var target = controlEntryTarget();
@@ -108,10 +130,8 @@ internal sealed class OnlineControlPortsWindow : Window
         });
         outcome.Visibility = Visibility.Collapsed;
         checkRange.IsEnabled = changeRange.IsEnabled = false;
-        Add(actions, "Обновить данные", async () =>
-        {
-            await RunReads();
-        }, run: false);
+        Add(actions, "Обновить данные", Refresh);
+        ports.Children.Add(writeHint);
         if (supportsAwg) AddAwgPorts();
         var packages = new StackPanel();
         body.Children.Add(AdminLayout.Card(packages));
@@ -119,11 +139,15 @@ internal sealed class OnlineControlPortsWindow : Window
         packages.Children.Add(AdminLayout.Caption("Передайте подписанный файл .miga-ports на устройства, где сохранён этот сервер."));
         var files = new WrapPanel();
         packages.Children.Add(files);
-        if (configureImport != null)
+        if (importProfile != null)
         {
-            var import = new Button { Content = "Импорт обновления портов", Margin = new Thickness(0, 0, 6, 6) };
+            import = new Button { Content = "Импорт обновления портов", Margin = new Thickness(0, 0, 6, 6), IsEnabled = false };
             AdminLayout.Action(import);
-            configureImport(import);
+            import.Click += async (_, _) =>
+            {
+                var currentWrite = CaptureWrite();
+                if (currentWrite()) await importProfile(import, currentWrite);
+            };
             files.Children.Add(import);
         }
         save = Add(files, "Сохранить пакет…", async () =>
@@ -149,15 +173,10 @@ internal sealed class OnlineControlPortsWindow : Window
         initialize = async (_, _) =>
         {
             content.Loaded -= initialize;
-            await RunReads();
+            await Run(Refresh);
         };
         content.Loaded += initialize;
 
-        async Task RunReads()
-        {
-            await Run(Refresh);
-            if (supportsAwg) await Run(ReadAwgAsync);
-        }
     }
 
     private readonly TextBox awg2 = new() { MaxLength = 5 };
@@ -166,6 +185,7 @@ internal sealed class OnlineControlPortsWindow : Window
     private Button applyAwg = null!;
     private (int Two, int Three) activeAwg;
     internal Func<string, bool>? ConfirmAwg { get; set; }
+    internal Func<string, bool>? ConfirmRange { get; set; }
 
     private void AddAwgPorts()
     {
@@ -180,8 +200,7 @@ internal sealed class OnlineControlPortsWindow : Window
         applyAwg.IsEnabled = false;
         awg2.TextChanged += Changed;
         awg31.TextChanged += Changed;
-        void Changed(object sender, TextChangedEventArgs args) =>
-            applyAwg.IsEnabled = activeAwg.Two > 0 && TryReadAwg(out var ports) && ports != activeAwg;
+        void Changed(object sender, TextChangedEventArgs args) => UpdateWriteActions();
     }
 
     private bool TryReadAwg(out (int Two, int Three) ports)
@@ -215,16 +234,34 @@ internal sealed class OnlineControlPortsWindow : Window
     {
         currentAwg.Text = activeAwg.Two == 0 ? "Порты AmneziaWG не подтверждены. Обновите данные." :
             $"Последние подтверждённые порты: 2.0 — {activeAwg.Two}, 3.1 — {activeAwg.Three}. Обновите данные.";
-        activeAwg = default;
-        applyAwg.IsEnabled = false;
-        DisplayAwg(ReadAwg(await request(Guid.NewGuid(), "access", "ports", new Dictionary<string,object?>())));
+        awgConfirmed = false;
+        UpdateWriteActions();
+        try
+        {
+            var ports = ReadAwg(await request(Guid.NewGuid(), "access", "ports", new Dictionary<string,object?>()));
+            if (isCurrent?.Invoke() == false)
+                throw new ServerAdminAccessException("Доступ к серверу изменился. Откройте раздел заново.");
+            DisplayAwg(ports);
+            awgConfirmed = true;
+        }
+        catch (Exception error) when (error is ServerAdminAccessException ||
+            error is SshCommandFailure { ServerErrorCode: "permission_denied" or "admin_identity_changed" })
+        {
+            activeAwg = default;
+            awg2.Clear();
+            awg31.Clear();
+            currentAwg.Text = "Порты AmneziaWG не подтверждены для текущего доступа.";
+            throw;
+        }
+        finally { UpdateWriteActions(); }
     }
 
     internal Task ChangeAwgAsync() => ConfirmAwgChangeAsync(true);
 
     private async Task ConfirmAwgChangeAsync(bool allowNewPreview)
     {
-        if (activeAwg.Two == 0 || !TryReadAwg(out var ports) || ports == activeAwg) return;
+        if (!CanWrite || !TryReadAwg(out var ports) || ports == activeAwg) return;
+        var currentWrite = CaptureWrite();
         var fields = new Dictionary<string,object?> { ["awg2"] = ports.Two, ["awg31"] = ports.Three };
         try
         {
@@ -235,7 +272,8 @@ internal sealed class OnlineControlPortsWindow : Window
                 (check.TryGetProperty("invitations", out var invitations) ? $"Затронуто приглашений — {invitations.GetInt32()}.\n" : "") +
                 $"Затронуто устройств — {check.GetProperty("affected").GetInt32()}.\n\n" +
                 "Прямые приглашения и файлы .conf со старым портом могут перестать работать. Получите новое приглашение или конфигурацию роутера в разделе «Приглашения». Подключения через зеркало сохранятся.";
-            if (!(ConfirmAwg?.Invoke(text) ?? MessageDialog.ConfirmAction(DialogOwner, text, "Изменить порты AmneziaWG?", "Изменить", "Отмена"))) return;
+            if (!(ConfirmAwg?.Invoke(text) ?? MessageDialog.ConfirmAction(DialogOwner, text, "Изменить порты AmneziaWG?", "Изменить", "Отмена")) ||
+                !currentWrite()) return;
             if (check.TryGetProperty("impact_token", out var impact))
             {
                 if (impact.GetString() is not { Length: 64 } token || !token.All(char.IsAsciiHexDigitLower))
@@ -257,8 +295,6 @@ internal sealed class OnlineControlPortsWindow : Window
         }
         catch (SshCommandFailure e) when (e.ServerErrorCode is "revision_conflict" or "port_rollback_failed")
         {
-            activeAwg = default;
-            applyAwg.IsEnabled = false;
             await ReadAwgAsync();
             throw;
         }
@@ -269,8 +305,11 @@ internal sealed class OnlineControlPortsWindow : Window
 
     private async Task ApplyProfile()
     {
-        if (applyProfile == null || controlEntryTarget().ProfileId == null) return;
-        await applyProfile(await ReadPackage());
+        var currentWrite = CaptureWrite();
+        if (applyProfile == null || controlEntryTarget().ProfileId == null || !currentWrite()) return;
+        var package = await ReadPackage();
+        if (!currentWrite()) return;
+        await applyProfile(package);
         Notify("Новый диапазон сохранён в VPN-профиле.");
     }
 
@@ -279,15 +318,45 @@ internal sealed class OnlineControlPortsWindow : Window
 
     private void ShowOutcome() => outcome.Visibility = Visibility.Visible;
 
+    private void ClearPending()
+    {
+        pendingId = null;
+        pendingCommand = null;
+        outcome.Visibility = Visibility.Collapsed;
+    }
+
+    private Func<bool> CaptureWrite()
+    {
+        var generation = readGeneration;
+        var target = controlEntryTarget();
+        return () => CanWrite && generation == readGeneration && controlEntryTarget() == target;
+    }
+
     private async Task Refresh()
     {
+        readGeneration++;
         rangeConfirmed = false;
-        checkRange.IsEnabled = changeRange.IsEnabled = false;
+        awgConfirmed = false;
+        UpdateWriteActions();
+        try { await ReadMigaPortsAsync(); }
+        catch (Exception error) { Notify(SshCommandErrors.UserMessage(error), NotificationKind.Error); }
+        if (supportsAwg)
+        {
+            try { await ReadAwgAsync(); }
+            catch (Exception error) { Notify(SshCommandErrors.UserMessage(error), NotificationKind.Error); }
+        }
+        UpdateWriteActions();
+    }
+
+    private async Task ReadMigaPortsAsync()
+    {
         var previous = current.Text;
         current.Text = previous.StartsWith("Действующий диапазон:", StringComparison.Ordinal)
             ? previous.Replace("Действующий диапазон:", "Последний подтверждённый диапазон:", StringComparison.Ordinal)
             : previous.Length == 0 ? "Диапазон ещё не подтверждён. Обновите данные." : previous;
         var result = await request(Guid.Empty, Scope, "get", null);
+        if (isCurrent?.Invoke() == false)
+            throw new ServerAdminAccessException("Доступ к серверу изменился. Откройте раздел заново.");
         var range = result.GetProperty("control_ports");
         var first = range[0].GetInt32();
         var last = range[1].GetInt32();
@@ -299,10 +368,11 @@ internal sealed class OnlineControlPortsWindow : Window
         pendingId = confirmedPending;
         revision = confirmedRevision;
         current.Text = $"Действующий диапазон: {first}–{last}";
-        firstPort.Text = first.ToString(CultureInfo.InvariantCulture);
-        lastPort.Text = last.ToString(CultureInfo.InvariantCulture);
+        firstPort.Text = pendingCommand?.GetValueOrDefault("first_port") is ushort intendedFirst
+            ? intendedFirst.ToString(CultureInfo.InvariantCulture) : first.ToString(CultureInfo.InvariantCulture);
+        lastPort.Text = pendingCommand?.GetValueOrDefault("last_port") is ushort intendedLast
+            ? intendedLast.ToString(CultureInfo.InvariantCulture) : last.ToString(CultureInfo.InvariantCulture);
         rangeConfirmed = checkRange.IsEnabled = true;
-        changeRange.IsEnabled = pendingId == null || pendingCommand != null;
         outcome.Visibility = pendingId == null ? Visibility.Collapsed : Visibility.Visible;
         UpdatePackageActions();
     }
@@ -313,9 +383,22 @@ internal sealed class OnlineControlPortsWindow : Window
         save.IsEnabled = packageId != null;
         if (apply != null)
         {
-            apply.IsEnabled = save.IsEnabled && controlEntryTarget().ProfileId != null;
-            apply.Visibility = apply.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+            bool hasProfile = packageId != null && controlEntryTarget().ProfileId != null;
+            apply.IsEnabled = hasProfile && CanWrite;
+            apply.Visibility = hasProfile ? Visibility.Visible : Visibility.Collapsed;
         }
+    }
+
+    private void UpdateWriteActions()
+    {
+        checkRange.IsEnabled = rangeConfirmed;
+        changeRange.IsEnabled = CanWrite && (pendingId == null || pendingCommand != null && readPendingOperation != null);
+        if (import != null) import.IsEnabled = CanWrite;
+        if (applyAwg != null)
+            applyAwg.IsEnabled = CanWrite && TryReadAwg(out var ports) && ports != activeAwg;
+        UpdatePackageActions();
+        writeHint.Text = CanWrite ? "" : "Данные о портах не подтверждены полностью. Для изменения портов или профиля обновите данные.";
+        writeHint.Visibility = CanWrite ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async Task WaitForResult(string id, JsonElement result)
@@ -331,8 +414,9 @@ internal sealed class OnlineControlPortsWindow : Window
             await Task.Delay(600);
             result = await ReadStatus(id);
         }
-        pendingId = null;
-        pendingCommand = null;
+        if (result.GetProperty("state").GetString() is not ("committed" or "rolled_back"))
+            throw new ServerAdminOutcomeUnknownException();
+        ClearPending();
         await Refresh();
         if (result.GetProperty("state").GetString() == "committed")
         {
@@ -354,12 +438,12 @@ internal sealed class OnlineControlPortsWindow : Window
         return new() { ["first_port"] = first, ["last_port"] = last };
     }
 
-    private Button Add(Panel panel, string label, Func<Task> operation, bool run = true)
+    private Button Add(Panel panel, string label, Func<Task> operation)
     {
         var button = new Button { Content = label, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(8, 4, 8, 4) };
         AdminLayout.Action(button, label == "Проверить диапазон");
         panel.Children.Add(button);
-        button.Click += async (_, _) => { if (run) await Run(operation); else await operation(); };
+        button.Click += async (_, _) => { if (button.IsEnabled) await Run(operation); };
         return button;
     }
 
@@ -377,6 +461,7 @@ internal sealed class OnlineControlPortsWindow : Window
             progress = null;
             notifications.Dismiss(notification);
             body.IsEnabled = true;
+            UpdateWriteActions();
         }
     }
 

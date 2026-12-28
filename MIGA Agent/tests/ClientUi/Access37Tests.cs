@@ -488,6 +488,8 @@ internal static class Access37Tests
         int checks = 0, writes = 0;
         var ports = new OnlineControlPortsWindow((id,scope,op,fields) =>
         {
+            if (scope == "control_ports" && op == "get")
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { control_ports = new[] { 10000, 15000 }, revision = 1 }));
             Assert(scope == "access" && id != Guid.Empty && fields != null);
             if (op == "ports") return Task.FromResult(JsonSerializer.SerializeToElement(new { awg2 = 49200, awg31 = 49201, affected = 0 }));
             Assert((int)fields!["awg2"]! == 49300 && (int)fields["awg31"]! == 49201);
@@ -506,7 +508,8 @@ internal static class Access37Tests
             }
             return Task.FromResult(JsonSerializer.SerializeToElement(new { awg2 = 49300, awg31 = 49201, affected = 3 }));
         }, host, null, supportsAwg:true);
-        await ports.ReadAwgAsync();
+        ports.Show();
+        await ports.Dispatcher.InvokeAsync(ports.UpdateLayout, System.Windows.Threading.DispatcherPriority.ApplicationIdle).Task;
         var port = (TextBox)ports.GetType().GetField("awg2",flags)!.GetValue(ports)!;
         var apply = (Button)ports.GetType().GetField("applyAwg",flags)!.GetValue(ports)!;
         Assert(!apply.IsEnabled);

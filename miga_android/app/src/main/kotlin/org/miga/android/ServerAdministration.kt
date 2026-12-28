@@ -423,16 +423,56 @@ internal class AdministrationScreenState(val target: VpnIdentity? = null, val ow
     val maxSessions = mutableStateOf("")
     val issued = mutableStateOf<String?>(null)
     val issuedForAdmin = mutableStateOf(false)
+}
+
+internal class AdministrationPortsState {
     val controlPorts = mutableStateOf<JSONObject?>(null)
     var awgPorts by mutableStateOf<AwgPorts?>(null)
     var portsPartial by mutableStateOf(false)
-    var portsStale by mutableStateOf(false)
+    var portsStale by mutableStateOf(true)
+    val canChange get() = !portsPartial && !portsStale
     val firstPort = mutableStateOf("")
     val lastPort = mutableStateOf("")
     val pendingPorts = mutableStateOf<String?>(null)
     val packageId = mutableStateOf<String?>(null)
     val exportPackage = mutableStateOf<String?>(null)
+
+    fun clear() {
+        controlPorts.value = null
+        awgPorts = null
+        firstPort.value = ""
+        lastPort.value = ""
+        pendingPorts.value = null
+        packageId.value = null
+        exportPackage.value = null
+        portsStale = true
+    }
+
+    suspend fun refreshAwg(supported: Boolean, current: () -> Boolean, fetch: suspend () -> AwgPorts) {
+        if (!current()) return
+        portsPartial = supported
+        if (!supported) {
+            awgPorts = null
+            return
+        }
+        try {
+            val confirmed = fetch()
+            if (!current()) return
+            awgPorts = confirmed
+            portsPartial = false
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            if (!current()) return
+            if (failure.portAuthorizationLost()) {
+                clear()
+                throw failure
+            }
+        }
+    }
 }
+
+private fun Throwable.portAuthorizationLost() = accessBindingFailed() ||
+    (this as? AdministrationError)?.code == "permission_denied"
 
 @Composable
 internal fun ServerAdministrationScreen(card: AdministrationCard, access: AdministrationAccess,
@@ -481,6 +521,14 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
     }
     val latestEntries by rememberUpdatedState(entries)
     val latestCard by rememberUpdatedState(card)
+    val portBinding = access.route?.let { runCatching { it.routerBinding(card) }.getOrNull() }
+    val ports = remember(state, access.route, portBinding, access.bindingFailure, access.ports, access.accessV1) {
+        AdministrationPortsState()
+    }
+    val activePorts by rememberUpdatedState(ports)
+    fun portsCurrent(owner: AdministrationRoute) = activePorts === ports && portBinding != null &&
+        latestAccess.route == owner && liveRoute(owner) &&
+        runCatching { owner.routerBinding(latestCard) }.getOrNull() == portBinding
     fun transportJournal(id: String) = AccessJournal(context.applicationContext, "transport/${card.id}/$id")
 
     var busy by state.busy
@@ -504,12 +552,12 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
     var probe by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var actionLabel by remember { mutableStateOf<String?>(null) }
     var confirmation by remember(access) { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
-    var controlPorts by state.controlPorts
-    var firstPort by state.firstPort
-    var lastPort by state.lastPort
-    var pendingPorts by state.pendingPorts
-    var packageId by state.packageId
-    var exportPackage by state.exportPackage
+    var controlPorts by ports.controlPorts
+    var firstPort by ports.firstPort
+    var lastPort by ports.lastPort
+    var pendingPorts by ports.pendingPorts
+    var packageId by ports.packageId
+    var exportPackage by ports.exportPackage
 
     val savePorts = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val output = exportPackage
@@ -602,6 +650,10 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
         try { action() }
         catch (failure: CancellationException) { throw failure }
         catch (failure: Exception) {
+            if (tab == 4 && activePorts === ports && failure.portAuthorizationLost()) {
+                ports.clear()
+                model.markAdministrationRead(card.identity, "ports", true)
+            }
             error = if (failure is ReservationRejected) {
                 val reason = when (failure.code) {
                     "permission_denied" -> "Нет прав на управление зеркалом."
@@ -747,65 +799,66 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
     }
     suspend fun readPorts() {
         val owner = access.route ?: return
-        state.portsStale = true
+        if (!portsCurrent(owner)) return
+        ports.portsStale = true
+        model.markAdministrationRead(card.identity, "ports", true)
         val result = try { controller.request("control_ports", "get", route = owner) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
-            if (latestAccess.route == owner && liveRoute(owner)) model.markAdministrationRead(card.identity, "ports", true)
+            if (portsCurrent(owner)) {
+                if (failure.portAuthorizationLost()) ports.clear()
+                model.markAdministrationRead(card.identity, "ports", true)
+            }
             throw failure
         }
         val range = result.getJSONArray("control_ports")
-        if (latestAccess.route != owner || !liveRoute(owner)) return
+        if (!portsCurrent(owner)) return
         controlPorts = result
         firstPort = range.getInt(0).toString()
         lastPort = range.getInt(1).toString()
         pendingPorts = result.optString("pending_id").ifEmpty { null }
         packageId = result.optString("package_id").ifEmpty { null }
-        state.portsStale = false
-        state.portsPartial = access.accessV1
-        model.markAdministrationRead(card.identity, "ports", state.portsPartial)
-        state.awgPorts = null
-        if (access.accessV1) try {
-            val reply = controller.request("access", "ports", JSONObject().put("params", JSONObject()), route = owner)
-            if (latestAccess.route != owner || !liveRoute(owner)) return
-            state.awgPorts = AwgPorts.read(reply)
-            state.portsPartial = false
-            model.markAdministrationRead(card.identity, "ports", false)
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) {
-            if (failure.accessBindingFailed()) {
-                controlPorts = null
-                pendingPorts = null
-                packageId = null
-                throw failure
-            }
+        ports.refreshAwg(access.accessV1, { portsCurrent(owner) }) {
+            AwgPorts.read(controller.request("access", "ports", JSONObject().put("params", JSONObject()), route = owner))
         }
+        if (!portsCurrent(owner)) return
+        ports.portsStale = false
+        model.markAdministrationRead(card.identity, "ports", ports.portsPartial)
     }
     suspend fun readPortPackage(id: String): String {
         val owner = access.route ?: throw AdministrationError("admin_route_changed")
-        if (state.portsStale || id != packageId || latestAccess.route != owner)
+        if (!portsCurrent(owner) || ports.portsStale || id != packageId)
             throw AdministrationError("admin_route_changed")
         val reply = controller.request("control_ports", "package", JSONObject().put("id", id), route = owner)
-        if (!liveRoute(owner) || latestAccess.route != owner) throw AdministrationError("admin_route_changed")
+        if (!portsCurrent(owner)) throw AdministrationError("admin_route_changed")
         return reply.toString()
     }
     suspend fun applyPortPackage(id: String) {
+        val owner = access.route ?: throw AdministrationError("admin_route_changed")
+        if (!ports.canChange || !portsCurrent(owner)) throw AdministrationError("admin_route_changed")
         val text = readPortPackage(id)
         val update = withContext(Dispatchers.IO) { PortUpdate.parse(text) }
         val targets = model.portTargets(update).map { it.id }.toSet()
-        for (profile in latestProfiles.filter { it.id in targets }) model.applyOnlinePorts(profile.id, text)
+        for (profile in latestProfiles.filter { it.id in targets }) {
+            if (!ports.canChange || !portsCurrent(owner)) throw AdministrationError("admin_route_changed")
+            model.applyOnlinePorts(profile.id, text)
+        }
     }
     suspend fun waitForPorts(id: String) {
+        val owner = access.route ?: throw AdministrationError("admin_route_changed")
         val deadline = SystemClock.elapsedRealtime() + 35000
         while (true) {
-            val result = controller.request("control_ports", "status", JSONObject().put("id", id)).getString("state")
+            if (!portsCurrent(owner)) throw AdministrationError("admin_route_changed")
+            val result = controller.request("control_ports", "status", JSONObject().put("id", id), route = owner).getString("state")
+            if (!portsCurrent(owner)) throw AdministrationError("admin_route_changed")
             if (result == "committed" || result == "rolled_back") {
                 pendingPorts = null
                 readPorts()
+                if (!portsCurrent(owner)) return
                 if (result == "committed") {
                     packageId = id
                     details = "Новый диапазон подтверждён. Подписанный пакет готов."
-                    if (latestProfiles.isNotEmpty() && !state.portsPartial) applyPortPackage(id)
+                    if (latestProfiles.isNotEmpty() && ports.canChange) applyPortPackage(id)
                 } else details = "Смена отменена. Прежний диапазон действует."
                 return
             }
@@ -816,7 +869,7 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
             delay(600)
         }
     }
-    LaunchedEffect(access.route, access.legacySsh, access.ports, access.accessV1, tab) {
+    LaunchedEffect(access.route, access.legacySsh, ports, tab) {
         if (invitationEditor) return@LaunchedEffect
         when (tab) {
             0 -> if (access.route != null) perform { loadClients() }
@@ -1637,7 +1690,7 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
                 }
             }
             4 -> {
-                val portsEditable = !state.portsPartial && !state.portsStale && !busy
+                val portsEditable = ports.canChange && !busy
                 val throughMirror = when (val owner = access.route) {
                     is AdministrationRoute.Ssh -> owner.endpoint.adminMirrorId != null
                     is AdministrationRoute.Direct -> card.grants.any { it.id == owner.target.profileId && (it.pinned || it.adminMirrorId != null) }
@@ -1646,8 +1699,8 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
                 }
                 VpsPanel {
                     VpsTitle("Управляющие порты UDP")
-                    if (state.portsStale) VpsWarning("Показано последнее подтверждённое состояние. Проверьте диапазон повторно.")
-                    else if (state.portsPartial) VpsWarning("Получена только часть портов. Показаны подтверждённые данные. Изменения временно недоступны.")
+                    if (ports.portsStale && controlPorts != null) VpsWarning("Показано последнее подтверждённое состояние. Проверьте диапазон повторно.")
+                    else if (ports.portsPartial && !ports.portsStale) VpsWarning("Получена только часть портов. Изменения временно недоступны.")
                     val original = controlPorts
                     if (original != null) {
                         var checkedRange by remember(original, firstPort, lastPort, access.route) { mutableStateOf(false) }
@@ -1664,7 +1717,8 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
                         } }, enabled = portsEditable && !throughMirror, primary = true) { Text("Проверить диапазон") }
                         VpsButton({
                             confirmation = "Сменить управляющие порты после проверки нового входа?" to suspend {
-                                if (state.portsPartial || state.portsStale || controlPorts !== original)
+                                val owner = access.route ?: throw AdministrationError("admin_route_changed")
+                                if (!ports.canChange || !portsCurrent(owner) || controlPorts !== original)
                                     throw AdministrationError("revision_conflict")
                                 val fields = portFields().put("revision", original.getLong("revision"))
                                 val id = controller.beginControlPorts(context, fields) { pendingPorts = it }
@@ -1673,7 +1727,7 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
                         }, enabled = portsEditable && !throughMirror && checkedRange && pendingPorts == null) { Text("Сменить диапазон") }
                         if (throughMirror) VpsHint("Проверка через зеркало недоступна. Используйте прямой доступ владельца.")
                         pendingPorts?.let { id ->
-                            VpsButton({ run { waitForPorts(id) } }, enabled = !busy && !state.portsStale) { Text("Проверить исход") }
+                            VpsButton({ run { waitForPorts(id) } }, enabled = !busy && !ports.portsStale) { Text("Проверить исход") }
                         }
                         packageId?.let { id ->
                             if (card.profiles.isNotEmpty()) {
@@ -1682,20 +1736,21 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
                             VpsButton({ run {
                                 exportPackage = readPortPackage(id)
                                 savePorts.launch("miga-control-ports.miga-ports")
-                            } }, enabled = !busy && !state.portsStale) { Text("Сохранить пакет") }
+                            } }, enabled = !busy && !ports.portsStale) { Text("Сохранить пакет") }
                         }
                     }
                     if (details.isNotEmpty()) Text(details)
                     VpsButton({ run { readPorts() } }, enabled = !busy) { Text("Обновить диапазон") }
                 }
-                PortUpdateImport(model, card = card, locked = !portsEditable || state.invitationsPartial)
-                if (access.accessV1) state.awgPorts?.let { current ->
-                    var v2 by remember(current) { mutableStateOf(current.v2.toString()) }
-                    var v31 by remember(current) { mutableStateOf(current.v31.toString()) }
-                    var proposal by remember(current, v2, v31, access.route) { mutableStateOf<Pair<AwgPorts, JSONObject>?>(null) }
+                key(ports) { PortUpdateImport(model, card = card, locked = !portsEditable || state.invitationsPartial) }
+                if (access.accessV1) ports.awgPorts?.let { current ->
+                    var v2 by remember(ports, current, ports.canChange) { mutableStateOf(current.v2.toString()) }
+                    var v31 by remember(ports, current, ports.canChange) { mutableStateOf(current.v31.toString()) }
+                    var proposal by remember(ports, current, v2, v31, ports.canChange) { mutableStateOf<Pair<AwgPorts, JSONObject>?>(null) }
                     VpsPanel {
                         VpsTitle("Порты AmneziaWG")
-                        VpsHint("Сейчас 2.0 — ${current.v2}, 3.1 — ${current.v31}")
+                        if (ports.canChange) VpsHint("Сейчас 2.0 — ${current.v2}, 3.1 — ${current.v31}")
+                        else VpsWarning("Последние подтверждённые порты устарели. 2.0 — ${current.v2}, 3.1 — ${current.v31}.")
                         VpsInput("AmneziaWG 2.0", v2, portsEditable) { v2 = it.take(5) }
                         VpsInput("AmneziaWG 3.1", v31, portsEditable) { v31 = it.take(5) }
                         VpsButton({ run {
@@ -1715,17 +1770,19 @@ private fun AdministrationContent(card: AdministrationCard, access: Administrati
                             confirmButton = { TextButton(enabled = portsEditable, onClick = {
                                 proposal = null
                                 run {
-                                    if (latestAccess.route != access.route || state.portsPartial || state.portsStale || state.awgPorts != current)
+                                    val owner = access.route ?: throw AdministrationError("admin_route_changed")
+                                    if (!portsCurrent(owner) || !ports.canChange || ports.awgPorts != current)
                                         throw AdministrationError("admin_route_changed")
                                     val fields = next.params(current)
                                     (impact.opt("impact_token") as? String)?.let { fields.put("expected_impact", it) }
                                     try {
-                                        state.awgPorts = AwgPorts.read(controller.accessCommand("set_ports", fields))
+                                        val result = AwgPorts.read(controller.accessCommand("set_ports", fields))
+                                        if (portsCurrent(owner)) ports.awgPorts = result
                                     } catch (failure: AdministrationError) {
                                         if (failure.code != "revision_conflict") throw failure
-                                        val latest = AwgPorts.read(controller.accessCommand("ports", mutation = false))
-                                        state.awgPorts = latest
-                                        if (latest == current) {
+                                        readPorts()
+                                        if (!portsCurrent(owner)) return@run
+                                        if (ports.canChange && ports.awgPorts == current) {
                                             val updated = controller.accessCommand("check_ports", next.params(), false)
                                             check(AwgPorts.read(updated) == next)
                                             proposal = next to updated
