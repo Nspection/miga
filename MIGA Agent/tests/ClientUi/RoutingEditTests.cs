@@ -480,6 +480,9 @@ internal static class RoutingEditTests
         {
             (model, service, settings) = await DeferAsync($"receipt-unavailable-{reopen}-{restart}", reopen: false);
             var saved = await settings.ReadSnapshotAsync();
+            var activeRevision = await service.ReadAppliedConfigurationRevisionAsync(settings.ConfigFilePath);
+            Check(activeRevision != null && activeRevision != saved.Revision,
+                "the missing receipt fixture did not leave A active and B saved");
             service.ReceiptUnavailable = true;
             if (reopen)
             {
@@ -497,13 +500,28 @@ internal static class RoutingEditTests
                     "the missing receipt fixture did not stage a restart");
             int reloads = service.ReloadRequests;
             service.FailNext = true;
+            service.LoadBeforeFailedReload = true;
+            service.KeepReceiptOnFailedReload = true;
 
             Check(!await model.ApplyRoutingChoicesAsync(replacement) && model.HasUnsavedNetworkDraft &&
                 model.StagedRoutingChoices!.Items.Any(choice => choice.Area == app && choice.Profile == thirdId) &&
                 (await settings.ReadSnapshotAsync()).Revision == saved.Revision &&
                 service.Applied.Count == 0 && service.StartedConfig == null && service.StopRequests == 0 &&
-                service.ReloadRequests == reloads + (restart ? 0 : 1) && service.GetStatus() == ServiceControllerStatus.Running,
-                $"missing receipt caused B to be activated or lost C (reopen={reopen}, restart={restart})");
+                service.ReloadRequests == reloads && service.GetStatus() == ServiceControllerStatus.Running,
+                $"missing receipt did not preserve A live, B on disk and C in the draft (reopen={reopen}, restart={restart})");
+
+            service.ReceiptUnavailable = false;
+            Check(await service.ReadAppliedConfigurationRevisionAsync(settings.ConfigFilePath) == activeRevision,
+                "A was not confirmed after the receipt became available again");
+            service.FailNext = false;
+            Check(await model.ApplyRoutingChoicesAsync(model.StagedRoutingChoices!) && !model.HasUnsavedNetworkDraft,
+                $"retry after the receipt returned failed (reopen={reopen}, restart={restart})");
+            var persisted = await settings.ReadSnapshotAsync();
+            var activated = restart ? service.StartedConfig : service.Applied.Single();
+            Check(persisted.Config.Choices?.Items.Single(choice => choice.Area == app).Profile == thirdId &&
+                activated?.Choices?.Items.Single(choice => choice.Area == app).Profile == thirdId &&
+                await service.ReadAppliedConfigurationRevisionAsync(settings.ConfigFilePath) == persisted.Revision,
+                "retry did not save and activate C");
         }
 
         settings = new ClientConfigService(Path.Combine(directory, "overlap-legacy-no-receipt.json"));

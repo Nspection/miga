@@ -387,9 +387,9 @@ public partial class MainViewModel
         bool stopWithoutRoute = applyToService && running && previous.Config.Servers.Any(HasVpnAccess) &&
             !desired.Servers.Any(HasVpnAccess) && desired.Servers.Any(entry => entry.HiddenFromRoutes &&
                 previous.Config.Servers.Any(old => old.ProfileId == entry.ProfileId && HasVpnAccess(old)));
-        if ((reconnect || stopWithoutRoute) && deferredRouting && deferredBaseline == null)
+        if (applyToService && deferredRouting && deferredBaseline == null)
         {
-            ApplyPreparedError = "Не удалось подтвердить прежнюю конфигурацию туннеля. Сначала примените сохранённые настройки без переподключения.";
+            ApplyPreparedError = "Не удалось подтвердить текущую конфигурацию туннеля. Попробуйте применить изменения позже.";
             if (reportRoutingErrors) _dialogService.ShowWarning(ApplyPreparedError);
             return false;
         }
