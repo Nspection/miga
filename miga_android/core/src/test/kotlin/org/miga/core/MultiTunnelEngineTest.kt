@@ -2236,6 +2236,12 @@ class MultiTunnelEngineTest {
             val reply = packet(0x09090909, 0x0afe5302, 443, 1003)
             engine.offerDirectResponse(9, reply)
             assertContentEquals(reply, device.output.poll(2, TimeUnit.SECONDS))
+            // The fake device publishes the packet before write returns. Let the worker
+            // account for it while generation 9 is still attached.
+            val receivedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (engine.directCounters.received == 0L && System.nanoTime() < receivedDeadline)
+                Thread.sleep(10)
+            assertEquals(1L, engine.directCounters.received)
             engine.detachDirect(9)
             assertTrue(direct.closed)
             engine.offerDirectResponse(9, reply)

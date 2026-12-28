@@ -45,6 +45,12 @@ internal class SyntheticHistory(context: Context) : SyntheticSlots {
     }
 }
 
+internal fun reconcileSyntheticCapture(captured: Boolean, available: Boolean, hasDomainRules: Boolean,
+                                       updateDns: (Boolean) -> Unit, restoreCapture: () -> Unit) {
+    updateDns(captured && available)
+    if (!captured && available && hasDomainRules) restoreCapture()
+}
+
 @Suppress("DEPRECATION")
 internal fun poolAvailable(manager: ConnectivityManager): Boolean = runCatching {
     val first = listOf(false, true).map { SyntheticPool.address(1, it).inet() }

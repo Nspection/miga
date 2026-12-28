@@ -153,6 +153,51 @@ class RouteDecisionsTest {
         assertNull(DomainRuleSet(revised.dnsRules()).profileFor("accounts.google.com"))
     }
 
+    @Test fun removingAnExceptionCannotExtendAnInheritedMaskRouteToAnotherOwner() {
+        val neighbor = rule(a, "*.example.org")
+        val original = mixed.copy(domainRules = mixed.domainRules + neighbor)
+        val narrow = RoutePlan(original).sections.single { it.value == "accounts.google.com" }
+        val chosen = original.choose(narrow, b.id)
+        val overlap = chosen.copy(domainRules = chosen.domainRules + rule(b, "*.google.com"))
+            .withPreviousRoutes(chosen)
+        val previousMask = RoutePlan(overlap).sections.single { it.value == "*.google.com" }
+        assertNull(previousMask.selected)
+        assertEquals(a.id, previousMask.previous)
+        val before = DomainRuleSet(RoutePlan(overlap).dnsRules())
+        assertEquals(b.id, before.profileFor("accounts.google.com"))
+        assertEquals(a.id, before.profileFor("mail.google.com"))
+
+        val edited = overlap.copy(domainRules = overlap.domainRules.filterNot { it.pattern == "accounts.google.com" })
+        val revised = edited.withPreviousRoutes(overlap)
+        val restored = SettingsCodec.decode(SettingsCodec.encode(revised))
+        val plan = RoutePlan(restored.withPreviousRoutes(restored))
+        val mask = plan.sections.single { it.value == "*.google.com" }
+        assertTrue(mask.stale)
+        assertNull(mask.previous)
+        val after = DomainRuleSet(plan.dnsRules())
+        assertNull(after.profileFor("accounts.google.com"))
+        assertNull(after.profileFor("mail.google.com"))
+        assertEquals(a.id, after.profileFor("mail.example.org"))
+
+        val confirmed = restored.choose(mask, a.id).withPreviousRoutes(restored)
+        assertEquals(a.id, DomainRuleSet(RoutePlan(confirmed).dnsRules()).profileFor("accounts.google.com"))
+    }
+
+    @Test fun removingAnExceptionWithTheSameOwnerKeepsTheInheritedMaskRoute() {
+        val narrow = RoutePlan(mixed).sections.single { it.value == "accounts.google.com" }
+        val chosen = mixed.choose(narrow, a.id)
+        val overlap = chosen.copy(domainRules = chosen.domainRules + rule(b, "*.google.com"))
+            .withPreviousRoutes(chosen)
+        val edited = overlap.copy(domainRules = overlap.domainRules.filterNot { it.pattern == "accounts.google.com" })
+        val plan = RoutePlan(edited.withPreviousRoutes(overlap))
+        val mask = plan.sections.single { it.value == "*.google.com" }
+        assertFalse(mask.stale)
+        assertEquals(a.id, mask.previous)
+        val index = DomainRuleSet(plan.dnsRules())
+        assertEquals(a.id, index.profileFor("accounts.google.com"))
+        assertEquals(a.id, index.profileFor("mail.google.com"))
+    }
+
     @Test fun unsupportedProcessInheritanceGivesAnExplicitDiagnostic() {
         val server = SharedServer(a.id, a.name, a.address, a.firstPort, a.lastPort,
             listOf("tool.exe /children"), emptyList(), emptyList(), null)

@@ -233,6 +233,16 @@ internal fun SavedSettings.withPreviousRoutes(baseline: SavedSettings, uids: Map
         val old = RoutePlan(baseline.copy(library = baseline.library.copy(mode = library.mode)), uids)
         val oldDomains by lazy { DomainRuleSet(old.dnsRules()) }
         val oldMasks by lazy { old.dnsRules().associate { it.pattern to it.profileId } }
+        val mergedDomainOwners by lazy {
+            val currentPatterns = plan.dnsRules().mapTo(mutableSetOf()) { it.pattern }
+            val owners = mutableMapOf<String, MutableSet<String>>()
+            for ((pattern, owner) in oldMasks) {
+                if (pattern in currentPatterns) continue
+                val parent = masksFor(pattern).firstOrNull { it in currentPatterns } ?: continue
+                owners.getOrPut(parent) { mutableSetOf() }.add(owner)
+            }
+            owners
+        }
         val oldRanges by lazy {
             java.util.TreeMap<BigInteger, Pair<BigInteger, String>>().apply {
                 old.ips.forEach {
@@ -245,21 +255,24 @@ internal fun SavedSettings.withPreviousRoutes(baseline: SavedSettings, uids: Map
         val unchanged = enabledVpnProfiles.filter { access[it.id]?.secretRef == it.secretRef }.map { it.id }.toSet()
         for (section in plan.sections) {
             val stored = library.decisions[section.key]
+            var stale = section.stale
             val previous = if (stored?.signature == section.signature) section.previous else when (section.tab) {
                 RouteTab.APPS -> section.sources.map { old.apps[it.value] }.distinct().singleOrNull()
                 RouteTab.DOMAINS -> if (section.value.startsWith("*.")) {
-                    // A removed exception enlarges the mask, so the previous mask alone
-                    // is insufficient evidence that its owner covered the entire new area.
-                    if (section.stale) null else (sequenceOf(section.value) + masksFor(section.value))
+                    val coveringOwner = (sequenceOf(section.value) + masksFor(section.value))
                         .mapNotNull { oldMasks[it] }.firstOrNull()
+                    // Removed child boundaries now share the wildcard's decision. A
+                    // different prior owner (including a denial) requires a new choice.
+                    if (mergedDomainOwners[section.value]?.any { it != coveringOwner } == true) stale = true
+                    coveringOwner.takeUnless { stale }
                 } else oldDomains.profileFor(section.value)
                 RouteTab.IP -> {
                     val ip = Ipv4Interval.parse(section.value)
                     oldRanges.floorEntry(ip.first)?.value?.takeIf { it.first >= ip.last }?.second
                 }
             }?.takeIf { it in unchanged && it in section.candidates }
-            if (section.selected != null || previous != null || section.stale)
-                decisions[section.key] = RouteDecision(section.signature, section.selected, previous, section.stale)
+            if (section.selected != null || previous != null || stale)
+                decisions[section.key] = RouteDecision(section.signature, section.selected, previous, stale)
         }
     }
     return copy(library = library.copy(decisions = decisions))

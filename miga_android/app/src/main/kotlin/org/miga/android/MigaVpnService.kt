@@ -391,10 +391,9 @@ class MigaVpnService : VpnService() {
         updateOverall()
     }
 
-    private fun install(settings: SessionSettings) {
+    private fun install(settings: SessionSettings, prepared: PreparedCapture = prepareCapture(settings)) {
         if (settings.captureMode == CaptureMode.PUBLIC_IPV4_RULES)
             check(DirectSupport.available(this)) { "DIRECT native library is missing for this ABI" }
-        val prepared = prepareCapture(settings)
         ensureForeground()
         val replacement = prepared.builder.establish() ?: throw EstablishNullException()
         val cleanup = if (tun != null) release(keepForeground = true) else null
@@ -527,13 +526,14 @@ class MigaVpnService : VpnService() {
                 }
             }
             override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) {
-                if (generation == session) engine?.networkChanged(poolCaptured && poolAvailable(manager))
+                if (generation == session) safeConnectionEvent { refreshSyntheticCapture(manager, session) }
             }
             override fun onLost(network: Network) {
                 if (generation == session) {
-                    engine?.networkChanged(poolCaptured && poolAvailable(manager))
                     seen.remove(network)
                     safeConnectionEvent {
+                        refreshSyntheticCapture(manager, session)
+                        if (generation != session) return@safeConnectionEvent
                         forget(network)
                         directController?.lost(network)
                     }
@@ -550,6 +550,8 @@ class MigaVpnService : VpnService() {
                 if (generation != session) return
                 val now = SystemClock.elapsedRealtime()
                 safeConnectionEvent {
+                    refreshSyntheticCapture(manager, session, networkChanged = false)
+                    if (generation != session) return@safeConnectionEvent
                     ranks.keys.forEach(::measure)
                     controllers.forEach { (id, controller) ->
                         val transport = transports[id] ?: return@forEach
@@ -581,6 +583,30 @@ class MigaVpnService : VpnService() {
         allowedPackages = prepared.allowed
         VpnState.applied(settings.source)
         refreshPackages()
+    }
+
+    private fun refreshSyntheticCapture(manager: ConnectivityManager, session: Long, networkChanged: Boolean = true) {
+        if (generation != session) return
+        val settings = installed ?: return
+        val previousEngine = engine ?: return
+        val hasDomainRules = settings.domainRules.isNotEmpty()
+        if (!networkChanged && (poolCaptured || !hasDomainRules)) return
+        val available = poolAvailable(manager)
+        if (!networkChanged && !available) return
+        reconcileSyntheticCapture(poolCaptured, available, hasDomainRules, previousEngine::networkChanged) {
+            val previousTun = tun
+            try {
+                // VPN routes are fixed at establish(). Recheck the physical routes while
+                // preparing the replacement and keep the same applied settings.
+                val prepared = prepareCapture(settings)
+                if (prepared.capturePool) install(settings, prepared)
+            } catch (failure: Exception) {
+                if (generation != session || tun !== previousTun) throw failure
+                // The old capture is still active with synthetic DNS disabled. Retry
+                // on the next network event or the existing periodic connection check.
+                Log.w("MigaVpnService", "Synthetic DNS capture recovery failed", failure)
+            }
+        }
     }
 
     private fun createEngine(settings: SessionSettings, uidProfiles: Map<Int, String?>,
