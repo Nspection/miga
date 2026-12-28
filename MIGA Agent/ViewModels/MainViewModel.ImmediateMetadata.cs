@@ -201,6 +201,8 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(ApplyActionLabel));
     }
 
+    internal event Action? NetworkDraftDiscarded;
+
     /// <summary>
     /// Discards only the network draft. Immediately persisted metadata and server facts
     /// are never rolled back. Saved-but-not-applied settings stay visible afterwards.
@@ -214,6 +216,7 @@ public partial class MainViewModel
         _pendingPackageRouting = persisted.PendingPackageRouting;
         CatalogImports.Discard();
         ClearRoutingDraft();
+        NetworkDraftDiscarded?.Invoke();
         ShowClientConfig(persisted, persisted, offerSplit: false);
         // A stale "retry Apply" banner must never describe a discarded draft.
         ApplyPreparedError = "";

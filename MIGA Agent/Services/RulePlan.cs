@@ -114,7 +114,7 @@ internal sealed class RulePlan
     }
 
     internal List<Conflict> Conflicts { get; } = [];
-    internal sealed record Fallback(string Area, int? Server);
+    internal sealed record Fallback(string Area, int? Server, bool AlreadyBlocked = false);
     internal List<string> UnsafeWarnings { get; } = [];
     internal bool RequiresPolicy { get; private set; }
 
@@ -130,11 +130,58 @@ internal sealed class RulePlan
     private static string ChoiceKey(bool lists, string category, string area) => $"{lists}/{category}/{area}";
 
     // Preview the outcomes for unassigned areas using the same compiler as Apply.
-    internal static Dictionary<string, List<Fallback>> DescribeOverlapFallbacks(ClientConfig snapshot)
+    internal static Dictionary<string, List<Fallback>> DescribeOverlapFallbacks(ClientConfig snapshot, RulePlan? applied = null)
     {
         var fallbacks = new Dictionary<string, List<Fallback>>();
-        Create(snapshot, checkPaused: true, fallbacks: fallbacks);
+        var preview = Create(snapshot, checkPaused: true, fallbacks: fallbacks);
+        if (applied?.HasBlocks != true) return fallbacks;
+
+        var blocked = applied.BlockedRoutes;
+        var apps = blocked.RedirectProcesses.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var domains = applied.Routes.SelectMany(route => route.RedirectDomains)
+            .ToDictionary(domain => domain, _ => false, StringComparer.OrdinalIgnoreCase);
+        foreach (var domain in blocked.RedirectDomains) domains[domain] = true;
+        var ips = blocked.RedirectIps.Select(Range).Order().ToArray();
+        foreach (var row in preview.Conflicts)
+        {
+            if (!fallbacks.TryGetValue(row.Key, out var areas)) continue;
+            fallbacks[row.Key] = areas.SelectMany(area => area.Server != null ? [area] : MarkBlocks(row.Category, area)).ToList();
+        }
         return fallbacks;
+
+        IEnumerable<Fallback> MarkBlocks(string category, Fallback area)
+        {
+            if (category == "app")
+            {
+                yield return area with { AlreadyBlocked = apps.Contains(area.Area) };
+                yield break;
+            }
+            if (category == "domain")
+            {
+                var rule = domains.ContainsKey(area.Area) ? area.Area : Wildcards(area.Area).FirstOrDefault(domains.ContainsKey);
+                yield return area with { AlreadyBlocked = rule != null && domains[rule] };
+                yield break;
+            }
+
+            var (cursor, last) = Range(area.Area);
+            var end = last + 1;
+            int left = 0, right = ips.Length;
+            while (left < right)
+            {
+                int mid = left + (right - left) / 2;
+                if (ips[mid].Last < cursor) left = mid + 1;
+                else right = mid;
+            }
+            for (int i = left; i < ips.Length && ips[i].First < end; i++)
+            {
+                var (first, stop) = ips[i];
+                if (cursor < first) yield return new(Interval(cursor, first), null);
+                var next = BigInteger.Min(stop + 1, end);
+                yield return new(Interval(BigInteger.Max(cursor, first), next), null, AlreadyBlocked: true);
+                cursor = next;
+            }
+            if (cursor < end) yield return new(Interval(cursor, end), null);
+        }
     }
 
     internal static RulePlan Create(ClientConfig config, bool checkPaused = false) => Create(config, checkPaused, null);

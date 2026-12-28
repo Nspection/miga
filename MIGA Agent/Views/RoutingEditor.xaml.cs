@@ -38,7 +38,11 @@ public partial class RoutingEditor : UserControl
 
     private void Editor_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (_model != null) _model.PropertyChanged -= ModelChanged;
+        if (_model != null)
+        {
+            _model.PropertyChanged -= ModelChanged;
+            _model.NetworkDraftDiscarded -= ResetOverlapDrafts;
+        }
         _drafts.Clear();
         _overlapDrafts.Clear();
         _fallbacksForPlan = null;
@@ -46,7 +50,11 @@ public partial class RoutingEditor : UserControl
         _inputContext = null;
         _model = e.NewValue as MainViewModel;
         if (OverlapView?.Visibility == Visibility.Visible) CloseOverlaps();
-        if (_model != null) _model.PropertyChanged += ModelChanged;
+        if (_model != null)
+        {
+            _model.PropertyChanged += ModelChanged;
+            _model.NetworkDraftDiscarded += ResetOverlapDrafts;
+        }
         RefreshServers();
     }
 

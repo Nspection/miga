@@ -98,10 +98,9 @@ internal fun RuleListsScreen(saved: SavedSettings, model: MigaViewModel, catalog
     }
     val plan = planState
     val draft = model.routeDrafts.getOrPut(lib.mode) { RouteDraft() }
-    val committed by model.committedDecisions.collectAsState()
+    val committed by model.committedRoutes.collectAsState()
     val live by VpnState.applied.collectAsState()
-    val liveDecisions = live?.library?.decisions
-    val applied = remember(committed, liveDecisions) { AppliedDecisions(committed, liveDecisions) }
+    val applied = remember(committed, live?.library) { AppliedDecisions(committed, live?.library) }
     var onlyNew by rememberSaveable(lib.mode) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(plan) { if (plan != null) draft.reconcile(plan.sections) }
     if (onlyNew != null && plan == null) {

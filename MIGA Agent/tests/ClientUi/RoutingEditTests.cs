@@ -3,6 +3,7 @@ using System.Reflection;
 using System.ServiceProcess;
 using System.Windows;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -129,7 +130,8 @@ internal static class RoutingEditTests
             ]
         });
         var dialogs = DispatchProxy.Create<IDialogService, Dialogs>();
-        var model = await OpenAsync(new Runtime(ServiceControllerStatus.Stopped, settings), settings, dialogs);
+        var service = new Runtime(ServiceControllerStatus.Running, settings);
+        var model = await OpenAsync(service, settings, dialogs);
         Stage(SecondId, RedirectKind.Domain, "accounts.example.com");
         Stage(SecondId, RedirectKind.Process, "browser.exe");
         Stage(FirstId, RedirectKind.Process, "editor.exe");
@@ -144,14 +146,16 @@ internal static class RoutingEditTests
             await Layout(shell);
             var editor = (RoutingEditor)shell.FindName("RoutesPanel");
             var all = (Button)editor.FindName("ManualAllOverlaps");
+            var newOverlaps = (Button)editor.FindName("ManualNewOverlaps");
             var summary = (TextBlock)editor.FindName("ManualOverlapSummary");
             var overlaps = (Panel)editor.FindName("OverlapView");
             Check(summary.Text.Contains("Сохранится прежний маршрут · 2") &&
-                summary.Text.Contains("Заблокирован до назначения сервера · 1"), "overview distinguishes retained and blocked areas");
+                summary.Text.Contains("Будет заблокирован · 1") &&
+                !summary.Text.Contains("Заблокирован до назначения сервера"), "overview distinguishes retained routes and prospective blocks");
             Click(all);
             await Layout(shell);
             Check(RowHeader("accounts.example.com").Contains("Сохранится прежний маршрут · Хельсинки") &&
-                RowHeader("editor.exe").Contains("Заблокирован до назначения сервера"), "row outcomes identify the previous exit");
+                RowHeader("editor.exe").Contains("Будет заблокирован"), "rows distinguish retained routes and prospective blocks");
 
             Picker("browser.exe").SelectedIndex = 2;
             await Layout(shell);
@@ -176,7 +180,22 @@ internal static class RoutingEditTests
             await Layout(shell);
             Check(Picker("browser.exe").SelectedIndex == 0 && Picker("accounts.example.com").SelectedIndex == 2 && !Undo().IsVisible,
                 "changed source invalidates its choice and Undo without discarding an unchanged choice");
-            Click(Program.VisualDescendants(overlaps).OfType<Button>().Single(button => Equals(button.Content, "Применить (1)")));
+            service.FailNext = true;
+            Click(Apply());
+            await Wait(() => Program.VisualDescendants(overlaps).OfType<TextBlock>().Any(text =>
+                text.Text.Contains("Локальная служба не подтвердила применение")));
+            Back();
+            Check(newOverlaps.IsVisible && Equals(newOverlaps.Content, "Открыть новые (3)") &&
+                summary.Text.Contains("Будет заблокирован · 1") &&
+                !summary.Text.Contains("Заблокирован до назначения сервера"), "a rejected apply changed the overview counts or current blocks");
+            var rejected = (await settings.ReadSnapshotAsync()).Config;
+            Check(rejected.Choices == null && !RulePlan.Create(rejected).HasBlocks,
+                "rejected choices or blocks reached the active configuration");
+            Click(newOverlaps);
+            await Layout(shell);
+            Check(Picker("accounts.example.com").SelectedIndex == 2 && Apply().IsVisible &&
+                RowHeader("editor.exe").Contains("Будет заблокирован"), "reopening after rejection lost the retry draft or showed an active block");
+            Click(Apply());
             await Wait(() => Program.VisualDescendants(overlaps).OfType<TextBlock>()
                 .Any(text => text.Text.StartsWith("Маршруты сохранены.")));
             Back();
@@ -186,12 +205,34 @@ internal static class RoutingEditTests
             Check(active.Routes[0].RedirectProcesses.SequenceEqual(["browser.exe"]) &&
                 active.BlockedRoutes.RedirectProcesses.SequenceEqual(["editor.exe"]), "displayed outcomes match the saved routes");
 
+            Click(all);
+            await Layout(shell);
+            Picker("accounts.example.com").SelectedIndex = 1;
+            await Layout(shell);
+            Back();
+            Click(all);
+            await Layout(shell);
+            Check(Picker("accounts.example.com").SelectedIndex == 1 && Undo().IsVisible,
+                "Back should preserve a draft replacement of an applied assignment and its Undo");
+            Back();
+            model.TunnelMaxMss = "1380";
+            await Layout(shell);
+            var discard = (Button)shell.FindName("DiscardChangesButton");
+            Check(discard.IsVisible && discard.IsEnabled, "unrelated draft settings should enable global discard");
+            ((IInvokeProvider)new ButtonAutomationPeer(discard).GetPattern(PatternInterface.Invoke)!).Invoke();
+            await Wait(() => !model.HasUnsavedNetworkDraft);
+            Click(all);
+            await Layout(shell);
+            Check(Picker("accounts.example.com").SelectedIndex == 2 && !Undo().IsVisible,
+                "global discard revived the abandoned replacement or its Undo");
+
             ComboBox Picker(string area) => Program.VisualDescendants(overlaps).OfType<ComboBox>().Single(box =>
                 System.Windows.Automation.AutomationProperties.GetName(box) == $"Сервер для {area}");
             string RowHeader(string area) => Program.VisualDescendants(overlaps).OfType<Expander>()
                 .Select(row => row.Header).OfType<TextBlock>().Select(text => text.Text)
                 .Single(text => text.StartsWith(area + " ·", StringComparison.Ordinal));
             Button Undo() => Program.VisualDescendants(overlaps).OfType<Button>().Single(button => Equals(button.Content, "Отменить выбор"));
+            Button Apply() => Program.VisualDescendants(overlaps).OfType<Button>().Single(button => Equals(button.Content, "Применить (1)"));
             void Back() => Click(Program.VisualDescendants(overlaps).OfType<Button>().Single(button =>
                 System.Windows.Automation.AutomationProperties.GetName(button) == "Назад к правилам"));
         }

@@ -26,14 +26,18 @@ internal enum class UnassignedRoute(val label: String) {
 
 // The editor can already contain the new decision when updating the VPN or saving fails.
 internal class AppliedDecisions(
-    private val committed: Map<String, RouteDecision>,
-    private val live: Map<String, RouteDecision>?
+    private val committed: RuleLibrary,
+    private val live: RuleLibrary?
 ) {
-    private fun Map<String, RouteDecision>.choice(row: RouteSection) =
-        get(row.key)?.takeIf { it.signature == row.signature }?.destination?.takeIf { it in row.candidates }
+    private fun RuleLibrary.choice(row: RouteSection): String? {
+        // Inactive modes retain their decisions for the next switch.
+        if (!row.key.startsWith("${mode?.name ?: "COMBINED"}/")) return null
+        return decisions[row.key]?.takeIf { it.signature == row.signature }?.destination?.takeIf { it in row.candidates }
+    }
 
-    fun current(row: RouteSection) = (live ?: committed).choice(row)
-    fun pending(row: RouteSection) = row.selected != committed.choice(row) || row.selected != current(row)
+    fun current(row: RouteSection) = committed.choice(row)?.takeIf { live == null || live.choice(row) == it }
+    fun pending(row: RouteSection) = row.selected != committed.choice(row) ||
+        (live != null && row.selected != live.choice(row))
     fun unresolved(rows: List<RouteSection>) = rows.count { current(it) == null }
 }
 

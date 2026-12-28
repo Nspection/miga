@@ -51,7 +51,7 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     internal val pendingManual = androidx.compose.runtime.mutableStateOf<PendingResolution?>(null)
     private val mutableSettings = MutableStateFlow<SavedSettings?>(null)
     val settings = mutableSettings.asStateFlow()
-    internal val committedDecisions = MutableStateFlow<Map<String, RouteDecision>>(emptyMap())
+    internal val committedRoutes = MutableStateFlow(RuleLibrary())
     private val mutableVpnDirectoryProfiles = MutableStateFlow(VpnDirectoryProfiles())
     internal val vpnDirectoryProfiles = mutableVpnDirectoryProfiles.asStateFlow()
     private val mutableDirty = MutableStateFlow(false)
@@ -990,11 +990,12 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun publish(settings: SavedSettings) {
         val previousSettings = mutableSettings.value
         mutableRouting.value = editor.routingView()
-        committedDecisions.value = editor.original.library.decisions
+        val original = editor.original
+        committedRoutes.value = original.library
         mutableSettings.value = settings
         mutableTheme.value = editor.theme
         mutableDirty.value = editor.networkChanged || hasUdpWarmupDraft()
-        _pendingChanges.value = pendingSummary(editor.original, editor.read().decode(), hasUdpWarmupDraft())
+        _pendingChanges.value = pendingSummary(original, editor.read().decode(), hasUdpWarmupDraft())
         directAdministration.filterValues { route ->
             val before = previousSettings?.profiles?.find { it.id == route.target.profileId }
             val mirrorId = before?.adminMirrorId

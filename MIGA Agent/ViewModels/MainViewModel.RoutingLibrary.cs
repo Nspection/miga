@@ -62,10 +62,10 @@ public partial class MainViewModel
 
     internal RoutingChoices? StagedRoutingChoices => _routingChoices;
     internal RoutingChoices? AppliedRoutingChoices => _effectiveConfig?.Choices;
+    internal RulePlan? PlanAppliedRoutes() => _effectiveConfig is { } config ? RulePlan.Create(config) : null;
 
     internal async Task<bool> ApplyRoutingChoicesAsync(RoutingChoices choices)
     {
-        var prior = _routingChoices;
         _routingChoices = choices;
         ListsChanged();
         bool success = await SaveAndApplyConfigurationAsync(reportRoutingErrors: false);
