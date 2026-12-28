@@ -165,6 +165,42 @@ class RouteDecisionsTest {
         assertEquals(a.id, AppliedDecisions(next, null).current(chosen))
     }
 
+    @Test fun unassignedFilterReportsOnlyHiddenAppliedRowsMatchingSearch() {
+        val rows = RoutePlan(mixed).sections
+        val domain = rows.single { it.tab == RouteTab.DOMAINS }
+        val ip = rows.single { it.tab == RouteTab.IP }
+        val draft = RouteDraft()
+        draft.reconcile(rows)
+        draft.assign(listOf(domain), a.id)
+
+        val chosen = mixed.copy(library = mixed.library.copy(decisions = draft.edits))
+        val editedRows = RoutePlan(chosen).sections
+        val editedDomain = editedRows.single { it.key == domain.key }
+        val labels = mapOf(a.id to "A", b.id to "B")
+
+        for ((visibleDomain, applied) in listOf(
+            domain to AppliedDecisions(mixed.library, mixed.library),
+            editedDomain to AppliedDecisions(chosen.library, mixed.library)
+        )) {
+            val result = searchRouteSections(listOf(visibleDomain), domain.value, "Не назначен", labels, applied)
+            assertEquals(listOf(visibleDomain), result.rows)
+            assertFalse(result.hidesAssigned)
+        }
+
+        val applied = AppliedDecisions(chosen.library, chosen.library)
+        val hidden = searchRouteSections(editedRows, " ${domain.value.uppercase()} ", "Не назначен", labels, applied)
+        assertTrue(hidden.rows.isEmpty())
+        assertTrue(hidden.hidesAssigned)
+
+        val outsideSearch = searchRouteSections(editedRows, ip.value, "Не назначен", labels, applied)
+        assertEquals(listOf(ip), outsideSearch.rows)
+        assertFalse(outsideSearch.hidesAssigned)
+
+        val all = searchRouteSections(editedRows, domain.value, "Все", labels, applied)
+        assertEquals(listOf(editedDomain), all.rows)
+        assertFalse(all.hidesAssigned)
+    }
+
     @Test fun identicalLegacyRangesOnDifferentProfilesAreNotSilentlyCollapsed() {
         val legacy = base.copy(ipv4Rules = listOf(ip(a, "11.0.0.0/24"), ip(b, "11.0.0.0-11.0.0.255")),
             domainRules = listOf(rule(a, "accounts.google.com"), rule(b, "accounts.google.com")))

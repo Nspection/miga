@@ -117,6 +117,26 @@ private fun List<RouteSection>.ruleCount() = flatMap { row ->
     row.sources.map { Triple(it.server, it.list.id, it.value) }
 }.toSet().size
 
+internal data class RouteSearchResult(val rows: List<RouteSection>, val hidesAssigned: Boolean)
+
+internal fun searchRouteSections(
+    rows: List<RouteSection>, query: String, filter: String, labels: Map<String, String>, applied: AppliedDecisions
+): RouteSearchResult {
+    val term = query.trim()
+    var hidesAssigned = false
+    val found = rows.filter { row ->
+        val matches = row.value.contains(term, true) || row.sources.any {
+            it.description.contains(term, true) || it.value.contains(term, true) ||
+                labels[it.server].orEmpty().contains(term, true)
+        }
+        if (!matches) return@filter false
+        val assigned = applied.current(row) != null
+        if (filter == "Не назначен" && assigned) hidesAssigned = true
+        filter == "Все" || assigned == (filter == "Назначен")
+    }
+    return RouteSearchResult(found, hidesAssigned)
+}
+
 @Composable
 internal fun RouteNotice(plan: RoutePlan, draft: RouteDraft, applied: AppliedDecisions, locked: Boolean, open: (Boolean) -> Unit) {
     val count = plan.sections.size
@@ -215,15 +235,8 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
         }
         return
     }
-    val found = remember(plan, query, filter, draft.edits, applied) {
-        rows.filter { row ->
-            val assigned = applied.current(row) != null
-            (filter == "Все" || assigned == (filter == "Назначен")) &&
-                (row.value.contains(query.trim(), true) || row.sources.any {
-                    it.description.contains(query.trim(), true) || it.value.contains(query.trim(), true) ||
-                        labels[it.server].orEmpty().contains(query.trim(), true)
-                })
-        }
+    val (found, hidesAssigned) = remember(plan, query, filter, labels, applied) {
+        searchRouteSections(rows, query, filter, labels, applied)
     }
     val offset = if (page < found.size) page else 0
     val visible = found.drop(offset).take(100)
@@ -281,7 +294,7 @@ internal fun RouteDecisions(saved: SavedSettings, plan: RoutePlan, draft: RouteD
                         RoutePicker(filter, listOf("Все", "Не назначен", "Назначен").associateWith { it }, true) { filter = it }
                     }
                 }
-                if (filter == "Не назначен" && changes.values.any { it.destination != null })
+                if (hidesAssigned)
                     VpsButton({ filter = "Все" }) { Text("Назначенные участки скрыты. Показать все") }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     VpsButton({ marked = found.map { it.key }.toSet() }, enabled = found.isNotEmpty(),
