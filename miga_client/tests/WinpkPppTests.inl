@@ -25,6 +25,7 @@ struct MockWinpkPpp {
     static inline BYTE nextHopMac = 9, sentMac = 0;
     static inline DWORD queued = 0;
     static inline ULONG pppMetric = 20, ethernetMetric = 20;
+    static inline ULONG pppIpv6Index = 8;
     static inline unsigned routeTables = 0, routeQueries = 0, submissions = 0;
     static inline std::vector<MIB_IPFORWARD_ROW2> routes;
     static inline std::vector<uint64_t> tableMemory;
@@ -69,7 +70,8 @@ struct MockWinpkPpp {
             vpn = {};
             vpn.OperStatus = pppDown ? IfOperStatusDown : IfOperStatusUp;
             vpn.IfType = IF_TYPE_PPP;
-            vpn.IfIndex = vpn.Ipv6IfIndex = 8;
+            vpn.IfIndex = 8;
+            vpn.Ipv6IfIndex = pppIpv6Index;
             vpn.Ipv4Metric = vpn.Ipv6Metric = pppMetric;
             vpn.Luid.Value = 13;
             vpn.PhysicalAddressLength = pppHasMac ? 6 : 0;
@@ -166,6 +168,20 @@ void WinpkPppTests() {
         assert(io.Close() == ERROR_SUCCESS);
         assert(MockWinpk::activations == activations && !MockWinpk::activeEvent);
     };
+    // Each sibling prefix covers the part of the enclosing unicast range
+    // that branches away before reaching the one excluded subnet.
+    auto coverExcept = [](ADDRESS_FAMILY family, std::array<uint8_t, 16> address, unsigned length) {
+        for (unsigned bit = family == AF_INET ? 0 : 3; bit < length; ++bit) {
+            auto route = Vpn::Route(true, family, static_cast<uint8_t>(bit + 1));
+            auto* target = family == AF_INET
+                ? reinterpret_cast<uint8_t*>(&route.DestinationPrefix.Prefix.Ipv4.sin_addr)
+                : route.DestinationPrefix.Prefix.Ipv6.sin6_addr.s6_addr;
+            const auto mask = static_cast<uint8_t>(0x80 >> (bit % 8));
+            std::copy_n(address.begin(), bit / 8, target);
+            target[bit / 8] = (address[bit / 8] ^ mask) & static_cast<uint8_t>(~(mask - 1));
+            Vpn::routes.push_back(route);
+        }
+    };
 
     Vpn::routes = {default4, split4};
     probe("ready");
@@ -180,14 +196,32 @@ void WinpkPppTests() {
     Vpn::routes = {default4, Vpn::Route(true, AF_INET, 1), Vpn::Route(true, AF_INET, 1, {128})};
     probe("isolation");
     Vpn::routes = {default4};
+    coverExcept(AF_INET, {127}, 8);
+    probe("isolation"); // 0/2, 64/3, 96/4, 112/5, 120/6, 124/7, 126/8 and 128/1.
+    Vpn::routes = {default4};
+    coverExcept(AF_INET, {10}, 8);
+    probe("isolation");
+    Vpn::routes = {default4};
+    coverExcept(AF_INET, {100, 64}, 10);
+    probe("isolation");
+    Vpn::routes = {default4};
+    coverExcept(AF_INET, {169, 254}, 16);
+    probe("isolation");
+    Vpn::routes = {default4};
+    coverExcept(AF_INET, {198, 18}, 15);
+    probe("isolation");
+    Vpn::routes = {default4};
+    coverExcept(AF_INET, {203, 0, 113}, 24);
+    probe("isolation");
+    Vpn::routes = {default4};
     for (unsigned i = 1; i < 224; ++i) {
         Vpn::routes.push_back(Vpn::Route(true, AF_INET, 9, {static_cast<uint8_t>(i), 0}));
-        if (i < 223) Vpn::routes.push_back(Vpn::Route(true, AF_INET, 9, {static_cast<uint8_t>(i), 128}));
+        if (i != 8) Vpn::routes.push_back(Vpn::Route(true, AF_INET, 9, {static_cast<uint8_t>(i), 128}));
     }
-    probe("ready"); // A half-/8 remains on Ethernet.
-    Vpn::routes.push_back(Vpn::Route(true, AF_INET, 9, {223, 128}));
+    probe("ready"); // 8.128.0.0/9 remains on Ethernet.
+    Vpn::routes.push_back(Vpn::Route(true, AF_INET, 9, {8, 128}));
     probe("isolation");
-    Vpn::routes.push_back(Vpn::Route(false, AF_INET, 9, {223, 128}));
+    Vpn::routes.push_back(Vpn::Route(false, AF_INET, 9, {8, 128}));
     probe("isolation"); // A PPP tie at the same prefix still may capture it.
     Vpn::routes.back().Metric = 1;
     Vpn::routes[Vpn::routes.size() - 2].Metric = 2;
@@ -218,6 +252,14 @@ void WinpkPppTests() {
     Vpn::ethernet6 = Vpn::ppp6 = true;
     Vpn::routes.push_back(split6);
     probe("ready"); // ULA route with no IPv6 default or globally configured IPv6.
+    Vpn::routes.back().InterfaceIndex = 7;
+    probe("unknown");
+    Vpn::routes.back().InterfaceIndex = 0;
+    probe("unknown");
+    Vpn::pppIpv6Index = 0;
+    probe("unknown"); // Matching zero indices still do not identify an IPv6 link.
+    Vpn::pppIpv6Index = 8;
+    Vpn::routes.back() = split6;
     Vpn::pppLinkLocal6 = true;
     Vpn::routes.back() = Vpn::Route(true, AF_INET6, 64, {0xfe, 0x80});
     probe("ready");
@@ -229,6 +271,16 @@ void WinpkPppTests() {
     Vpn::routes.push_back(Vpn::Route(true, AF_INET6, 4, {0x30}));
     probe("isolation");
     Vpn::ethernetGlobal6 = true;
+    const auto default6 = Vpn::Route(false, AF_INET6, 0);
+    Vpn::routes = {default4, split4, default6};
+    coverExcept(AF_INET6, {0x20, 0x01, 0x0d, 0xb8}, 32);
+    probe("isolation");
+    Vpn::routes = {default4, split4, default6};
+    coverExcept(AF_INET6, {0x3f, 0xff}, 20);
+    probe("isolation");
+    Vpn::routes = {default4, split4, default6};
+    coverExcept(AF_INET6, {0x26, 0x06, 0x47}, 24);
+    probe("ready");
     Vpn::routes = {default4, split4, Vpn::Route(false, AF_INET6, 0), Vpn::Route(true, AF_INET6, 0, {}, 5)};
     probe("ready");
     Vpn::ethernetMetric = 25;
