@@ -447,7 +447,7 @@ public partial class MainViewModel
                 RestoreRoutingLibrary(desired);
                 AcceptActiveConfig(desired);
                 if (applyToService) RecordAppliedNetwork(desired);
-                else if (desired.Choices != null && _appliedNetwork is { } confirmed)
+                else if (desired.Choices != null && (_appliedNetwork ?? _confirmedRoutingAtOpen) is { } confirmed)
                     NetworkAppliedState.Save(_configService.ConfigFilePath, confirmed);
             }
             finally { _restoringEdits = false; }

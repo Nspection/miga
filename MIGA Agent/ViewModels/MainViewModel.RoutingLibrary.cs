@@ -66,7 +66,8 @@ public partial class MainViewModel
     internal IEnumerable<RoutingChoice> SavedActiveRoutingChoices => _effectiveConfig is { RoutingMode: "split" } saved
         ? (saved.Choices?.Items ?? []).Where(choice => choice.Lists == (saved.RoutingState?.Enabled ?? saved.RuleLists.Count > 0))
         : [];
-    private ClientConfig? AppliedRoutingConfig => _appliedNetwork ??
+    private ClientConfig? _confirmedRoutingAtOpen;
+    private ClientConfig? AppliedRoutingConfig => _appliedNetwork ?? _confirmedRoutingAtOpen ??
         (_localState == System.ServiceProcess.ServiceControllerStatus.Running ? null : _effectiveConfig);
 
     internal RulePlan? PlanAppliedRoutes()
