@@ -409,8 +409,8 @@ internal static class RoutingEditTests
             PrimaryProfileId = FirstId,
             Servers =
             [
-                new() { ProfileId = FirstId, ServerIp = "192.0.2.18", RedirectProcesses = [app], RedirectDomains = [domain] },
-                new() { ProfileId = SecondId, ServerIp = "192.0.2.41", RedirectProcesses = [app], RedirectDomains = [domain] },
+                new() { ProfileId = FirstId, ConnectionName = "Хельсинки", ServerIp = "192.0.2.18", RedirectProcesses = [app], RedirectDomains = [domain] },
+                new() { ProfileId = SecondId, ConnectionName = "Берлин", ServerIp = "192.0.2.41", RedirectProcesses = [app], RedirectDomains = [domain] },
                 new() { ProfileId = thirdId, ServerIp = "192.0.2.62", RedirectProcesses = [app] }
             ]
         };
@@ -434,12 +434,87 @@ internal static class RoutingEditTests
         AssertRetained(service.Applied.Single());
 
         (model, service, settings) = await DeferAsync("receipt-changed");
-        var externallyApplied = await settings.ReadSnapshotAsync();
-        await service.ReloadAndWaitForAppliedConfigurationAsync(settings.ConfigFilePath, externallyApplied.Revision!, default);
-        service.Applied.Clear();
-        Check(await model.ApplyRoutingChoicesAsync(new(1, [], RetainWorkingRoutes: true)) &&
-            service.Applied.Single().WorkingRoutes!.Single(route => route.Apps.Contains(app)).Target == RulePlan.Target(config.Servers[1]),
-            "reset used the cached destination A after the service confirmed B");
+        var shell = new MainWindow(model, new NotificationCenter(), dialogs);
+        try
+        {
+            shell.Show();
+            await Layout(shell);
+            Click((RadioButton)shell.FindName("NavRoutes"));
+            await Layout(shell);
+            var editor = (RoutingEditor)shell.FindName("RoutesPanel");
+            Click((Button)editor.FindName("ManualAllOverlaps"));
+            await Layout(shell);
+            var overlaps = (Panel)editor.FindName("OverlapView");
+            IEnumerable<DependencyObject> Elements() => Program.VisualDescendants(overlaps);
+            ComboBox Picker() => Elements().OfType<ComboBox>().Single(box =>
+                System.Windows.Automation.AutomationProperties.GetName(box) == $"Сервер для {app}");
+            Button Apply() => Elements().OfType<Button>().Single(button => Equals(button.Content, "Применить (2)") ||
+                Equals(button.Content, "Применить (1)"));
+            string Forecast() => Elements().OfType<Expander>().Select(row => ((TextBlock)row.Header).Text)
+                .Single(header => header.StartsWith(app + " ·", StringComparison.Ordinal));
+
+            var externallyApplied = await settings.ReadSnapshotAsync();
+            await service.ReloadAndWaitForAppliedConfigurationAsync(settings.ConfigFilePath, externallyApplied.Revision!, default);
+            int reloads = service.ReloadRequests;
+            service.Applied.Clear();
+            Picker().SelectedIndex = 0;
+            await Layout(shell);
+            Check(Forecast().Contains("Сохранится прежний маршрут · Хельсинки"),
+                "reset fixture did not show the cached destination A");
+            Click(Apply());
+            await WaitForOverlapStatus(overlaps, "Прогноз маршрутов изменился.");
+            await Layout(shell);
+            Check(Forecast().Contains("Сохранится прежний маршрут · Берлин") && Picker().SelectedIndex == 0 && Apply().IsEnabled &&
+                (await settings.ReadSnapshotAsync()).Revision == externallyApplied.Revision && service.ReloadRequests == reloads &&
+                service.Applied.Count == 0,
+                "first Apply must update the forecast, keep the reset selected and leave B on disk and in the tunnel");
+            Click(Apply());
+            await WaitForOverlapStatus(overlaps, "Маршруты сохранены.");
+            Check(service.Applied.Single().WorkingRoutes!.Single(route => route.Apps.Contains(app)).Target == RulePlan.Target(config.Servers[1]),
+                "reset used the cached destination A after the service confirmed B");
+        }
+        finally { shell.Close(); }
+
+        foreach (bool reopen in new[] { false, true })
+        foreach (bool restart in new[] { false, true })
+        {
+            (model, service, settings) = await DeferAsync($"receipt-unavailable-{reopen}-{restart}", reopen: false);
+            var saved = await settings.ReadSnapshotAsync();
+            service.ReceiptUnavailable = true;
+            if (reopen)
+            {
+                string appliedPath = NetworkAppliedState.PathFor(settings.ConfigFilePath);
+                File.Delete(appliedPath);
+                File.Delete(appliedPath + ".recovery");
+                model = await OpenAsync(service, settings, dialogs);
+            }
+            else
+            {
+                File.Delete(Path.Combine(UserStateDirectory.ForConfig(settings.ConfigFilePath), "deferred-routing-baseline.json"));
+            }
+            if (restart)
+                Check(await model.SetHomeSplitAsync(false) && model.ReconnectRequired,
+                    "the missing receipt fixture did not stage a restart");
+            int reloads = service.ReloadRequests;
+            service.FailNext = true;
+
+            Check(!await model.ApplyRoutingChoicesAsync(replacement) && model.HasUnsavedNetworkDraft &&
+                model.StagedRoutingChoices!.Items.Any(choice => choice.Area == app && choice.Profile == thirdId) &&
+                (await settings.ReadSnapshotAsync()).Revision == saved.Revision &&
+                service.Applied.Count == 0 && service.StartedConfig == null && service.StopRequests == 0 &&
+                service.ReloadRequests == reloads + (restart ? 0 : 1) && service.GetStatus() == ServiceControllerStatus.Running,
+                $"missing receipt caused B to be activated or lost C (reopen={reopen}, restart={restart})");
+        }
+
+        settings = new ClientConfigService(Path.Combine(directory, "overlap-legacy-no-receipt.json"));
+        await settings.SaveAsync(config);
+        var legacyCurrent = await settings.ReadSnapshotAsync();
+        service = new Runtime(ServiceControllerStatus.Running, settings) { ReceiptUnavailable = true, FailNext = true };
+        model = await OpenAsync(service, settings, dialogs);
+        Check(!await model.ApplyRoutingChoicesAsync(replacement) && service.ReloadRequests == 2 &&
+            service.Applied.Single().Choices?.Items.Single().Profile == FirstId &&
+            (await settings.ReadSnapshotAsync()).Revision == legacyCurrent.Revision,
+            "a service without receipts and no deferred configuration must still reload A after failed Apply");
 
         foreach (string scenario in new[] { "reload", "reload-unconfirmed", "stale-receipt", "recovery-failed", "restart", "concurrent-write", "untrusted" })
         {
@@ -562,7 +637,7 @@ internal static class RoutingEditTests
             "rollback loaded a route deferred before upgrade without a confirmed baseline");
         Console.WriteLine("MIGA-53 Windows deferred overlap fallback, rollback and first-overlap baseline passed");
 
-        async Task<(MainViewModel, Runtime, ClientConfigService)> DeferAsync(string scenario)
+        async Task<(MainViewModel, Runtime, ClientConfigService)> DeferAsync(string scenario, bool reopen = true)
         {
             var store = new ClientConfigService(Path.Combine(directory, $"overlap-deferred-{scenario}.json"));
             await store.SaveAsync(config);
@@ -573,7 +648,7 @@ internal static class RoutingEditTests
             Check(await opened.ConfirmClosingAsync() && (await store.LoadAsync()).Choices?.Items.Any(choice =>
                 choice.Area == app && choice.Profile == SecondId) == true, "the save-only fixture did not persist B");
             runtime.Applied.Clear();
-            return (await OpenAsync(runtime, store, dialogs), runtime, store);
+            return (reopen ? await OpenAsync(runtime, store, dialogs) : opened, runtime, store);
         }
 
         void AssertRetained(ClientConfig current)
@@ -1616,17 +1691,20 @@ internal static class RoutingEditTests
         private string? _appliedRevision = status == ServiceControllerStatus.Running
             ? Task.Run(config.ReadSnapshotAsync).GetAwaiter().GetResult().Revision : null;
         public bool FailNext { get; set; }
+        public bool ReceiptUnavailable { get; set; }
         public bool LoadBeforeFailedReload { get; set; }
         public bool KeepReceiptOnFailedReload { get; set; }
         public bool FailRecovery { get; set; }
         public Func<Task>? OnFailedReload { get; set; }
         public List<ClientConfig> Applied { get; } = [];
+        public int ReloadRequests { get; private set; }
+        public int StopRequests { get; private set; }
         public ClientConfig? StartedConfig { get; private set; }
         public ServiceControllerStatus? GetStatus() => status;
         public Task<bool> HasAppliedConfigurationAsync(string path, string revision) =>
-            Task.FromResult(status == ServiceControllerStatus.Running && _appliedRevision == revision);
+            Task.FromResult(!ReceiptUnavailable && status == ServiceControllerStatus.Running && _appliedRevision == revision);
         public Task<string?> ReadAppliedConfigurationRevisionAsync(string path) =>
-            Task.FromResult(status == ServiceControllerStatus.Running ? _appliedRevision : null);
+            Task.FromResult(!ReceiptUnavailable && status == ServiceControllerStatus.Running ? _appliedRevision : null);
         public void Start()
         {
             if (FailNext || FailRecovery) { FailNext = false; throw new IOException("simulated reconnect failure"); }
@@ -1635,11 +1713,16 @@ internal static class RoutingEditTests
             _appliedRevision = snapshot.Revision;
             status = ServiceControllerStatus.Running;
         }
-        public void Stop() => status = ServiceControllerStatus.Stopped;
+        public void Stop()
+        {
+            StopRequests++;
+            status = ServiceControllerStatus.Stopped;
+        }
         public Task StopAsyncForTest() { Stop(); return Task.CompletedTask; }
         public void ReloadConfig() => throw new InvalidOperationException("reload didn't check for acknowledgement");
         public async Task ReloadAndWaitForAppliedConfigurationAsync(string configPath, string revision, CancellationToken token)
         {
+            ReloadRequests++;
             var snapshot = await config.ReadSnapshotAsync();
             Check(snapshot.Revision == revision, "sent wrong revision");
             if (FailNext || FailRecovery)

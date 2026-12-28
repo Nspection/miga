@@ -72,25 +72,27 @@ public partial class MainViewModel
     private string DeferredRoutingBaselinePath =>
         Path.Combine(UserStateDirectory.ForConfig(_configService.ConfigFilePath, create: false), "deferred-routing-baseline.json");
 
-    private async Task<ClientConfigSnapshot?> ReadDeferredRoutingBaselineAsync(ClientConfigSnapshot disk)
+    private async Task<(ClientConfigSnapshot? Confirmed, bool HasDeferredSnapshot)> ReadDeferredRoutingBaselineAsync(ClientConfigSnapshot disk)
     {
+        var cached = _confirmedRoutingSnapshot;
+        bool hasDeferredSnapshot = cached?.Revision is { } cachedRevision && cachedRevision != disk.Revision;
         try
         {
-            var baseline = _confirmedRoutingSnapshot;
-            if (baseline?.Revision is { } cachedRevision && cachedRevision != disk.Revision &&
-                await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, cachedRevision))
-                return baseline;
-            baseline = await ClientConfigService.ReadSnapshotAsync(DeferredRoutingBaselinePath);
-            if (baseline.Revision is not { } revision || revision == disk.Revision ||
-                !await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, revision))
-                return null;
-            // A user-writable file can supply bytes only for the exact revision attested by the service.
-            return baseline;
+            if (cached?.Revision is { } revision && hasDeferredSnapshot &&
+                await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, revision))
+                return (cached, true);
+            var baseline = await ClientConfigService.ReadSnapshotAsync(DeferredRoutingBaselinePath);
+            if (baseline.Revision is not { } savedRevision || savedRevision == disk.Revision)
+                return (null, hasDeferredSnapshot);
+            // The snapshot signals deferral even if its bytes cannot be trusted for recovery.
+            hasDeferredSnapshot = true;
+            bool confirmed = await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, savedRevision);
+            return (confirmed ? baseline : null, true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             System.Diagnostics.Trace.TraceWarning("Could not read the deferred routing baseline: {0}", error.Message);
-            return null;
+            return (null, hasDeferredSnapshot);
         }
     }
 
@@ -156,11 +158,12 @@ public partial class MainViewModel
         desired.WorkingDomainBlocks = safe ? baseline!.WorkingDomainBlocks : null;
     }
 
-    internal async Task<bool> ApplyRoutingChoicesAsync(RoutingChoices choices)
+    internal async Task<bool> ApplyRoutingChoicesAsync(RoutingChoices choices,
+        IReadOnlyDictionary<string, List<RulePlan.Fallback>>? shownFallbacks = null)
     {
         _routingChoices = choices;
         ListsChanged();
-        bool success = await SaveAndApplyConfigurationAsync(reportRoutingErrors: false);
+        bool success = await SaveAndApplyConfigurationAsync(reportRoutingErrors: false, shownFallbacks: shownFallbacks);
         if (!success && ApplyPreparedError.Length == 0)
             ApplyPreparedError = "Назначения остались в черновике. Прежние маршруты сохранены.";
         return success;

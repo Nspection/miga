@@ -220,7 +220,8 @@ public partial class MainViewModel
     private bool HasPreparedChanges => !_restoringEdits && HasPendingVpnChanges;
     internal bool NeedsCloseConfirmation => HasUnsavedNetworkDraft;
 
-    private async Task<bool> CommitSettingsAsync(bool saveOnly = false, bool reportRoutingErrors = true)
+    private async Task<bool> CommitSettingsAsync(bool saveOnly = false, bool reportRoutingErrors = true,
+        IReadOnlyDictionary<string, List<RulePlan.Fallback>>? shownFallbacks = null)
     {
         // F11: the same gate that serializes immediate metadata (rename/log/list/access)
         // now spans the whole save+reload/rollback, so metadata cannot slip between the
@@ -229,7 +230,7 @@ public partial class MainViewModel
         try
         {
             var mustCommit = saveOnly ? HasUnsavedNetworkDraft : HasPendingVpnChanges;
-            if (mustCommit && !await CommitPreparedConfigurationAsync(saveOnly, reportRoutingErrors)) return false;
+            if (mustCommit && !await CommitPreparedConfigurationAsync(saveOnly, reportRoutingErrors, shownFallbacks)) return false;
             return true;
         }
         finally { _metadataGate.Release(); }
@@ -309,7 +310,8 @@ public partial class MainViewModel
         };
     }
 
-    private async Task<bool> CommitPreparedConfigurationAsync(bool saveOnly, bool reportRoutingErrors)
+    private async Task<bool> CommitPreparedConfigurationAsync(bool saveOnly, bool reportRoutingErrors,
+        IReadOnlyDictionary<string, List<RulePlan.Fallback>>? shownFallbacks)
     {
         if (saveOnly && _pendingInvitations.Count != 0)
         {
@@ -329,10 +331,12 @@ public partial class MainViewModel
         bool running = _localState == ServiceControllerStatus.Running;
         bool previousApplied = running && previous.Revision is { } priorRevision &&
             await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, priorRevision);
-        var deferredBaseline = running && !previousApplied ? await ReadDeferredRoutingBaselineAsync(previous) : null;
-        bool deferredRouting = deferredBaseline != null || running && !previousApplied &&
+        var (deferredBaseline, hasDeferredSnapshot) = running && !previousApplied
+            ? await ReadDeferredRoutingBaselineAsync(previous) : (null, false);
+        bool deferredRouting = running && !previousApplied && (hasDeferredSnapshot ||
+            AppliedRoutingConfig is { } known && !NetworkEditorPlan.NetworkEquals(known, previous.Config) ||
             await _localService.ReadAppliedConfigurationRevisionAsync(_configService.ConfigFilePath) is { } activeRevision &&
-            !string.Equals(activeRevision, previous.Revision, StringComparison.OrdinalIgnoreCase);
+            !string.Equals(activeRevision, previous.Revision, StringComparison.OrdinalIgnoreCase));
         if (previousApplied)
         {
             _confirmedRoutingSnapshot = previous;
@@ -341,6 +345,15 @@ public partial class MainViewModel
         else if (deferredBaseline != null) _confirmedRoutingAtOpen = deferredBaseline.Config;
         var routingBasis = running ? AppliedRoutingConfig : previous.Config;
         UseRoutingFallbacks(desired, routingBasis);
+        if (running && shownFallbacks is { Count: > 0 })
+        {
+            var currentFallbacks = RulePlan.DescribeOverlapFallbacks(desired, PlanAppliedRoutes());
+            if (shownFallbacks.Any(row => !row.Value.SequenceEqual(currentFallbacks.GetValueOrDefault(row.Key) ?? [])))
+            {
+                ApplyPreparedError = "Прогноз маршрутов изменился. Проверьте его и нажмите «Применить» ещё раз.";
+                return false;
+            }
+        }
         var plan = RulePlan.Create(desired);
         if (!plan.HasSafeRoutes)
         {

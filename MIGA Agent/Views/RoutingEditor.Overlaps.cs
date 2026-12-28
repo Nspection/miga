@@ -264,11 +264,13 @@ public partial class RoutingEditor
                 conflicts.Where(row => choices[row.Key] != null).Select(row => row.Choose(choices[row.Key]!)))
                 .OrderBy(item => item.Lists).ThenBy(item => item.Category, StringComparer.Ordinal)
                 .ThenBy(item => item.Area, StringComparer.Ordinal).ToArray();
+            var shownFallbacks = conflicts.Where(row => choices[row.Key] == null)
+                .ToDictionary(row => row.Key, row => fallbacks.GetValueOrDefault(row.Key) ?? []);
             _applyingOverlapChoices = true;
             panel.IsEnabled = false;
             message.Text = "Проверяем маршруты…";
             bool succeeded;
-            try { succeeded = await model.ApplyRoutingChoicesAsync(new(1, picks, RetainWorkingRoutes: true)); }
+            try { succeeded = await model.ApplyRoutingChoicesAsync(new(1, picks, RetainWorkingRoutes: true), shownFallbacks); }
             finally
             {
                 _applyingOverlapChoices = false;

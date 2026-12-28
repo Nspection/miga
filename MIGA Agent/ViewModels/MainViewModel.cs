@@ -226,7 +226,7 @@ namespace MIGA_Agent.ViewModels
                     else
                         RecordAppliedNetwork(snapshot.Config);
                 }
-                else if (await ReadDeferredRoutingBaselineAsync(snapshot) is { } baseline)
+                else if ((await ReadDeferredRoutingBaselineAsync(snapshot)).Confirmed is { } baseline)
                 {
                     _confirmedRoutingSnapshot = baseline;
                     _confirmedRoutingAtOpen = baseline.Config;
@@ -485,13 +485,14 @@ namespace MIGA_Agent.ViewModels
         /// </summary>
         private async Task ApplyConfigurationAsync() => await SaveAndApplyConfigurationAsync();
 
-        internal async Task<bool> SaveAndApplyConfigurationAsync(bool reportRoutingErrors = true)
+        internal async Task<bool> SaveAndApplyConfigurationAsync(bool reportRoutingErrors = true,
+            IReadOnlyDictionary<string, List<RulePlan.Fallback>>? shownFallbacks = null)
         {
             if (!CanInteractWithConfiguration || _serviceTransitionInProgress || Servers.Any(server => server.IsBusy)) return false;
             _applyingConfiguration = true;
             ApplyPreparedError = "";
             NotifyHomeStatus();
-        try { return await CommitSettingsAsync(reportRoutingErrors: reportRoutingErrors); }
+        try { return await CommitSettingsAsync(reportRoutingErrors: reportRoutingErrors, shownFallbacks: shownFallbacks); }
             catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
             {
                 ApplyPreparedError = error.Message;
