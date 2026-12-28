@@ -451,7 +451,7 @@ public partial class RoutingEditor
                     (row.Stale ? " · Выберите сервер заново: источники или доступ изменились" : "");
                 var detail = new Expander
                 {
-                    Header = rowOutcomes == null ? headerText : LabelText(headerText + Environment.NewLine +
+                    Header = rowOutcomes == null ? LabelText(headerText) : LabelText(headerText + Environment.NewLine +
                         string.Join(Environment.NewLine, rowOutcomes)),
                     Content = LabelText(string.Join(Environment.NewLine, rowOutcomes is { Length: > 1 }
                         ? effects!.Select(effect => $"{effect.Area} · {DescribeOverlapOutcome(effect, labels)}").Concat(origins)
@@ -471,7 +471,8 @@ public partial class RoutingEditor
             var disk = diskChoices.GetValueOrDefault((row.Lists, row.Category, row.Area));
             string status = hasAppliedLag && disk?.Profile == choice && disk?.Sources == row.Stamp
                 ? " · Сохранено, ждёт применения" : " · В черновике";
-            return applied == null ? status : status + " · Действует: " + Options(row.Candidates).Single(option => option.Profile == applied).Label;
+            return applied == null ? status : status + Environment.NewLine + "Действует: " +
+                Options(row.Candidates).Single(option => option.Profile == applied).Label;
         }
     }
 

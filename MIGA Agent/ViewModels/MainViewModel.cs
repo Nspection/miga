@@ -217,7 +217,14 @@ namespace MIGA_Agent.ViewModels
                 var snapshot = await _configService.ReadSnapshotAsync();
                 if (snapshot.Revision is { } revision &&
                     await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, revision))
-                    RecordAppliedNetwork(snapshot.Config);
+                {
+                    // Even the first overlap needs the running routes as a baseline.
+                    // Opening an unrelated profile must not create a pending-edits file.
+                    if (snapshot.Config.Choices == null && _appliedNetwork == null)
+                        _appliedNetwork = snapshot.Config;
+                    else
+                        RecordAppliedNetwork(snapshot.Config);
+                }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
             {

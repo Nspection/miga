@@ -447,6 +447,8 @@ public partial class MainViewModel
                 RestoreRoutingLibrary(desired);
                 AcceptActiveConfig(desired);
                 if (applyToService) RecordAppliedNetwork(desired);
+                else if (desired.Choices != null && _appliedNetwork is { } confirmed)
+                    NetworkAppliedState.Save(_configService.ConfigFilePath, confirmed);
             }
             finally { _restoringEdits = false; }
             ClearManualOverrides();
