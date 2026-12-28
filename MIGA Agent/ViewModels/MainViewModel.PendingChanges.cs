@@ -325,9 +325,22 @@ public partial class MainViewModel
             "Заменить указанные значения текущими правками?", conflictingOptions)) return false;
         EnsureProfilesCanBeSaved();
         var desired = CaptureClientConfig();
-        var priorPlan = RulePlan.Create(previous.Config);
-        desired.WorkingRoutes = priorPlan.HasSafeRoutes ? previous.Config.WorkingRoutes : null;
-        desired.WorkingDomainBlocks = priorPlan.HasSafeRoutes ? previous.Config.WorkingDomainBlocks : null;
+        await UpdateServiceStatusAsync(reportError: false);
+        bool running = _localState == ServiceControllerStatus.Running;
+        bool previousApplied = running && previous.Revision is { } priorRevision &&
+            await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, priorRevision);
+        var deferredBaseline = running && !previousApplied ? await ReadDeferredRoutingBaselineAsync(previous) : null;
+        bool deferredRouting = deferredBaseline != null || running && !previousApplied &&
+            await _localService.ReadAppliedConfigurationRevisionAsync(_configService.ConfigFilePath) is { } activeRevision &&
+            !string.Equals(activeRevision, previous.Revision, StringComparison.OrdinalIgnoreCase);
+        if (previousApplied)
+        {
+            _confirmedRoutingSnapshot = previous;
+            _confirmedRoutingAtOpen = previous.Config;
+        }
+        else if (deferredBaseline != null) _confirmedRoutingAtOpen = deferredBaseline.Config;
+        var routingBasis = running ? AppliedRoutingConfig : previous.Config;
+        UseRoutingFallbacks(desired, routingBasis);
         var plan = RulePlan.Create(desired);
         if (!plan.HasSafeRoutes)
         {
@@ -354,6 +367,20 @@ public partial class MainViewModel
         // F7/W41: save-on-close must never take the service path. Visibility/metadata changes
         // are persisted for the next start; the running tunnel is reloaded only by an explicit Apply.
         bool applyToService = !saveOnly;
+        bool replacedActiveAccess = previous.Config.Servers.Any(row => HasVpnAccess(row) &&
+            row.ProfileId is { } profileId && _pendingInvitations.ContainsKey(profileId));
+        bool reconnect = applyToService && running && (ReconnectRequired || replacedActiveAccess) &&
+            previous.Config.Servers.Any(HasVpnAccess);
+        bool stopWithoutRoute = applyToService && running && previous.Config.Servers.Any(HasVpnAccess) &&
+            !desired.Servers.Any(HasVpnAccess) && desired.Servers.Any(entry => entry.HiddenFromRoutes &&
+                previous.Config.Servers.Any(old => old.ProfileId == entry.ProfileId && HasVpnAccess(old)));
+        if ((reconnect || stopWithoutRoute) && deferredRouting && deferredBaseline == null)
+        {
+            ApplyPreparedError = "Не удалось подтвердить прежнюю конфигурацию туннеля. Сначала примените сохранённые настройки без переподключения.";
+            if (reportRoutingErrors) _dialogService.ShowWarning(ApplyPreparedError);
+            return false;
+        }
+
         bool committed = false;
         var replacementCredentials = new List<AccessJournalEntry>();
         try
@@ -380,52 +407,84 @@ public partial class MainViewModel
             ClientConfigCodec.Validate(desired);
             if (replacementCredentials.Count != 0)
                 plan = RulePlan.Create(desired);
-            bool changed = previous.RequiresMigration || !SameConfig(previous.Config, desired);
+            bool changed = previous.RequiresMigration || !SameConfig(previous.Config, desired) ||
+                desired.Choices?.RetainWorkingRoutes == true && RoutingPlanChanged(previous.Config, plan);
             if (!changed && previous.Revision == null && !_exchangeNeedsReload)
             {
                 return true;
             }
+            if (saveOnly && changed && running)
+            {
+                var baseline = previousApplied ? previous : deferredBaseline;
+                bool baselineSaved = baseline != null && await SaveDeferredRoutingBaselineAsync(baseline);
+                if (!baselineSaved && (previousApplied || deferredRouting) && (desired.Choices != null || previous.Config.Choices != null ||
+                    RoutingPlanChanged(previous.Config, plan)))
+                {
+                    ApplyPreparedError = "Не удалось сохранить сведения о действующих маршрутах. Примените изменения или оставьте их в открытом окне.";
+                    _dialogService.ShowWarning(ApplyPreparedError);
+                    return false;
+                }
+            }
+
             var revision = (changed || previous.Revision == null
-                ? await _configService.TrySaveWithRevisionAsync(desired, previous) : previous.Revision) ??
+                ? await _configService.TrySavePreparedRoutingAsync(desired, previous) : previous.Revision) ??
                 throw new IOException("Конфигурация изменилась во время сохранения. Правки остались в открытом окне.");
             var written = new ClientConfigSnapshot(desired, revision, false);
 
             if (applyToService)
             {
-                await UpdateServiceStatusAsync(reportError: false);
-                bool replacedActiveAccess = previous.Config.Servers.Any(row => HasVpnAccess(row) &&
-                    row.ProfileId is { } profileId && _pendingInvitations.ContainsKey(profileId));
-                bool reconnect = _localState == ServiceControllerStatus.Running && (ReconnectRequired || replacedActiveAccess) &&
-                    previous.Config.Servers.Any(HasVpnAccess);
-                bool stopWithoutRoute = _localState == ServiceControllerStatus.Running &&
-                    previous.Config.Servers.Any(HasVpnAccess) && !desired.Servers.Any(HasVpnAccess) &&
-                    desired.Servers.Any(entry => entry.HiddenFromRoutes && previous.Config.Servers.Any(old =>
-                        old.ProfileId == entry.ProfileId && HasVpnAccess(old)));
                 bool success = stopWithoutRoute ? await StopLocalServiceAsync() : reconnect
                     ? await RestartTunnelAsync(revision)
                     : _windowsService.Matches(false) || _localState == ServiceControllerStatus.Stopped || _localState == ServiceControllerStatus.Running &&
                         await ReloadLocalServiceAsync(expectedRevision: revision, reportOutcome: false);
                 if (!success)
                 {
-                    if (changed)
+                    if (deferredBaseline != null)
                     {
-                        var priorRevision = await _configService.TryRestoreAsync(previous, written) ??
-                            throw new IOException("Не удалось восстановить действующую конфигурацию. Правки остались в открытом окне.");
-                        if (reconnect || stopWithoutRoute && _localState == ServiceControllerStatus.Stopped)
-                            _exchangeNeedsReload = !await RestartTunnelAsync(priorRevision);
-                        else if (_localState == ServiceControllerStatus.Running)
+                        // A rejected reload can leave the old receipt after activating the new plan.
+                        // Require a fresh acknowledgement of the baseline before trusting it again.
+                        _exchangeNeedsReload = true;
+                        var recoveryRevision = await RestoreConfigurationAsync(deferredBaseline, written);
+                        bool recovered;
+                        try
                         {
-                            _exchangeNeedsReload = !await ReloadLocalServiceAsync(expectedRevision: priorRevision, reportOutcome: false);
-                            if (!_exchangeNeedsReload) RecordAppliedNetwork(previous.Config);
+                            await UpdateServiceStatusAsync(reportError: false);
+                            recovered = !reconnect && _localState == ServiceControllerStatus.Running &&
+                                await ReloadLocalServiceAsync(expectedRevision: recoveryRevision, reportOutcome: false);
+                            if (!recovered) recovered = await RestartTunnelAsync(recoveryRevision);
+                        }
+                        finally
+                        {
+                            await RestoreConfigurationAsync(previous, new(deferredBaseline.Config, recoveryRevision, false));
+                        }
+                        _exchangeNeedsReload = !recovered;
+                        if (recovered) RecordAppliedNetwork(deferredBaseline.Config);
+                    }
+                    else if (changed || deferredRouting)
+                    {
+                        if (deferredRouting) _exchangeNeedsReload = true;
+                        var restoredRevision = changed ? await RestoreConfigurationAsync(previous, written) : previous.Revision!;
+                        if (!deferredRouting)
+                        {
+                            if (reconnect || stopWithoutRoute && _localState == ServiceControllerStatus.Stopped)
+                                _exchangeNeedsReload = !await RestartTunnelAsync(restoredRevision);
+                            else if (_localState == ServiceControllerStatus.Running)
+                            {
+                                _exchangeNeedsReload = !await ReloadLocalServiceAsync(expectedRevision: restoredRevision, reportOutcome: false);
+                                if (!_exchangeNeedsReload) RecordAppliedNetwork(previous.Config);
+                            }
                         }
                     }
-                    ApplyPreparedError = "Локальная служба не подтвердила применение. Правки остались в открытом окне.";
+                    ApplyPreparedError = _exchangeNeedsReload
+                        ? "Локальная служба не подтвердила восстановление прежней конфигурации. Правки остались в открытом окне."
+                        : "Локальная служба не подтвердила применение. Правки остались в открытом окне.";
                     if (reportRoutingErrors) _dialogService.ShowWarning(ApplyPreparedError);
                     UpdatePendingEdits();
                     return false;
                 }
                 _runningRoutingMode = _localState == ServiceControllerStatus.Running ? desired.RoutingMode : null;
                 ResetHomeSessionStatus();
+                _confirmedRoutingSnapshot = await ReadSavedRoutingSnapshotAsync(revision);
             }
 
             committed = true;
@@ -446,7 +505,11 @@ public partial class MainViewModel
                 }
                 RestoreRoutingLibrary(desired);
                 AcceptActiveConfig(desired);
-                if (applyToService) RecordAppliedNetwork(desired);
+                if (applyToService)
+                {
+                    RecordAppliedNetwork(desired);
+                    ClearDeferredRoutingBaseline();
+                }
                 else if (desired.Choices != null && (_confirmedRoutingAtOpen ?? _appliedNetwork) is { } confirmed)
                     NetworkAppliedState.Save(_configService.ConfigFilePath, confirmed);
             }
@@ -477,6 +540,38 @@ public partial class MainViewModel
             }
         }
     }
+
+    private async Task<ClientConfigSnapshot?> ReadSavedRoutingSnapshotAsync(string revision)
+    {
+        if (_localState != ServiceControllerStatus.Running) return null;
+        try
+        {
+            var saved = await _configService.ReadSnapshotAsync();
+            return saved.Revision == revision ? saved : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not read back the applied routing snapshot: {0}", error.Message);
+            return null;
+        }
+    }
+
+    private static bool RoutingPlanChanged(ClientConfig previous, RulePlan desired)
+    {
+        var saved = RulePlan.Create(previous);
+        return saved.Routes.Count != desired.Routes.Count ||
+            saved.Routes.Where((route, index) => !SameRules(route, desired.Routes[index])).Any() ||
+            !SameRules(saved.BlockedRoutes, desired.BlockedRoutes);
+
+        static bool SameRules(ServerEntry left, ServerEntry right) =>
+            RulesEqual(left.RedirectProcesses, right.RedirectProcesses) &&
+            RulesEqual(left.RedirectDomains, right.RedirectDomains) &&
+            RulesEqual(left.RedirectIps, right.RedirectIps);
+    }
+
+    private async Task<string> RestoreConfigurationAsync(ClientConfigSnapshot original, ClientConfigSnapshot written) =>
+        await _configService.TryRestoreAsync(original, written) ??
+        throw new IOException("Не удалось восстановить конфигурацию. Правки остались в открытом окне.");
 
     private async Task<bool> RestartTunnelAsync(string revision)
     {

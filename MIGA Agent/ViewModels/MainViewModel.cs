@@ -218,12 +218,18 @@ namespace MIGA_Agent.ViewModels
                 if (snapshot.Revision is { } revision &&
                     await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, revision))
                 {
+                    _confirmedRoutingSnapshot = snapshot;
                     // Even the first overlap needs the running routes as a baseline.
                     // Opening an unrelated profile must not create a pending-edits file.
                     if (snapshot.Config.Choices == null && _appliedNetwork?.Choices == null)
                         _confirmedRoutingAtOpen = snapshot.Config;
                     else
                         RecordAppliedNetwork(snapshot.Config);
+                }
+                else if (await ReadDeferredRoutingBaselineAsync(snapshot) is { } baseline)
+                {
+                    _confirmedRoutingSnapshot = baseline;
+                    _confirmedRoutingAtOpen = baseline.Config;
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
@@ -772,6 +778,7 @@ namespace MIGA_Agent.ViewModels
                     if (loaded.Revision is { } loadedRevision && (loadedRevision == revision || revision == null &&
                         await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, loadedRevision)))
                     {
+                        _confirmedRoutingSnapshot = loaded;
                         RecordAppliedNetwork(loaded.Config);
                     }
                     RaisePendingStateChanged();

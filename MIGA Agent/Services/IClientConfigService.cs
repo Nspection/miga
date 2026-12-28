@@ -34,5 +34,7 @@ namespace MIGA_Agent.Services
             TrySaveWithRevisionAsync(original.Config, written);
         Task<bool> TrySaveAsync(ClientConfig config, ClientConfigSnapshot expected);
         Task<string?> TrySaveWithRevisionAsync(ClientConfig config, ClientConfigSnapshot expected);
+        Task<string?> TrySavePreparedRoutingAsync(ClientConfig config, ClientConfigSnapshot expected) =>
+            TrySaveWithRevisionAsync(config, expected);
     }
 }

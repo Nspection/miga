@@ -246,6 +246,7 @@ internal static class RoutingEditTests
         finally { shell.Close(); }
 
         await CheckOverlapAppliedModesAndReopenAsync(directory);
+        await CheckDeferredOverlapBaselineAsync(directory);
 
         void Stage(string profile, RedirectKind kind, string rule)
         {
@@ -394,6 +395,197 @@ internal static class RoutingEditTests
         static Button Apply(RoutingEditor editor) => OverlapElements(editor).OfType<Button>().Single(button => Equals(button.Content, "Применить (1)"));
         static void Back(RoutingEditor editor) => Click(OverlapElements(editor).OfType<Button>().Single(button =>
             System.Windows.Automation.AutomationProperties.GetName(button) == "Назад к правилам"));
+    }
+
+    private static async Task CheckDeferredOverlapBaselineAsync(string directory)
+    {
+        const string app = "shared.exe";
+        const string domain = "blocked.example.com";
+        string thirdId = new('c', 32);
+        var dialogs = DispatchProxy.Create<IDialogService, Dialogs>();
+        ((Dialogs)(object)dialogs).CloseDecision = UnsavedChangesDecision.Save;
+        var config = new ClientConfig
+        {
+            PrimaryProfileId = FirstId,
+            Servers =
+            [
+                new() { ProfileId = FirstId, ServerIp = "192.0.2.18", RedirectProcesses = [app], RedirectDomains = [domain] },
+                new() { ProfileId = SecondId, ServerIp = "192.0.2.41", RedirectProcesses = [app], RedirectDomains = [domain] },
+                new() { ProfileId = thirdId, ServerIp = "192.0.2.62", RedirectProcesses = [app] }
+            ]
+        };
+        var conflicts = RulePlan.Create(config).Conflicts;
+        var appConflict = conflicts.Single(row => row.Area == app);
+        var domainConflict = conflicts.Single(row => row.Area == domain);
+        config.Choices = new(1, [appConflict.Choose(FirstId)], RetainWorkingRoutes: true);
+        var deferred = new RoutingChoices(1, [appConflict.Choose(SecondId), domainConflict.Choose(SecondId)], true);
+        var replacement = new RoutingChoices(1, [appConflict.Choose(thirdId), domainConflict.Choose(SecondId)], true);
+
+        var (model, service, settings) = await DeferAsync("retain");
+        var forecast = model.OverlapFallbackSnapshot();
+        forecast.Choices = new(1, [], RetainWorkingRoutes: true);
+        var projected = RulePlan.DescribeOverlapFallbacks(forecast, model.PlanAppliedRoutes());
+        Check(projected[appConflict.Key].Single().Server == 0 &&
+            projected[domainConflict.Key].Single().AlreadyBlocked,
+            "the reopened overlap preview lost the confirmed route or domain block");
+        Check(await model.ApplyRoutingChoicesAsync(new(1, [], RetainWorkingRoutes: true)),
+            "removing the saved choices should apply with confirmed fallbacks");
+        AssertRetained(await settings.LoadAsync());
+        AssertRetained(service.Applied.Single());
+
+        (model, service, settings) = await DeferAsync("receipt-changed");
+        var externallyApplied = await settings.ReadSnapshotAsync();
+        await service.ReloadAndWaitForAppliedConfigurationAsync(settings.ConfigFilePath, externallyApplied.Revision!, default);
+        service.Applied.Clear();
+        Check(await model.ApplyRoutingChoicesAsync(new(1, [], RetainWorkingRoutes: true)) &&
+            service.Applied.Single().WorkingRoutes!.Single(route => route.Apps.Contains(app)).Target == RulePlan.Target(config.Servers[1]),
+            "reset used the cached destination A after the service confirmed B");
+
+        foreach (string scenario in new[] { "reload", "reload-unconfirmed", "stale-receipt", "recovery-failed", "restart", "concurrent-write", "untrusted" })
+        {
+            (model, service, settings) = await DeferAsync(scenario);
+            var saved = await settings.ReadSnapshotAsync();
+            bool restart = scenario is "restart" or "untrusted";
+            if (restart)
+                Check(await model.SetHomeSplitAsync(false) && model.ReconnectRequired,
+                    "the rollback fixture did not enter the restart branch");
+            if (scenario == "untrusted")
+            {
+                string path = Path.Combine(UserStateDirectory.ForConfig(settings.ConfigFilePath), "deferred-routing-baseline.json");
+                await File.WriteAllBytesAsync(path, saved.OriginalBytes!);
+                model = await OpenAsync(service, settings, dialogs);
+                Check(await model.SetHomeSplitAsync(false), "the rejected baseline fixture did not stage a restart");
+            }
+            service.FailNext = true;
+            service.LoadBeforeFailedReload = scenario is "reload-unconfirmed" or "stale-receipt" or "recovery-failed";
+            service.KeepReceiptOnFailedReload = scenario is "stale-receipt" or "recovery-failed";
+            if (scenario == "recovery-failed")
+                service.OnFailedReload = () =>
+                {
+                    service.FailRecovery = true;
+                    return Task.CompletedTask;
+                };
+            ClientConfigSnapshot? concurrent = null;
+            if (scenario == "concurrent-write")
+                service.OnFailedReload = async () =>
+                {
+                    var other = await settings.LoadAsync();
+                    other.LogLevel = "debug";
+                    await settings.SaveAsync(other);
+                    concurrent = await settings.ReadSnapshotAsync();
+                };
+
+            Check(!await model.ApplyRoutingChoicesAsync(replacement) && model.HasUnsavedNetworkDraft &&
+                model.StagedRoutingChoices!.Items.Any(choice => choice.Area == app && choice.Profile == thirdId),
+                "a failed replacement should keep C in the draft");
+            Check((await settings.ReadSnapshotAsync()).Revision == (concurrent ?? saved).Revision,
+                "rollback failed to preserve B or overwrote a concurrent write");
+            Check(model.PlanAppliedRoutes()!.Conflicts.Single(row => row.Area == app).Selected == FirstId,
+                "the confirmed route changed to the saved-but-deferred choice");
+            Check(!service.Applied.Any(config => config.Choices?.Items.Any(choice =>
+                choice.Area == app && choice.Profile == SecondId) == true), "rollback activated deferred B");
+            if (scenario == "restart")
+                AssertRetained(service.StartedConfig!);
+            else if (scenario is "reload" or "reload-unconfirmed" or "stale-receipt")
+                AssertRetained(service.Applied.Last());
+            else if (scenario == "recovery-failed")
+                Check(service.GetStatus() == ServiceControllerStatus.Stopped && service.StartedConfig == null &&
+                    model.ApplyPreparedError.Contains("не подтвердила восстановление"),
+                    "unconfirmed rollback kept a new live route or reported a successful recovery");
+            else
+                Check(service.Applied.Count == 0 && service.StartedConfig == null &&
+                    service.GetStatus() == ServiceControllerStatus.Running,
+                    "rollback loaded a configuration after a concurrent write or without an authenticated baseline");
+        }
+
+        settings = new ClientConfigService(Path.Combine(directory, "overlap-deferred-first.json"));
+        await settings.SaveAsync(new ClientConfig
+        {
+            PrimaryProfileId = FirstId,
+            Servers =
+            [
+                new() { ProfileId = FirstId, ServerIp = "192.0.2.18", RedirectProcesses = [app] },
+                new() { ProfileId = SecondId, ServerIp = "192.0.2.41" }
+            ]
+        });
+        service = new Runtime(ServiceControllerStatus.Running, settings);
+        model = await OpenAsync(service, settings, dialogs);
+        var first = model.RouteClientProfiles.Single(server => server.ProfileId == FirstId);
+        var second = model.RouteClientProfiles.Single(server => server.ProfileId == SecondId);
+        AddRule(model, second);
+        Check(model.DeleteServerRoutingRules(RedirectKind.Process, first,
+            model.GetServerRoutingRules(RedirectKind.Process, first), _ => true) == 1,
+            "could not remove the first profile's rule");
+        string firstBaselinePath = Path.Combine(UserStateDirectory.ForConfig(settings.ConfigFilePath), "deferred-routing-baseline.json");
+        Directory.CreateDirectory(firstBaselinePath);
+        Check(!await model.ConfirmClosingAsync() && model.HasUnsavedNetworkDraft && service.Applied.Count == 0 &&
+            (await settings.LoadAsync()).Servers[0].RedirectProcesses.Contains(app),
+            "failed baseline storage still deferred the first route or lost the draft");
+        Directory.Delete(firstBaselinePath);
+        Check(await model.ConfirmClosingAsync() && service.Applied.Count == 0 &&
+            (await settings.LoadAsync()).Servers[1].RedirectProcesses.Contains(app) &&
+            NetworkAppliedState.Load(settings.ConfigFilePath) == null,
+            "saving the first deferred rule applied it or changed the pending-edits cache");
+        model = await OpenAsync(service, settings, dialogs);
+        first = model.RouteClientProfiles.Single(server => server.ProfileId == FirstId);
+        AddRule(model, first);
+        var firstOverlap = RulePlan.DescribeOverlapFallbacks(model.OverlapFallbackSnapshot(), model.PlanAppliedRoutes());
+        Check(firstOverlap[appConflict.Key].Single().Server == 0 &&
+            await model.ApplyRoutingChoicesAsync(new(1, [], RetainWorkingRoutes: true)) &&
+            service.Applied.Single().WorkingRoutes!.Single(route => route.Apps.Contains(app)).Target ==
+                RulePlan.Target(config.Servers[0]),
+            "the first overlap after reopening did not keep the running destination");
+
+        settings = new ClientConfigService(Path.Combine(directory, "overlap-deferred-before-upgrade.json"));
+        var legacy = new ClientConfig
+        {
+            PrimaryProfileId = FirstId,
+            Servers =
+            [
+                new() { ProfileId = FirstId, ServerIp = "192.0.2.18", RedirectProcesses = [app] },
+                new() { ProfileId = SecondId, ServerIp = "192.0.2.41" }
+            ]
+        };
+        await settings.SaveAsync(legacy);
+        service = new Runtime(ServiceControllerStatus.Running, settings);
+        legacy.Servers[0].RedirectProcesses.Clear();
+        legacy.Servers[1].RedirectProcesses.Add(app);
+        await settings.SaveAsync(legacy);
+        var legacySaved = await settings.ReadSnapshotAsync();
+        model = await OpenAsync(service, settings, dialogs);
+        AddRule(model, model.RouteClientProfiles.Single(server => server.ProfileId == FirstId));
+        var legacyConflict = RulePlan.Create(model.OverlapFallbackSnapshot()).Conflicts.Single();
+        service.FailNext = true;
+        Check(!await model.ApplyRoutingChoicesAsync(new(1, [legacyConflict.Choose(FirstId)], true)) &&
+            (await settings.ReadSnapshotAsync()).Revision == legacySaved.Revision && service.Applied.Count == 0 &&
+            service.GetStatus() == ServiceControllerStatus.Running && model.HasUnsavedNetworkDraft,
+            "rollback loaded a route deferred before upgrade without a confirmed baseline");
+        Console.WriteLine("MIGA-53 Windows deferred overlap fallback, rollback and first-overlap baseline passed");
+
+        async Task<(MainViewModel, Runtime, ClientConfigService)> DeferAsync(string scenario)
+        {
+            var store = new ClientConfigService(Path.Combine(directory, $"overlap-deferred-{scenario}.json"));
+            await store.SaveAsync(config);
+            var runtime = new Runtime(ServiceControllerStatus.Running, store);
+            var opened = await OpenAsync(runtime, store, dialogs);
+            runtime.FailNext = true;
+            Check(!await opened.ApplyRoutingChoicesAsync(deferred), "the save-only fixture applied B before closing");
+            Check(await opened.ConfirmClosingAsync() && (await store.LoadAsync()).Choices?.Items.Any(choice =>
+                choice.Area == app && choice.Profile == SecondId) == true, "the save-only fixture did not persist B");
+            runtime.Applied.Clear();
+            return (await OpenAsync(runtime, store, dialogs), runtime, store);
+        }
+
+        void AssertRetained(ClientConfig current)
+        {
+            Check(current.WorkingRoutes!.Single(route => route.Apps.Contains(app)).Target ==
+                RulePlan.Target(config.Servers[0]) && current.WorkingDomainBlocks!.Contains(domain),
+                "the encoded plan did not retain A and the confirmed domain block");
+        }
+
+        void AddRule(MainViewModel opened, ServerTabViewModel server) =>
+            Check(opened.AssignRoutingRules(RedirectKind.Process, server, [], app, (_, _) => false, out _, allowOverlaps: true),
+                "could not stage the process rule");
     }
 
     internal static async Task CheckDisjointOverlapSelectionAsync(string directory)
@@ -1424,14 +1616,20 @@ internal static class RoutingEditTests
         private string? _appliedRevision = status == ServiceControllerStatus.Running
             ? Task.Run(config.ReadSnapshotAsync).GetAwaiter().GetResult().Revision : null;
         public bool FailNext { get; set; }
+        public bool LoadBeforeFailedReload { get; set; }
+        public bool KeepReceiptOnFailedReload { get; set; }
+        public bool FailRecovery { get; set; }
+        public Func<Task>? OnFailedReload { get; set; }
         public List<ClientConfig> Applied { get; } = [];
         public ClientConfig? StartedConfig { get; private set; }
         public ServiceControllerStatus? GetStatus() => status;
         public Task<bool> HasAppliedConfigurationAsync(string path, string revision) =>
             Task.FromResult(status == ServiceControllerStatus.Running && _appliedRevision == revision);
+        public Task<string?> ReadAppliedConfigurationRevisionAsync(string path) =>
+            Task.FromResult(status == ServiceControllerStatus.Running ? _appliedRevision : null);
         public void Start()
         {
-            if (FailNext) { FailNext = false; throw new IOException("simulated reconnect failure"); }
+            if (FailNext || FailRecovery) { FailNext = false; throw new IOException("simulated reconnect failure"); }
             var snapshot = config.ReadSnapshotAsync().GetAwaiter().GetResult();
             StartedConfig = snapshot.Config;
             _appliedRevision = snapshot.Revision;
@@ -1444,7 +1642,17 @@ internal static class RoutingEditTests
         {
             var snapshot = await config.ReadSnapshotAsync();
             Check(snapshot.Revision == revision, "sent wrong revision");
-            if (FailNext) { FailNext = false; throw new OperationCanceledException(); }
+            if (FailNext || FailRecovery)
+            {
+                FailNext = false;
+                if (LoadBeforeFailedReload && !FailRecovery)
+                {
+                    if (!KeepReceiptOnFailedReload) _appliedRevision = snapshot.Revision;
+                    Applied.Add(snapshot.Config);
+                }
+                if (OnFailedReload != null) await OnFailedReload();
+                throw new OperationCanceledException();
+            }
             _appliedRevision = snapshot.Revision;
             Applied.Add(snapshot.Config);
         }

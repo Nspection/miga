@@ -100,7 +100,7 @@ namespace MIGA_Agent.Services
 
         public Task<ClientConfigSnapshot> ReadSnapshotAsync() => ReadSnapshotAsync(Path.GetFullPath(ConfigFilePath));
 
-        private static async Task<ClientConfigSnapshot> ReadSnapshotAsync(string path)
+        internal static async Task<ClientConfigSnapshot> ReadSnapshotAsync(string path)
         {
             var data = await ReadConfigBytesAsync(path);
             if (data == null) return new(new ClientConfig(), null, false);
@@ -131,15 +131,26 @@ namespace MIGA_Agent.Services
         public Task<string?> TrySaveWithRevisionAsync(ClientConfig config, ClientConfigSnapshot expected) =>
             SaveAsync(Path.GetFullPath(ConfigFilePath), config, expected);
 
-        private async Task<string?> SaveAsync(string path, ClientConfig config, ClientConfigSnapshot? expected)
+        public Task<string?> TrySavePreparedRoutingAsync(ClientConfig config, ClientConfigSnapshot expected) =>
+            SaveAsync(Path.GetFullPath(ConfigFilePath), config, expected, preparedRouting: true);
+
+        internal static bool HasCanonicalBytes(ClientConfigSnapshot snapshot) =>
+            snapshot.OriginalBytes is { } bytes && !snapshot.RequiresMigration && RulePlan.Create(snapshot.Config).HasSafeRoutes &&
+            RulePlan.Encode(snapshot.Config, SerializerOptions, snapshot.LegacyAdministrationProfiles).AsSpan().SequenceEqual(bytes);
+
+        private async Task<string?> SaveAsync(string path, ClientConfig config, ClientConfigSnapshot? expected,
+            bool preparedRouting = false)
         {
             if (config.RoutingLists != null)
                 config = ClientConfigCodec.Decode(JsonSerializer.Serialize(config), out _);
             ClientConfigCodec.Validate(config);
             if (config.Servers.Any(profile => profile.RequiresInvitation && profile.SharedId == null))
             {
-                config = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(config))!;
-                ClientConfigCodec.AssignMissingInvitationProfileIds(config);
+                var clone = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(config))!;
+                clone.WorkingRoutes = config.WorkingRoutes;
+                clone.WorkingDomainBlocks = config.WorkingDomainBlocks;
+                ClientConfigCodec.AssignMissingInvitationProfileIds(clone);
+                config = clone;
             }
             string[]? frozen = null;
             ClientConfig? original = null;
@@ -149,11 +160,12 @@ namespace MIGA_Agent.Services
                 original = expected.OriginalBytes is { } bytes ? DecodeConfigBytes(bytes, out _, out _) : new ClientConfig();
                 frozen = LegacyAdministrationProfiles.FreezeForSave(path, original, expected.LegacyAdministrationProfiles);
             }
-            if (config.Choices?.RetainWorkingRoutes == true && original != null)
-                config.WorkingRoutes = RulePlan.Create(original).HasSafeRoutes
-                    ? original.WorkingRoutes : null;
-            if (config.Choices?.RetainWorkingRoutes == true && original != null)
-                config.WorkingDomainBlocks = config.WorkingRoutes != null ? original.WorkingDomainBlocks : null;
+            if (!preparedRouting && config.Choices?.RetainWorkingRoutes == true && original != null)
+            {
+                bool safe = RulePlan.Create(original).HasSafeRoutes;
+                config.WorkingRoutes = safe ? original.WorkingRoutes : null;
+                config.WorkingDomainBlocks = safe ? original.WorkingDomainBlocks : null;
+            }
             byte[] data = RulePlan.Encode(config, SerializerOptions, frozen);
             if (string.Equals(path, installedPath, StringComparison.OrdinalIgnoreCase))
             {

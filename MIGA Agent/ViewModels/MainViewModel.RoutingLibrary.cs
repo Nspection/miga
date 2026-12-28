@@ -67,6 +67,66 @@ public partial class MainViewModel
         ? (saved.Choices?.Items ?? []).Where(choice => choice.Lists == (saved.RoutingState?.Enabled ?? saved.RuleLists.Count > 0))
         : [];
     private ClientConfig? _confirmedRoutingAtOpen;
+    private ClientConfigSnapshot? _confirmedRoutingSnapshot;
+
+    private string DeferredRoutingBaselinePath =>
+        Path.Combine(UserStateDirectory.ForConfig(_configService.ConfigFilePath, create: false), "deferred-routing-baseline.json");
+
+    private async Task<ClientConfigSnapshot?> ReadDeferredRoutingBaselineAsync(ClientConfigSnapshot disk)
+    {
+        try
+        {
+            var baseline = _confirmedRoutingSnapshot;
+            if (baseline?.Revision is { } cachedRevision && cachedRevision != disk.Revision &&
+                await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, cachedRevision))
+                return baseline;
+            baseline = await ClientConfigService.ReadSnapshotAsync(DeferredRoutingBaselinePath);
+            if (baseline.Revision is not { } revision || revision == disk.Revision ||
+                !await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, revision))
+                return null;
+            // A user-writable file can supply bytes only for the exact revision attested by the service.
+            return baseline;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not read the deferred routing baseline: {0}", error.Message);
+            return null;
+        }
+    }
+
+    private async Task<bool> SaveDeferredRoutingBaselineAsync(ClientConfigSnapshot baseline)
+    {
+        try
+        {
+            // Canonical configuration stores credential references. Do not copy arbitrary
+            // input files or legacy configurations that may still contain access material.
+            if (!ClientConfigService.HasCanonicalBytes(baseline) || baseline.OriginalBytes is not { } bytes)
+                return false;
+            string path = DeferredRoutingBaselinePath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                await File.WriteAllBytesAsync(temporary, bytes);
+                File.Move(temporary, path, overwrite: true);
+            }
+            finally { File.Delete(temporary); }
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not save the deferred routing baseline: {0}", error.Message);
+            return false;
+        }
+    }
+
+    private void ClearDeferredRoutingBaseline()
+    {
+        try { File.Delete(DeferredRoutingBaselinePath); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     private ClientConfig? AppliedRoutingConfig => _confirmedRoutingAtOpen ?? _appliedNetwork ??
         (_localState == System.ServiceProcess.ServiceControllerStatus.Running ? null : _effectiveConfig);
 
@@ -85,9 +145,15 @@ public partial class MainViewModel
     {
         var snapshot = RoutingSnapshot();
         var applied = AppliedRoutingConfig;
-        snapshot.WorkingRoutes = applied?.WorkingRoutes;
-        snapshot.WorkingDomainBlocks = applied?.WorkingDomainBlocks;
+        UseRoutingFallbacks(snapshot, applied);
         return snapshot;
+    }
+
+    private static void UseRoutingFallbacks(ClientConfig desired, ClientConfig? baseline)
+    {
+        bool safe = baseline != null && RulePlan.Create(baseline).HasSafeRoutes;
+        desired.WorkingRoutes = safe ? baseline!.WorkingRoutes : null;
+        desired.WorkingDomainBlocks = safe ? baseline!.WorkingDomainBlocks : null;
     }
 
     internal async Task<bool> ApplyRoutingChoicesAsync(RoutingChoices choices)

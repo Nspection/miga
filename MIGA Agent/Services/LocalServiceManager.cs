@@ -237,6 +237,21 @@ namespace MIGA_Agent.Services
             catch (OperationCanceledException) { return false; }
         }
 
+        public async Task<string?> ReadAppliedConfigurationRevisionAsync(string configPath)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try
+            {
+                var value = await ReadReceiptAsync(configPath, timeout.Token).ConfigureAwait(false);
+                var revision = value?.Split('\n', 2)[0];
+                return revision is { Length: 64 } && revision.All(Uri.IsHexDigit) &&
+                    QueryStatus() is { State: ServiceControllerStatus.Running } active &&
+                    ReadTunnel(active).State == ServiceControllerStatus.Running && MatchesReceipt(value, revision, active.ProcessId)
+                    ? revision : null;
+            }
+            catch (OperationCanceledException) { return null; }
+        }
+
         public async Task<string?> ReadAppliedRoutingModeAsync(string configPath)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
