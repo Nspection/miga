@@ -144,7 +144,7 @@ public:
                 owner.reading_ = false;
                 owner.activeFrame_ = nullptr;
                 owner.activeLength_ = 0;
-                owner.pendingSend_.count = 0;
+                owner.DiscardPending();
             }
         } scope{*this};
         reading_ = true;
@@ -169,13 +169,15 @@ public:
         if (!borrow && (!size || Ipv4BatchPacketLength(bytes, size, 0) != size))
             return SendResult::Rejected;
         if (size > binding_.mtu) return Send(bytes, size, &context, 1);
-        if (!MakeRoom(context.Outbound)) return SendResult::Failed;
-        if (borrow) PrepareFrame(*frame, size, context.Outbound);
+        const bool outbound = context.Outbound;
+        if (!MakeRoom(outbound)) return SendResult::Failed;
+        auto& batch = pendingSend_[outbound];
+        if (borrow) PrepareFrame(*frame, size, outbound);
         else {
-            frame = &frames_->send[pendingSend_.count];
-            if (!Materialize(*frame, bytes, size, context, context.Outbound)) return SendResult::Rejected;
+            frame = &frames_->send[outbound][batch.count];
+            if (!Materialize(*frame, bytes, size, context, outbound)) return SendResult::Rejected;
         }
-        pendingSend_.packets[pendingSend_.count++].Buffer = frame;
+        batch.packets[batch.count++].Buffer = frame;
         return SendResult::Queued;
     }
 
@@ -258,6 +260,8 @@ public:
         Clock::time_point* submitted = nullptr) {
         if (!frames_ || !count || count > Capacity) return SendResult::Rejected;
         if (!Flush()) return SendResult::Failed;
+        const bool outbound = contexts[0].Outbound;
+        auto& storage = frames_->send[outbound];
         if (count == 1 && size > binding_.mtu) {
             if (contexts[0].IPv6) return SendResult::Rejected;
             std::vector<v2::Bytes> parts;
@@ -265,23 +269,21 @@ public:
             if (!v2::FragmentInner(bytes, size, parts, icmp, binding_.mtu) ||
                 parts.empty() || parts.size() > Capacity) return SendResult::Rejected;
             Request request(binding_.adapter, static_cast<DWORD>(parts.size()));
-            const auto outbound = contexts[0].Outbound;
             for (size_t i = 0; i < parts.size(); ++i) {
-                if (!Materialize(frames_->send[i], parts[i].data(), parts[i].size(), contexts[0], outbound))
+                if (!Materialize(storage[i], parts[i].data(), parts[i].size(), contexts[0], outbound))
                     return SendResult::Rejected;
-                request.packets[i].Buffer = &frames_->send[i];
+                request.packets[i].Buffer = &storage[i];
             }
             return Submit(request, outbound, submitted)
                 ? SendResult::Sent : SendResult::Failed;
         }
-        const bool outbound = contexts[0].Outbound;
         Request request(binding_.adapter, static_cast<DWORD>(count));
         size_t offset = 0;
         for (size_t i = 0; i < count; ++i) {
             const auto length = Ipv4BatchPacketLength(bytes, size, offset);
-            if (!length || !Materialize(frames_->send[i], bytes + offset, length, contexts[i], outbound))
+            if (!length || !Materialize(storage[i], bytes + offset, length, contexts[i], outbound))
                 return SendResult::Rejected;
-            request.packets[i].Buffer = &frames_->send[i];
+            request.packets[i].Buffer = &storage[i];
             offset += length;
         }
         if (offset != size) return SendResult::Rejected;
@@ -310,7 +312,8 @@ private:
         }
     };
     struct Buffers {
-        std::array<INTERMEDIATE_BUFFER, Capacity> receive, send;
+        std::array<INTERMEDIATE_BUFFER, Capacity> receive;
+        std::array<std::array<INTERMEDIATE_BUFFER, Capacity>, 2> send;
     };
     struct Path {
         uint32_t source = 0, destination = 0;
@@ -321,8 +324,8 @@ private:
     bool modeAttempted_ = false, modeOwned_ = false, eventOwned_ = false;
     bool activated_ = false, readRetry_ = false;
     std::unique_ptr<Buffers> frames_;
-    Request pendingSend_{nullptr, 0};
-    bool reading_ = false, sendOutbound_ = false, sent_ = false;
+    std::array<Request, 2> pendingSend_{Request(nullptr, 0), Request(nullptr, 0)};
+    bool reading_ = false, sent_ = false;
     INTERMEDIATE_BUFFER* activeFrame_ = nullptr;
     size_t activeLength_ = 0;
 
@@ -476,23 +479,37 @@ private:
     }
 
     bool MakeRoom(bool outbound) {
-        if (pendingSend_.count && (pendingSend_.count == Capacity || sendOutbound_ != outbound) && !Flush()) return false;
-        sendOutbound_ = outbound;
-        return true;
+        return pendingSend_[outbound].count < Capacity || Flush(outbound);
     }
 
     bool QueueFrame(INTERMEDIATE_BUFFER& frame, bool outbound) {
         if (!MakeRoom(outbound)) return false;
         frame.m_hAdapter = binding_.adapter;
-        pendingSend_.packets[pendingSend_.count++].Buffer = &frame;
+        auto& batch = pendingSend_[outbound];
+        batch.packets[batch.count++].Buffer = &frame;
         return true;
     }
 
+    void DiscardPending() {
+        for (auto& batch : pendingSend_) batch.count = 0;
+    }
+
     bool Flush() {
-        if (!pendingSend_.count) return true;
-        const bool sent = Submit(pendingSend_, sendOutbound_);
-        pendingSend_.count = 0;
-        return sent;
+        // Both directions must drain before a confirmed send or the next read.
+        return Flush(true) && Flush(false);
+    }
+
+    bool Flush(bool outbound) {
+        auto& request = pendingSend_[outbound];
+        if (!request.count) return true;
+        if (!Submit(request, outbound)) {
+            // Delivery is unknown after FALSE. Drop both queued tails
+            // without retrying either IOCTL.
+            DiscardPending();
+            return false;
+        }
+        request.count = 0;
+        return true;
     }
 
     bool Submit(Request& request, bool outbound, Clock::time_point* submitted = nullptr) {
