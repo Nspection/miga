@@ -40,6 +40,10 @@ internal class SyntheticDns(private val clock: Clock, private val slots: Synthet
         refreshing.clear()
     }
 
+    @Synchronized fun discardRefresh(profile: String, generation: Long) {
+        refreshing.keys.removeIf { it.profile == profile && it.generation == generation }
+    }
+
     @Synchronized fun binding(ip: IpAddress): Binding? =
         bindings[ip]?.takeIf { enabled && clock.elapsedMillis() < it.until }
 

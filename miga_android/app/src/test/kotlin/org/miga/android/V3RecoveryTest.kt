@@ -8,6 +8,45 @@ import org.miga.android.V3Recovery.Action
 import org.miga.android.MirrorCascade.Action as RouteAction
 
 class V3RecoveryTest {
+    @Test fun failedDirectRouteCannotReusePreviousReadinessOrTheResumeHandshake() {
+        val recovery = V3DataRecovery()
+        assertFalse(recovery.pending)
+        recovery.failed()
+        assertTrue(recovery.pending)
+        assertEquals(V3DataRecovery.Action.WAIT, recovery.check(dataReply = true, discoveryExpired = false))
+        recovery.replacement()
+        assertEquals(V3DataRecovery.Action.CHECK_IP, recovery.check(dataReply = false, discoveryExpired = false))
+        assertTrue(recovery.pending)
+        assertEquals(V3DataRecovery.Action.VERIFIED, recovery.check(dataReply = true, discoveryExpired = false))
+        assertFalse(recovery.pending)
+    }
+
+    @Test fun dataReplyCanRecoverAnOldPathAfterFailedResume() {
+        val recovery = V3DataRecovery()
+        recovery.failed()
+        recovery.resumeFailed()
+        assertEquals(V3DataRecovery.Action.REOPEN, recovery.check(dataReply = true, discoveryExpired = false))
+        assertTrue(recovery.pending)
+        recovery.ipReply()
+        assertFalse(recovery.pending)
+    }
+
+    @Test fun normalResumeFailureDoesNotRequireDataPathVerification() {
+        val recovery = V3DataRecovery()
+        recovery.resumeFailed()
+        assertFalse(recovery.pending)
+        assertEquals(V3DataRecovery.Action.WAIT, recovery.check(dataReply = false, discoveryExpired = false))
+    }
+
+    @Test fun replacementWithoutEchoSupportContinuesWithStandardChecks() {
+        val recovery = V3DataRecovery()
+        recovery.replacement()
+        assertTrue(recovery.pending)
+        assertEquals(V3DataRecovery.Action.CHECK_IP, recovery.check(dataReply = false, discoveryExpired = false))
+        assertEquals(V3DataRecovery.Action.COMPATIBILITY, recovery.check(dataReply = false, discoveryExpired = true))
+        assertFalse(recovery.pending)
+    }
+
     @Test fun slowReplacementGetsOneDiscoveryWindowWithoutAnUnlimitedExtension() {
         val route = MirrorCascade()
         route.verifyNewTransit(0L)

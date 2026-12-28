@@ -67,7 +67,7 @@ internal class ProtocolV3Path(profile: ServerSession, val socket: DatagramSocket
     fun receive(bytes: ByteArray) = ProtocolV3Native.receive(handle, bytes)
     fun replied() = ProtocolV3Native.replied(handle)
     fun queueProbe() = ProtocolV3Native.request(handle, 0, 0, 0, null)
-    fun checkMirrorPath(verifyNow: Boolean) =
+    fun checkIpDataPath(verifyNow: Boolean) =
         handleMirrorCheck(ProtocolV3Native.checkDataPath(handle, verifyNow), ::send)
     fun hasDataReply() = ProtocolV3Native.hasDataReply(handle)
     fun discoveryExpired() = ProtocolV3Native.discoveryExpired(handle)

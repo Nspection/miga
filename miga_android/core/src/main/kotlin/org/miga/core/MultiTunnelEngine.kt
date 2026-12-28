@@ -294,6 +294,8 @@ class MultiTunnelEngine(
                     retireAuxiliaryPort(it.key); true
                 } else false
             }
+            lookups.values.removeIf { it.zone.profile == id && it.zone.generation == generation }
+            synthetic?.discardRefresh(id, generation)
             removePins { _, pin -> pin.id == id && pin.generation == generation }
             deferredChecks.removeAll { it.id == id && it.generation == generation }
             checking.values.removeAll { batch ->

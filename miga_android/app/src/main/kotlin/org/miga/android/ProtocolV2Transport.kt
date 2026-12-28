@@ -48,14 +48,16 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     private val health = DataPathHealth()
     private val monitorVpnMirrorData: Boolean
     private val cascade = MirrorCascade()
-    private var verifyTransitOnActivation = false
+    private val directDataRecovery = V3DataRecovery()
+    private val directVpn get() = service != null && mirror == null && purposeRole.isEmpty()
+    private var verifyRouteOnActivation = false
 
-    fun requireTransitVerification() = synchronized(lock) {
-        verifyTransitOnActivation = monitorVpnMirrorData
+    fun requireRouteVerification() = synchronized(lock) {
+        verifyRouteOnActivation = monitorVpnMirrorData || directVpn
     }
 
-    fun needsTransitVerification() = synchronized(lock) {
-        verifyTransitOnActivation || cascade.recovering
+    fun needsRouteVerification() = synchronized(lock) {
+        verifyRouteOnActivation || cascade.recovering || directDataRecovery.pending
     }
     private var handle = 0L
     private var boundNetwork = initialNetwork
@@ -110,9 +112,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         control.close()
         if (mirror == null && service != null && !BIND_TO_NETWORK && !server.isLoopbackAddress) boundNetwork.bindSocket(data)
         active3 = openV3Path(data, mirror = mirror)
-        if (verifyTransitOnActivation) {
-            verifyTransitOnActivation = false
-            cascade.verifyNewTransit(SystemClock.elapsedRealtime())
+        if (verifyRouteOnActivation) {
+            verifyRouteOnActivation = false
+            if (monitorVpnMirrorData) cascade.verifyNewTransit(SystemClock.elapsedRealtime())
+            else if (directVpn) directDataRecovery.replacement()
         }
         confirmed = false
         health.usePath(0L)
@@ -125,7 +128,10 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             candidateNetwork = null
             it.close(false)
         }
-        if (target == boundNetwork && connectivity?.getNetworkCapabilities(target) == null) return
+        if (target == boundNetwork && connectivity?.getNetworkCapabilities(target) == null) {
+            directDataRecovery.resumeFailed()
+            return
+        }
         val started = SystemClock.elapsedRealtime()
         val socket = DatagramSocket(null)
         try {
@@ -164,6 +170,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                                 boundNetwork = target
                                 pathGate.confirm(path)
                                 recovery3.resumed(SystemClock.elapsedRealtime())
+                                if (directDataRecovery.pending) directDataRecovery.replacement()
                                 health.replied()
                                 health.usePath(next.generation)
                                 previous.close(false)
@@ -178,6 +185,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                     synchronized(lock) {
                         if (candidate3 === next) {
                             recovery3.resumeFailed(SystemClock.elapsedRealtime())
+                            directDataRecovery.resumeFailed()
                             Log.w(TAG, "MIGA 3.0 Resume failed: ${next.status}, verifying active path")
                             candidate3 = null
                             candidateNetwork = null
@@ -192,6 +200,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             candidateNetwork = null
             socket.close()
             recovery3.resumeFailed(SystemClock.elapsedRealtime())
+            directDataRecovery.resumeFailed()
             Log.w(TAG, "Resume preparation failed")
         }
     }
@@ -314,7 +323,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         else ProtocolV2Native.probePath(handle).takeUnless { it == retiredPath } ?: 0L
 
     private fun innerDataPathReady(): Boolean {
-        if (active3 != null) return !cascade.recovering && confirmedPort() != 0
+        if (active3 != null) return !cascade.recovering && !directDataRecovery.pending && confirmedPort() != 0
         val path = currentPath()
         return path != 0L && ProtocolV2Native.authenticatedPath(handle, path, latestDecode = false)
     }
@@ -331,7 +340,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         val path = currentPath()
         if (active3 != null) {
             health.usePath(active3!!.generation)
-            return@synchronized candidate3 == null && health.noResponse(now, false)
+            return@synchronized directDataRecovery.pending || candidate3 == null && health.noResponse(now, false)
         }
         health.usePath(path)
         val passiveOnly = path != 0L && path != initialProbePath && ProtocolV2Native.legacyPath(handle, path)
@@ -544,6 +553,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
         active3?.let {
             if (port != it.port || candidate3?.committing == true) return@synchronized null
             val ip = it.receive(datagram)
+            if (directDataRecovery.pending && ip != null && candidate3 == null) directDataRecovery.ipReply()
             health.usePath(it.generation)
             if (it.replied() || ip != null) {
                 recovery3.replied(SystemClock.elapsedRealtime())
@@ -607,10 +617,13 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             val generation = it.generation
             if (generation == 0L) return@synchronized it.failed
             if (recovery3.verifying) return@synchronized recovery3.restart
+            if (directDataRecovery.pending) return@synchronized false
             health.usePath(generation)
-            return@synchronized health.checkIncludingIdle(now) {
+            val failed = health.checkIncludingIdle(now) {
                 it.queueProbe().also { queued -> if (queued) Log.i(TAG, "MIGA 3.0 data probe queued") }
             }
+            if (failed && directVpn) directDataRecovery.failed()
+            return@synchronized failed
         }
         if (handle == 0L) return@synchronized false
         if (refusal() != null) return@synchronized false
@@ -638,7 +651,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
     private fun advanceMirror(path: ProtocolV3Path, link: MirrorLink, now: Long): Boolean {
         val verified = cascade.verifying && path.hasDataReply()
         val failed = !path.failed && confirmed && !cascade.closing && !verified &&
-            !recovery3.verifying && !path.checkMirrorPath(cascade.verifying)
+            !recovery3.verifying && !path.checkIpDataPath(cascade.verifying)
         val unsupported = cascade.verifying && path.discoveryExpired()
         when (cascade.step(now, path.failed, verified, failed, unsupported, confirmed)) {
             MirrorCascade.Action.COMPATIBILITY ->
@@ -666,6 +679,25 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
             }
         }
         return true
+    }
+
+    private fun verifyDirectRecovery(path: ProtocolV3Path): Boolean {
+        if (!directDataRecovery.pending || candidate3 != null || recovery3.verifying ||
+            !confirmed || path.generation == 0L) return true
+        return when (directDataRecovery.check(path.hasDataReply(), path.discoveryExpired())) {
+            V3DataRecovery.Action.REOPEN -> false
+            V3DataRecovery.Action.CHECK_IP -> path.checkIpDataPath(verifyNow = true)
+            V3DataRecovery.Action.VERIFIED -> {
+                health.replied()
+                Log.i(TAG, "Replacement direct route confirmed by IP data")
+                true
+            }
+            V3DataRecovery.Action.COMPATIBILITY -> {
+                Log.i(TAG, "Direct IP probe not negotiated, continuing with standard channel checks")
+                true
+            }
+            V3DataRecovery.Action.WAIT -> true
+        }
     }
 
     private fun receiveUntil(retired: () -> Boolean): ReceivedDatagram? {
@@ -700,6 +732,7 @@ internal class ProtocolV2Transport(private val context: Context, initialNetwork:
                         }
                         else -> Unit
                     }
+                    if (!verifyDirectRecovery(it)) return null
                     it.tick()
                     if (it.failed && !cascade.closing) throw SocketException("MIGA 3.0 " + it.status)
                 }

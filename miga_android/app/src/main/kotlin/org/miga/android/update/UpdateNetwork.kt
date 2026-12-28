@@ -1,5 +1,6 @@
 package org.miga.android.update
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -76,10 +77,13 @@ internal object UpdateNetwork {
         destination: File,
         onProgress: (downloaded: Long, total: Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        requireAllowedUrl(release.url)
-        if (release.size > UpdateDefaults.MAX_ARTIFACT_BYTES) updateFailure(UpdateCodes.SIZE, "artifact size is out of range")
+        val metrics = UpdateDownloadMetrics()
+        var outcome = UpdateDownloadMetrics.Outcome.FAILED
         try {
-            val connection = open(release.url, UpdateDefaults.DOWNLOAD_TIMEOUT_MS)
+            requireAllowedUrl(release.url)
+            if (release.size > UpdateDefaults.MAX_ARTIFACT_BYTES)
+                updateFailure(UpdateCodes.SIZE, "artifact size is out of range")
+            val connection = open(release.url, UpdateDefaults.DOWNLOAD_TIMEOUT_MS, metrics::headers)
             try {
                 val announced = connection.contentLengthLong
                 if (announced > 0 && announced != release.size) {
@@ -95,12 +99,14 @@ internal object UpdateNetwork {
                             val read = input.read(buffer)
                             if (read < 0) break
                             total += read
+                            metrics.received(total)
                             if (total > release.size) {
                                 throw UpdateException(UpdateCodes.SIZE, "artifact is larger than the manifest")
                             }
                             digest.update(buffer, 0, read)
                             output.write(buffer, 0, read)
                             onProgress(total, release.size)
+                            metrics.progressPublished()
                         }
                         output.fd.sync()
                     }
@@ -112,13 +118,18 @@ internal object UpdateNetwork {
                 connection.disconnect()
             }
             ensureActive()
+            outcome = UpdateDownloadMetrics.Outcome.OK
             destination
         } catch (exception: CancellationException) {
+            outcome = UpdateDownloadMetrics.Outcome.CANCELLED
             throw exception
         } catch (exception: UpdateException) {
             throw exception
         } catch (exception: Exception) {
             updateFailure(UpdateCodes.SOURCE_UNREACHABLE, exception.message ?: "artifact download failed")
+        } finally {
+            // Diagnostics must not change the download result.
+            runCatching { Log.i("MigaUpdate", metrics.summary(outcome)) }
         }
     }
 
@@ -141,7 +152,8 @@ internal object UpdateNetwork {
         Long.MAX_VALUE
     }
 
-    private fun open(url: String, timeout: Int = UpdateDefaults.MANIFEST_TIMEOUT_MS): HttpURLConnection {
+    private fun open(url: String, timeout: Int = UpdateDefaults.MANIFEST_TIMEOUT_MS,
+                     onHeaders: (() -> Unit)? = null): HttpURLConnection {
         requireAllowedUrl(url)
         val connection = try {
             URL(url).openConnection() as HttpURLConnection
@@ -157,6 +169,7 @@ internal object UpdateNetwork {
         // caller (404/410 is "no manifest", other codes are an unreachable/unusable source).
         try {
             val code = connection.responseCode
+            if (code >= 100) onHeaders?.invoke()
             if (code in 300..399) {
                 connection.disconnect()
                 updateFailure(UpdateCodes.URL, "redirects are not followed")

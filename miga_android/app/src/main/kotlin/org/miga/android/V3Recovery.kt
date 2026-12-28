@@ -110,3 +110,37 @@ internal class V3Recovery(now: Long) {
         }
     }
 }
+
+/** Data readiness after a failed direct route is independent of Resume's control exchange. */
+internal class V3DataRecovery {
+    enum class Action { WAIT, CHECK_IP, REOPEN, VERIFIED, COMPATIBILITY }
+    private enum class Phase { NORMAL, RESUMING, CHECKING_REPLACEMENT, RESUME_FAILED }
+    private var phase = Phase.NORMAL
+    val pending get() = phase != Phase.NORMAL
+
+    fun failed() {
+        if (!pending) phase = Phase.RESUMING
+    }
+
+    fun replacement() {
+        phase = Phase.CHECKING_REPLACEMENT
+    }
+
+    fun resumeFailed() {
+        if (pending) phase = Phase.RESUME_FAILED
+    }
+
+    fun ipReply() {
+        phase = Phase.NORMAL
+    }
+
+    fun check(dataReply: Boolean, discoveryExpired: Boolean): Action = when (phase) {
+        Phase.NORMAL, Phase.RESUMING -> Action.WAIT
+        Phase.RESUME_FAILED -> Action.REOPEN
+        Phase.CHECKING_REPLACEMENT -> when {
+            dataReply -> Action.VERIFIED.also { ipReply() }
+            discoveryExpired -> Action.COMPATIBILITY.also { ipReply() }
+            else -> Action.CHECK_IP
+        }
+    }
+}

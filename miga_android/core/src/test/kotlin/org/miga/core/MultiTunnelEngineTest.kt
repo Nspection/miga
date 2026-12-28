@@ -1638,6 +1638,62 @@ class MultiTunnelEngineTest {
         } finally { engine.close() }
     }
 
+    @Test fun detachingSyntheticDnsReleasesOnlyThatGenerationsLookupSlots() {
+        val device = Device()
+        val requests = LinkedBlockingQueue<DnsRouting.TcpQuery>()
+        val source = 0x0afe5302
+        val dnsAddress = 0x01010101
+        val a = "a.example.com"
+        val b = "b.example.com"
+        val engine = MultiTunnelEngine(device, { 11 }, emptyMap(), "", { 1000 },
+            { _, _, _ -> }, { _, _ -> },
+            domainRules = DomainRuleSet(listOf(DomainRule("a", "one", a), DomainRule("b", "two", b))),
+            syntheticSlots = SyntheticSlots { name, _ -> if (name == a) 1 else 2 },
+            auxiliaryDnsTcp = { requests.add(it) })
+        fun query(port: Int, name: String, count: Int): List<DnsRouting.TcpQuery> {
+            device.input.add(tcpPacket(source, dnsAddress, port, 53, 100, 2))
+            assertEquals(0x12, assertNotNull(device.output.poll(2, TimeUnit.SECONDS))[33].toInt())
+            val payload = (1..count).map { framed(dnsSet(it, false, emptyList(), name)) }.reduce(ByteArray::plus)
+            device.input.add(tcpPacket(source, dnsAddress, port, 53, 101, payload = payload))
+            assertEquals(0x10, assertNotNull(device.output.poll(2, TimeUnit.SECONDS))[33].toInt())
+            return List(count) { assertNotNull(requests.poll(2, TimeUnit.SECONDS)) }
+        }
+        fun answer(query: DnsRouting.TcpQuery, name: String) {
+            val id = Ipv4Packet.u16(query.message, 0)
+            assertTrue(engine.auxiliaryDnsAnswer(query, dnsSet(id, true, listOf(0x08080808), name)))
+        }
+        fun expectAnswer(port: Int, slot: Int) {
+            val packet = assertNotNull(device.output.poll(2, TimeUnit.SECONDS))
+            assertEquals(port, Ipv4Packet.u16(packet, 22))
+            val reply = assertNotNull(DnsParser.parse(packet.copyOfRange(42, packet.size)))
+            assertEquals(SyntheticPool.address(slot, false), reply.addresses.single().address)
+        }
+        engine.start()
+        try {
+            engine.attach(server("one", 1, Transport(), 0x08080808, 6000))
+            engine.attach(server("two", 1, Transport(), 0x09090909, 7000))
+            val retired = query(13000, a, 16) + query(13001, a, 15)
+            val control = query(13002, b, 1).single()
+            engine.detach("one", 1)
+            engine.attach(server("one", 2, Transport(), 0x08080808, 6000))
+
+            val freshControl = query(13003, b, 1).single()
+            val replacement = query(13004, a, 1).single()
+            assertEquals(1L, freshControl.generation)
+            assertEquals(2L, replacement.generation)
+            engine.detach("one", 1)
+
+            answer(retired.first(), a)
+            answer(control, b)
+            answer(freshControl, b)
+            answer(replacement, a)
+            expectAnswer(13002, 2)
+            expectAnswer(13003, 2)
+            expectAnswer(13004, 1)
+            assertNull(device.output.poll(100, TimeUnit.MILLISECONDS))
+        } finally { engine.close() }
+    }
+
     @Test fun domainOnlyQueryGoesToItsOwnerWithoutFanout() {
         val device = Device()
         val primary = Transport()

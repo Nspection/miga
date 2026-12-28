@@ -13,7 +13,8 @@ import java.net.Socket
 class AuxiliaryDnsTcpClient(private val engine: MultiTunnelEngine,
                             private val protect: (Socket) -> Boolean = { false }) : Closeable {
     private val lock = Any()
-    private val sessions = HashMap<Socket, Thread>()
+    private data class Session(val profileId: String, val generation: Long, val worker: Thread)
+    private val sessions = HashMap<Socket, Session>()
     private var closed = false
     private val vpnAddress = InetAddress.getByAddress(byteArrayOf(10, 254.toByte(), 83, 2))
     private val dnsAddress = InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1))
@@ -23,7 +24,7 @@ class AuxiliaryDnsTcpClient(private val engine: MultiTunnelEngine,
         val worker = Thread({ run(query, socket) }, "miga-aux-dns-tcp")
         synchronized(lock) {
             if (closed || sessions.size >= 16) { socket.close(); return }
-            sessions[socket] = worker
+            sessions[socket] = Session(query.profileId, query.generation, worker)
         }
         worker.start()
     }
@@ -39,7 +40,7 @@ class AuxiliaryDnsTcpClient(private val engine: MultiTunnelEngine,
                 socket.bind(InetSocketAddress(vpnAddress, 0))
                 port = socket.localPort
                 registered = engine.registerAuxiliaryDnsPort(port, query.profileId, query.generation)
-                if (!registered || synchronized(lock) { closed }) return
+                if (!registered || synchronized(lock) { socket !in sessions }) return
             }
             socket.connect(InetSocketAddress(dnsAddress, 53), 5_000)
             if (registered && !engine.auxiliaryDnsPortObserved(port, query.profileId, query.generation)) return
@@ -53,7 +54,7 @@ class AuxiliaryDnsTcpClient(private val engine: MultiTunnelEngine,
             if (length !in 12..DnsParser.MAX_BYTES) return
             val answer = ByteArray(length)
             input.readFully(answer)
-            if (!synchronized(lock) { closed }) engine.auxiliaryDnsAnswer(query, answer)
+            if (synchronized(lock) { socket in sessions }) engine.auxiliaryDnsAnswer(query, answer)
         } catch (_: Exception) {
             // A failed auxiliary lookup leaves the observed primary address denied.
         } finally {
@@ -63,13 +64,27 @@ class AuxiliaryDnsTcpClient(private val engine: MultiTunnelEngine,
         }
     }
 
+    fun retire(profileId: String, generation: Long) {
+        val retired = ArrayList<Socket>()
+        synchronized(lock) {
+            sessions.entries.removeIf { (socket, session) ->
+                if (session.profileId != profileId || session.generation != generation) false
+                else {
+                    retired.add(socket)
+                    true
+                }
+            }
+        }
+        retired.forEach { runCatching { it.close() } }
+    }
+
     override fun close() {
         val workers = synchronized(lock) {
             if (closed) return
             closed = true
-            sessions.toMap()
+            sessions.toMap().also { sessions.clear() }
         }
         workers.keys.forEach { it.close() }
-        workers.values.forEach { if (it !== Thread.currentThread()) it.join(1_500) }
+        workers.values.forEach { if (it.worker !== Thread.currentThread()) it.worker.join(1_500) }
     }
 }
