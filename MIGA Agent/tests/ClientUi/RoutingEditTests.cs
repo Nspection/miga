@@ -433,7 +433,7 @@ internal static class RoutingEditTests
         (model, runtime, store, saved) = await OpenWithoutReceiptAsync("rule-target", withRule: true);
         var target = model.Servers.Single(server => server.ProfileId == SecondId);
         target.ServerIp = newAddress;
-        Check(target.RedirectProcesses.SequenceEqual([app]), "the rule target fixture changed the rules");
+        Check(target.RedirectProcesses.Select(item => item.Value).SequenceEqual([app]), "the rule target fixture changed the rules");
         await CheckRefusedAsync(model, runtime, store, saved, "new target with the same compiled rules");
 
         (model, runtime, store, saved) = await OpenWithoutReceiptAsync("unused-profile-metadata");
