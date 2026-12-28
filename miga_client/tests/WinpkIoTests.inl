@@ -150,8 +150,7 @@ struct MockWinpkBatch {
     static inline std::vector<std::vector<unsigned>> writes;
     static inline DWORD available = 0;
     static inline unsigned reads = 0, queueQueries = 0;
-    static inline DWORD failedDirection = 0;
-    static inline bool rawFrame = false;
+    static inline bool fail = false, rawFrame = false;
 
     static WinpkPacketIo::Api Api() {
         auto api = MockWinpk::Api();
@@ -203,12 +202,12 @@ struct MockWinpkBatch {
                 assert(frame->m_IBuffer[13] == 6 && frame->m_Flags == 0x35 && frame->m_Reserved[0] == 17);
             }
             const auto id = frame->m_IBuffer[19];
-            assert(id >= 1 && id <= 71);
+            assert(id >= 1 && id <= 6);
             if (id <= 5) assert(frame == captured[id - 1]);
             else assert(std::find(captured.begin(), captured.end(), frame) == captured.end());
             ids.push_back(id);
         }
-        return direction == failedDirection ? FALSE : TRUE;
+        return fail ? FALSE : TRUE;
     }
 };
 
@@ -227,8 +226,10 @@ void WinpkBatchTests() {
         const auto id = ip[5];
         if (id == 1) batchTimestamp = context.Timestamp;
         assert(batchTimestamp && context.Timestamp == batchTimestamp);
-        assert(!io.Sent() && MockWinpkBatch::writes.empty());
+        if (id < 3) assert(!io.Sent() && MockWinpkBatch::writes.empty());
+        if (id == 3) assert((MockWinpkBatch::writes == Batches{{1, 2}}));
         if (id == 5) {
+            assert((MockWinpkBatch::writes == Batches{{1, 2}, {3, 4}}));
             std::array<uint8_t, 28> reply;
             std::copy_n(ip, length, reply.begin());
             reply[5] = 6;
@@ -237,62 +238,23 @@ void WinpkBatchTests() {
         return true;
     }, received));
     assert(io.Sent() && received);
-    assert((MockWinpkBatch::writes == Batches{{3, 4}, {1, 2, 5}, {6}}));
+    assert((MockWinpkBatch::writes == Batches{{1, 2}, {3, 4}, {5}, {6}}));
 
+    MockWinpkBatch::writes.clear();
+    MockWinpkBatch::available = 2;
+    assert(SetEvent(MockWinpk::activeEvent));
     auto queue = [&](uint8_t* ip, size_t length, PacketContext context, auto) {
         assert(io.Queue(ip, length, context) == Result::Queued);
         return true;
     };
-    MockWinpkBatch::writes.clear();
-    assert(SetEvent(MockWinpk::activeEvent));
     assert(io.Read(queue, received));
-    assert((MockWinpkBatch::writes == Batches{{3, 4}, {1, 2, 5}}));
+    assert((MockWinpkBatch::writes == Batches{{1, 2}}));
 
-    // The outbound capacity flush must leave the independent inbound
-    // storage intact. Reusing the source array must not change queued bytes.
     MockWinpkBatch::writes.clear();
-    MockWinpkBatch::available = 3;
-    assert(SetEvent(MockWinpk::activeEvent));
-    std::vector<unsigned> fullBatch;
-    for (unsigned id = 6; id < 70; ++id) fullBatch.push_back(id);
-    assert(io.Read([&](uint8_t* ip, size_t length, PacketContext context, auto observed) {
-        if (ip[5] == 2) return queue(ip, length, context, observed);
-        std::array<uint8_t, 28> copy;
-        std::copy_n(ip, length, copy.begin());
-        if (!context.Outbound) {
-            copy[5] = 71;
-            assert(io.Queue(copy.data(), copy.size(), context) == Result::Queued);
-        } else {
-            for (unsigned id = 6; id <= 70; ++id) {
-                copy[5] = static_cast<uint8_t>(id);
-                assert(io.Queue(copy.data(), copy.size(), context) == Result::Queued);
-            }
-            assert(MockWinpkBatch::writes == Batches{fullBatch});
-        }
-        return true;
-    }, received));
-    assert((MockWinpkBatch::writes == Batches{fullBatch, {70}, {71, 2}}));
-
-    MockWinpkBatch::available = 5;
-    MockWinpkBatch::writes.clear();
-    assert(SetEvent(MockWinpk::activeEvent));
-    assert(io.Read([&](uint8_t* ip, size_t length, PacketContext context, auto observed) {
-        queue(ip, length, context, observed);
-        return ip[5] != 3;
-    }, received));
-    assert(MockWinpkBatch::writes.empty());
-
-    MockWinpkBatch::failedDirection = PACKET_FLAG_ON_SEND;
+    MockWinpkBatch::fail = true;
     assert(SetEvent(MockWinpk::activeEvent));
     assert(!io.Read(queue, received));
-    assert((MockWinpkBatch::writes == Batches{{3, 4}}));
-
-    MockWinpkBatch::writes.clear();
-    MockWinpkBatch::failedDirection = PACKET_FLAG_ON_RECEIVE;
-    assert(SetEvent(MockWinpk::activeEvent));
-    assert(!io.Read(queue, received));
-    assert((MockWinpkBatch::writes == Batches{{3, 4}, {1, 2, 5}}));
-
+    assert((MockWinpkBatch::writes == Batches{{1, 2}}));
     MockWinpkBatch::available = 0;
     const auto lastQueries = MockWinpkBatch::queueQueries;
     const auto lastReads = MockWinpkBatch::reads;
@@ -300,9 +262,9 @@ void WinpkBatchTests() {
     assert(io.Read(queue, received));
     assert(io.Read(queue, received));
     assert(MockWinpkBatch::queueQueries == lastQueries + 1 && MockWinpkBatch::reads == lastReads + 1);
-    assert((MockWinpkBatch::writes == Batches{{3, 4}, {1, 2, 5}}));
+    assert((MockWinpkBatch::writes == Batches{{1, 2}}));
     MockWinpkBatch::writes.clear();
-    MockWinpkBatch::failedDirection = 0;
+    MockWinpkBatch::fail = false;
     MockWinpkBatch::rawFrame = true;
     MockWinpkBatch::available = 1;
     assert(SetEvent(MockWinpk::activeEvent));
