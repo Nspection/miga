@@ -88,6 +88,138 @@ struct MockWinpk {
     }
 };
 
+struct MockWinpkCleanup {
+    struct State {
+        HANDLE owner = nullptr;
+        HANDLE openHandle = nullptr;
+        HANDLE adapter = reinterpret_cast<HANDLE>(11);
+        HANDLE event = nullptr;
+        DWORD mode = 0, queued = 0, filters = 0;
+        unsigned opens = 0, closes = 0, modeWrites = 0, eventWrites = 0;
+        bool drainOnClose = false, failOpen = false, failQueueRead = false;
+    };
+    static State state;
+
+    static WinpkPacketIo::Api Api() {
+        auto api = MockWinpk::Api();
+        api.open = [](const TCHAR*) -> HANDLE {
+            assert(!state.openHandle);
+            ++state.opens;
+            if (state.failOpen) return nullptr;
+            state.openHandle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(state.opens + 100));
+            if (!state.owner) state.owner = state.openHandle;
+            return state.openHandle;
+        };
+        api.close = [](HANDLE handle) {
+            assert(handle && handle == state.openHandle);
+            ++state.closes;
+            state.openHandle = nullptr;
+            if (handle == state.owner && state.drainOnClose) state.queued = 0;
+        };
+        api.adapters = [](HANDLE handle, TCP_AdapterList* result) -> BOOL {
+            assert(handle == state.openHandle);
+            result->m_nAdapterCount = 1;
+            result->m_nAdapterHandle[0] = state.adapter;
+            std::copy(MockWinpk::mac.begin(), MockWinpk::mac.end(), result->m_czCurrentAddress[0]);
+            return TRUE;
+        };
+        api.filters = [](HANDLE handle, DWORD* count) -> BOOL {
+            assert(handle == state.openHandle);
+            *count = state.filters;
+            return TRUE;
+        };
+        api.mode = [](HANDLE handle, ADAPTER_MODE* result) -> BOOL {
+            assert(handle == state.openHandle && result->hAdapterHandle == state.adapter);
+            result->dwFlags = state.mode;
+            return TRUE;
+        };
+        api.queueSize = [](HANDLE handle, HANDLE adapter, DWORD* count) -> BOOL {
+            assert(handle == state.openHandle && adapter == state.adapter);
+            if (state.failQueueRead) return FALSE;
+            *count = state.queued;
+            return TRUE;
+        };
+        api.setMode = [](HANDLE handle, ADAPTER_MODE* request) -> BOOL {
+            assert(handle == state.openHandle && handle == state.owner);
+            ++state.modeWrites;
+            state.mode = request->dwFlags;
+            return TRUE;
+        };
+        api.setEvent = [](HANDLE handle, HANDLE, HANDLE event) -> BOOL {
+            assert(handle == state.openHandle && handle == state.owner);
+            ++state.eventWrites;
+            state.event = event;
+            return TRUE;
+        };
+        return api;
+    }
+};
+
+MockWinpkCleanup::State MockWinpkCleanup::state{};
+
+void WinpkCleanupTests() {
+    auto& state = MockWinpkCleanup::state;
+    {
+        state = {};
+        WinpkPacketIo io;
+        io.api = MockWinpkCleanup::Api();
+        assert(std::string_view(io.Open()) == "ready");
+        state.queued = 2;
+        state.drainOnClose = true;
+        assert(io.Close() == ERROR_SUCCESS);
+        assert(state.opens == 2 && state.closes == 2 && !state.openHandle);
+        assert(state.modeWrites == 2 && state.eventWrites == 2 && !state.event);
+    }
+
+    state = {};
+    WinpkPacketIo io;
+    io.api = MockWinpkCleanup::Api();
+    assert(std::string_view(io.Open()) == "ready");
+    state.queued = 2;
+    state.failQueueRead = true;
+    assert(io.Close() == ERROR_DEVICE_NOT_AVAILABLE);
+    assert(state.openHandle == state.owner && state.closes == 0);
+    assert(state.modeWrites == 2 && state.eventWrites == 2 && !state.event);
+    state.failQueueRead = false;
+
+    assert(io.Close() == ERROR_BUSY);
+    assert(state.opens == 2 && state.closes == 2 && !state.openHandle);
+    assert(std::string_view(io.Open()) == "busy" && std::string_view(io.Open(true)) == "busy");
+    assert(state.opens == 2);
+    assert(io.Close() == ERROR_BUSY && state.opens == 3 && state.closes == 3);
+
+    state.queued = 0;
+    state.mode = MSTCP_FLAG_RECV_LISTEN;
+    assert(io.Close() == ERROR_BUSY && !state.openHandle);
+    assert(state.mode == MSTCP_FLAG_RECV_LISTEN);
+    state.mode = 0;
+
+    state.filters = 1;
+    assert(io.Close() == ERROR_BUSY && !state.openHandle);
+    assert(state.filters == 1);
+    state.filters = 0;
+
+    const auto originalAdapter = state.adapter;
+    state.adapter = reinterpret_cast<HANDLE>(12);
+    assert(io.Close() == ERROR_BUSY && !state.openHandle);
+    state.adapter = originalAdapter;
+
+    state.failOpen = true;
+    assert(io.Close() == ERROR_DEVICE_NOT_AVAILABLE && !state.openHandle);
+    assert(state.opens == state.closes + 1);
+    state.failOpen = false;
+
+    state.failQueueRead = true;
+    assert(io.Close() == ERROR_DEVICE_NOT_AVAILABLE && !state.openHandle);
+    assert(std::string_view(io.Open()) == "busy");
+    state.failQueueRead = false;
+
+    assert(io.Close() == ERROR_SUCCESS && !state.openHandle);
+    assert(state.opens == state.closes + 1 && state.modeWrites == 2 && state.eventWrites == 2);
+    const auto probes = state.opens;
+    assert(io.Close() == ERROR_SUCCESS && state.opens == probes);
+}
+
 void WinpkIoTests() {
     WinpkPacketIo io;
     io.api = MockWinpk::Api();
@@ -144,6 +276,7 @@ void WinpkIoTests() {
     assert(!MockWinpk::mode && MockWinpk::activeEvent);
     MockWinpk::release = true;
     assert(io.Close() == ERROR_SUCCESS && !MockWinpk::activeEvent);
+    WinpkCleanupTests();
 }
 struct MockWinpkBatch {
     static inline std::array<INTERMEDIATE_BUFFER*, 5> captured{};

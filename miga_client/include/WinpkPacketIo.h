@@ -10,6 +10,7 @@
 #include <ndisapi.h>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <utility>
 
 namespace miga::runtime {
@@ -42,12 +43,12 @@ public:
     }
 
     const char* Open(bool probe = false) {
-        if (driver_) return "busy";
+        if (driver_ || cleanupPending_) return "busy";
         driver_ = api.open(_T(DRIVER_NAME_A));
         if (!driver_ || !api.loaded(driver_)) return "missing";
         if (api.version(driver_) != MAKELONG(NDISRD_MAJOR_VERSION << 12, NDISRD_MINOR_VERSION))
             return "incompatible";
-        auto status = Discover(binding_);
+        auto status = Discover(driver_, binding_);
         if (std::strcmp(status, "ready")) return status;
         DWORD queued = 0;
         ADAPTER_MODE mode{binding_.adapter, 0};
@@ -69,12 +70,16 @@ public:
     }
 
     DWORD Close() {
+        if (cleanupPending_) return ConfirmReleased();
         if (!driver_) return ERROR_SUCCESS;
         if (modeAttempted_) {
             ADAPTER_MODE mode{binding_.adapter, 0};
             if (!api.mode(driver_, &mode)) return ERROR_DEVICE_NOT_AVAILABLE;
             if (mode.dwFlags == Capture && modeOwned_) {
                 mode.dwFlags = 0;
+                // Once the reset is attempted its outcome may be ambiguous.
+                // Never repeat the write against a possibly different owner.
+                modeOwned_ = false;
                 if (!api.setMode(driver_, &mode) || !api.mode(driver_, &mode)) return ERROR_DEVICE_NOT_AVAILABLE;
             }
             if (mode.dwFlags != 0) return ERROR_BUSY;
@@ -85,14 +90,11 @@ public:
             eventOwned_ = false;
         }
         DWORD queued = 0;
-        if (activated_ && (!api.queueSize(driver_, binding_.adapter, &queued) || queued)) return ERROR_BUSY;
-        api.close(std::exchange(driver_, nullptr));
-        if (ready_) CloseHandle(std::exchange(ready_, nullptr));
-        frames_.reset();
-        sent_ = false;
+        if (activated_ && !api.queueSize(driver_, binding_.adapter, &queued)) return ERROR_DEVICE_NOT_AVAILABLE;
+        cleanupPending_ = queued != 0;
+        ReleaseHandle();
+        if (cleanupPending_) return ConfirmReleased();
         binding_ = {};
-        activated_ = readRetry_ = false;
-        path_ = {};
         return ERROR_SUCCESS;
     }
 
@@ -107,7 +109,7 @@ public:
     }
     bool TopologyUnchanged() const {
         Binding current;
-        return !std::strcmp(Discover(current), "ready") && current == binding_;
+        return !std::strcmp(Discover(driver_, current), "ready") && current == binding_;
     }
     HANDLE Event() const { return ready_; }
     bool Sent() const { return sent_; }
@@ -319,7 +321,7 @@ private:
     } path_;
     HANDLE driver_ = nullptr, ready_ = nullptr;
     bool modeAttempted_ = false, modeOwned_ = false, eventOwned_ = false;
-    bool activated_ = false, readRetry_ = false;
+    bool activated_ = false, readRetry_ = false, cleanupPending_ = false;
     std::unique_ptr<Buffers> frames_;
     Request pendingSend_{nullptr, 0};
     bool reading_ = false, sendOutbound_ = false, sent_ = false;
@@ -362,12 +364,48 @@ private:
         return true;
     }
 
+    void ReleaseHandle() {
+        api.close(std::exchange(driver_, nullptr));
+        if (ready_) CloseHandle(std::exchange(ready_, nullptr));
+        frames_.reset();
+        sent_ = activated_ = readRetry_ = false;
+        path_ = {};
+    }
+
+    DWORD ConfirmReleased() {
+        try {
+            // Closing our handle may let the driver release the residual
+            // queue. A fresh session only verifies, never clears it.
+            const std::unique_ptr<void, decltype(api.close)> probe(api.open(_T(DRIVER_NAME_A)), api.close);
+            if (!probe || !api.loaded(probe.get())) return ERROR_DEVICE_NOT_AVAILABLE;
+            if (api.version(probe.get()) != MAKELONG(NDISRD_MAJOR_VERSION << 12, NDISRD_MINOR_VERSION))
+                return ERROR_NOT_SUPPORTED;
+
+            Binding current;
+            const auto status = Discover(probe.get(), current);
+            if (!std::strcmp(status, "unknown")) return ERROR_DEVICE_NOT_AVAILABLE;
+            if (std::strcmp(status, "ready") || current != binding_) return ERROR_BUSY;
+
+            DWORD filters = 0, queued = 0;
+            ADAPTER_MODE mode{current.adapter, 0};
+            if (!api.filters(probe.get(), &filters) || !api.mode(probe.get(), &mode) ||
+                !api.queueSize(probe.get(), current.adapter, &queued)) return ERROR_DEVICE_NOT_AVAILABLE;
+            if (filters || mode.dwFlags || queued) return ERROR_BUSY;
+
+            binding_ = {};
+            cleanupPending_ = false;
+            return ERROR_SUCCESS;
+        } catch (const std::bad_alloc&) {
+            return ERROR_NOT_ENOUGH_MEMORY;
+        }
+    }
+
     bool IsUnfiltered() const {
         DWORD filters = 0;
         return api.filters(driver_, &filters) && !filters;
     }
 
-    const char* Discover(Binding& binding) const {
+    const char* Discover(HANDLE driver, Binding& binding) const {
         ULONG size = 16 * 1024;
         std::vector<uint8_t> data(size);
         auto* row = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());
@@ -397,7 +435,7 @@ private:
             return "isolation";
 
         TCP_AdapterList adapters{};
-        if (!api.adapters(driver_, &adapters) || adapters.m_nAdapterCount > ADAPTER_LIST_SIZE) return "unknown";
+        if (!api.adapters(driver, &adapters) || adapters.m_nAdapterCount > ADAPTER_LIST_SIZE) return "unknown";
         for (DWORD i = 0; i < adapters.m_nAdapterCount; ++i) {
             if (std::memcmp(adapters.m_czCurrentAddress[i], binding.mac.data(), binding.mac.size())) continue;
             if (binding.adapter) return "isolation";
