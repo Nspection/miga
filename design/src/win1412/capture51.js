@@ -44,7 +44,7 @@
       <dt>При следующем подключении</dt><dd>${next()}${!preference?' <small>· По умолчанию</small>':''}</dd>
       ${held?'<dt>Сохранённый выбор</dt><dd>WinpkFilter</dd>':''}</dl>
       ${error()?`<div class="c51-msg c51-warn">${error()}</div>`:''}
-      <div class="c51-msg" role="status">${mode==='pending'?'Ждём подтверждения перехвата и применения правил. '+feedback:feedback || (ready()?'WinpkFilter готов к работе.':'')}</div>
+      <div class="c51-msg" role="status">${mode==='pending'?'Ждём подтверждения перехвата и применения правил. '+feedback:feedback || (ready()&&!M.choose34?'WinpkFilter готов к работе.':'')}</div>
       <footer>${previous!==undefined ? button('undo','Отменить выбор'):''}
       ${preference===F ? button('return','Вернуться на WinDivert'):''}
       ${mode==='missing'?button('site','Официальный сайт'):''}
@@ -172,16 +172,16 @@
   }
   function init() {
     if(demo)return;
-    if(location.hash!=='#miga51' && !document.body.hasAttribute('data-demo51'))return;
+    if(location.hash!=='#miga34-driver' && location.hash!=='#miga51' && !document.body.hasAttribute('data-demo51'))return;
     demo=true;
-    document.body.classList.add('demo51');
+    if(location.hash!=='#miga34-driver') document.body.classList.add('demo51');
     document.title='MIGA-51 · Перехват трафика';
     $('#lab51').innerHTML=`<strong>Перехват трафика<small>Макет MIGA-51 · Windows</small></strong>
       <select aria-label="Сценарий" id="scenario51">${Object.entries(scenarios).map(([key,[name]])=>`<option value="${key}">${name}</option>`).join('')}</select>
       <button id="advance51"></button>
       <select aria-label="Тема" id="theme51" style="width:108px"><option value="dark">Тёмная</option><option value="light" selected>Светлая</option></select>
       <button id="reset51">Сбросить</button>`;
-    M.capture51={card};
+    M.capture51={card,modal,button,save,load};
     $('#scenario51').onchange=$('#reset51').onclick=()=>load($('#scenario51').value);
     $('#theme51').onchange=()=>{app.setTheme($('#theme51').value);sync();};
     $('#advance51').onclick=()=>{
@@ -200,7 +200,7 @@
       if(!el)return;
       e.stopImmediatePropagation();
       switch(el.dataset.c51) {
-        case 'choose':choose(el);break;
+        case 'choose':if(M.choose34) M.choose34(el);else choose(el);break;
         case 'return':save(W);break;
         case 'undo':save(previous,true);break;
         case 'check':check(el);break;
@@ -211,5 +211,5 @@
     load('initial');
   }
   addEventListener('DOMContentLoaded',init);
-  addEventListener('hashchange',()=>{if(demo)location.reload();else init();});
+  addEventListener('hashchange',()=>{if(demo)location.reload();else if(location.hash!=='#miga34-driver') init();});
 })();

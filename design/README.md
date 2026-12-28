@@ -227,3 +227,9 @@ python design/tests/compare-reference-1412.py --reference "<путь к врем
 
 
 
+
+## MIGA-34 · Управление VPS и установка WinpkFilter
+
+В общем HTML откройте `#miga34` для Windows, `#miga34-android` для Android и `#miga34-driver` для установки резервного драйвера. Панель над приложением меняет версию сервера, способ доступа, ошибки и тему. Ответы и действия имитируются. Автономная копия `MIGA-34.html` отличается от общей добавлением атрибута `data-demo34` первому тегу `body`.
+
+Из корня проекта выполните `node design/review/bundle.mjs`, затем `node design/review/vps34.mjs`. Для проверки автономной копии в родительском каталоге и снимков используйте `node design/review/vps34.mjs --delivery --shots`. Проверку прежнего сценария перехвата выполняет `node design/review/capture51.mjs`.

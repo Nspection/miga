@@ -1,0 +1,62 @@
+#lab34 {margin:0 auto 16px;padding:16px 20px;border:1px solid #d8d3e4;border-radius:14px;background:#fff;color:#28233d;font:14px/1.4 "Segoe UI",sans-serif;color-scheme:light}
+#lab34 .title34,#lab34 .controls34,#lab34 label,#lab34 [role=group] {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#lab34 .title34 {gap:6px 14px;margin-bottom:14px}
+#lab34 strong {font-size:19px;letter-spacing:-.4px}
+#lab34 .title34 span,#lab34 label,#lab34 output {color:#635f75;font-size:13px}
+#lab34 .controls34 {gap:10px 18px}
+#lab34 a {margin-left:auto;color:#433c87}
+#lab34 [role=group] {gap:2px;background:#efedf6;border-radius:9px;padding:3px}
+#lab34 select,#lab34 button {color:#26213b;background:white;border:1px solid #cec9dd;border-radius:7px;padding:7px 9px;font-size:14px;cursor:pointer;min-height:36px}
+#lab34 button {font-weight:600;border-color:transparent;background:transparent;padding-inline:14px}
+#lab34 button[aria-pressed=true] {background:#29213e;color:white}
+#lab34 #open34 {background:#125fbc;color:#fff}
+#lab34 button:hover,#lab34 select:hover {border-color:#7395c4}
+#lab34 :focus-visible {outline:3px solid #4487df;outline-offset:2px}
+#lab34 output:not(:empty) {display:block;margin-top:10px}
+body:not(.focus34) #all34,body.focus34 .host-header,body.focus34 .host-main > :not(#lab34):not(#stagePaper),body.focus34 .host-harness,body.is-reference-stage #lab34 {display:none!important}
+body.focus34 .host-main {max-width:1200px;padding:16px}
+body.focus34 #stagePaper {justify-content:safe center;overflow:auto;border:0;background:transparent;padding:0}
+@media(max-width:620px){
+  body.focus34 .host-main {padding:6px}
+  #lab34 {padding:12px}
+  #lab34 label {justify-content:space-between;width:100%}
+  #lab34 select {max-width:75%}
+}
+
+body:not(.focus34) #lab34 {margin:0 0 10px;padding:0;border:0;background:none}
+body:not(.focus34) #lab34 a {color:inherit}
+#lab34 [hidden] {display:none!important}
+#lab34 .controls34 {gap:8px 12px}
+#lab34 .controls34>button {background:#eeeff7}
+.focus34 .w1412-window {position:relative}
+.focus34 .w1412-sv-admin-rows {scrollbar-gutter:stable;overflow-y:auto;padding-right:8px;scrollbar-width:auto;scrollbar-color:#8887 #8881}
+.focus34 .w1412-sv-admin-row {margin-right:3px;border-radius:5px}
+.focus34 .w1412-sv-admin-row:focus-within,.focus34 .w1412-sv-admin-row:hover {box-shadow:inset 0 0 0 1px #819aaa;background:#9992}
+.focus34 .w1412-sv-quick-list {margin:0;gap:12px}
+.focus34 .w1412-sv-card-main {margin-bottom:12px}
+.focus34 .c51-dialog a {color:var(--w-accent)}
+.focus34 .c51-dialog progress {width:100%}
+.focus34 .w1412-sv-card-grid {margin-top:12px}
+.focus34 .w1412-sv-quick {white-space:normal}
+.m34 .w1412-vps-card {margin-bottom:12px}
+.m34 .w1412-btn {min-height:32px;padding:4px 12px;white-space:normal}
+.m34 .w1412-btn[aria-pressed=true] {border-bottom:3px solid var(--w-accent);font-weight:600}
+.m34 h3 {margin:0 0 7px;font-size:16px}
+.m34 .w1412-sv-hint {font-size:13px}
+.m34 input,.m34 select {color:inherit;background:var(--w-input-bg);border:1px solid var(--w-outline);border-radius:5px;padding:6px;max-width:100%}
+.m34 .flow34 {display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.m34 [role=alert] {border-left:3px solid #dd9a32;padding:6px 10px;margin:8px 0;background:#dc9d2210}
+.m34 button:disabled {opacity:.57}
+.m34 .shade34 {position:absolute;inset:0;display:grid;place-items:center;z-index:110;background:#0007;padding:14px}
+.m34 [role=dialog] {max-width:420px;width:100%;padding:20px;border-radius:12px;background:var(--w-bg);box-shadow:0 12px 32px #0003;max-height:95%;overflow:auto}
+.m34 [role=dialog] .flow34 {justify-content:flex-end;margin:18px 0 0}
+.m34 .danger34 {color:#d04c48}
+.m34 [role=status] {padding:8px 12px;background:#37b79621;border-radius:7px;margin-bottom:10px}
+
+.focus34 .w1412-version {visibility:hidden}
+.focus34 [data-theme="dark"] .m34 .danger34 {color:#ff9e9a}
+.focus34 [data-theme="light"] .m34 .danger34 {color:#ac2926}
+.focus34 .w1412-servers-body:has(.shade34) {position:static}
+.focus34 .m34 .w1412-sv-card-grid .w1412-vps-card {margin:0}
+.focus34 .m34 .w1412-sv-card-grid {margin-bottom:12px}
+.focus34 .c51-dialog button[hidden] {display:none!important}
