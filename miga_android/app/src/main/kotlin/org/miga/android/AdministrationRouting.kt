@@ -263,6 +263,23 @@ internal sealed interface AdministrationRoute {
     }
 }
 
+internal val AdministrationRoute.commandBinding: String
+    get() = when (this) {
+        is AdministrationRoute.Ssh -> org.json.JSONArray(listOf("ssh", initiator, endpoint.adminMirrorId,
+            identity.host, identity.publicKey)).toString()
+        is AdministrationRoute.Vpn -> org.json.JSONArray(listOf("vpn", initiator, target.profileId,
+            target.identity.host, target.identity.publicKey)).toString()
+        is AdministrationRoute.Direct -> org.json.JSONArray(listOf("direct", initiator, target.profileId,
+            target.identity.host, target.identity.publicKey)).toString()
+    }
+
+internal val AdministrationRoute.operationTarget: VpnIdentity
+    get() = when (this) {
+        is AdministrationRoute.Ssh -> identity
+        is AdministrationRoute.Vpn -> target.identity
+        is AdministrationRoute.Direct -> target.identity
+    }
+
 // Capture the administrator and path without retaining a live SSH/VPN transport in the window.
 internal data class RouterAdminBinding(
     val cardId: String, val ssh: Vps? = null, val target: VpnAdminTarget? = null,
@@ -330,6 +347,7 @@ internal data class AdministrationAccess(
     val sessionId: String? = null,
     val sessionSelf: Boolean = false,
     val bindingFailure: String? = null,
+    val legacySsh: AdministrationRoute.Ssh? = null,
 ) {
     val description get() = when {
         channel == "Недоступен" -> "Управление не подключено"
@@ -406,8 +424,8 @@ private suspend fun resolveAdministrationAccess(card: AdministrationCard,
                 sessionId = reply.optString("current_session_id").takeIf { !reply.isNull("current_session_id") && it.isNotBlank() },
                 sessionSelf = reply.optBoolean("session_self"))
         if (route is AdministrationRoute.Ssh && legacyCapabilities(reply))
-            return AdministrationAccess(channel = route.label, legacy = true,
-                reason = "Установленная служба не поддерживает управление сервером.")
+            return AdministrationAccess(channel = route.label, legacy = true, legacySsh = route,
+                reason = "Эта команда не поддерживается сервером.")
         val code = reply.optString("error")
         if (code in setOf("identity_changed", "identity_unavailable", "admin_route_changed"))
             return AdministrationAccess(channel = route.label, reason = adminMessage(AdministrationError(code)), bindingFailure = code)

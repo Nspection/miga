@@ -54,7 +54,7 @@ internal sealed record ServerAdminCheckResult(string Message, ServerAdminIssuedI
 internal sealed class ServerAdminOperations(string? fingerprint = null)
 {
     private sealed record Pending(Guid Id, string Scope, string Operation, Dictionary<string, object?>? Fields,
-        string Initiator, bool IdempotentIssuance)
+        string Initiator, string Binding, bool IdempotentIssuance)
     {
         internal ServerAdminIssuedInvitation? IssuedInvitation { get; set; }
         internal string? InitialInstance { get; init; }
@@ -95,7 +95,7 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         {
             var result = await channel.Request(id, scope, operation, fields);
             if (scope == "control_ports" && operation == "status" && IsFinalPortState(result) &&
-                pending.FirstOrDefault(item => item.Scope == scope && item.Initiator == channel.Initiator &&
+                pending.FirstOrDefault(item => item.Scope == scope && item.Binding == channel.RemovalBinding &&
                     fields?.GetValueOrDefault("id") as string == item.Id.ToString("N")) is { } matching)
                 Complete(matching);
             return result;
@@ -109,7 +109,7 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         bool deduplicatesAdd = channel.Supports("add_request_id") && scope == "client" && operation == "add";
         bool usesRequestId = channel.Ssh is null || channel.Supports("management") || deduplicatesAdd;
         var item = new Pending(issuedId, scope, operation, fields is null ? null : new(fields),
-            channel.Initiator, deduplicatesAdd) { InitialInstance = initialInstance };
+            channel.Initiator, channel.RemovalBinding, deduplicatesAdd) { InitialInstance = initialInstance };
         pending.Add(item);
         Changed?.Invoke();
         try
@@ -198,7 +198,7 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
             if (item is { Scope: "client", Operation: "add" })
             {
                 if (item.IssuedInvitation is { } issued) return new("Приглашение получено.", issued);
-                if (!recoverIssuance || !item.IdempotentIssuance || channel.Initiator != item.Initiator ||
+                if (!recoverIssuance || !item.IdempotentIssuance || channel.RemovalBinding != item.Binding ||
                     !channel.Supports("add_request_id"))
                     throw new ServerAdminOutcomeUnknownException();
                 channel.CheckClientCommand(item.Operation, item.Fields);
@@ -210,7 +210,7 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
             var expected = JsonSerializer.SerializeToElement(options);
             if (item.Scope == "control_ports")
             {
-                if (channel.Initiator != item.Initiator) throw new ServerAdminOutcomeUnknownException();
+                if (channel.RemovalBinding != item.Binding) throw new ServerAdminOutcomeUnknownException();
                 var status = await channel.Request(Guid.Empty, item.Scope, "status",
                     new Dictionary<string, object?> { ["id"] = item.Id.ToString("N") });
                 if (!IsFinalPortState(status)) throw new ServerAdminOutcomeUnknownException();
@@ -290,7 +290,9 @@ internal sealed class ServerAdminOperations(string? fingerprint = null)
         { Scope: "client", Operation: "add", IdempotentIssuance: true, IssuedInvitation: null };
     internal string? RequiredCheckInitiator => pending.FirstOrDefault() is { } item &&
         (CanRecoverIssuance || item.Scope == "control_ports") ? item.Initiator : null;
+    internal string? RequiredCheckBinding => RequiredCheckInitiator == null ? null : pending[0].Binding;
     internal string? PendingPortInitiator => pending.FirstOrDefault(item => item.Scope == "control_ports")?.Initiator;
+    internal string? PendingPortBinding => pending.FirstOrDefault(item => item.Scope == "control_ports")?.Binding;
     internal Guid? GetPendingPortId(string initiator) =>
         pending.FirstOrDefault(item => item.Scope == "control_ports" && item.Initiator == initiator)?.Id;
     internal string PendingLabel => pending.FirstOrDefault() is { } item

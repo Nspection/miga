@@ -44,9 +44,11 @@ internal sealed class ServerDiagnosticsWindow : Window
     private readonly Button _synchronize = new() { Content = "Синхронизировать по NTP", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(8, 0, 0, 0) };
 
     private readonly bool viaMirror;
-    public ServerDiagnosticsWindow(ISshManager sshManager, string host, bool viaMirror = false)
+    private readonly Func<Task>? verifyBinding;
+    public ServerDiagnosticsWindow(ISshManager sshManager, string host, bool viaMirror = false, Func<Task>? verifyBinding = null)
     {
         this.viaMirror = viaMirror;
+        this.verifyBinding = verifyBinding;
         _sshManager = sshManager;
         _host = host;
         Title = $"Диагностика сервера — {host}";
@@ -98,16 +100,19 @@ internal sealed class ServerDiagnosticsWindow : Window
         _refresh.Click += async (_, _) => await RunTimeCheckAsync(false);
         _synchronize.Click += async (_, _) =>
         {
-            if (MessageDialog.Confirm(this, "Запустить синхронизацию по NTP? Время сервера может измениться скачком.",
+            if (MessageDialog.Confirm(GetWindow(layout) ?? this, "Запустить синхронизацию по NTP? Время сервера может измениться скачком.",
                     "Синхронизация времени", defaultYes: false))
                 await RunTimeCheckAsync(true);
         };
-        ContentRendered += async (_, _) =>
+        RoutedEventHandler? initialize = null;
+        initialize = async (_, _) =>
         {
+            layout.Loaded -= initialize;
             await RunTimeCheckAsync(false);
             var progress = notifications.ShowProgress("Отчёт сервера");
             try
             {
+                if (verifyBinding != null) await verifyBinding();
                 report.Text = await _sshManager.ExecuteCheckedAsync(
                     "printf 'Версия miga_server: '; timeout -k 1s 3s /usr/local/miga_server --version 2>/dev/null || printf 'недоступна\\n'; " +
                     "systemctl show miga_server --property=ActiveState,SubState,MainPID && ip -4 address show && ip -4 route show && ss -lun && miga-server settings get --json",
@@ -119,6 +124,7 @@ internal sealed class ServerDiagnosticsWindow : Window
             }
             finally { notifications.Dismiss(progress); }
         };
+        layout.Loaded += initialize;
         Closing += (_, args) =>
         {
             if (_udpCancellation is null)
@@ -168,6 +174,7 @@ internal sealed class ServerDiagnosticsWindow : Window
         udpProgress = notification;
         try
         {
+            if (verifyBinding != null) await verifyBinding();
             var result = await ServerUdpProbe.CheckAsync(_sshManager, _host, port, cancellation.Token);
             var outgoing = $"Клиент → сервер: доставлено {result.ServerReceived} из {result.ClientSent} отправленных.";
             var incoming = result.ServerReceived == 0
@@ -209,6 +216,7 @@ internal sealed class ServerDiagnosticsWindow : Window
         var progress = notifications.ShowProgress(title);
         try
         {
+            if (verifyBinding != null) await verifyBinding();
             if (synchronize)
             {
                 try
@@ -225,6 +233,10 @@ internal sealed class ServerDiagnosticsWindow : Window
 
             await ReadClockAsync();
             await ReadNtpStatusAsync();
+        }
+        catch (Exception error)
+        {
+            notifications.Show(title, SshCommandErrors.UserMessage(error), NotificationKind.Error);
         }
         finally
         {

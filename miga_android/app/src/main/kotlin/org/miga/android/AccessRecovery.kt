@@ -100,18 +100,25 @@ internal fun checkAccessStatus(status: JSONObject, count: Long, mirrored: Boolea
     if (count > status.optLong("max_sessions", Long.MAX_VALUE)) throw AdministrationError("server_limit")
 }
 
-internal class AccessJournal(context: Context, private val key: String) {
+internal class AccessJournal(context: Context, private val key: String, previousKeys: Set<String> = emptySet()) {
     private val files = ProtectedFiles(context, "access-drafts", "miga_access_drafts_v1")
     private val ref = UUID.nameUUIDFromBytes(key.encodeToByteArray()).toString()
+    private val references = ((previousKeys - key).associateWith {
+        UUID.nameUUIDFromBytes(it.encodeToByteArray()).toString()
+    } + (key to ref))
     private companion object {
         val storageLock = Any()
     }
 
     fun load() = synchronized(storageLock) {
-        if (files.exists(ref)) JSONObject(files.read(ref, key)) else null
+        val records = references.mapNotNull { (previousKey, previousRef) ->
+            if (files.exists(previousRef)) JSONObject(files.read(previousRef, previousKey)) else null
+        }
+        if (records.map { it.getString("id") }.distinct().size > 1) throw AdministrationError("admin_retry_mismatch")
+        records.lastOrNull()
     }
     fun save(value: JSONObject) = synchronized(storageLock) { files.put(ref, key, value.toString(), true) }
-    fun clear() = synchronized(storageLock) { files.delete(ref) }
+    fun clear() = synchronized(storageLock) { references.values.forEach { if (files.exists(it)) files.delete(it) } }
 
     fun finishRemovedDraft(route: JSONObject): Boolean = synchronized(storageLock) {
         val current = load() ?: return@synchronized false
@@ -122,19 +129,25 @@ internal class AccessJournal(context: Context, private val key: String) {
     }
 
     // Cleanup must not occupy the single creation draft or prevent another route.
-    private val cleanupFolder = "access-cleanup/$ref"
-    private val cleanupDir = java.io.File(context.noBackupFilesDir, cleanupFolder)
-    private val cleanup = ProtectedFiles(context, cleanupFolder, "miga_access_drafts_v1")
+    private val cleanup = references.mapValues { (_, value) ->
+        val folder = "access-cleanup/$value"
+        java.io.File(context.noBackupFilesDir, folder) to ProtectedFiles(context, folder, "miga_access_drafts_v1")
+    }
     fun defer(attempt: JSONObject, binding: String?) {
         val id = attempt.getString("id")
         val record = JSONObject().put("id", id).put("mirror", attempt.getString("mirror")).put("binding", binding)
             .put("address", attempt.getJSONObject("params").getString("mirror_ip"))
-        cleanup.put(id, "$key/$id", record.toString(), true)
+        cleanup.getValue(key).second.put(id, "$key/$id", record.toString(), true)
     }
-    fun deferred() = cleanupDir.list().orEmpty().mapNotNull { id ->
-        runCatching { JSONObject(cleanup.read(id, "$key/$id")) }.getOrNull()
+    fun deferred() = cleanup.flatMap { (previousKey, storage) ->
+        storage.first.list().orEmpty().mapNotNull { id ->
+            runCatching { JSONObject(storage.second.read(id, "$previousKey/$id")) }.getOrNull()
+        }
+    }.distinctBy { it.getString("id") }
+    fun complete(record: JSONObject) {
+        val id = record.getString("id")
+        cleanup.values.forEach { (_, storage) -> if (storage.exists(id)) storage.delete(id) }
     }
-    fun complete(record: JSONObject) = cleanup.delete(record.getString("id"))
 }
 
 internal fun checkProfileCapacity(saved: Int, draft: Int, addsSaved: Boolean, addsDraft: Boolean) {

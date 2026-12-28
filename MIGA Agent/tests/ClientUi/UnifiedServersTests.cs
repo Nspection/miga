@@ -302,7 +302,8 @@ internal static class UnifiedServersTests
                 new[] { "Отключить SSH", "Реквизиты SSH", "Удалить из администрирования" }.All(label =>
                     setupButtons.Any(b => Equals(b.Content, label) && b.IsEnabled)) &&
                 !Descendants(details).OfType<Control>().Any(c => c.IsVisible && c is TextBox or PasswordBox) &&
-                !setupButtons.Any(b => b.Content is "Управление VPN" or "Сайт загрузок" or "Установить службу"),
+                new[] { "Приглашения и настройки", "Служба MIGA", "Сайт загрузок" }.All(label =>
+                    setupButtons.Count(b => Equals(b.Content, label)) == 1),
                 "clean VPS did not open the installation card after first SSH login");
             window.Width = 1050;
             window.Height = 800;
@@ -412,7 +413,7 @@ internal static class UnifiedServersTests
                 await LayoutAsync(window);
                 Check(details.Content is ServerAdministrationCard { ShowDashboard: true, ShowEditor: false, HasProfile: false } installed &&
                     installed.Ssh == row && installed.ServiceStatus.Contains("VPN работает") && simulated.ConnectCalls == 2 &&
-                    Descendants(details).OfType<Button>().Any(b => b.IsVisible && Equals(b.Content, "Управление сервером")),
+                    Descendants(details).OfType<Button>().Any(b => b.IsVisible && Equals(b.Content, "Приглашения и настройки")),
                     "verified SSH installation did not open the dashboard without a local VPN");
                 Capture(window, "servers-vps-installed-ssh-only.png");
                 row.DisconnectSsh();
@@ -525,8 +526,11 @@ internal static class UnifiedServersTests
                     children.OfType<GroupBox>().Count(item => Equals(item.Header, "Удаление с сервера"));
             }
 
+            bool HasStableSections() => new[] { "Приглашения и настройки", "Служба MIGA", "Сайт загрузок" }
+                .All(label => Descendants(details).OfType<Button>().Count(button => button.IsVisible && Equals(button.Content, label)) == 1);
+
             var connect = SshButton("Подключиться по SSH");
-            Check(VisibleManagementActions() == 0 && transport.ConnectCalls == 0,
+            Check(VisibleManagementActions() == 0 && HasStableSections() && transport.ConnectCalls == 0,
                 "a previously bound card should wait for explicit SSH connection");
             connect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await LayoutAsync(window);
@@ -534,7 +538,7 @@ internal static class UnifiedServersTests
             var disconnect = SshButton("Отключить SSH");
             Descendants(details).OfType<Expander>().Single(p => Equals(p.Header, "Дополнительные действия")).IsExpanded = true;
             await LayoutAsync(window);
-            Check(server.CanManageInstalled && VisibleManagementActions() == 3 && transport.ConnectCalls == 1,
+            Check(server.CanManageInstalled && VisibleManagementActions() == 0 && HasStableSections() && transport.ConnectCalls == 1,
                 "explicit SSH connection should show the verified management actions");
             Check(Descendants(details).OfType<Button>().Any(button => button.IsVisible &&
                 Equals(button.Content, "Подключить это устройство")),
@@ -542,7 +546,7 @@ internal static class UnifiedServersTests
             disconnect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             await LayoutAsync(window);
 
-            Check(SshButton("Подключиться по SSH").IsVisible && VisibleManagementActions() == 0 &&
+            Check(SshButton("Подключиться по SSH").IsVisible && VisibleManagementActions() == 0 && HasStableSections() &&
                 !server.IsSshConnected && transport.ConnectCalls == 1,
                 "disconnecting should restore only the SSH connect entry");
 

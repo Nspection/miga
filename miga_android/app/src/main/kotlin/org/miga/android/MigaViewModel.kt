@@ -91,11 +91,20 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
         if (attempt == null) edit.remove(endpointId) else edit.putString(endpointId, attempt.encode())
         check(edit.commit()) { "Не удалось сохранить состояние действия со службой" }
     }
-    private val adminOperations = mutableMapOf<String, AdminOperationIds>()
     private val administrationScreens = mutableMapOf<String, AdministrationScreenState>()
+    private val incompleteAdministrationReads = mutableStateMapOf<String, Set<String>>()
 
-    internal fun adminOperations(cardId: String) = adminOperations.getOrPut(cardId) {
-        AdminOperationIds(cardId, read = { key ->
+    internal fun administrationReadIncomplete(identity: VpnIdentity?) =
+        identity != null && !incompleteAdministrationReads[identity.publicKey].isNullOrEmpty()
+
+    internal fun markAdministrationRead(identity: VpnIdentity?, section: String, incomplete: Boolean) {
+        val key = identity?.publicKey ?: return
+        val current = incompleteAdministrationReads[key].orEmpty()
+        if (incomplete) incompleteAdministrationReads[key] = current + section
+        else if (current.contains(section)) incompleteAdministrationReads[key] = current - section
+    }
+
+    internal val adminOperations = AdminOperationIds(read = { key ->
             withContext(Dispatchers.IO) { adminJournal.getString(key, null) }
         }, write = { key, value ->
             withContext(NonCancellable + Dispatchers.IO) {
@@ -104,8 +113,14 @@ class MigaViewModel(application: Application) : AndroidViewModel(application) {
                 check(edit.commit()) { "Не удалось сохранить состояние команды управления" }
             }
         })
+    internal fun administrationScreen(cardId: String, target: VpnIdentity? = null, owner: String? = null): AdministrationScreenState {
+        val previous = administrationScreens[cardId]
+        if (previous != null && previous.target == target && (owner == null || owner == previous.owner)) return previous
+        return AdministrationScreenState(target, owner).also {
+            it.tab.intValue = previous?.tab?.intValue ?: 0
+            administrationScreens[cardId] = it
+        }
     }
-    internal fun administrationScreen(cardId: String) = administrationScreens.getOrPut(cardId, ::AdministrationScreenState)
     private val administrationOwners = mutableMapOf<String, MutableSet<Any>>()
 
     internal fun enterAdministration(cardId: String, token: Any) {

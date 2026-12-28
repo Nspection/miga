@@ -95,7 +95,7 @@ public sealed partial class ServerClientsWindow
         via.Configure(Mirrors, null);
         if (row == null) limit.IsEnabled = role.IsChecked != true;
         protocol.SelectedIndex = route?.Protocol switch { "awg2" => 1, "awg31" => 2, _ => 0 };
-        bool readOnly = route is { Revoked:true } or { Issued:false } or { Target:not null };
+        bool readOnly = row?.RouteUnconfirmed == true || route is { Revoked:true } or { Issued:false } or { Target:not null };
         issueRouter.Visibility = showDevices.Visibility = route?.Awg == true && !readOnly ? Visibility.Visible : Visibility.Collapsed;
         issueRouter.IsEnabled = route is { Issued:true, Disabled:false, Pending:false };
         toggleAccess.Visibility = route is { Revoked: false, Issued: true, Target: null } ? Visibility.Visible : Visibility.Collapsed;
@@ -223,10 +223,9 @@ public sealed partial class ServerClientsWindow
         }
     }
 
-    private async Task MergeRoutesAsync(List<ClientRow> rows)
+    private async Task MergeRoutesAsync(List<ClientRow> rows, bool mainListComplete)
     {
         accessSummary.Text = "Обновляем данные…";
-        await CheckCancelledMirrorsAsync();
         var routes = new List<JsonElement>();
         string summary = "Нет данных · сервер не подтвердил статистику";
         bool missingStatus = false;
@@ -240,6 +239,7 @@ public sealed partial class ServerClientsWindow
                 // A failed statistics probe must not hide the routes needed for recovery.
                 // Load every page, but publish no counters without a matching summary.
                 missingStatus = true;
+                accessSummary.Text = summary;
                 await foreach (var item in Pages("list")) routes.Add(item);
                 ScheduleRefresh();
                 break;
@@ -248,12 +248,14 @@ public sealed partial class ServerClientsWindow
             {
                 dependenciesSupported = Flag(status, "dependencies_v1");
                 var snapshot = Flag(status, "snapshot_v1") ? status.GetProperty("snapshot").GetString() ?? throw new InvalidDataException() : null;
+                accessSummary.Text = SessionSummary.Format(status);
                 await foreach (var item in Pages("list", snapshot: snapshot)) routes.Add(item);
-                summary = SessionSummary.Format(status);
+                summary = accessSummary.Text;
                 break;
             }
             catch (SshCommandFailure error) when (error.ServerErrorCode == "snapshot_expired" && retry == 0) { }
         }
+        if (mainListComplete) await CheckCancelledMirrorsAsync();
         int retries = 0;
         foreach (var item in routes)
         {
@@ -271,7 +273,7 @@ public sealed partial class ServerClientsWindow
                     expiry.ValueKind == JsonValueKind.Number ? expiry.GetInt64() : 0,
                 item.TryGetProperty("limit_mode", out var mode) && mode.GetString() == "shared",
                 item.TryGetProperty("entry_port", out var port) && port.ValueKind == JsonValueKind.Number ? port.GetInt32() : null);
-            if (route.Revoked && !removals.ContainsKey(route.Id) && !closedRemovals.Contains(route.Id))
+            if (mainListComplete && route.Revoked && !removals.ContainsKey(route.Id) && !closedRemovals.Contains(route.Id))
             {
                 if (attempt?.Create.ToString("N") == route.Id)
                 {

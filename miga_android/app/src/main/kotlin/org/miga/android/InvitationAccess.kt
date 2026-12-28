@@ -13,33 +13,41 @@ internal suspend fun ProfileAdministration.accessCommand(op: String, params: JSO
 internal suspend fun ProfileAdministration.accessRows(id: String? = null) =
     readAccessPages(id) { op, params -> accessCommand(op, params, false) }
 
-internal data class InvitationSnapshot(val rows: List<JSONObject>, val status: JSONObject?)
+internal data class InvitationSnapshot(val rows: List<JSONObject>, val status: JSONObject?, val complete: Boolean = true)
+
+internal fun Throwable.accessBindingFailed() = this is AdministrationError && code in setOf(
+    "admin_route_changed", "identity_changed", "identity_unavailable")
 
 internal suspend fun readInvitationSnapshot(
     accessV1: Boolean,
     clients: suspend () -> List<JSONObject>,
     fetch: suspend (String, JSONObject) -> JSONObject
 ): InvitationSnapshot {
-    suspend fun load(): InvitationSnapshot {
+    suspend fun load(retryExpired: Boolean): InvitationSnapshot {
         val original = clients()
         if (!accessV1) return InvitationSnapshot(original, null)
         // A missing summary must not prevent owners of older servers from managing invitations.
         val status = try { fetch("status", JSONObject()) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
-            if (failure is AdministrationError && failure.code in setOf("snapshot_expired", "admin_route_changed",
-                    "permission_denied", "identity_changed")) throw failure
+            if (failure.accessBindingFailed() || retryExpired && (failure as? AdministrationError)?.code == "snapshot_expired") throw failure
             null
         }
-        val snapshot = if (status?.flag("snapshot_v1") == true) status.getString("snapshot") else null
-        val routes = readAccessPages(null, snapshot, fetch)
-        return InvitationSnapshot(mergeAccessRows(original, routes), status)
+        return try {
+            val snapshot = if (status?.flag("snapshot_v1") == true) status.getString("snapshot") else null
+            val routes = readAccessPages(null, snapshot, fetch)
+            InvitationSnapshot(mergeAccessRows(original, routes), status)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            if (failure.accessBindingFailed() || retryExpired && (failure as? AdministrationError)?.code == "snapshot_expired") throw failure
+            InvitationSnapshot(original, status, complete = false)
+        }
     }
-    return try { load() }
+    return try { load(retryExpired = true) }
     catch (failure: AdministrationError) {
         if (failure.code != "snapshot_expired") throw failure
         // Discard all rows, the cursor and the summary before the single retry.
-        load()
+        load(retryExpired = false)
     }
 }
 
@@ -95,9 +103,20 @@ internal suspend fun issueAccess(context: Context, controller: ProfileAdministra
     val previous = withContext(Dispatchers.IO) { journal.load() }
     if (previous?.getString("id") != form.attempt?.getString("id"))
         throw AdministrationError("access_incomplete")
-    val initiator = controller.currentRemovalRoute().initiator
+    val origin = controller.currentRemovalRoute()
+    val initiator = origin.initiator
     if (previous != null && previous.has("initiator") && previous.getString("initiator") != initiator)
         throw AdministrationError("admin_retry_mismatch")
+    if (previous != null && previous.has("command_binding") && previous.getString("command_binding") != origin.commandBinding)
+        throw AdministrationError("admin_retry_mismatch")
+    if (previous != null) {
+        val original = previous.getJSONObject("params")
+        val changed = original.optLong("limit") != fields.optLong("limit") ||
+            listOf("name", "role", "protocol", "mirror_ip").any { original.opt(it) != fields.opt(it) }
+        if (changed || (original.optLong("expires_at") > 0) != (fields.optLong("expires_at") > 0) ||
+            fields.optLong("expires_at") > 0 && previous.getString("days") != days)
+            throw AdministrationError("admin_retry_mismatch")
+    }
     val persistedPlan = previous?.optJSONObject("transport")?.let(TransitIssuePlan::decode)
     if (previous != null && persistedPlan?.targetV2 == true) {
         if (previous.getJSONObject("params").opt("mirror_ip") != mirror?.address)
@@ -109,9 +128,13 @@ internal suspend fun issueAccess(context: Context, controller: ProfileAdministra
     suspend fun issue(entry: ProfileAdministration?): JSONObject {
         val attempt = previous ?: JSONObject().put("id", UUID.randomUUID().toString())
             .put("params", fields).put("mirror", mirror?.id).put("days", days)
-        val mirrorInitiator = entry?.currentRemovalRoute()?.initiator
-        if (previous == null) attempt.put("initiator", initiator).put("mirror_initiator", mirrorInitiator)
+        val mirrorRoute = entry?.currentRemovalRoute()
+        val mirrorInitiator = mirrorRoute?.initiator
+        if (previous == null) attempt.put("initiator", initiator).put("command_binding", origin.commandBinding)
+            .put("mirror_initiator", mirrorInitiator).put("mirror_binding", mirrorRoute?.commandBinding)
         else if (attempt.has("mirror_initiator") && attempt.getString("mirror_initiator") != mirrorInitiator)
+            throw AdministrationError("admin_retry_mismatch")
+        if (attempt.has("mirror_binding") && attempt.getString("mirror_binding") != mirrorRoute?.commandBinding)
             throw AdministrationError("admin_retry_mismatch")
         val operation = UUID.fromString(attempt.getString("id"))
         val params = attempt.getJSONObject("params")
@@ -160,7 +183,7 @@ internal suspend fun withEntry(context: Context, model: MigaViewModel, mirror: A
         if (!caps.optBoolean("access_v1") || caps.optInt("management") != 1)
             throw AdministrationError("entry_incompatible")
         val access = AdministrationAccess(route = route)
-        val entry = ProfileAdministration(model.adminOperations(mirror.id), { access }) { valid() }
+        val entry = ProfileAdministration(model.adminOperations, { access }, { mirror }) { valid() }
         return action(entry)
     }
     val grant = mirror.grants.firstOrNull { !it.awg && !it.pinned && !it.requiresInvitation }

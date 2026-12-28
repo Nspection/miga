@@ -103,7 +103,7 @@ public sealed partial class ServerClientsWindow
         if (deleteInvitation != null)
         {
             deleteInvitation.Visibility = selected is { HasDetails: true } ? Visibility.Visible : Visibility.Collapsed;
-            deleteInvitation.IsEnabled = selected is { HasDetails: true } && item is null or { Stopped: true };
+            deleteInvitation.IsEnabled = selected is { HasDetails: true, RouteUnconfirmed: false } && item is null or { Stopped: true };
         }
         if (item is { Stopped: false })
             foreach (var action in selectedActions)
@@ -131,7 +131,7 @@ public sealed partial class ServerClientsWindow
     private async Task RemoveInvitationAsync(ClientRow row)
     {
         var key = RemovalKey(row);
-        if (removals.TryGetValue(key, out var previous) && !previous.Stopped) return;
+        if (row.RouteUnconfirmed || removals.TryGetValue(key, out var previous) && !previous.Stopped) return;
         GuardOwnRoute(row);
         var initiator = observedChannel?.Initiator ?? "ssh";
         if (initiator.StartsWith("vpn:", StringComparison.Ordinal) && row.Route?.Target == null &&

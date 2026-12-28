@@ -21,12 +21,15 @@ internal sealed class OnlineControlPortsWindow : Window
     private NotificationEntry? progress;
     private readonly Button outcome;
     private readonly Button save;
+    private readonly Button checkRange;
+    private readonly Button changeRange;
     private readonly Button? apply;
     private readonly Func<JsonElement, Task>? applyProfile;
     private readonly ServerAdminRequest request;
     private readonly Func<Guid?>? readPendingOperation;
     private readonly Func<(string Host, string? ProfileId)> controlEntryTarget;
     private long revision;
+    private bool rangeConfirmed;
     private Guid? pendingId;
     private Dictionary<string, object?>? pendingCommand;
     private string? packageId;
@@ -56,7 +59,7 @@ internal sealed class OnlineControlPortsWindow : Window
             AdminLayout.Field("Последний порт", lastPort, "До 65535")));
         var actions = new WrapPanel();
         ports.Children.Add(actions);
-        Add(actions, "Проверить диапазон", async () =>
+        checkRange = Add(actions, "Проверить диапазон", async () =>
         {
             var result = await request(Guid.Empty, Scope, "check", ReadRange());
             Notify($"Диапазон доступен. Резерв портов для сеансов: {result.GetProperty("available")}.");
@@ -67,10 +70,13 @@ internal sealed class OnlineControlPortsWindow : Window
             lastPort.Text = "15000";
             return Task.CompletedTask;
         });
-        Add(actions, "Обновить диапазон", async () =>
+        changeRange = Add(actions, "Обновить диапазон", async () =>
         {
+            if (!rangeConfirmed || (pendingId != null && pendingCommand == null)) return;
             var fields = ReadRange();
             fields["revision"] = revision;
+            if (pendingId != null && !pendingCommand!.SequenceEqual(fields))
+                throw new ServerAdminOutcomeUnknownException();
             if (!MessageDialog.Confirm(DialogOwner, "Сменить управляющие порты после проверки входа через новый диапазон?", Title))
                 return;
             if (pendingCommand == null || !pendingCommand.SequenceEqual(fields))
@@ -101,6 +107,11 @@ internal sealed class OnlineControlPortsWindow : Window
             await WaitForResult(id.ToString("N"), await ReadStatus(id.ToString("N")));
         });
         outcome.Visibility = Visibility.Collapsed;
+        checkRange.IsEnabled = changeRange.IsEnabled = false;
+        Add(actions, "Обновить данные", async () =>
+        {
+            await RunReads();
+        }, run: false);
         if (supportsAwg) AddAwgPorts();
         var packages = new StackPanel();
         body.Children.Add(AdminLayout.Card(packages));
@@ -138,10 +149,15 @@ internal sealed class OnlineControlPortsWindow : Window
         initialize = async (_, _) =>
         {
             content.Loaded -= initialize;
-            await Run(Refresh);
-            if (supportsAwg) await Run(ReadAwgAsync);
+            await RunReads();
         };
         content.Loaded += initialize;
+
+        async Task RunReads()
+        {
+            await Run(Refresh);
+            if (supportsAwg) await Run(ReadAwgAsync);
+        }
     }
 
     private readonly TextBox awg2 = new() { MaxLength = 5 };
@@ -197,7 +213,10 @@ internal sealed class OnlineControlPortsWindow : Window
 
     internal async Task ReadAwgAsync()
     {
-        currentAwg.Text = "Не удалось прочитать порты. Откройте раздел повторно.";
+        currentAwg.Text = activeAwg.Two == 0 ? "Порты AmneziaWG не подтверждены. Обновите данные." :
+            $"Последние подтверждённые порты: 2.0 — {activeAwg.Two}, 3.1 — {activeAwg.Three}. Обновите данные.";
+        activeAwg = default;
+        applyAwg.IsEnabled = false;
         DisplayAwg(ReadAwg(await request(Guid.NewGuid(), "access", "ports", new Dictionary<string,object?>())));
     }
 
@@ -262,17 +281,28 @@ internal sealed class OnlineControlPortsWindow : Window
 
     private async Task Refresh()
     {
+        rangeConfirmed = false;
+        checkRange.IsEnabled = changeRange.IsEnabled = false;
+        var previous = current.Text;
+        current.Text = previous.StartsWith("Действующий диапазон:", StringComparison.Ordinal)
+            ? previous.Replace("Действующий диапазон:", "Последний подтверждённый диапазон:", StringComparison.Ordinal)
+            : previous.Length == 0 ? "Диапазон ещё не подтверждён. Обновите данные." : previous;
         var result = await request(Guid.Empty, Scope, "get", null);
         var range = result.GetProperty("control_ports");
-        revision = result.GetProperty("revision").GetInt64();
-        current.Text = $"Действующий диапазон: {range[0]}–{range[1]}";
-        firstPort.Text = range[0].GetInt32().ToString(CultureInfo.InvariantCulture);
-        lastPort.Text = range[1].GetInt32().ToString(CultureInfo.InvariantCulture);
-        if (result.TryGetProperty("pending_id", out var pending))
-            pendingId = Guid.ParseExact(pending.GetString()!, "N");
-        else if (readPendingOperation != null)
-            pendingId = readPendingOperation();
+        var first = range[0].GetInt32();
+        var last = range[1].GetInt32();
+        var confirmedRevision = result.GetProperty("revision").GetInt64();
+        Guid? confirmedPending = result.TryGetProperty("pending_id", out var pending)
+            ? Guid.ParseExact(pending.GetString()!, "N") : readPendingOperation?.Invoke() ?? pendingId;
         packageId = result.TryGetProperty("package_id", out var package) ? package.GetString() : null;
+        if (confirmedPending != pendingId) pendingCommand = null;
+        pendingId = confirmedPending;
+        revision = confirmedRevision;
+        current.Text = $"Действующий диапазон: {first}–{last}";
+        firstPort.Text = first.ToString(CultureInfo.InvariantCulture);
+        lastPort.Text = last.ToString(CultureInfo.InvariantCulture);
+        rangeConfirmed = checkRange.IsEnabled = true;
+        changeRange.IsEnabled = pendingId == null || pendingCommand != null;
         outcome.Visibility = pendingId == null ? Visibility.Collapsed : Visibility.Visible;
         UpdatePackageActions();
     }
@@ -324,12 +354,12 @@ internal sealed class OnlineControlPortsWindow : Window
         return new() { ["first_port"] = first, ["last_port"] = last };
     }
 
-    private Button Add(Panel panel, string label, Func<Task> operation)
+    private Button Add(Panel panel, string label, Func<Task> operation, bool run = true)
     {
         var button = new Button { Content = label, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(8, 4, 8, 4) };
         AdminLayout.Action(button, label == "Проверить диапазон");
         panel.Children.Add(button);
-        button.Click += async (_, _) => await Run(operation);
+        button.Click += async (_, _) => { if (run) await Run(operation); else await operation(); };
         return button;
     }
 

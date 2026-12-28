@@ -192,7 +192,13 @@ namespace MIGA_Agent.ViewModels
             }
         }
 
-        private async Task ImportClientInvitationAsync(string invitation)
+        internal ServerAdminChannel LegacyAdministrationChannel() => new("SSH · Владелец", "ssh", ConnectedHost(),
+            JsonSerializer.SerializeToElement(new { }), BoundInvitationAdministration().Request, this,
+            SshServiceActive: InstalledServiceActive);
+
+        internal string? LegacyAdministrationIdentity => BoundInvitationAdministration().Identity;
+
+        internal async Task ImportClientInvitationAsync(string invitation)
         {
             if (!await _importInvitation(invitation)) throw new OperationCanceledException("Импорт приглашения отменён.");
         }
@@ -1086,15 +1092,15 @@ namespace MIGA_Agent.ViewModels
             await ApplyServerConfigIfConnectedAsync();
         }
 
-        public async Task ApplyServerConfigIfConnectedAsync()
+        public async Task ApplyServerConfigIfConnectedAsync(Func<bool>? isCurrent = null)
         {
-            if (!_sshManager.IsConnected || !CheckConnectedIdentity() ||
+            if (isCurrent?.Invoke() == false || !_sshManager.IsConnected || !CheckConnectedIdentity() ||
                 editingDnsBaseline is not { } previousDns || editingLogBaseline is not { } previousLog)
                 return;
 
             try
             {
-                var request = ServerAdministration.ViaSsh(_sshManager);
+                var request = ServerAdministration.ViaSsh(_sshManager, isCurrent);
                 if (pendingServerSettings is { } pending)
                 {
                     if (SameManagementIdentity(pending.Binding, AcceptedManagement))
@@ -1130,6 +1136,7 @@ namespace MIGA_Agent.ViewModels
                     return;
                 }
                 if (!_dialogService.ShowYesNo("Применить настройки и перезапустить службу?", "MIGA")) return;
+                if (isCurrent?.Invoke() == false || !CanManageInstalled || !CheckConnectedIdentity()) return;
                 string currentJson = await ExecuteConfigCommandAsync("if test -f /etc/miga/config.json; then cat /etc/miga/config.json; else printf '{}'; fi");
                 using var currentConfig = JsonDocument.Parse(currentJson);
                 var currentRoot = currentConfig.RootElement;
@@ -1139,6 +1146,7 @@ namespace MIGA_Agent.ViewModels
                 string? json = ServerConfigUpdate.Prepare(currentJson, serverConfig, editDns, editLog);
                 if (json == null)
                     return;
+                if (isCurrent?.Invoke() == false || !CanManageInstalled || !CheckConnectedIdentity()) return;
                 string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(currentJson))).ToLowerInvariant();
                 await _sshManager.ExecuteCheckedAsync("set -eu; umask 077; " +
                     "exec 9>>/run/miga-update.lock; flock -n 9; " +

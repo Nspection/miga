@@ -196,6 +196,62 @@ internal object VpsAccess {
             throw AdministrationError("admin_response_unavailable")
         }
 
+        suspend fun legacySettings(expected: VpnIdentity, changes: JSONObject?, isCurrent: () -> Boolean): JSONObject =
+            withContext(Dispatchers.IO) {
+                val arguments = encodedArguments(listOf(changes?.toString().orEmpty()))
+                val reply = execute(session, """
+                    import fcntl, os
+                    lock = os.open('/run/miga-update.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                """.trimIndent() + "\n" + requireIdentity(expected) + """
+                    import hashlib, ipaddress, tempfile
+                    path = '/etc/miga/config.json'
+                    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
+                        info = os.fstat(source.fileno())
+                        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0: raise ValueError()
+                        raw = source.read()
+                    data = json.loads(raw)
+                    if data != config or data.get('protocol') != 2: raise ValueError()
+                    params = json.loads(base64.b64decode('$arguments'))[0]
+                    revision = hashlib.sha256(raw).hexdigest()
+                    if params:
+                        params = json.loads(params)
+                        if params['baseline'] != revision:
+                            print(json.dumps(dict(error='revision_conflict')))
+                            sys.exit(0)
+                        if os.path.lexists('/etc/miga/.miga-control-ports.journal'):
+                            print(json.dumps(dict(error='control_port_recovery_required')))
+                            sys.exit(0)
+                        if 'dns_server' in params:
+                            dns = params['dns_server']
+                            data['dns_server'] = str(ipaddress.IPv4Address(dns)) if dns else ''
+                        if 'log_level' in params:
+                            if params['log_level'] not in ('none', 'error', 'warning', 'info', 'debug'): raise ValueError()
+                            data['log_level'] = params['log_level']
+                        fd, tmp = tempfile.mkstemp(prefix='config.json.', dir='/etc/miga')
+                        try:
+                            raw = json.dumps(data, ensure_ascii=False).encode('utf-8')
+                            with os.fdopen(fd, 'wb') as output:
+                                os.fchown(output.fileno(), info.st_uid, info.st_gid)
+                                os.fchmod(output.fileno(), stat.S_IMODE(info.st_mode))
+                                output.write(raw)
+                                output.flush()
+                                os.fsync(output.fileno())
+                            os.replace(tmp, path)
+                        finally:
+                            if os.path.exists(tmp): os.unlink(tmp)
+                        if subprocess.run(['/usr/bin/systemctl', 'restart', 'miga_server.service']).returncode != 0:
+                            print(json.dumps(dict(error='operation_outcome_unknown')))
+                            sys.exit(0)
+                        revision = hashlib.sha256(raw).hexdigest()
+                    print(json.dumps(dict(dns_server=data.get('dns_server', ''), log_level=data.get('log_level', 'none'),
+                                          legacy_baseline=revision)))
+                """.trimIndent(), probeRights = true, timeoutMillis = 60000) { requireAdministrationRoute(isCurrent) }
+                if (reply.optString("state") == "denied") throw AdministrationPreflightError("permission_denied")
+                reply.optString("error").takeIf { it.isNotEmpty() }?.let { throw AdministrationError(it) }
+                reply
+            }
+
         private fun siteCommand(expected: VpnIdentity, args: List<String>): String {
             check(connected && identity == expected)
             val arguments = encodedArguments(args)

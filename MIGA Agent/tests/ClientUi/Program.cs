@@ -272,6 +272,14 @@ internal static class Program
                     app.Shutdown();
                     return;
                 }
+                if (args is ["--vps34-partial"])
+                {
+                    await AdministrationCardTests.VerifyPartialInvitationsAsync();
+                    await AdministrationCardTests.VerifyPartialPortsAsync();
+                    Console.WriteLine("MIGA-34 partial invitation and port fixtures passed");
+                    app.Shutdown();
+                    return;
+                }
                 if (args is ["--admin-cards"])
                 {
                     directory = Directory.CreateTempSubdirectory("miga-admin-card-test-");

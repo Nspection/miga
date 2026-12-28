@@ -46,6 +46,21 @@ internal sealed class ServerAdministrationCard : ObservableObject
     public bool ShowFallbackTools => !TimedOut && !ShowDashboard && ShowOperations;
     public bool OfferRemoval => CanRemoveViaSsh || CanRemoveByInvitation || ShowRemovalPlan;
 
+    internal string UnavailableCommand(string? feature)
+    {
+        if (BlockedByKeyChange) return ConnectionHint;
+        if (SshActionServer?.RightsDenied == true)
+            return "Не хватает прав управления. Проверьте реквизиты SSH владельца.";
+        if (TimedOut) return "VPS временно недоступен. Повторите проверку.";
+        if (feature != null && ActiveFeatures is { } channel && !channel.Supports(feature) &&
+            (feature == "management" ? ConfirmsMissingManagement(channel.Capabilities) : channel.Supports("management")))
+            return "Эта команда не поддерживается сервером.";
+        if (ShowDisconnected)
+            return HasProfile ? VpnStatus + " Проверьте состояние доступа в карточке VPS." :
+                "Для управления подключитесь по SSH или импортируйте приглашение.";
+        return "Проверяем возможности VPS. Если команда недоступна, повторите проверку.";
+    }
+
     internal enum ActionKind { Retry, Recover, Start, Credentials, Update }
 
     internal ActionKind Action => TimedOut ? ActionKind.Retry : BlockedByKeyChange ? ActionKind.Credentials :
@@ -69,7 +84,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
         return capabilities.TryGetProperty("add_request_id", out var add) && add.ValueKind == System.Text.Json.JsonValueKind.True;
     }
 
-    public bool OfferNextAction => !ShowDashboard && !ShowInstallation;
+    public bool OfferNextAction => !ShowDashboard && !ShowInstallation && Action is not (ActionKind.Start or ActionKind.Update);
     public string NextAction => Action switch
     {
         ActionKind.Recover => "Восстановить управление",
@@ -85,7 +100,7 @@ internal sealed class ServerAdministrationCard : ObservableObject
         ActionKind.Update => "Эта служба не поддерживает управление. Доступно обновление из комплекта MIGA.",
         ActionKind.Credentials => BlockedByKeyChange ? ConnectionHint : "Недостаточно прав. Проверьте реквизиты владельца.",
         _ when HasConfirmedSsh && ConfirmsMissingManagement(confirmedSsh!.Capabilities) =>
-            "Служба не поддерживает управление. Для обновления нужен подходящий комплект MIGA.",
+            "Расширенные команды управления недоступны. Проверьте доступные действия в разделах карточки.",
         _ => HasProfile && !HasConfirmedSsh ? VpnStatus :
             SshActionServer?.IsSshConnected == true ? "Не удалось подтвердить доступ к службе. Повторите проверку." :
             "Для входа укажите реквизиты SSH или импортируйте приглашение."

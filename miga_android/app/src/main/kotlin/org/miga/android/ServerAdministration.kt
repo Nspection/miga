@@ -83,16 +83,24 @@ internal class AdminOperationIds(
         Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray()))
 
     suspend fun <T> send(key: String, errorCode: (T) -> String, execute: suspend (UUID) -> T): T =
-        send(key, errorCode, "", key, execute)
+        send(key, errorCode, "", key, execute = execute)
 
     suspend fun <T> send(key: String, errorCode: (T) -> String, initiator: String, command: String,
-                         execute: suspend (UUID) -> T): T = lock.withLock {
-        val journalKey = digest("$namespace\n$key")
+                         targetKey: String? = null, legacyInitiator: String = initiator,
+                         legacyNamespaces: Set<String> = setOf(namespace), execute: suspend (UUID) -> T): T = lock.withLock {
+        val journalKey = digest("${targetKey?.let { "vps:$it" } ?: namespace}\n$key")
         val signature = digest("$initiator\n$command")
-        val previous = pending[journalKey] ?: read?.invoke(journalKey)
-        if (previous != null && previous.substringBefore(':') != signature) throw AdministrationError("admin_retry_mismatch")
+        val stored = pending[journalKey] ?: read?.invoke(journalKey)
+        val legacy = if (targetKey == null) emptyList() else legacyNamespaces.mapNotNull { oldNamespace ->
+            val oldKey = digest("$oldNamespace\n$key")
+            (pending[oldKey] ?: read?.invoke(oldKey))?.let { oldKey to it }
+        }
+        val previous = stored ?: legacy.firstOrNull()?.second
+        if (stored != null && stored.substringBefore(':') != signature ||
+            legacy.any { (_, value) -> value.substringBefore(':') != digest("$legacyInitiator\n$command") || value.substringAfter(':') != previous?.substringAfter(':') })
+            throw AdministrationError("admin_retry_mismatch")
         val id = previous?.substringAfter(':')?.let(UUID::fromString) ?: UUID.randomUUID()
-        if (previous == null) {
+        if (stored == null) {
             val encoded = "$signature:$id"
             write?.invoke(journalKey, encoded)
             pending[journalKey] = encoded
@@ -100,6 +108,10 @@ internal class AdminOperationIds(
         suspend fun clear() {
             write?.invoke(journalKey, null)
             pending.remove(journalKey)
+            for ((oldKey, _) in legacy) {
+                write?.invoke(oldKey, null)
+                pending.remove(oldKey)
+            }
         }
         val response = try { execute(id) }
         catch (failure: AdministrationPreflightError) {
@@ -114,6 +126,7 @@ internal class AdminOperationIds(
 }
 
 internal class ProfileAdministration(private val pending: AdminOperationIds, private val access: () -> AdministrationAccess,
+                                    private val card: () -> AdministrationCard? = { null },
                                     private val isCurrent: (AdministrationRoute) -> Boolean) {
     private fun activeRoute(): AdministrationRoute {
         val route = access().route ?: throw AdministrationPreflightError("admin_route_unavailable")
@@ -133,15 +146,33 @@ internal class ProfileAdministration(private val pending: AdminOperationIds, pri
         if (scope != "client") command.put("scope", scope)
         val canonical = JSONObject()
         command.keys().asSequence().sorted().forEach { key -> canonical.put(key, command.get(key)) }
-        val validate = { isCurrent(route) }
+        val validate = { isCurrent(route) && (!mutation || access().route == route) }
         requireAdministrationRoute(validate)
         val resource = if (scope == "access") command.optJSONObject("params")?.optString("id").orEmpty() else ""
         val operationKey = "$scope/$operation" + if (resource.isEmpty()) "" else "/$resource"
         val response = if (operationId != null) route.request(operationId, command, validate)
-        else if (mutation) pending.send(operationKey, { it.adminError() },
-            route.initiator, canonical.toString()) { id ->
+        else if (mutation) {
+            val target = route.operationTarget
+            val bindingCard = card()
+            val aliases = buildSet {
+                add(target.cardId)
+                bindingCard?.let { selected ->
+                    add(selected.id)
+                    selected.grants.forEach { add(target.copy(host = it.address).cardId) }
+                }
+            }
+            val profileId = when (route) {
+                is AdministrationRoute.Vpn -> route.target.profileId
+                is AdministrationRoute.Direct -> route.target.profileId
+                is AdministrationRoute.Ssh -> null
+            }
+            val profile = bindingCard?.grants?.singleOrNull { it.id == profileId }
+            val subject = org.json.JSONArray(listOf(route.commandBinding, profile?.adminMirrorId, profile?.pinned)).toString()
+            pending.send(operationKey, { it.adminError() }, subject, canonical.toString(), target.publicKey,
+                route.initiator, aliases) { id ->
             try { route.request(id, command, validate) }
             catch (failure: AdministrationTransportLost) { failure.revokeReceipt(command) }
+            }
         }
         else route.request(UUID.randomUUID(), command, validate)
         // An update job can finish with a diagnostic error and a terminal failed state.
@@ -321,7 +352,7 @@ private fun clientName(row: JSONObject): String = when {
 }
 
 @Composable
-private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, open: () -> Unit) {
+private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, classified: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val label = clientName(row)
     row.transitInvitation(Instant.now().epochSecond)?.let { transit ->
@@ -345,6 +376,7 @@ private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, ope
                 fontSize = 18.sp, color = if (green) Color(0xFF11694A) else colors.onSecondaryContainer)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (!classified) VpsWarning("Тип доступа не подтверждён. Обновите приглашения.")
             if (row.has("protocol") && !row.flag("issued") && !row.flag("revoked")) VpsWarning("Выдача не завершена")
             if (row.flag("pending")) VpsWarning(if (row.flag("revoked")) "Доступ отозван. Ждём подтверждения второго сервера." else "Ожидаем подтверждения зеркала")
             if (row.has("protocol")) VpsHint(protocolTitle(row.getString("protocol")) +
@@ -365,7 +397,7 @@ private fun InvitationRow(row: JSONObject, green: Boolean, enabled: Boolean, ope
     HorizontalDivider(color = colors.outlineVariant)
 }
 
-internal class AdministrationScreenState {
+internal class AdministrationScreenState(val target: VpnIdentity? = null, val owner: String? = null) {
     val invitationEditor = mutableStateOf(false)
     val resultPanel = mutableIntStateOf(0)
     val busy = mutableStateOf(false)
@@ -373,6 +405,7 @@ internal class AdministrationScreenState {
     val details = mutableStateOf("")
     val tab = mutableIntStateOf(0)
     val clients = mutableStateOf<List<JSONObject>?>(null)
+    var invitationsPartial by mutableStateOf(false)
     val confirmedRemovals = mutableStateOf(emptySet<String>())
     val sessions = mutableStateOf(emptyList<JSONObject>())
     val selected = mutableStateOf<JSONObject?>(null)
@@ -392,6 +425,8 @@ internal class AdministrationScreenState {
     val issuedForAdmin = mutableStateOf(false)
     val controlPorts = mutableStateOf<JSONObject?>(null)
     var awgPorts by mutableStateOf<AwgPorts?>(null)
+    var portsPartial by mutableStateOf(false)
+    var portsStale by mutableStateOf(false)
     val firstPort = mutableStateOf("")
     val lastPort = mutableStateOf("")
     val pendingPorts = mutableStateOf<String?>(null)
@@ -402,7 +437,17 @@ internal class AdministrationScreenState {
 @Composable
 internal fun ServerAdministrationScreen(card: AdministrationCard, access: AdministrationAccess,
                                         model: MigaViewModel, saved: SavedSettings, isCurrent: (AdministrationRoute) -> Boolean, cards: List<AdministrationCard>,
-                                        routerOwner: (RouterAdminBinding, AdministrationAccess) -> String?, onClose: () -> Unit) {
+                                        routerOwner: (RouterAdminBinding, AdministrationAccess) -> String?, retry: () -> Unit, onClose: () -> Unit) {
+    val owner = (access.route ?: access.legacySsh)?.commandBinding
+    val state = model.administrationScreen(card.id, card.identity, owner)
+    key(state) { AdministrationContent(card, access, state, model, saved, isCurrent, cards, routerOwner, retry, onClose) }
+}
+
+@Composable
+private fun AdministrationContent(card: AdministrationCard, access: AdministrationAccess, state: AdministrationScreenState,
+                                  model: MigaViewModel, saved: SavedSettings, isCurrent: (AdministrationRoute) -> Boolean,
+                                  cards: List<AdministrationCard>, routerOwner: (RouterAdminBinding, AdministrationAccess) -> String?,
+                                  retry: () -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val latestAccess by rememberUpdatedState(access)
     val selectOwner by rememberUpdatedState(routerOwner)
@@ -413,13 +458,15 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     val latestProfiles by rememberUpdatedState(card.profiles)
     val liveRoute by rememberUpdatedState(isCurrent)
     val controller = remember(card.id) {
-        ProfileAdministration(model.adminOperations(card.id), { latestAccess }) { liveRoute(it) }
+        ProfileAdministration(model.adminOperations, { latestAccess }, { card }) { liveRoute(it) }
     }
-    val state = remember(card.id) { model.administrationScreen(card.id) }
     val scope = rememberCoroutineScope()
     val form = state.draft
     var config by state.routerConfig
-    val journal = remember(card.id) { AccessJournal(context.applicationContext, card.id) }
+    val journalAliases = setOf(card.id) + card.grants.mapNotNull { profile -> card.identity?.copy(host = profile.address)?.cardId }
+    val journal = remember(card.identity?.publicKey, journalAliases) {
+        AccessJournal(context.applicationContext, card.identity?.let { "invitation/${it.publicKey}" } ?: card.id, journalAliases)
+    }
     val removalJournal = remember(card.id) { InvitationRemovals(context.applicationContext, card.id) }
     var pendingRemovals by remember(card.id) { mutableStateOf(emptyList<JSONObject>()) }
     var confirmedRemovals by state.confirmedRemovals
@@ -456,7 +503,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     var issuedForAdmin by state.issuedForAdmin
     var probe by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var actionLabel by remember { mutableStateOf<String?>(null) }
-    var confirmation by remember { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
+    var confirmation by remember(access) { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
     var controlPorts by state.controlPorts
     var firstPort by state.firstPort
     var lastPort by state.lastPort
@@ -494,12 +541,23 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         settings = value
         dns = value.getString("dns_server")
         log = value.getString("log_level")
-        maxSessions = value.getInt("max_sessions").toString()
+        maxSessions = (value.opt("max_sessions") as? Number)?.toInt()?.toString().orEmpty()
+    }
+    suspend fun readSettings() {
+        val route = access.route ?: access.legacySsh ?: return
+        val reply = if (route === access.legacySsh) {
+            val owner = checkNotNull(access.legacySsh)
+            owner.connection.legacySettings(owner.identity, null) { liveRoute(owner) }
+        } else controller.request("settings", "get", route = route)
+        if (liveRoute(route) && (latestAccess.route ?: latestAccess.legacySsh) == route) applySettings(reply)
     }
     suspend fun refreshSessions() {
         sessions = emptyList()
         usage = null
-        sessions = controller.rows("session", "sessions")
+        val owner = access.route ?: return
+        val rows = controller.rows("session", "sessions")
+        if (latestAccess.route != owner || !liveRoute(owner)) return
+        sessions = rows
         if (access.accessV1) usage = optionalAccess { controller.accessCommand("status", mutation = false) }
     }
     suspend fun loadClients() {
@@ -507,21 +565,25 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         clients = null
         serverTime = null
         state.savedAttempt = withContext(Dispatchers.IO) { journal.load() }
-        val owner = access.route?.initiator ?: return
+        val owner = access.route ?: return
         val snapshot = try {
             readInvitationSnapshot(access.accessV1, { controller.rows("client", "clients") }) { op, params ->
-                if (latestAccess.route?.initiator != owner) throw AdministrationError("admin_route_changed")
+                if (latestAccess.route != owner || !liveRoute(owner)) throw AdministrationError("admin_route_changed")
                 controller.accessCommand(op, params, false)
             }
         } catch (failure: CancellationException) { throw failure }
         catch (failure: Exception) {
+            state.invitationsPartial = true
+            if (latestAccess.route == owner && liveRoute(owner)) model.markAdministrationRead(card.identity, "invitations", true)
             error = if ((failure as? AdministrationError)?.code == "snapshot_expired")
                 "Снимок статистики повторно устарел. Данные неполные. Обновите приглашения."
             else "Не удалось получить все приглашения. Данные неполные. Обновите приглашения."
             return
         }
-        if (latestAccess.route?.initiator != owner) return
-        clients = withInvitationRemovals(snapshot.rows, pendingRemovals, confirmedRemovals)
+        if (latestAccess.route != owner || !liveRoute(owner)) return
+        state.invitationsPartial = !snapshot.complete
+        model.markAdministrationRead(card.identity, "invitations", !snapshot.complete)
+        clients = if (snapshot.complete) withInvitationRemovals(snapshot.rows, pendingRemovals, confirmedRemovals) else snapshot.rows
         usage = snapshot.status
         if (access.accessV1 && usage == null)
             error = "Приглашения загружены без сводки. Общая статистика недоступна. Обновите приглашения."
@@ -530,7 +592,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         if (id != null) {
             val refreshed = clients.orEmpty().firstOrNull { it.isTransit == selected?.isTransit && it.optString("id") == id }
             edit(refreshed)
-            if (refreshed == null) invitationEditor = false
+        if (refreshed == null || !snapshot.complete) invitationEditor = false
         }
     }
     suspend fun perform(action: suspend () -> Unit) {
@@ -684,17 +746,49 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         return JSONObject().put("first_port", first).put("last_port", last)
     }
     suspend fun readPorts() {
-        val result = controller.request("control_ports", "get")
-        if (access.accessV1) state.awgPorts = AwgPorts.read(controller.accessCommand("ports", mutation = false))
-        controlPorts = result
+        val owner = access.route ?: return
+        state.portsStale = true
+        val result = try { controller.request("control_ports", "get", route = owner) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            if (latestAccess.route == owner && liveRoute(owner)) model.markAdministrationRead(card.identity, "ports", true)
+            throw failure
+        }
         val range = result.getJSONArray("control_ports")
+        if (latestAccess.route != owner || !liveRoute(owner)) return
+        controlPorts = result
         firstPort = range.getInt(0).toString()
         lastPort = range.getInt(1).toString()
         pendingPorts = result.optString("pending_id").ifEmpty { null }
         packageId = result.optString("package_id").ifEmpty { null }
+        state.portsStale = false
+        state.portsPartial = access.accessV1
+        model.markAdministrationRead(card.identity, "ports", state.portsPartial)
+        state.awgPorts = null
+        if (access.accessV1) try {
+            val reply = controller.request("access", "ports", JSONObject().put("params", JSONObject()), route = owner)
+            if (latestAccess.route != owner || !liveRoute(owner)) return
+            state.awgPorts = AwgPorts.read(reply)
+            state.portsPartial = false
+            model.markAdministrationRead(card.identity, "ports", false)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            if (failure.accessBindingFailed()) {
+                controlPorts = null
+                pendingPorts = null
+                packageId = null
+                throw failure
+            }
+        }
     }
-    suspend fun readPortPackage(id: String) =
-        controller.request("control_ports", "package", JSONObject().put("id", id)).toString()
+    suspend fun readPortPackage(id: String): String {
+        val owner = access.route ?: throw AdministrationError("admin_route_changed")
+        if (state.portsStale || id != packageId || latestAccess.route != owner)
+            throw AdministrationError("admin_route_changed")
+        val reply = controller.request("control_ports", "package", JSONObject().put("id", id), route = owner)
+        if (!liveRoute(owner) || latestAccess.route != owner) throw AdministrationError("admin_route_changed")
+        return reply.toString()
+    }
     suspend fun applyPortPackage(id: String) {
         val text = readPortPackage(id)
         val update = withContext(Dispatchers.IO) { PortUpdate.parse(text) }
@@ -704,14 +798,14 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     suspend fun waitForPorts(id: String) {
         val deadline = SystemClock.elapsedRealtime() + 35000
         while (true) {
-            val state = controller.request("control_ports", "status", JSONObject().put("id", id)).getString("state")
-            if (state == "committed" || state == "rolled_back") {
+            val result = controller.request("control_ports", "status", JSONObject().put("id", id)).getString("state")
+            if (result == "committed" || result == "rolled_back") {
                 pendingPorts = null
                 readPorts()
-                if (state == "committed") {
+                if (result == "committed") {
                     packageId = id
                     details = "Новый диапазон подтверждён. Подписанный пакет готов."
-                    if (latestProfiles.isNotEmpty()) applyPortPackage(id)
+                    if (latestProfiles.isNotEmpty() && !state.portsPartial) applyPortPackage(id)
                 } else details = "Смена отменена. Прежний диапазон действует."
                 return
             }
@@ -722,11 +816,17 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
             delay(600)
         }
     }
-    LaunchedEffect(access.route?.initiator) {
-        if (access.route != null && !invitationEditor) perform { loadClients() }
+    LaunchedEffect(access.route, access.legacySsh, access.ports, access.accessV1, tab) {
+        if (invitationEditor) return@LaunchedEffect
+        when (tab) {
+            0 -> if (access.route != null) perform { loadClients() }
+            1 -> if (access.route != null) perform { refreshSessions() }
+            3 -> if (settings == null && (access.route != null || access.legacySsh != null)) perform { readSettings() }
+            4 -> if (access.route != null && access.ports) perform { readPorts() }
+        }
     }
     LaunchedEffect(access.route?.initiator, invitationEditor, tab, entries, state.savedAttempt) {
-        if (access.route == null || tab != 0) return@LaunchedEffect
+        if (access.route == null || tab != 0 || state.invitationsPartial) return@LaunchedEffect
         var delayMs = 5000L
         while (true) {
             val tasks = withContext(Dispatchers.IO) { journal.deferred() }
@@ -746,7 +846,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     LaunchedEffect(card.id) {
         val restored = withContext(Dispatchers.IO) { removalJournal.load() }
         pendingRemovals = (pendingRemovals + restored).distinctBy { removalKey(it.getJSONObject("row")) }
-        clients = clients?.let { withInvitationRemovals(it, pendingRemovals, confirmedRemovals) }
+        if (!state.invitationsPartial) clients = clients?.let { withInvitationRemovals(it, pendingRemovals, confirmedRemovals) }
     }
     for (savedRemoval in pendingRemovals) key("invitation-removal", savedRemoval.getString("operation")) {
         LaunchedEffect(Unit) {
@@ -796,7 +896,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         }
     }
     LaunchedEffect(access.route?.initiator, clients, invitationEditor, tab) {
-        if (access.route == null || invitationEditor || tab != 0) return@LaunchedEffect
+        if (access.route == null || invitationEditor || tab != 0 || state.invitationsPartial) return@LaunchedEffect
         val waiting = clients.orEmpty().filter { row -> row.flag("revoked") && row.peerIp != null &&
             pendingRemovals.none { removalKey(it.getJSONObject("row")) == removalKey(row) } }
         if (waiting.isEmpty()) return@LaunchedEffect
@@ -804,13 +904,13 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         if (!busy) perform {
             for (row in waiting) reconcileAccess(context, model, controller, card.address, row, entries)
             loadClients()
-            if (clients != null && waiting.none { old -> clients.orEmpty().any { it.opt("id") == old.opt("id") } })
+            if (!state.invitationsPartial && clients != null && waiting.none { old -> clients.orEmpty().any { it.opt("id") == old.opt("id") } })
                 state.notice = "Список обновлён. Доступ удалён."
         }
     }
     val dirty = settings?.let {
         dns != it.getString("dns_server") || log != it.getString("log_level") ||
-            maxSessions != it.getInt("max_sessions").toString()
+            it.has("max_sessions") && maxSessions != it.getInt("max_sessions").toString()
     } == true
     var discard by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun leave(action: () -> Unit) {
@@ -831,10 +931,10 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         } else onClose()
     }
     BackHandler { back() }
-    if (form.showTransitDetails) VpsHeader("Сведения о маршруте", back = ::back, detail = selected?.let(::clientName))
-    else if (invitationEditor) VpsHeader(if (selected == null) "Приглашение" else "Параметры доступа", back = ::back)
-    else VpsHeader("Управление сервером", back = ::back, detail = card.name + " · " +
-        if (access.route is AdministrationRoute.Ssh) "SSH · владелец" else access.description)
+    if (access.route != null && form.showTransitDetails) VpsHeader("Сведения о маршруте", back = ::back, detail = selected?.let(::clientName))
+    else if (access.route != null && invitationEditor) VpsHeader(if (selected == null) "Приглашение" else "Параметры доступа", back = ::back)
+    else VpsHeader("Приглашения и настройки", back = ::back, detail = card.name + " · " +
+        if (access.route is AdministrationRoute.Ssh || access.legacySsh != null) "SSH · владелец" else access.description)
     discard?.let { action ->
         AlertDialog(onDismissRequest = { discard = null }, title = { Text("Отменить изменения настроек?") },
             confirmButton = { TextButton({
@@ -844,10 +944,10 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
             }) { Text("Отменить изменения") } },
             dismissButton = { TextButton({ discard = null }) { Text("Продолжить редактирование") } })
     }
-    val visibleTab = if (!access.ports && tab == 4) 0 else tab
-    if (access.route != null && !invitationEditor) {
-        val tabs = listOf("Приглашения", "Сеансы", "Проверка", "Настройки") +
-            if (access.ports) listOf("Порты") else emptyList()
+    val visibleTab = tab
+    val tabs = listOf("Приглашения", "Сеансы", "Проверка", "Настройки", "Порты")
+    val available = access.route != null && (tab != 4 || access.ports) || tab == 3 && access.legacySsh != null
+    if (!invitationEditor || !available) {
         var expanded by remember { mutableStateOf(false) }
         Box(Modifier.padding(horizontal = 12.dp)) {
             val colors = MaterialTheme.colorScheme
@@ -868,12 +968,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                             tab = index
                             details = ""
                             error = ""
-                            when (index) {
-                                0 -> run { loadClients() }
-                                1 -> run { refreshSessions() }
-                                3 -> run { applySettings(controller.request("settings", "get")) }
-                                4 -> run { readPorts() }
-                            }
+                            if (!available && invitationEditor) { invitationEditor = false; edit(null) }
                         }
                     })
                 }
@@ -882,8 +977,24 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (error.isNotEmpty()) Text(error, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error)
-    if (access.route == null) VpsWarning(access.reason.ifBlank { "Нет подключения к серверу" })
-    if (!invitationEditor && tab == 0) pendingRemovals.forEach {
+    if (!available) {
+        Column(Modifier.fillMaxWidth().vpsScroll(rememberScrollState()).padding(12.dp)) {
+            VpsPanel {
+                VpsTitle(if (tab == 3) "Настройки службы" else tabs[tab])
+                VpsWarning(when {
+                    access.stopped -> "Запустите службу в разделе «Служба MIGA»."
+                    access.checking -> "Проверяем возможности VPS…"
+                    access.bindingFailure == "permission_denied" -> "Не хватает прав управления. Войдите по SSH владельца или подключите приглашение администратора."
+                    access.route != null || access.legacy -> "Эта команда не поддерживается сервером."
+                    else -> access.reason.ifBlank { "VPS временно недоступен. Проверьте подключение." }
+                })
+                VpsButton({}, enabled = false) { Text(listOf("Новое приглашение", "Обновить сеансы", "Проверить состояние", "Сохранить", "Проверить диапазон")[tab]) }
+                VpsButton({ leave(retry) }, enabled = !busy && !access.checking) { Text("Проверить снова") }
+            }
+        }
+        return
+    }
+    if (!invitationEditor && tab == 0 && !state.invitationsPartial) pendingRemovals.forEach {
         Text(clientName(it.getJSONObject("row")) + " · " + it.getString("status"),
             Modifier.padding(horizontal = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
     }
@@ -895,7 +1006,7 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         else key(visibleTab, selected?.optString("id")) { rememberScrollState() }
     if (list && access.route != null) {
         Column(Modifier.padding(start = 12.dp, end = 28.dp, top = 10.dp, bottom = 7.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            VpsButton({ edit(null); error = ""; invitationEditor = true }, enabled = !busy,
+            VpsButton({ edit(null); error = ""; invitationEditor = true }, enabled = !busy && !state.invitationsPartial,
                 primary = true, modifier = Modifier.fillMaxWidth()) { Text("Новое приглашение", fontSize = 15.sp) }
             VpsButton({ run { loadClients() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("Обновить приглашения", fontSize = 15.sp)
@@ -904,11 +1015,12 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
     }
     Column(Modifier.fillMaxWidth().vpsScroll(scroll).padding(horizontal = 12.dp, vertical = if (list) 0.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (list) 0.dp else 12.dp)) {
-        if (access.route != null) when (visibleTab) {
+        when (visibleTab) {
             0 -> {
                 if (!invitationEditor) {
-                    if (state.notice.isNotEmpty()) VpsHint(state.notice)
-                    state.savedAttempt?.let { saved ->
+                    if (state.invitationsPartial) VpsWarning("Не все приглашения получены. Показаны подтверждённые данные. Изменения временно недоступны. Закреплённый вход сохранён.")
+                    else if (state.notice.isNotEmpty()) VpsHint(state.notice)
+                    state.savedAttempt?.takeUnless { state.invitationsPartial }?.let { saved ->
                         val params = saved.getJSONObject("params")
                         VpsButton({
                             edit(null)
@@ -931,8 +1043,10 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         "   Транзит · " + (usage?.metric("transit") ?: "Нет данных"))
                     if (clients?.isEmpty() == true && !busy) VpsHint("Пока нет приглашений")
                     clients.orEmpty().forEachIndexed { index, row ->
+                        val classified = !access.accessV1 || row.has("protocol") && row.has("revision")
                         InvitationRow(row, green = index % 2 == 0,
-                            enabled = !busy && !row.has("name_unavailable") && (!row.isOwnAccess(access.clientId) || row.peerIp != null)) {
+                            enabled = !busy && !state.invitationsPartial && classified && !row.has("name_unavailable") &&
+                                (!row.isOwnAccess(access.clientId) || row.peerIp != null), classified = classified) {
                             edit(row)
                             error = ""
                             invitationEditor = true
@@ -1523,46 +1637,58 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                 }
             }
             4 -> {
+                val portsEditable = !state.portsPartial && !state.portsStale && !busy
+                val throughMirror = when (val owner = access.route) {
+                    is AdministrationRoute.Ssh -> owner.endpoint.adminMirrorId != null
+                    is AdministrationRoute.Direct -> card.grants.any { it.id == owner.target.profileId && (it.pinned || it.adminMirrorId != null) }
+                    is AdministrationRoute.Vpn -> card.grants.any { it.id == owner.target.profileId && (it.pinned || it.adminMirrorId != null) }
+                    null -> false
+                }
                 VpsPanel {
                     VpsTitle("Управляющие порты UDP")
+                    if (state.portsStale) VpsWarning("Показано последнее подтверждённое состояние. Проверьте диапазон повторно.")
+                    else if (state.portsPartial) VpsWarning("Получена только часть портов. Показаны подтверждённые данные. Изменения временно недоступны.")
                     val original = controlPorts
                     if (original != null) {
                         var checkedRange by remember(original, firstPort, lastPort, access.route) { mutableStateOf(false) }
                         val range = original.getJSONArray("control_ports")
                         VpsHint("Сейчас ${range.getInt(0)}–${range.getInt(1)} · для сеансов используются свободные порты вне этого диапазона.")
-                        VpsInput("Первый порт", firstPort, !busy) { firstPort = it.take(5) }
+                        VpsInput("Первый порт", firstPort, portsEditable && !throughMirror) { firstPort = it.take(5) }
                         VpsHint("От 1024")
-                        VpsInput("Последний порт", lastPort, !busy) { lastPort = it.take(5) }
+                        VpsInput("Последний порт", lastPort, portsEditable && !throughMirror) { lastPort = it.take(5) }
                         VpsHint("До 65535 · минимум три порта")
                         VpsButton({ run {
                             val checked = controller.request("control_ports", "check", portFields())
                             details = "Диапазон доступен. Резерв для сеансов ${checked.getInt("available")}."
                             checkedRange = true
-                        } }, enabled = !busy, primary = true) { Text("Проверить диапазон") }
+                        } }, enabled = portsEditable && !throughMirror, primary = true) { Text("Проверить диапазон") }
                         VpsButton({
                             confirmation = "Сменить управляющие порты после проверки нового входа?" to suspend {
+                                if (state.portsPartial || state.portsStale || controlPorts !== original)
+                                    throw AdministrationError("revision_conflict")
                                 val fields = portFields().put("revision", original.getLong("revision"))
                                 val id = controller.beginControlPorts(context, fields) { pendingPorts = it }
                                 waitForPorts(id)
                             }
-                        }, enabled = !busy && checkedRange && pendingPorts == null) { Text("Сменить диапазон") }
+                        }, enabled = portsEditable && !throughMirror && checkedRange && pendingPorts == null) { Text("Сменить диапазон") }
+                        if (throughMirror) VpsHint("Проверка через зеркало недоступна. Используйте прямой доступ владельца.")
                         pendingPorts?.let { id ->
-                            VpsButton({ run { waitForPorts(id) } }, enabled = !busy) { Text("Проверить исход") }
+                            VpsButton({ run { waitForPorts(id) } }, enabled = !busy && !state.portsStale) { Text("Проверить исход") }
                         }
                         packageId?.let { id ->
                             if (card.profiles.isNotEmpty()) {
-                                VpsButton({ run { applyPortPackage(id) } }, enabled = !busy) { Text("Обновить профили") }
+                                VpsButton({ run { applyPortPackage(id) } }, enabled = portsEditable) { Text("Обновить профили") }
                             }
                             VpsButton({ run {
                                 exportPackage = readPortPackage(id)
                                 savePorts.launch("miga-control-ports.miga-ports")
-                            } }, enabled = !busy) { Text("Сохранить пакет") }
+                            } }, enabled = !busy && !state.portsStale) { Text("Сохранить пакет") }
                         }
                     }
                     if (details.isNotEmpty()) Text(details)
                     VpsButton({ run { readPorts() } }, enabled = !busy) { Text("Обновить диапазон") }
                 }
-                PortUpdateImport(model, card = card)
+                PortUpdateImport(model, card = card, locked = !portsEditable || state.invitationsPartial)
                 if (access.accessV1) state.awgPorts?.let { current ->
                     var v2 by remember(current) { mutableStateOf(current.v2.toString()) }
                     var v31 by remember(current) { mutableStateOf(current.v31.toString()) }
@@ -1570,14 +1696,14 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     VpsPanel {
                         VpsTitle("Порты AmneziaWG")
                         VpsHint("Сейчас 2.0 — ${current.v2}, 3.1 — ${current.v31}")
-                        VpsInput("AmneziaWG 2.0", v2, !busy) { v2 = it.take(5) }
-                        VpsInput("AmneziaWG 3.1", v31, !busy) { v31 = it.take(5) }
+                        VpsInput("AmneziaWG 2.0", v2, portsEditable) { v2 = it.take(5) }
+                        VpsInput("AmneziaWG 3.1", v31, portsEditable) { v31 = it.take(5) }
                         VpsButton({ run {
                             val desired = AwgPorts(v2.toIntOrNull() ?: 0, v31.toIntOrNull() ?: 0)
                             val result = controller.accessCommand("check_ports", desired.params(), false)
                             check(AwgPorts.read(result) == desired)
                             proposal = desired to result
-                        } }, enabled = !busy && (v2.toIntOrNull() != current.v2 || v31.toIntOrNull() != current.v31)) {
+                        } }, enabled = portsEditable && (v2.toIntOrNull() != current.v2 || v31.toIntOrNull() != current.v31)) {
                             Text("Применить")
                         }
                     }
@@ -1586,9 +1712,11 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                         AlertDialog(onDismissRequest = { proposal = null }, title = { Text("Изменить порты AmneziaWG?") },
                             text = { Text("2.0 — ${current.v2} → ${next.v2}\n3.1 — ${current.v31} → ${next.v31}\n" +
                                 "$affected. Прямые приглашения и файлы .conf со старым портом могут перестать работать. В MIGA выдайте новое приглашение или перевыпустите конфигурацию нужного роутера. Подключения через зеркало сохранятся.") },
-                            confirmButton = { TextButton({
+                            confirmButton = { TextButton(enabled = portsEditable, onClick = {
                                 proposal = null
                                 run {
+                                    if (latestAccess.route != access.route || state.portsPartial || state.portsStale || state.awgPorts != current)
+                                        throw AdministrationError("admin_route_changed")
                                     val fields = next.params(current)
                                     (impact.opt("impact_token") as? String)?.let { fields.put("expected_impact", it) }
                                     try {
@@ -1615,6 +1743,8 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                     VpsTitle("Настройки службы")
                     if (dirty) Text("Есть несохранённые изменения")
                     val original = settings
+                    val legacy = access.legacySsh
+                    if (legacy != null) VpsHint("Параметры доступны по SSH. Применение перезапустит службу.")
                     if (original != null) {
                         VpsInput("Сервер DNS (IPv4)", dns, !busy) { dns = it }
                         VpsHint("Например, 1.1.1.1")
@@ -1627,25 +1757,43 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
                                 }
                             }
                         }
-                        VpsInput("Максимум сеансов", maxSessions, !busy) { maxSessions = it }
-                        VpsHint("От 1 до 512 · общий лимит сервера")
-                        VpsButton(onClick = { run {
-                            if (dns.trim().split('.').let { parts -> parts.size != 4 ||
+                        if (legacy == null) {
+                            VpsInput("Максимум сеансов", maxSessions, !busy) { maxSessions = it }
+                            VpsHint("От 1 до 512 · общий лимит сервера")
+                        }
+                        suspend fun saveSettings() {
+                            if (settings !== original) throw AdministrationError("revision_conflict")
+                            val newDns = dns.trim()
+                            if (newDns != original.getString("dns_server") && (legacy == null || newDns.isNotEmpty()) && newDns.split('.').let { parts -> parts.size != 4 ||
                                 parts.any { part -> part.toIntOrNull()?.let { it !in 0..255 || it.toString() != part } != false } })
                                 throw AdministrationError("invalid_dns_server")
-                            val count = maxSessions.toIntOrNull()?.takeIf { it in 1..512 }
-                                ?: throw AdministrationError("invalid_limit")
-                            val fields = JSONObject().put("revision", original.getLong("revision"))
-                            if (dns.trim() != original.getString("dns_server")) fields.put("dns_server", dns.trim())
+                            val fields = JSONObject()
+                            if (newDns != original.getString("dns_server")) fields.put("dns_server", newDns)
                             if (log != original.getString("log_level")) fields.put("log_level", log)
-                            if (count != original.getInt("max_sessions")) fields.put("max_sessions", count)
-                            if (fields.length() > 1) {
-                                applySettings(controller.request("settings", "set", fields, true))
+                            val owner = access.route ?: legacy ?: throw AdministrationError("admin_route_changed")
+                            if (latestAccess.route != access.route || latestAccess.legacySsh != legacy || !liveRoute(owner))
+                                throw AdministrationError("admin_route_changed")
+                            if (legacy == null) {
+                                val count = maxSessions.toIntOrNull()?.takeIf { it in 1..512 }
+                                    ?: throw AdministrationError("invalid_limit")
+                                if (count != original.getInt("max_sessions")) fields.put("max_sessions", count)
+                            }
+                            if (fields.length() == 0) return
+                            val reply = if (legacy != null) {
+                                fields.put("baseline", original.getString("legacy_baseline"))
+                                legacy.connection.legacySettings(legacy.identity, fields) { liveRoute(legacy) && latestAccess.legacySsh == legacy }
+                            } else controller.request("settings", "set", fields.put("revision", original.getLong("revision")), true, route = owner)
+                            if (liveRoute(owner) && (latestAccess.route ?: latestAccess.legacySsh) == owner) {
+                                applySettings(reply)
                                 details = "Настройки применены и сохранены."
                             }
-                        } }, enabled = !busy, primary = true) { Text("Сохранить") }
+                        }
+                        VpsButton(onClick = {
+                            if (legacy == null) run { saveSettings() }
+                            else confirmation = "Применить настройки и перезапустить службу MIGA? Сеансы прервутся." to suspend { saveSettings() }
+                        }, enabled = !busy && dirty, primary = true) { Text("Сохранить") }
                     }
-                    VpsButton({ leave { run { applySettings(controller.request("settings", "get")) } } }, enabled = !busy) {
+                    VpsButton({ leave { run { readSettings() } } }, enabled = !busy) {
                         Text("Обновить настройки")
                     }
                     if (details.isNotEmpty()) Text(details)
@@ -1659,7 +1807,14 @@ internal fun ServerAdministrationScreen(card: AdministrationCard, access: Admini
         fun dismiss() { confirmation = null; actionLabel = null }
         AlertDialog(onDismissRequest = ::dismiss, title = if (caption == null) null else { { Text("$caption?") } },
             text = { Text(message, modifier = Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton({ dismiss(); run(action) }) { Text(caption ?: "Подтвердить") } },
+            confirmButton = { TextButton({
+                dismiss()
+                run {
+                    val owner = access.route ?: access.legacySsh ?: throw AdministrationError("admin_route_changed")
+                    if (latestAccess != access || !liveRoute(owner)) throw AdministrationError("admin_route_changed")
+                    action()
+                }
+            }) { Text(caption ?: "Подтвердить") } },
             dismissButton = { TextButton(::dismiss) { Text("Отмена") } })
     }
     val router = config
@@ -1728,13 +1883,14 @@ internal class VpsStatus(private val controller: ProfileAdministration, private 
     }
 }
 
-internal enum class VpsSection { VPN, SITE, REMOVE }
+internal enum class VpsSection { VPN, REMOVE }
 
 @Composable
 internal fun ServerActions(card: AdministrationCard, access: AdministrationAccess, model: MigaViewModel,
                            controller: ProfileAdministration, status: VpsStatus, section: VpsSection,
                            isCurrent: (AdministrationRoute) -> Boolean) {
     val current by rememberUpdatedState(isCurrent)
+    val latestAccess by rememberUpdatedState(access)
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     val route = access.route ?: return
@@ -1742,7 +1898,11 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
     var title by remember(access.route) { mutableStateOf("") }
     val context = LocalContext.current
     val journal = remember { context.getSharedPreferences("admin_restarts", 0) }
-    var previous by remember(card.id) { mutableStateOf(journal.getString(card.id, null)) }
+    val restartKey = route.operationTarget.publicKey
+    val legacyKeys = (card.grants.map { route.operationTarget.copy(host = it.address).cardId } + card.id).distinct()
+    var previous by remember(restartKey, legacyKeys) {
+        mutableStateOf(journal.getString(restartKey, null) ?: legacyKeys.firstNotNullOfOrNull { journal.getString(it, null) })
+    }
     var restart by remember(access.route) { mutableStateOf(false) }
     fun inspect(label: String, action: suspend () -> String) {
         if (busy) return
@@ -1761,28 +1921,34 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
         if (route !is AdministrationRoute.Ssh) {
             if (previous != null) VpsButton({
                 inspect("Перезапуск MIGA") {
-                    val original = previous ?: throw AdministrationError("admin_route_changed")
+                    val saved = previous ?: throw AdministrationError("admin_route_changed")
+                    val receipt = runCatching { JSONObject(saved) }.getOrNull()
+                    if (receipt != null && receipt.getString("binding") != route.commandBinding)
+                        throw AdministrationError("admin_retry_mismatch")
+                    val original = receipt?.getString("instance") ?: saved
                     val reply = try {
                         kotlinx.coroutines.withTimeoutOrNull(20_000L) {
-                            controller.request("server", "status")
+                            controller.request("server", "status", route = route)
                         }
                     } catch (error: CancellationException) {
                         // A cancelled request must not silence the still-open card.
                         if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != true) throw error
                         null
                     } ?: throw AdministrationError("admin_response_unavailable")
-                    if (!current(route) || journal.getString(card.id, null) != original)
+                    if (!current(route) || latestAccess.route != route || previous != saved)
                         throw AdministrationError("admin_route_changed")
                     if (reply.optBoolean("running") && reply.getString("instance_id").isNotBlank() &&
                         reply.getString("instance_id") != original) {
-                        journal.edit().remove(card.id).apply()
+                        val edit = journal.edit().remove(restartKey)
+                        legacyKeys.filter { journal.getString(it, null) == saved }.forEach(edit::remove)
+                        check(edit.commit())
                         previous = null
                         status.refresh()
                         "MIGA запущена с новым идентификатором процесса."
                     } else "Перезапуск не подтверждён. Проверьте состояние через SSH."
                 }
-            }, enabled = !busy) { Text("Проверить результат перезапуска") }
-            else if (access.restart) VpsButton({ restart = true }, enabled = !busy) { Text("Перезапустить MIGA") }
+            }, enabled = !busy) { Text("Получить результат") }
+            else VpsButton({ restart = true }, enabled = !busy && access.restart) { Text("Перезапустить MIGA") }
         }
         if (access.vpnControl && overview != null) VpsButton({ confirm = overview },
             enabled = !busy && !status.busy, primary = overview.paused) {
@@ -1793,22 +1959,14 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
                 title = { Text(original.command + "?") },
                 text = { Text(if (original.paused) "VPN снова начнёт принимать подключения."
                     else "Трафик VPN приостановится, сеансы прервутся. Управление останется доступно.") },
-                confirmButton = { TextButton(enabled = !status.busy && status.value?.paused == original.paused,
+                confirmButton = { TextButton(enabled = !status.busy && status.value == original,
                     onClick = {
                         confirm = null
-                        scope.launch { status.refresh(if (original.paused) "start" else "pause") }
+                        if (latestAccess == access && current(route)) scope.launch {
+                            status.refresh(if (original.paused) "start" else "pause")
+                        }
                     }) { Text("Подтвердить") } },
                 dismissButton = { TextButton({ confirm = null }, modifier = safeDialogFocus()) { Text("Отмена") } })
-        }
-    }
-    if (section == VpsSection.SITE) {
-        VpsItem("Сайт загрузок", if (access.siteStatus) "Состояние сайта" else "Для управления сайтом подключитесь по SSH",
-            "↗", enabled = access.siteStatus && !busy) {
-            inspect("Сайт загрузок") {
-                val site = controller.request("site", "status")
-                val status = if (site.getBoolean("enabled")) "Включён" else "Отключён"
-                "$status · ${site.optString("origin")}\nРежим ${site.optString("mode")} · канал ${site.optString("channel")}\nВерсия ${site.optString("revision")}\nДля настройки и публикации подключитесь по SSH."
-            }
         }
     }
     if (section == VpsSection.REMOVE && route !is AdministrationRoute.Ssh) VariantPanel {
@@ -1816,7 +1974,8 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
         var plan by remember(access.route) { mutableStateOf<FullRemovalPlan?>(null) }
         VariantRow("Полностью удалить MIGA с VPS",
             if (access.removalPreview) "Показать план" else "Сервер не поддерживает план по приглашению. Подключитесь по SSH.",
-            destructive = true, enabled = access.removalPreview && !busy && !model.removalBusy.value) {
+            destructive = true, enabled = access.removalPreview && !busy && !model.removalBusy.value &&
+                !model.administrationReadIncomplete(card.identity)) {
             val selected = access.route ?: return@VariantRow
             scope.launch {
                 busy = true
@@ -1847,7 +2006,7 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
                     if (access.removalReceipt) TextButton(enabled = agreed, onClick = {
                         if (!reviewed) reviewed = true
                         else {
-                            val route = access.route ?: return@TextButton
+                            if (latestAccess != access || !current(route) || model.administrationReadIncomplete(card.identity)) return@TextButton
                             plan = null
                             model.removeServer(card, selected, route) { current(route) }
                         }
@@ -1861,10 +2020,15 @@ internal fun ServerActions(card: AdministrationCard, access: AdministrationAcces
         confirmButton = { TextButton({
             restart = false
             inspect("Перезапуск MIGA") {
-                val instance = controller.request("server", "status").getString("instance_id")
-                check(instance.isNotBlank() && journal.edit().putString(card.id, instance).commit())
-                previous = instance
-                val reply = controller.request("server", "restart", mutation = true)
+                if (latestAccess != access || !current(route) || previous != null)
+                    throw AdministrationError("admin_route_changed")
+                val instance = controller.request("server", "status", route = route).getString("instance_id")
+                if (latestAccess != access || !current(route) || previous != null)
+                    throw AdministrationError("admin_route_changed")
+                val receipt = JSONObject().put("binding", route.commandBinding).put("instance", instance).toString()
+                check(instance.isNotBlank() && journal.edit().putString(restartKey, receipt).commit())
+                previous = receipt
+                val reply = controller.request("server", "restart", mutation = true, route = route)
                 check(reply.getBoolean("accepted") && reply.getString("instance_id") == instance)
                 "Запрос принят. Подключитесь повторно и проверьте результат."
             }

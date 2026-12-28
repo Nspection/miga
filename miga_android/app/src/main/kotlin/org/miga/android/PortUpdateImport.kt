@@ -62,14 +62,15 @@ internal fun PortUpdateImport(model: MigaViewModel, local: Boolean = false,
     }
     if (local) VpsButton(::chooseUpdate, enabled = !busy && !locked) {
         Text("Импорт обновления портов")
-    } else TextButton(enabled = !busy, onClick = ::chooseUpdate) { Text("Импорт обновления портов") }
+    } else TextButton(enabled = !busy && !locked, onClick = ::chooseUpdate) { Text("Импорт обновления портов") }
     if (message.isNotEmpty()) Text(message)
     portsImport?.let { (update, targets) ->
         AlertDialog(onDismissRequest = { portsImport = null }, title = { Text("Подписанное обновление портов") },
             text = { Text(update.host + " · UDP " + update.oldFirst + "–" + update.oldLast + " → " + update.first + "–" + update.last) },
             confirmButton = { Column {
                 portImportTargets(targets, card).forEach { target ->
-                    TextButton(enabled = !busy, onClick = {
+                    TextButton(enabled = !busy && !locked, onClick = {
+                        if (locked || model.administrationReadIncomplete(card?.identity)) return@TextButton
                         busy = true
                         scope.launch {
                             try {

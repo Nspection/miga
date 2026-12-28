@@ -13,6 +13,8 @@ namespace MIGA_Agent.Views.Dialogs;
 internal sealed class ServerControlPortsWindow : Window
 {
     private readonly ISshManager ssh;
+    private readonly Func<Task>? verifyBinding;
+    private Window DialogOwner => Window.GetWindow((DependencyObject)current) ?? this;
     private readonly ComboBox mode = new() { ItemsSource = new[] { "По умолчанию (10000–15000)", "Один порт", "Диапазон" } };
     private readonly TextBox start = new() { MaxLength = 5, MinWidth = 130 };
     private readonly TextBox end = new() { MaxLength = 5, MinWidth = 130 };
@@ -32,9 +34,10 @@ internal sealed class ServerControlPortsWindow : Window
 
     internal bool ApplyAttempted { get; private set; }
 
-    internal ServerControlPortsWindow(ISshManager manager, string server)
+    internal ServerControlPortsWindow(ISshManager manager, string server, Func<Task>? verifyBinding = null)
     {
         ssh = manager;
+        this.verifyBinding = verifyBinding;
         Title = "Порты службы — " + server;
         Width = 560;
         SizeToContent = SizeToContent.Height;
@@ -73,7 +76,9 @@ internal sealed class ServerControlPortsWindow : Window
         export.Click += async (_, _) => await ExportAsync();
         close.Click += (_, _) => Close();
         Closing += (_, args) => args.Cancel = busy;
-        Loaded += async (_, _) => await LoadAsync();
+        RoutedEventHandler? initialize = null;
+        initialize = async (_, _) => { pane.Loaded -= initialize; await LoadAsync(); };
+        pane.Loaded += initialize;
         UpdateButtons();
     }
 
@@ -116,7 +121,11 @@ internal sealed class ServerControlPortsWindow : Window
         var progress = notifications.ShowProgress(title);
         notifications.UpdateProgress(progress, title, message);
         UpdateButtons();
-        try { await work(); }
+        try
+        {
+            if (verifyBinding != null) await verifyBinding();
+            await work();
+        }
         catch (Exception error)
         {
             checkedRange = null;
@@ -199,7 +208,7 @@ internal sealed class ServerControlPortsWindow : Window
     private async Task ApplyAsync()
     {
         if (checkedRange is not { } ports || loaded is not { Active: false, CanChange: true } selected) return;
-        if (!MessageDialog.Confirm(this, $"Изменить управляющие порты на UDP {ports}?\n\n" +
+        if (!MessageDialog.Confirm(DialogOwner, $"Изменить управляющие порты на UDP {ports}?\n\n" +
             "Служба останется остановленной. Существующие профили используют прежний диапазон. " +
             "Перед запуском сохраните пакет обновления портов и передайте его владельцам профилей. " +
             "Пакет сохранит идентификаторы, ключи и правила профилей.\n\nПроверки с сервера и из Windows доступны отдельно после запуска.",
@@ -274,7 +283,7 @@ internal sealed class ServerControlPortsWindow : Window
         if (update is not { ValueKind: JsonValueKind.Object } package) return;
         var picker = new SaveFileDialog { FileName = "miga-control-ports.miga-ports", DefaultExt = ".miga-ports",
             Filter = "Обновление портов MIGA (*.miga-ports)|*.miga-ports" };
-        if (picker.ShowDialog(this) != true) return;
+        if (picker.ShowDialog(DialogOwner) != true) return;
         await WithStatusAsync("Сохраняем пакет…", async () =>
         {
             await File.WriteAllTextAsync(picker.FileName, package.GetRawText() + "\n");

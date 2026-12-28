@@ -119,21 +119,36 @@ class RouterExportTest {
         assertEquals(7, result.rows.last().getInt("revision"))
     }
 
-    @Test fun repeatedExpiryStopsAndOtherErrorsAreNotRetried() = runBlocking {
+    @Test fun repeatedExpiryAndDeniedRouteListPreserveConfirmedInvitations() = runBlocking {
         for (code in listOf("snapshot_expired", "permission_denied")) {
             var count = 0
-            val failure = runCatching {
-                readInvitationSnapshot(true, { emptyList() }) { op, _ ->
-                    if (op == "status") JSONObject().put("snapshot_v1", true).put("snapshot", "token")
-                    else {
-                        count++
-                        throw AdministrationError(code)
-                    }
+            val original = JSONObject().put("id", "ordinary")
+            val result = readInvitationSnapshot(true, { listOf(original) }) { op, _ ->
+                if (op == "status") JSONObject().put("snapshot_v1", true).put("snapshot", "token")
+                else {
+                    count++
+                    throw AdministrationError(code)
                 }
-            }.exceptionOrNull()
-            assertEquals(code, (failure as? AdministrationError)?.code)
+            }
+            assertEquals(listOf(original), result.rows)
+            assertEquals(false, result.complete)
             assertEquals(if (code == "snapshot_expired") 2 else 1, count)
         }
+    }
+
+    @Test fun partialSecondPageNeverPublishesUnconfirmedRoutes() = runBlocking {
+        val original = JSONObject().put("id", "ordinary")
+        val result = readInvitationSnapshot(true, { listOf(original) }) { op, query ->
+            when {
+                op == "status" -> JSONObject().put("snapshot_v1", true).put("snapshot", "token")
+                query.has("after") -> throw AdministrationError("admin_timeout")
+                else -> JSONObject().put("snapshot", "token").put("next", "route")
+                    .put("rows", org.json.JSONArray().put(JSONObject().put("id", "route")))
+            }
+        }
+        assertEquals(listOf(original), result.rows)
+        assertEquals(false, result.complete)
+        assertEquals("token", result.status?.getString("snapshot"))
     }
 
     @Test fun lateResultCannotRevealSecretAfterTabChangeOrRevocation() {

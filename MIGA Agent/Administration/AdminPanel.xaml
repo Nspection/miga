@@ -238,20 +238,10 @@
                     <WrapPanel IsEnabled="{Binding IsAvailable}" Margin="0,12,0,-8">
                       <Button Content="{Binding DirectSessionAction}" Click="ToggleDirectAdmin_Click" Style="{StaticResource VpsButton}"
                               Visibility="{Binding ShowDirectSession, Converter={StaticResource ShowWhenAuthorized}}"/>
-                      <Button Content="Проверить состояние" Click="CheckStatus_Click" Style="{StaticResource VpsButton}"
-                              Visibility="{Binding ShowDashboard, Converter={StaticResource ShowWhenAuthorized}}"/>
                       <Button Content="Проверить состояние" Command="{Binding SshActionServer.CheckCardStatusCommand}"
                               Style="{StaticResource VpsButton}" Visibility="{Binding ShowInstallation, Converter={StaticResource ShowWhenAuthorized}}"/>
                       <Button Content="Удалить из администрирования" Click="ForgetCard_Click" Style="{StaticResource VpsButton}" Foreground="{DynamicResource SiteBadIcon}"/>
                     </WrapPanel>
-                    <StackPanel Visibility="{Binding HasPending, Converter={StaticResource ShowWhenAuthorized}}">
-                      <TextBlock Text="{Binding PendingStatus}" Style="{StaticResource VpsHint}"/>
-                      <WrapPanel IsEnabled="{Binding IsAvailable}">
-                        <Button Content="{Binding PendingAction}" Click="CheckAdminOutcome_Click" Style="{StaticResource VpsButton}"/>
-                        <Button Content="Следующая операция" Click="NextAdminOutcome_Click" Style="{StaticResource VpsButton}"
-                                Visibility="{Binding HasSeveralPending, Converter={StaticResource ShowWhenAuthorized}}"/>
-                      </WrapPanel>
-                    </StackPanel>
                   </StackPanel>
                 </Border>
                 <Grid SizeChanged="VpsCards_SizeChanged" IsEnabled="{Binding IsAvailable}">
@@ -269,13 +259,13 @@
                                 Background="{DynamicResource SiteAccent}" Foreground="{DynamicResource SiteOnAccent}"
                                 HorizontalAlignment="Stretch" Margin="0"
                                 Visibility="{Binding OfferImport, Converter={StaticResource ShowWhenAuthorized}}"/>
-                      <StackPanel Visibility="{Binding ShowDashboard, Converter={StaticResource ShowWhenAuthorized}}">
-                      <Button Content="Управление сервером" CommandParameter="☷" Tag="clients" Click="OpenAdminSection_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,12"
+                      <StackPanel>
+                      <Button Content="Приглашения и настройки" CommandParameter="☷" Tag="clients" Click="OpenAdminSection_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,12"
                               ToolTip="Приглашения, Сеансы, Проверка, Настройки, Порты"/>
-                      <Button Content="Управление VPN" CommandParameter="↻" Tag="vpn" Click="OpenVpn_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,12"
+                      <Button Content="Служба MIGA" CommandParameter="↻" Tag="vpn" Click="OpenVpn_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,12"
                               ToolTip="Состояние, запуск и обслуживание"/>
-                      <Button Content="Сайт загрузок" CommandParameter="↗" Tag="site_status" Click="OpenSite_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36" Margin="0,0,0,0"
-                              ToolTip="HTTPS и публикации" IsEnabled="{Binding SiteAvailable}"/>
+                      <Button Content="Сайт загрузок" CommandParameter="↗" Tag="site_status" Click="OpenSite_Click" Style="{StaticResource VpsQuickButton}" HorizontalAlignment="Stretch" MinHeight="36"
+                              ToolTip="HTTPS и публикации"/>
                       </StackPanel>
                     </StackPanel>
                   </Border>
@@ -294,11 +284,6 @@
                         <Button Content="Реквизиты SSH" Click="EditOwner_Click" Style="{StaticResource VpsButton}"/>
                       </WrapPanel>
 
-                <Button DataContext="{Binding SshActionServer}" Content="Переустановить службу…" Command="{Binding ReinstallFoundCommand}"
-                        Visibility="{Binding CanReinstallFound, Converter={StaticResource ShowWhenAuthorized}, FallbackValue=Collapsed}" Padding="12,6" Margin="0,0,8,0"/>
-                <Button Content="Сайт загрузок…" Click="OpenSite_Click" Tag="ssh"
-                        Visibility="{Binding ShowFallbackSite, Converter={StaticResource ShowWhenAuthorized}, FallbackValue=Collapsed}" IsEnabled="{Binding SshActionServer.IsNotBusy}"
-                        ToolTip="Управление сайтом владельца по SSH" Padding="12,6" Margin="0,0,8,0"/>
                     </StackPanel>
                   </Border>
                 </Grid>
@@ -323,88 +308,6 @@
                     </WrapPanel>
                       <TextBlock Text="При замене приглашения администратора VPN и маршруты сохранятся." Style="{StaticResource VpsHint}"
                                  Visibility="{Binding HasProfile, Converter={StaticResource ShowWhenAuthorized}}"/>
-                    <StackPanel Visibility="{Binding ShowFallbackTools, Converter={StaticResource ShowWhenAuthorized}}">
-                  <WrapPanel>
-                    <Button Content="Приглашения" Tag="clients" Click="OpenAdminSection_Click" Style="{StaticResource VpsButton}"/>
-                    <Button Content="Проверка" Tag="diagnostics" Click="OpenAdminSection_Click" Style="{StaticResource VpsButton}"/>
-                    <Button Content="Порты" Tag="ports" Click="OpenAdminSection_Click" Style="{StaticResource VpsButton}"/>
-                  </WrapPanel>
-                    </StackPanel>
-                    <StackPanel DataContext="{Binding Ssh}" IsEnabled="{Binding IsNotBusy}">
-              <StackPanel Visibility="{Binding DataContext.LegacyActions, RelativeSource={RelativeSource AncestorType=ScrollViewer}, FallbackValue=Collapsed, Converter={StaticResource ShowWhenAuthorized}}">
-              <WrapPanel Margin="0,0,0,8" Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}}">
-                <Button Content="Приглашения" Command="{Binding ManageClientsCommand}" Padding="12,6" Margin="0,0,8,0"/>
-                <Button Content="Диагностика сервера" Command="{Binding OpenDiagnosticsCommand}" Padding="12,6"/>
-              </WrapPanel>
-              <Expander Header="Технические настройки" Margin="0,0,0,8" Visibility="{Binding ShowVpsActions, Converter={StaticResource ShowWhenAuthorized}}">
-                <Button Content="Порты службы…" Command="{Binding OpenControlPortsCommand}" HorizontalAlignment="Left" Padding="12,6" Margin="0,6,0,6"/>
-              </Expander>
-              </StackPanel>
-              <GroupBox Header="Настройки службы">
-                <GroupBox.Style>
-                  <Style TargetType="GroupBox" BasedOn="{StaticResource {x:Type GroupBox}}">
-                    <Setter Property="Visibility" Value="Collapsed"/>
-                    <Style.Triggers>
-                      <MultiDataTrigger>
-                        <MultiDataTrigger.Conditions>
-                          <Condition Binding="{Binding CanManageInstalled}" Value="True"/>
-                          <Condition Binding="{Binding DataContext.ShowLegacySshSettings, RelativeSource={RelativeSource AncestorType=ScrollViewer}, FallbackValue=False}" Value="True"/>
-                        </MultiDataTrigger.Conditions>
-                        <Setter Property="Visibility" Value="Visible"/>
-                      </MultiDataTrigger>
-                    </Style.Triggers>
-                  </Style>
-                </GroupBox.Style>
-                <StackPanel Margin="10">
-                  <StackPanel.Style>
-                    <Style TargetType="StackPanel">
-                      <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
-                      <Style.Triggers>
-                        <Trigger Property="IsEnabled" Value="False">
-                          <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
-                        </Trigger>
-                      </Style.Triggers>
-                    </Style>
-                  </StackPanel.Style>
-                  <Grid Margin="0,0,0,8">
-                    <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="188"/>
-                      <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Margin="0,0,12,0">
-                      <TextBlock Text="Уровень журналирования"/>
-                      <ComboBox ItemsSource="{Binding LogLevels}" SelectedItem="{Binding ServerLogLevel}" Margin="0,4,0,0"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="1">
-                      <TextBlock Text="DNS-сервер"/>
-                      <TextBox Text="{Binding DnsServer, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,0" MaxWidth="280" HorizontalAlignment="Left" MinWidth="180"/>
-                    </StackPanel>
-                  </Grid>
-
-                  <Button Content="Применить настройки службы" Click="ApplyCardLegacySettings_Click" HorizontalAlignment="Left" Padding="12,6"/>
-                </StackPanel>
-              </GroupBox>
-                    </StackPanel>
-                    <StackPanel Visibility="{Binding OfferRemoval, Converter={StaticResource ShowWhenAuthorized}}">
-                      <Border Background="{DynamicResource SiteBad}" BorderBrush="{DynamicResource SiteBadLine}" BorderThickness="1"
-                              CornerRadius="12" Padding="15" Margin="0,12,0,0">
-                        <StackPanel>
-                          <TextBlock Text="Полное удаление MIGA" Foreground="{DynamicResource SiteBadIcon}" FontSize="15"
-                                     FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,5"
-                                     AutomationProperties.HeadingLevel="Level3"/>
-                          <TextBlock Text="{Binding RemovalHint}" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,9"/>
-                          <Button Content="Полностью удалить MIGA с VPS" Command="{Binding SshActionServer.RemoveFromVpsCommand}"
-                                  Visibility="{Binding CanRemoveViaSsh, Converter={StaticResource ShowWhenAuthorized}}"
-                                  Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" Margin="0" Foreground="{DynamicResource SiteBadIcon}"/>
-                          <Button Content="Полностью удалить MIGA с VPS" Click="RemoveByInvitation_Click"
-                                  Visibility="{Binding CanRemoveByInvitation, Converter={StaticResource ShowWhenAuthorized}}"
-                                  Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" Margin="0" Foreground="{DynamicResource SiteBadIcon}"/>
-                          <Button Content="План полного удаления…" Tag="removal_preview" Click="ReadAdminSummary_Click"
-                                  Visibility="{Binding ShowRemovalPlan, Converter={StaticResource ShowWhenAuthorized}}"
-                                  Style="{StaticResource VpsButton}" HorizontalAlignment="Stretch" Margin="0"/>
-                        </StackPanel>
-                      </Border>
-                    </StackPanel>
                   </StackPanel>
                 </Expander>
               </StackPanel>
@@ -511,16 +414,64 @@
             <ListView x:Name="VpsTable" AutomationProperties.Name="Управляемые серверы" MouseDoubleClick="VpsTable_DoubleClick"
                       HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="0"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="False">
+              <ListView.Template>
+                <ControlTemplate TargetType="ListView">
+                  <ScrollViewer Focusable="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer.Template>
+                      <ControlTemplate TargetType="ScrollViewer">
+                        <Grid>
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition/>
+                            <ColumnDefinition Width="Auto"/>
+                          </Grid.ColumnDefinitions>
+                          <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Content="{TemplateBinding Content}"
+                                                  ContentTemplate="{TemplateBinding ContentTemplate}"/>
+                          <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" Minimum="0" Orientation="Vertical"
+                                     Width="{DynamicResource {x:Static SystemParameters.VerticalScrollBarWidthKey}}"
+                                     Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                                     Value="{Binding VerticalOffset, RelativeSource={RelativeSource TemplatedParent}, Mode=OneWay}"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="ScrollableHeight" Value="0">
+                            <Setter TargetName="PART_VerticalScrollBar" Property="Visibility" Value="Hidden"/>
+                          </Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </ScrollViewer.Template>
+                    <ItemsPresenter/>
+                  </ScrollViewer>
+                </ControlTemplate>
+              </ListView.Template>
               <ListView.ItemContainerStyle>
                 <Style TargetType="ListViewItem">
                   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                  <Setter Property="Padding" Value="0"/>
-                  <Setter Property="Margin" Value="0"/>
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="ListViewItem">
+                        <Border x:Name="Row" Margin="0,0,6,2" Padding="4,0" BorderThickness="1" CornerRadius="8"
+                                Background="Transparent" BorderBrush="Transparent">
+                          <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource VpsTintBrush}"/>
+                          </Trigger>
+                          <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource VpsTintBrush}"/>
+                            <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource VpsOutlineBrush}"/>
+                          </Trigger>
+                          <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource SiteAccent}"/>
+                          </Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
                 </Style>
               </ListView.ItemContainerStyle>
               <ListView.ItemTemplate>
                 <DataTemplate>
-                  <Grid Margin="0,0,16,0">
+                  <Grid>
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions>
                     <StackPanel>
                       <Button Style="{StaticResource VpsLink}" Click="VpsRowSsh_Click" Content="{Binding DisplayName}"

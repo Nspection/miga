@@ -22,6 +22,80 @@ using MIGA_Agent.Views.Dialogs;
 
 internal static class AdministrationCardTests
 {
+    internal static async Task VerifyPartialInvitationsAsync()
+    {
+        const string clientId = "AAAAAAAAAAAAAAAAAAAAAA";
+        foreach (var failedPage in new[] { 1, 2 })
+        {
+            int syncCalls = 0;
+            int mutations = 0;
+            int routeCalls = 0;
+            ServerAdminRequest request = (_, scope, operation, _) => Task.FromResult((scope, operation) switch
+            {
+                ("client", "capabilities") => Json("""{"management":1,"access_v1":true}"""),
+                ("client", "list") => JsonSerializer.SerializeToElement(new[]
+                    { new { id = clientId, name = "Доступ из основного списка", limit = 3, sessions = 2, role = "user" } }),
+                ("access", "status") => Json("""{"own":2,"transit":0,"total":2,"max_sessions":64}"""),
+                ("access", "list") when ++routeCalls == failedPage => throw new IOException("route request failed"),
+                ("access", "list") => Json("""{"rows":[{"id":"abc"}],"next":"abc"}"""),
+                ("settings", "get") => Json("""{"max_sessions":64}"""),
+                _ => throw new InvalidOperationException("Unexpected command " + ++mutations)
+            });
+            var overview = new ServerClientsWindow(request, _ => Task.CompletedTask, syncLocalInvitations: _ =>
+                { syncCalls++; return Task.CompletedTask; });
+            overview.Show();
+            try
+            {
+                await RenderAsync(overview);
+                var list = Walk(overview).OfType<ListBox>().Single();
+                Require(list.Items.Count == 1 && Walk(overview).OfType<TextBlock>().Any(text =>
+                    text.Text == "Доступ из основного списка"), "partial routes hid the confirmed invitation");
+                Require(Walk(overview).OfType<TextBlock>().Any(text =>
+                    text.Text.Contains("Маршрут и права изменения не подтверждены")), "partial route was shown as direct");
+                list.SelectedIndex = 0;
+                await RenderAsync(overview);
+                Require(!Buttons(overview).Any(button => button.IsVisible && button.IsEnabled &&
+                    button.Content is "Удалить приглашение" or "Сохранить изменения" or "Отключить текущие сеансы…"),
+                    "partial routes enabled an invitation mutation");
+                Require(syncCalls == 0 && mutations == 0 && routeCalls == failedPage,
+                    "the partial snapshot triggered an authoritative operation");
+            }
+            finally { overview.Close(); }
+        }
+    }
+
+    internal static async Task VerifyPartialPortsAsync()
+    {
+        const string operationId = "0123456789abcdef0123456789abcdef";
+        bool accessFailed = true;
+        int writes = 0;
+        ServerAdminRequest request = (_, scope, operation, _) => Task.FromResult((scope, operation) switch
+        {
+            ("control_ports", "get") => JsonSerializer.SerializeToElement(new
+                { control_ports = new[] { 10000, 15000 }, revision = 1, pending_id = operationId, package_id = operationId }),
+            ("access", "ports") when accessFailed => throw new IOException("access ports request failed"),
+            ("access", "ports") => Json("""{"awg2":51820,"awg31":51821}"""),
+            _ => throw new InvalidOperationException("Unexpected command " + ++writes)
+        });
+        var ports = new OnlineControlPortsWindow(request, "192.0.2.1", null, supportsAwg: true);
+        ports.Show();
+        try
+        {
+            await RenderAsync(ports);
+            Require(Walk(ports).OfType<TextBlock>().Any(text => text.Text.Contains("10000–15000")) &&
+                Buttons(ports).Single(button => Equals(button.Content, "Сохранить пакет…")).IsEnabled &&
+                Buttons(ports).Single(button => Equals(button.Content, "Проверить исход")).IsVisible &&
+                !Buttons(ports).Single(button => Equals(button.Content, "Применить")).IsEnabled,
+                "AWG failure hid MIGA ports or opened unconfirmed writes");
+            accessFailed = false;
+            Click(Buttons(ports).Single(button => Equals(button.Content, "Обновить данные")));
+            await RenderAsync(ports);
+            Require(Walk(ports).OfType<TextBlock>().Any(text => text.Text.Contains("51820")) && writes == 0,
+                "retry did not restore the AWG read");
+        }
+        finally { ports.Close(); }
+    }
+
     internal static async Task RunAsync(string directory)
     {
         using var failure = JsonDocument.Parse("""{"ok":false,"error":"storage_write"}""");
@@ -32,6 +106,7 @@ internal static class AdministrationCardTests
                 !AdminPanel.AdministrationImportMessage(new IOException("secret")).Contains("secret"),
                 "administration must show only safe import errors");
         }
+        await VerifyPartialInvitationsAsync();
         await VerifyAdminMirrorRouteAsync(directory);
         await VerifyLocalAdministrationAsync(directory);
         await VerifyAddressRowsAsync(directory);
@@ -325,10 +400,42 @@ internal static class AdministrationCardTests
         Require(rows.Length == 3 && rows.All(row => row.HasSeparateVpn && !row.HasIdentity && !row.ShowOperations &&
             row.Profiles.Count == 0 && row.VpnAtSameHost is { HasNoSsh: true, Profiles.Count: 1 } vpn &&
             vpn.ListStatus.Contains("сохранён") && !vpn.ShowOperations), "address grouping changed authority or lost the VPN status");
-        var window = new Window { Content = panel, Width = 800, Height = 520, ShowActivated = false };
+        var window = new Window { Content = panel, Width = 800, Height = 640, ShowActivated = false };
         try
         {
+            ThemePreference.Apply(Application.Current, "Light");
             window.Show();
+            await RenderAsync(window);
+            var scrolling = Walk(list).OfType<ScrollViewer>().First();
+            var scrollbar = (ScrollBar)scrolling.Template.FindName("PART_VerticalScrollBar", scrolling);
+            var viewport = (ScrollContentPresenter)scrolling.Template.FindName("PART_ScrollContentPresenter", scrolling);
+            list.Height = 390;
+            list.SelectedIndex = 0;
+            await RenderAsync(window);
+            var item = (ListViewItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+            var row = (Border)item.Template.FindName("Row", item);
+            var menu = Buttons(row).Single(button => Equals(button.Content, "⋯"));
+            double Edge(FrameworkElement element) => element.TranslatePoint(new Point(element.ActualWidth, 0), list).X;
+            double Bottom(FrameworkElement element) => element.TranslatePoint(new Point(0, element.ActualHeight), viewport).Y;
+            ListViewItem LastItem() => (ListViewItem)list.ItemContainerGenerator.ContainerFromIndex(rows.Length - 1);
+            double menuEdge = Edge(menu);
+            Require(scrollbar.Visibility == Visibility.Hidden && !scrollbar.IsVisible && scrolling.ScrollableHeight == 0 &&
+                Bottom(LastItem()) <= viewport.ActualHeight && row.Background != null && row.BorderBrush != null,
+                $"short VPS list displayed a scrollbar: extent {scrolling.ExtentHeight}, viewport {scrolling.ViewportHeight}");
+            UnifiedServersTests.Capture(window, "miga34-vps-list-short.png");
+            list.Height = 245;
+            await RenderAsync(window);
+            Require(scrollbar.IsVisible && Math.Abs(menuEdge - Edge(menu)) < 1 &&
+                Edge(row) < scrollbar.TranslatePoint(new Point(), list).X && Edge(menu) <= Edge(row),
+                "selected VPS row or its menu overlaps the scrollbar or shifts when it appears");
+            UnifiedServersTests.Capture(window, "miga34-vps-list-overflow.png");
+            scrolling.ScrollToEnd();
+            await RenderAsync(window);
+            Require(scrolling.VerticalOffset > 0 && Bottom(LastItem()) <= viewport.ActualHeight + 1 &&
+                LastItem().TranslatePoint(new Point(), viewport).Y >= 0, "the end of the VPS list cannot be scrolled into view");
+            UnifiedServersTests.Capture(window, "miga34-vps-list-end.png");
+            scrolling.ScrollToHome();
+            list.ClearValue(FrameworkElement.HeightProperty);
             await RenderAsync(window);
             var link = Walk(list).OfType<TextBlock>().Where(text => text.IsVisible && text.DataContext == rows[0])
                 .SelectMany(text => text.Inlines.OfType<Hyperlink>()).Single();
@@ -1072,13 +1179,13 @@ internal static class AdministrationCardTests
             foreach (var state in new[] { false, true })
             {
                 paused = state;
-                Click(Buttons(details).Single(b => b.IsVisible && Equals(b.Content, "Управление VPN")));
+                Click(Buttons(details).Single(b => b.IsVisible && Equals(b.Content, "Служба MIGA")));
                 await RenderAsync(window);
                 await RenderAsync(window);
                 var labels = Buttons(editor).Where(b => b.IsVisible).Select(b => b.Content).OfType<string>().ToArray();
                 Require(editor.IsVisible && labels.Contains(state ? "Возобновить VPN" : "Остановить VPN") &&
                     !labels.Contains(state ? "Остановить VPN" : "Возобновить VPN") &&
-                    !labels.Contains("Проверить состояние") && !labels.Contains("Настройки") && !labels.Contains("Остановить службу"),
+                    labels.Contains("Проверить состояние") && !labels.Contains("Настройки") && !labels.Contains("Остановить службу"),
                     "incorrect VPN commands for invitation: " + string.Join(", ", labels));
                 UnifiedServersTests.Capture(window, $"miga18-vpn-{state}-{theme}.png");
                 Click(Buttons(editor).Single(b => b.IsVisible && Equals(b.Content, state ? "Возобновить VPN" : "Остановить VPN")));
@@ -1101,7 +1208,7 @@ internal static class AdministrationCardTests
             UnifiedServersTests.Capture(window, $"miga16-card-narrow-{theme}.png");
             window.Width = 800;
             await RenderAsync(window);
-            Click(Buttons(details).Single(b => b.IsVisible && Equals(b.Content, "Управление сервером")));
+            Click(Buttons(details).Single(b => b.IsVisible && Equals(b.Content, "Приглашения и настройки")));
             await RenderAsync(window);
             Require(editor.IsVisible && !details.IsVisible, "management is not embedded");
             Require(Walk(editor).OfType<RadioButton>().Count(b => b.Tag is string) == 5, "missing tabs");
@@ -1281,7 +1388,7 @@ internal static class AdministrationCardTests
             Require(!card.TimedOut && card.ShowDashboard && card.AccessNotice.Length == 0, "retry failed after timeout");
             UnifiedServersTests.Capture(window, "miga20-05-retry.png");
             access.SectionReply = null;
-            foreach (var caption in new[] { "Управление сервером", "Управление VPN", "Сайт загрузок" })
+            foreach (var caption in new[] { "Приглашения и настройки", "Служба MIGA", "Сайт загрузок" })
                 Require(Buttons(details).Count(b => b.IsVisible && Equals(b.Content, caption)) == 1,
                     $"expected one visible action {caption}");
             if (Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY") != null)
@@ -1290,8 +1397,43 @@ internal static class AdministrationCardTests
                 await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
                 card.ServiceStatus = "VPN работает · версия 1.4.2 · сеансов 2";
                 await CaptureAdminViewsAsync(window, panel, access);
+            }
+            access.Session = new("recovering") { Protocol = "2.1" };
+            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
+            Require(!card.ShowOperations && card.VpnStatus.Contains("не готов"),
+                $"a lost remote session left administrative access enabled: {card.ShowOperations}, {card.VpnStatus}");
+            access.Session = new("ready") { Protocol = "2.1", AdminReady = true };
+            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
+            access.Reply = () => Json("""{"error":"permission_denied"}""");
+            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
+            Require(!card.ShowOperations && card.VpnStatus.Contains("недостаточно прав"),
+                "role demotion was not detected while the local service was running");
+
+            access.Reply = () => Json("""{"management":1}""");
+            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
+            var delayed = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            access.ReplyAsync = () => delayed.Task;
+            int reads = access.CapabilityReads;
+            var check = panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
+            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
+            Require(access.CapabilityReads == reads + 1 && !check.IsCompleted, "periodic entitlement probes overlapped");
+            access.ReplyAsync = null;
+            Require(await panel.OpenProfileCardAsync(other) && access.CapabilityReads == reads + 2,
+                "new selection waited for a delayed response from another card");
+            delayed.SetResult(Json("""{"error":"permission_denied"}"""));
+            await check;
+            await RenderAsync(window);
+            var selected = (ServerAdministrationCard)((ContentControl)panel.FindName("VpsDetails")).Content;
+            Require(card.ShowOperations, "a late result changed the previously open card");
+            Require(selected != card && selected.ShowOperations,
+                $"the newly opened card did not obtain a read-only proof: {selected.VpnStatus}");
+            if (Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY") != null)
+            {
+                Require(await panel.OpenProfileCardAsync(card.Profiles.Single().Profile), "original VPS did not reopen");
+                await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
                 var local = card.Profiles.Single().Profile;
                 var enabled = local.Enabled;
+                var hidden = local.HiddenFromRoutes;
                 local.Enabled = false;
                 local.HiddenFromRoutes = true;
                 card.Notify();
@@ -1351,40 +1493,11 @@ internal static class AdministrationCardTests
                 finally
                 {
                     panel.OpenDirectSession = null;
-                    local.HiddenFromRoutes = false;
+                    local.HiddenFromRoutes = hidden;
                     local.Enabled = enabled;
                     card.Notify();
                 }
             }
-            access.Session = new("recovering") { Protocol = "2.1" };
-            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
-            Require(!card.ShowOperations && card.VpnStatus.Contains("не готов"),
-                "a lost remote session left administrative actions visible");
-            access.Session = new("ready") { Protocol = "2.1", AdminReady = true };
-            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
-            access.Reply = () => Json("""{"error":"permission_denied"}""");
-            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
-            Require(!card.ShowOperations && card.VpnStatus.Contains("недостаточно прав"),
-                "role demotion was not detected while the local service was running");
-
-            access.Reply = () => Json("""{"management":1}""");
-            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
-            var delayed = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-            access.ReplyAsync = () => delayed.Task;
-            int reads = access.CapabilityReads;
-            var check = panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
-            await panel.RefreshSelectedAdminAccessAsync(vpnOnly: true);
-            Require(access.CapabilityReads == reads + 1 && !check.IsCompleted, "periodic entitlement probes overlapped");
-            access.ReplyAsync = null;
-            Require(await panel.OpenProfileCardAsync(other) && access.CapabilityReads == reads + 2,
-                "new selection waited for a delayed response from another card");
-            delayed.SetResult(Json("""{"error":"permission_denied"}"""));
-            await check;
-            await RenderAsync(window);
-            var selected = (ServerAdministrationCard)((ContentControl)panel.FindName("VpsDetails")).Content;
-            Require(card.ShowOperations, "a late result changed the previously open card");
-            Require(selected != card && selected.ShowOperations,
-                $"the newly opened card did not obtain a read-only proof: {selected.VpnStatus}");
         }
         finally
         {
@@ -1500,7 +1613,7 @@ internal static class AdministrationCardTests
                 ThemePreference.Apply(Application.Current, theme);
                 await RenderAsync(hostWindow);
                 Require(card.ShowDashboard && view.IsVisible, "SSH dashboard unavailable");
-                Click(Buttons(view).Single(b => b.IsVisible && Equals(b.Content, "Управление VPN")));
+                Click(Buttons(view).Single(b => b.IsVisible && Equals(b.Content, "Служба MIGA")));
                 await RenderAsync(hostWindow);
                 await RenderAsync(hostWindow);
                 var editor = (ContentControl)panel.FindName("SectionHost");
@@ -1508,12 +1621,12 @@ internal static class AdministrationCardTests
                 UnifiedServersTests.Capture(hostWindow, $"ssh-vpn-{theme}.png");
                 Require(editor.IsVisible && labels.Contains("Остановить VPN") && labels.Contains("Остановить службу") &&
                     labels.Contains("Обновить MIGA") && labels.Contains("Переустановить с сохранением данных") &&
-                    labels.Contains("Перезапустить MIGA") && !labels.Contains("Настройки") && !labels.Contains("Проверить состояние"),
+                    labels.Contains("Перезапустить MIGA") && !labels.Contains("Настройки") && labels.Contains("Проверить состояние"),
                     "SSH commands: " + string.Join(", ", labels));
                 Require(panel.NavigateBack(), "SSH VPN back");
                 await RenderAsync(hostWindow);
                 UnifiedServersTests.Capture(hostWindow, $"ssh-card-{theme}.png");
-                Click(Buttons(view).Single(b => b.IsVisible && Equals(b.Content, "Управление сервером")));
+                Click(Buttons(view).Single(b => b.IsVisible && Equals(b.Content, "Приглашения и настройки")));
                 await RenderAsync(hostWindow);
                 Walk(editor).OfType<RadioButton>().Single(item => Equals(item.Tag, "settings"))
                     .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -1556,7 +1669,6 @@ internal static class AdministrationCardTests
     private static void CaptureDeviceActions(AdminPanel panel, ServerAdministrationCard card, string state)
     {
         bool modern = state.StartsWith("modern-");
-        if (!modern && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MIGA_UNIFIED_SNAPSHOT_DIRECTORY"))) return;
         var details = (ContentControl)panel.FindName("VpsDetails");
         var view = new ContentControl { Content = card, ContentTemplate = details.ContentTemplate };
         var window = new Window { Content = view, Width = 984, Height = 562, WindowStyle = WindowStyle.None,
@@ -1570,6 +1682,13 @@ internal static class AdministrationCardTests
             window.UpdateLayout();
             extras.BringIntoView();
             window.UpdateLayout();
+            var expected = new[] { "Приглашения и настройки", "Служба MIGA", "Сайт загрузок" };
+            var sections = Buttons(view).Where(button => button.IsVisible && expected.Contains(button.Content as string)).ToArray();
+            Require(sections.Select(button => (string)button.Content).SequenceEqual(expected) &&
+                sections.Select(button => button.TranslatePoint(new Point(), view).Y)
+                    .Zip(sections.Skip(1).Select(button => button.TranslatePoint(new Point(), view).Y)).All(pair => pair.First < pair.Second) &&
+                !Buttons(view).Any(button => button.IsVisible && Equals(button.Content, "Сайт загрузок…")),
+                "VPS sections moved or were duplicated for " + state);
             if (modern)
             {
                 Require(card.ShowDashboard && !card.ShowLegacySshSettings && card.ShowModernSettings &&
@@ -1579,9 +1698,9 @@ internal static class AdministrationCardTests
                 Require(!card.ShowFallbackSite && Count("Сайт загрузок…") == 0 && Count("Сайт загрузок") == 1 &&
                     Buttons(view).Single(item => item.IsVisible && Equals(item.Content, "Сайт загрузок"))
                         .TranslatePoint(new Point(), view).Y >
-                    Buttons(view).Single(item => item.IsVisible && Equals(item.Content, "Управление VPN"))
+                    Buttons(view).Single(item => item.IsVisible && Equals(item.Content, "Служба MIGA"))
                         .TranslatePoint(new Point(), view).Y, "modern download site position " + state);
-                Require(Count("Управление сервером") == 1 &&
+                Require(Count("Приглашения и настройки") == 1 &&
                     Count("Подключить это устройство") == (state == "modern-vpn" ? 0 : 1) &&
                     Count("Удалить приглашение") == (state == "modern-ssh" ? 0 : 1), "MIGA-30 modern actions: " + state);
                 Console.WriteLine($"MIGA-30 1.4.4 management=true {state}: device actions, download site below VPN and hidden legacy settings passed");
@@ -1625,10 +1744,9 @@ internal static class AdministrationCardTests
             var actions = Buttons(view).Where(button => button.IsVisible).ToArray();
             double Top(string caption) => actions.Single(button => Equals(button.Content, caption))
                 .TranslatePoint(new Point(), view).Y;
-            var removal = Top("Полностью удалить MIGA с VPS");
-            Require(Top("Приглашения") < removal && Top("Проверка") < removal &&
-                Top("Сайт загрузок…") < removal && actions.All(button => button.TranslatePoint(new Point(), view).Y <= removal),
-                "server removal must follow administration and download site actions");
+            Require(Top("Приглашения и настройки") < Top("Служба MIGA") && Top("Служба MIGA") < Top("Сайт загрузок") &&
+                !actions.Any(button => button.Content is "Полностью удалить MIGA с VPS" or "Сайт загрузок…" or "Проверка" or "Приглашения"),
+                "server removal and legacy commands must use the corresponding VPS section");
         }
         finally { window.Close(); }
     }

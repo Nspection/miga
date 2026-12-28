@@ -39,6 +39,7 @@ public sealed partial class ServerClientsWindow : Window
     private readonly Func<string, Task> applyInvitation;
     private readonly Func<IReadOnlySet<string>, Task>? syncLocalInvitations;
     internal Func<ServerAdminRequest, Task>? SyncPinnedInvitations { get; init; }
+    internal Action? OpenServiceSettings { get; init; }
     private readonly ListBox clients = new()
     {
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -59,6 +60,8 @@ public sealed partial class ServerClientsWindow : Window
     private readonly StackPanel roleField = new() { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
     private readonly TextBlock roleHint = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
     private ServerAdminChannel? observedChannel;
+    private ClientRow[] previousRows = [];
+    private string? previousBinding;
     private string? roleRestriction;
     private readonly TextBlock clientIdentity = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
     private bool supportsClientRoles;
@@ -72,14 +75,16 @@ public sealed partial class ServerClientsWindow : Window
     private readonly List<Button> selectedActions = [];
     private Button create = null!;
     private readonly TextBlock editorTitle = new() {Text = "Создать приглашение", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 6)};
-    private sealed record ClientRow(string Id, string Name, uint Limit, int Sessions, string Role, ulong? Revision, bool HasDetails = true, long ExpiresAt = 0, bool Pending = false, Route? Route = null)
+    private sealed record ClientRow(string Id, string Name, uint Limit, int Sessions, string Role, ulong? Revision, bool HasDetails = true, long ExpiresAt = 0, bool Pending = false, Route? Route = null, bool RouteUnconfirmed = false, bool Stale = false)
     {
         public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : StringInfo.GetNextTextElement(Name);
-        public bool Editable => Route?.Target == null;
+        public bool Editable => !RouteUnconfirmed && Route?.Target == null;
         private string TransitStatus => Route!.Revoked ? "Отозвано" : Route.Disabled ? "Отключено" :
             ExpiresAt > 0 && ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() ? "Срок истёк" :
             !Route.Issued ? "Настройка не завершена" : "Действует";
-        public string Access => !Editable ? TransitStatus + " · " + Route!.ProtocolLabel : !HasDetails ? "Сведения недоступны" :
+        public string Access => Stale ? "Последние подтверждённые данные · требуется обновление" :
+            RouteUnconfirmed ? "Маршрут и права изменения не подтверждены" :
+            !Editable ? TransitStatus + " · " + Route!.ProtocolLabel : !HasDetails ? "Сведения недоступны" :
             (Route?.Description ?? "MIGA · Напрямую") + " · " + (Pending ? "Администратор · ожидает активации" : Role == "admin" ? "Администратор" : "VPN") +
             (ExpiresAt > 0 ? $" · до {DateTimeOffset.FromUnixTimeSeconds(ExpiresAt).ToLocalTime():g}" : "") + $" · ID {Id}";
         public string Count => Sessions < 0 ? "Нет данных · активность не подтверждена" :
@@ -128,7 +133,7 @@ public sealed partial class ServerClientsWindow : Window
         saveSettings.Click += async (_, _) => await RunAsync(SaveSettingsAsync);
         settings.Children.Add(saveSettings);
         var summary = new DockPanel();
-        var configure = new Button { Content = "Настроить" };
+        var configure = new Button { Content = managedByCard ? "Настройки" : "Настроить" };
         AdminLayout.Action(configure);
         DockPanel.SetDock(configure, Dock.Right);
         summary.Children.Add(configure);
@@ -140,6 +145,11 @@ public sealed partial class ServerClientsWindow : Window
         settings.Visibility = Visibility.Collapsed;
         configure.Click += (_, _) =>
         {
+            if (managedByCard)
+            {
+                OpenServiceSettings?.Invoke();
+                return;
+            }
             bool expand = settings.Visibility != Visibility.Visible;
             settings.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
             configure.Content = expand ? "Свернуть" : "Настроить";
@@ -197,11 +207,12 @@ public sealed partial class ServerClientsWindow : Window
         {
             if (clients.SelectedItem is ClientRow row)
             {
-                editorTitle.Text = row.HasDetails ? "Изменить приглашение" : "Сведения недоступны";
+                editorTitle.Text = row.RouteUnconfirmed ? "Сведения о приглашении" : row.HasDetails ? "Изменить приглашение" : "Сведения недоступны";
                 name.Text = row.Name;
                 limit.Text = row.HasDetails ? row.Limit.ToString(CultureInfo.InvariantCulture) : "";
                 role.IsChecked = row.Role == "admin";
-                clientIdentity.Text = row.Revision is { } revision ? $"ID {row.Id} · ревизия {revision}" : $"ID {row.Id}";
+                clientIdentity.Text = row.RouteUnconfirmed ? $"ID {row.Id} · {row.Access}. Обновите список." :
+                    row.Revision is { } revision ? $"ID {row.Id} · ревизия {revision}" : $"ID {row.Id}";
             }
             else
             {
@@ -215,7 +226,7 @@ public sealed partial class ServerClientsWindow : Window
             UpdateRoleEditor();
             bool editable = clients.SelectedItem is null or ClientRow { HasDetails: true, Editable: true, Route: null or { Issued: true, Revoked: false } };
             name.IsEnabled = limit.IsEnabled = days.IsEnabled = editable;
-            foreach (var button in selectedActions) button.IsEnabled = clients.SelectedItem is ClientRow { HasDetails: true }
+            foreach (var button in selectedActions) button.IsEnabled = clients.SelectedItem is ClientRow { HasDetails: true, RouteUnconfirmed: false }
                 and not ClientRow { Route: { Issued:false } or { Revoked:true } };
             if (clients.SelectedItem != null) ShowEditor();
             UpdateRemovalPresentation();
@@ -450,7 +461,7 @@ public sealed partial class ServerClientsWindow : Window
                     ? Visibility.Collapsed : Visibility.Visible;
         var restriction = roleRestriction ?? (clients.SelectedItem is not ClientRow { Role: "admin" } && !supportsAdminClaim
             ? "Для одноразовых приглашений администратора обновите MIGA на сервере." : null);
-        role.IsEnabled = supportsClientRoles && clients.SelectedItem is not ClientRow { HasDetails: false } &&
+        role.IsEnabled = supportsClientRoles && clients.SelectedItem is not ClientRow { HasDetails: false } and not ClientRow { RouteUnconfirmed: true } &&
             (clients.SelectedItem != null || attempt?.Transport == null) && (restriction == null || canClearDraft);
         roleHint.Text = restriction ?? (promote
             ? "Администратор получит отдельное одноразовое приглашение. У остальных сохранится обычный VPN."
@@ -566,20 +577,36 @@ public sealed partial class ServerClientsWindow : Window
         }
         if (supportsAccess)
         {
-            try { await MergeRoutesAsync(rows); }
+            // Publish route metadata only after all pages have been classified.
+            var merged = new List<ClientRow>(rows);
+            try
+            {
+                await MergeRoutesAsync(merged, complete);
+                rows = merged;
+            }
             catch (Exception ex) when (Recoverable(ex))
             {
                 complete = false;
-                // Never let an unclassified route fall through to legacy client mutations.
-                rows.Clear();
-                accessSummary.Text = "Нет данных · список не загружен";
+                accessSummary.Text = string.Join("\n", new[] { accessSummary.Text,
+                    "Не удалось загрузить маршруты приглашений." });
             }
+            for (int index = 0; index < rows.Count; index++)
+                if (rows[index].Route == null || !rows[index].Revision.HasValue)
+                    rows[index] = rows[index] with { RouteUnconfirmed = true };
         }
         if (!complete)
         {
+            if (rows.Count == 0 && previousBinding != null && observedChannel?.RemovalBinding == previousBinding)
+                rows.AddRange(previousRows.Select(row => row with { Route = null, RouteUnconfirmed = true, Stale = true, Sessions = -1 }));
             notifications.Show("Приглашения", "Список загружен не полностью. Обновим автоматически.", NotificationKind.Warning);
             ScheduleRefresh();
         }
+        else if (observedChannel is { } confirmed)
+        {
+            previousBinding = confirmed.RemovalBinding;
+            previousRows = rows.ToArray();
+        }
+        if (closed) return;
         emptyList.Text = complete ? "Приглашений пока нет" : "Не удалось загрузить список";
         OverlayRemovals(rows);
         rows = rows.OrderBy(row => row.Name, StringComparer.Ordinal).ToList();
@@ -689,7 +716,7 @@ public sealed partial class ServerClientsWindow : Window
 
     private async Task UpdateAsync()
     {
-        if (clients.SelectedItem is not ClientRow { HasDetails: true } row) return;
+        if (clients.SelectedItem is not ClientRow { HasDetails: true, Editable: true } row) return;
         if (row.Role != "admin" && role.IsChecked == true)
         {
             if (!supportsAdminClaim) throw new InvalidDataException("Обновите MIGA на сервере для одноразовой выдачи.");
@@ -716,7 +743,7 @@ public sealed partial class ServerClientsWindow : Window
 
     private async Task SelectedAsync(string operation)
     {
-        if (clients.SelectedItem is not ClientRow { HasDetails: true } row) return;
+        if (clients.SelectedItem is not ClientRow { HasDetails: true, RouteUnconfirmed: false } row) return;
         if (operation == "revoke")
         {
             await RemoveInvitationAsync(row);
@@ -753,7 +780,7 @@ public sealed partial class ServerClientsWindow : Window
         catch (SshCommandFailure error) when (error.ServerErrorCode == "revision_conflict")
         {
             await RefreshClientsAsync(syncInvitations: false);
-            if (clients.SelectedItem is not ClientRow { HasDetails: true } latest)
+            if (clients.SelectedItem is not ClientRow { HasDetails: true, Editable: true } latest)
             {
                 notifications.Show("Приглашения", "Приглашение больше недоступно. Проверьте обновлённый список.", NotificationKind.Warning);
                 return;

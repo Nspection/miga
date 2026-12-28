@@ -9,6 +9,36 @@ import java.util.UUID
 
 class AdminOperationIdsTest {
     @Test
+    fun pendingOperationSurvivesRegroupAndKeepsAccessAndTargetBound() = runBlocking {
+        val storage = mutableMapOf<String, String>()
+        fun journal(card: String) = AdminOperationIds(card, read = { storage[it] }, write = { key, value ->
+            if (value == null) storage.remove(key) else storage[key] = value
+        })
+        lateinit var original: UUID
+        journal("pinned-card").send("server/pause", { it }, "fixed-entry", "pause", "target1") {
+            original = it
+            "admin_timeout"
+        }
+        val regrouped = journal("with-ssh")
+        assertEquals("admin_retry_mismatch", (runCatching {
+            regrouped.send("server/pause", { it }, "ssh", "pause", "target1") { error("wrong route") }
+        }.exceptionOrNull() as? AdministrationError)?.code)
+        regrouped.send("server/pause", { it }, "fixed-entry", "pause", "target2") {
+            assertNotEquals(original, it)
+            ""
+        }
+        regrouped.send("server/pause", { it }, "fixed-entry", "pause", "target1") {
+            assertEquals(original, it)
+            ""
+        }
+        regrouped.send("server/pause", { it }, "fixed-entry", "pause", "target1") {
+            assertNotEquals(original, it)
+            ""
+        }
+        Unit
+    }
+
+    @Test
     fun delayedFailuresKeepTheOriginalMutationId() {
         replay("admin_timeout", "session_not_ready", "profile_not_configured",
             "admin_busy", "database_unavailable", "server_not_running", "operation_outcome_unknown", "")

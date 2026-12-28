@@ -402,7 +402,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     VpsMenuAction("Открыть управление", click = ::open)
                     VpsMenuAction("Переименовать") { expandedId = null; renaming = card.id }
                     VpsMenuAction(removeLocal, destructive = true, enabled = canEditProfiles && !removingBusy &&
-                        opening == null && model.lifecycleJournal.pending(card.id, card.ssh) == null) {
+                        opening == null && model.lifecycleJournal.pending(card.id, card.ssh) == null && !model.administrationReadIncomplete(card.identity)) {
                         expandedId = null
                         removing = card.id
                     }
@@ -449,7 +449,9 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             if (card.ssh.any { SshSessionService.changedHost(context, it.id) != null }) return false
             return when (route) {
                 is AdministrationRoute.Ssh -> active.permits(route.connection) &&
-                    active.endpoint?.confirmedIdentity == route.identity && active.endpoint.id == route.endpoint.id
+                    active.endpoint?.confirmedIdentity == route.identity &&
+                    active.endpoint.credentialContext(active.endpoint.pin) == route.endpoint.credentialContext(route.endpoint.pin) &&
+                    active.endpoint.adminMirrorId == route.endpoint.adminMirrorId && active.endpoint.credentialRef == route.endpoint.credentialRef
                 is AdministrationRoute.Vpn -> !detached &&
                     (active.endpoint?.adminMirrorId == null || card.grants.any { it.id == route.target.profileId && it.pinned }) &&
                     active.permits(null) && MigaVpnService.current === route.service &&
@@ -499,10 +501,11 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             card.grants.any { it.id == route.target.profileId }
         }
         val changedHost = card.ssh.firstNotNullOfOrNull { SshSessionService.changedHost(context, it.id) }
+        var capabilityRefresh by remember(card.id) { mutableIntStateOf(0) }
         val access = if (changedHost != null) AdministrationAccess(bindingFailure = "identity_changed", reason =
             "Ключ SSH изменился. Автоматический вход заблокирован до сверки отпечатка.")
         else if (detached && ssh.connection == null && !ssh.checking) AdministrationAccess(reason = "Сеанс управления закрыт")
-        else rememberAdministrationAccess(card, ssh, status, direct, ::isCurrent)
+        else key(capabilityRefresh, card.identity) { rememberAdministrationAccess(card, ssh, status, direct, ::isCurrent) }
         val sshConnected = ssh.connection != null
         val sshRequested = card.ssh.firstOrNull { SshSessionService.isRequested(it.id) }
         val sshHasConnection = sshConnected || sshRequested != null
@@ -599,6 +602,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             }
         }
         val pendingAction = model.lifecycleJournal.pending(card.id, card.ssh)
+        val partial = model.administrationReadIncomplete(card.identity)
         val stopped = access.route == null && (access.stopped || connection?.serviceActive == false)
         val mismatch = row?.identity != null && connection?.identity != null && row.identity != connection.identity
         val recovering = !mismatch && row != null && row.pin.isNotBlank() && row.confirmedIdentity == null &&
@@ -625,18 +629,17 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 }) { Text("Восстановить") } },
                 dismissButton = { TextButton({ confirmBinding = false }) { Text("Отмена") } })
         }
-        val siteSsh = connection?.takeIf { !mismatch && !recovering && !stopped && pendingAction == null && changedHost == null }
+        val siteSsh = connection?.takeIf { it.connected && row?.confirmedIdentity == card.identity && it.identity == card.identity &&
+            !mismatch && !recovering && !stopped && pendingAction == null && changedHost == null }
         val siteRoute = access.route?.takeIf { !stopped && access.siteTransfer }
         val canShowSite = card.identity != null && (siteSsh != null || siteRoute != null)
-        if (!siteDetails && !administration && !serviceDetails &&
-            (initial || directConnecting || opening == row?.id && opening != null || access.checking)) {
-            Column(Modifier.fillMaxWidth().heightIn(min = 240.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                CircularProgressIndicator()
-                Spacer(Modifier.height(12.dp))
-                Text(if (updating != null && updating == row?.id) "Обновляем службу…" else if (opening != null) "Проверяем SSH и службу…" else "Подключение…")
-            }
-        } else if (siteDetails) {
+        val hasManagementBinding = row != null || card.grants.isNotEmpty()
+        fun checkCapabilities() {
+            if (opening != null || verifying != null || directConnecting) return
+            if (changedHost == null && row != null && pinnedGrant == null && access.route == null && !sshConnected) checkService(row)
+            capabilityRefresh++
+        }
+        if (siteDetails) {
             val identity = card.identity
             if (identity != null && canShowSite) {
                 val active by rememberUpdatedState(::isCurrent)
@@ -650,11 +653,36 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 }
             } else {
                 BackHandler { siteDetails = false }
-                VpsHeader("Сайт загрузок", back = { siteDetails = false })
-                VpsWarning(access.reason.ifBlank { "Нет подключения к серверу" })
+                VpsHeader("Сайт загрузок", back = { siteDetails = false }, detail = card.name + " · " + access.description)
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp)) {
+                    VpsPanel {
+                        VpsTitle("HTTPS и публикации")
+                        val active by rememberUpdatedState(::isCurrent)
+                        val latest by rememberUpdatedState(access)
+                        val statusRoute = access.route?.takeIf { access.siteStatus && !stopped }
+                        val controller = remember(card.id) {
+                            ProfileAdministration(model.adminOperations, { latest }) { active(it) }
+                        }
+                        var siteStatus by remember(statusRoute) { mutableStateOf<String?>(null) }
+                        LaunchedEffect(statusRoute, capabilityRefresh) {
+                            if (statusRoute != null) try {
+                                val reply = controller.request("site", "status", route = statusRoute)
+                                if (active(statusRoute)) siteStatus = (if (reply.getBoolean("enabled")) "Сайт включён" else "Сайт выключен") +
+                                    reply.optString("origin").takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (failure: Exception) { siteStatus = adminMessage(failure) }
+                        }
+                        if (statusRoute != null) VpsHint(siteStatus ?: "Проверяем состояние сайта…")
+                        else VpsWarning(access.reason.ifBlank { if (stopped) "Запустите службу в разделе «Служба MIGA»."
+                            else "Эта команда не поддерживается сервером." })
+                        VpsButton(::checkCapabilities, enabled = !access.checking) { Text("Проверить состояние") }
+                        VpsButton({}, enabled = false) { Text("Изменить сайт") }
+                        VpsHint("Для изменения сайта войдите по SSH владельца.")
+                    }
+                }
             }
         } else if (administration) {
-            ServerAdministrationScreen(card, access, model, saved, ::isCurrent, cards, ::routerOwner) {
+            ServerAdministrationScreen(card, access, model, saved, ::isCurrent, cards, ::routerOwner, ::checkCapabilities) {
                 setAdministration(false)
                 model.closeAdministration(card.id)
                 onNavigate()
@@ -663,7 +691,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         val latest by rememberUpdatedState(access)
         val current by rememberUpdatedState(::isCurrent)
         val controller = remember(card.id) {
-            ProfileAdministration(model.adminOperations(card.id), { latest }) { current(it) }
+            ProfileAdministration(model.adminOperations, { latest }, { latestCard }) { current(it) }
         }
         val vpn = remember(access.route, access.accessV1) { VpsStatus(controller, access.accessV1) }
         val sshPicker: @Composable () -> Unit = {
@@ -712,7 +740,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
         var serviceAction by remember(row, connection) { mutableStateOf<String?>(null) }
         if (serviceDetails) {
             BackHandler { back() }
-            VpsHeader("Управление VPN", back = ::back, detail = card.name + " · " +
+            VpsHeader("Служба MIGA", back = ::back, detail = card.name + " · " +
                 if (sshConnected) "SSH · владелец" else access.description)
         }
         val body = if (serviceDetails) Modifier.verticalScroll(scroll).padding(12.dp) else Modifier
@@ -727,13 +755,16 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
             updateAvailable -> "${access.reason} Доступно обновление до $kitVersion."
             vpn.busy -> "Проверяем состояние…"
             vpn.message.isNotBlank() -> vpn.message
-            access.route == null -> access.reason
+            access.route == null -> if (opening != null || directConnecting || access.checking) "Проверяем возможности VPS…" else access.reason
             else -> vpn.value?.description.orEmpty()
         }
         if (directConnecting || opening != null || vpn.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (serviceDetails) {
             VpsPanel {
-                VpsTitle(statusLine.ifBlank { "Управление не подключено" })
+                VpsTitle("Состояние службы")
+                VpsHint(statusLine.ifBlank { "Проверяем состояние службы…" })
+                VpsButton({ if (access.route != null) scope.launch { vpn.refresh() } else checkCapabilities() },
+                    enabled = !access.checking && !vpn.busy && opening == null) { Text("Проверить состояние") }
                 if (!stopped && access.route != null) VpsHint("Встроенное управление доступно")
                 if (!stopped) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -745,12 +776,15 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     ServerActions(card, access, model, controller, vpn, VpsSection.VPN, ::isCurrent)
                 }
             }
-            if (!stopped && access.route != null && access.route !is AdministrationRoute.Ssh) {
+            if (!sshConnected) {
                 VpsPanel {
                     MaintenanceHeader()
-                    if (access.vpnUpdate) VpnUpdate(card.id, controller) { vpn.refresh() }
-                    else VpsHint("Обновление не разрешено")
+                    if (access.vpnUpdate && !stopped && pendingAction == null) VpnUpdate(card.id, controller) { vpn.refresh() }
+                    else VpsButton({}, enabled = false) { Text("Обновить MIGA") }
+                    VpsButton({}, enabled = false) { Text("Переустановить с сохранением данных") }
+                    VpsHint("Для обслуживания войдите по SSH владельца.")
                 }
+                ServerActions(card, access, model, controller, vpn, VpsSection.REMOVE, ::isCurrent)
             }
         } else {
             VpsPanel {
@@ -759,13 +793,15 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     VpsHint(card.address)
                 }
                 VpsHint(when {
-                        sshConnected -> "SSH · Ключ проверен" + (connection?.serviceVersion?.let { " · $it" } ?: "")
+                        sshConnected -> "SSH · Ключ проверен" + (connection?.serviceVersion?.let { " · $it" } ?: "") +
+                            if (card.grants.isNotEmpty()) " · Есть приглашение" else ""
                         access.route != null -> "MIGA · администратор"
                         else -> "Управление не подключено"
                 })
                 if (statusLine.isNotBlank() && (access.route != null || sshConnected || changedHost != null || card.grants.isNotEmpty())) {
                     if (changedHost != null || mismatch) VpsWarning(statusLine) else VpsHint(statusLine)
                 }
+                if (partial) VpsWarning("Ответ неполный. Удаление и импорт временно недоступны. Повторите чтение во вкладке «Приглашения» или «Порты».")
                 vpn.counters?.let {
                     VpsHint("Свои (MIGA и AmneziaWG) · " + it.metric("own") + "   Транзит · " + it.metric("transit"))
                     VpsHint("Всего · " + it.metric("total") + " из " + it.metric("max_sessions"))
@@ -816,39 +852,40 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         if (access.route != null) VpsButton({ scope.launch { vpn.refresh() } },
                             enabled = mirrorChoice.canConnect && !vpn.busy && opening == null && !directConnecting) { Text("Проверить состояние") }
                         VpsButton({ removing = card.id }, enabled = canEditProfiles && !directConnecting &&
-                            opening == null && verifying == null && pendingAction == null && !removingBusy) {
+                            opening == null && verifying == null && pendingAction == null && !removingBusy && !partial) {
                             Text(removeLocal, color = MaterialTheme.colorScheme.error)
                         }
                 }
             }
             VpsPanel {
-                if (!stopped && access.route != null) VpsItem("Управление сервером",
-                    "Приглашения, Сеансы, Проверка, Настройки" + if (access.ports) ", Порты" else "", "☷") {
+                VpsItem("Приглашения и настройки", "Приглашения, Сеансы, Проверка, Настройки, Порты", "☷",
+                    enabled = hasManagementBinding && access.role != "Пользователь") {
                     setAdministration(true)
                     onNavigate()
                 }
+                VpsItem("Служба MIGA", "Состояние, запуск и обслуживание", "↻", green = true,
+                    enabled = hasManagementBinding && (row != null || access.role != "Пользователь") || pendingAction != null) {
+                    serviceDetails = true
+                    onNavigate()
+                }
+                VpsItem("Сайт загрузок", when {
+                    canShowSite || access.siteStatus && !stopped -> "HTTPS и публикации"
+                    stopped -> "Запустите службу в разделе «Служба MIGA»."
+                    access.checking -> "Проверяем возможности VPS…"
+                    access.route != null || access.legacy -> "Для управления сайтом войдите по SSH владельца."
+                    else -> access.reason.ifBlank { "HTTPS и публикации" }
+                }, "↗", enabled = canShowSite || access.siteStatus && !stopped) { siteDetails = true }
                 if (access.route == null && row != null && pendingAction == null) {
                     when {
                         recovering -> VpsButton({ confirmBinding = true }, primary = true) { Text("Восстановить управление") }
                         mismatch || connection?.status?.contains("Недостаточно прав") == true ->
                             VpsButton({ edit = row.id }) { Text("Изменить реквизиты SSH") }
-                        stopped && row.confirmedIdentity != null && row.confirmedIdentity == connection?.identity ->
-                            VpsButton({ serviceAction = "start" }, primary = true) { Text("Запустить службу") }
-                        updateAvailable -> VpsButton({ serviceAction = "update" }, primary = true) { Text("Обновить службу") }
-                        else -> VpsButton({ checkService(row) }, enabled = mirrorChoice.canConnect && opening == null && verifying == null,
+                        stopped || updateAvailable -> VpsHint("Откройте «Служба MIGA» для обслуживания.")
+                        else -> VpsButton(::checkCapabilities, enabled = mirrorChoice.canConnect && opening == null && verifying == null && !access.checking,
                             primary = true) { Text("Повторить") }
                     }
                 }
-                if (pendingAction != null) VpsHint("Действие ещё не подтверждено. Откройте «Управление VPN» → «Получить результат».")
-                if (access.route != null || sshConnected || pendingAction != null)
-                    VpsItem("Управление VPN", "Состояние, запуск и обслуживание", "↻", green = true) {
-                        serviceDetails = true
-                        onNavigate()
-                    }
-                if (canShowSite) {
-                    VpsItem("Сайт загрузок", "HTTPS и публикации", "↗") { siteDetails = true }
-                } else if (!stopped && access.route != null)
-                    ServerActions(card, access, model, controller, vpn, VpsSection.SITE, ::isCurrent)
+                if (pendingAction != null) VpsHint("Действие ещё не подтверждено. Откройте «Служба MIGA» → «Получить результат».")
                 if (access.route == null && !sshConnected) {
                     VpsTitle("Доступ к управлению")
                     if (card.grants.isEmpty()) VpsButton(onImportInvitation, enabled = canEditProfiles,
@@ -959,10 +996,10 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         if (device?.canAdd(ready) == true) VpsButton({ addingDevice = true }, enabled = enabled) {
                             Text(if (pending == null || device.grants.isNotEmpty()) "Подключить это устройство" else "Продолжить добавление")
                         }
-                        if (device?.canRemove == true) VpsButton({ removingGrant = true }, enabled = enabled) {
+                        if (device?.canRemove == true) VpsButton({ removingGrant = true }, enabled = enabled && !partial) {
                             Text("Удалить приглашение", color = MaterialTheme.colorScheme.error)
                         }
-                        PortUpdateImport(model, local = true, card = card)
+                        PortUpdateImport(model, local = true, card = card, locked = partial || pendingAction != null)
                         VpsButton({ renaming = card.id }) { Text("Переименовать") }
                         card.grants.forEach { profile ->
                             VpsButton({ onReplaceInvitation(profile.id) }, enabled = canEditProfiles) {
@@ -974,7 +1011,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     if (card.grants.isNotEmpty()) VpsHint("При замене приглашения администратора VPN и маршруты сохранятся.")
                 }
             }
-            ServerActions(card, access, model, controller, vpn, VpsSection.REMOVE, ::isCurrent)
         }
         if (row == null) {
             if (!serviceDetails) {
@@ -1125,11 +1161,12 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         Text("Остановить службу", color = MaterialTheme.colorScheme.error)
                     }
                 }
+                if (lifecycleIdentity != null && pendingLifecycle == null) {
+                    VariantRow("Полностью удалить MIGA с VPS", destructive = true,
+                        enabled = opening == null && verifying == null && !partial, onClick = ::prepareRemoval)
+                }
             }
         } else {
-            if (clean && kitAvailable && pendingLifecycle == null) {
-                VariantPanel { VariantRow("Установить MIGA", enabled = opening == null) { install = true } }
-            }
             VpsPanel {
                     VpsTitle("SSH владельца")
                     if (pinnedGrant != null) sshPicker()
@@ -1155,11 +1192,6 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         else "Для управления по приглашению вводить пароль SSH не нужно.")
             }
             localActions()
-            if (lifecycleIdentity != null && pendingLifecycle == null) VariantPanel {
-                VariantRow("Удаление с VPS", "Требуется подтверждение плана удаления")
-                VariantRow("Полностью удалить MIGA с VPS", destructive = true,
-                    enabled = opening == null && verifying == null, onClick = ::prepareRemoval)
-            }
         }
         if (install && connection != null) {
             var publicHost by rememberSaveable(row.id) { mutableStateOf(row.host) }
@@ -1242,14 +1274,15 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                     else if (action != "start") Text("Действующие VPN-сеансы будут прерваны.")
                 },
                 confirmButton = { TextButton(enabled = pendingLifecycle == null && opening == null &&
-                    lifecycleIdentity != null && (action != "remove-full" || consent), onClick = {
+                    lifecycleIdentity != null && (action != "remove-full" || consent && !partial), onClick = {
                     if (action == "remove-full" && !reviewed) {
                         reviewed = true
                         return@TextButton
                     }
                     val session = connection ?: return@TextButton
                     val expected = lifecycleIdentity ?: return@TextButton
-                    if (opening != null || connections[row.id] !== session) return@TextButton
+                    if (opening != null || connections[row.id] !== session || !current(AdministrationRoute.Ssh(row, session, expected)) ||
+                        action == "remove-full" && model.administrationReadIncomplete(card.identity)) return@TextButton
                     opening = row.id
                     if (action == "update") updating = row.id
                     serviceAction = null
@@ -1281,6 +1314,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                                     }
                                 }
                             }
+                            check(current(AdministrationRoute.Ssh(row, session, expected))) { "Условия изменились. Подтвердите действие заново." }
                             val attempt = lifecycleJournal.begin(card.id, row, action)
                             val reply = when (action) {
                                 "remove-full" -> session.lifecycle(context, expected, "remove-full", checkNotNull(plan).getString("token"), attempt.id)
@@ -1363,6 +1397,7 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                 Text("VPN-профили и маршруты сохранятся. Служба на VPS и доступ других устройств не изменятся.")
             } },
             confirmButton = { TextButton({
+                if (model.administrationReadIncomplete(card.identity)) return@TextButton
                 removingBusy = true
                 scope.launch {
                     try {
@@ -1388,7 +1423,8 @@ private fun QuickAction(label: String, enabled: Boolean = true, destructive: Boo
                         removing = null
                     }
                 }
-            }, enabled = (chosenSsh.isNotEmpty() || chosenGrants.isNotEmpty()) && canEditProfiles && !removingBusy && model.lifecycleJournal.pending(card.id, card.ssh) == null) { Text("Удалить") } },
+            }, enabled = (chosenSsh.isNotEmpty() || chosenGrants.isNotEmpty()) && canEditProfiles && !removingBusy &&
+                model.lifecycleJournal.pending(card.id, card.ssh) == null && !model.administrationReadIncomplete(card.identity)) { Text("Удалить") } },
             dismissButton = { TextButton({ removing = null }, enabled = !removingBusy) { Text("Отмена") } })
     }
     edit?.let { id -> key(id) {
