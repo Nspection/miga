@@ -430,7 +430,7 @@ public partial class MainViewModel
             {
                 var baseline = previousApplied ? previous : deferredBaseline;
                 bool baselineSaved = baseline != null && await SaveDeferredRoutingBaselineAsync(baseline);
-                if (!baselineSaved && (previousApplied || deferredRouting) && (desired.Choices != null || previous.Config.Choices != null ||
+                if (!baselineSaved && (desired.Choices != null || previous.Config.Choices != null ||
                     RoutingPlanChanged(previous.Config, plan)))
                 {
                     ApplyPreparedError = "Не удалось сохранить сведения о действующих маршрутах. Примените изменения или оставьте их в открытом окне.";
@@ -452,27 +452,9 @@ public partial class MainViewModel
                         await ReloadLocalServiceAsync(expectedRevision: revision, reportOutcome: false);
                 if (!success)
                 {
+                    string? recoveryError = null;
                     if (deferredBaseline != null)
-                    {
-                        // A rejected reload can leave the old receipt after activating the new plan.
-                        // Require a fresh acknowledgement of the baseline before trusting it again.
-                        _exchangeNeedsReload = true;
-                        var recoveryRevision = await RestoreConfigurationAsync(deferredBaseline, written);
-                        bool recovered;
-                        try
-                        {
-                            await UpdateServiceStatusAsync(reportError: false);
-                            recovered = !reconnect && _localState == ServiceControllerStatus.Running &&
-                                await ReloadLocalServiceAsync(expectedRevision: recoveryRevision, reportOutcome: false);
-                            if (!recovered) recovered = await RestartTunnelAsync(recoveryRevision);
-                        }
-                        finally
-                        {
-                            await RestoreConfigurationAsync(previous, new(deferredBaseline.Config, recoveryRevision, false));
-                        }
-                        _exchangeNeedsReload = !recovered;
-                        if (recovered) RecordAppliedNetwork(deferredBaseline.Config);
-                    }
+                        recoveryError = await RecoverDeferredRoutingAsync(deferredBaseline, previous, written, reconnect);
                     else if (changed || deferredRouting)
                     {
                         if (deferredRouting) _exchangeNeedsReload = true;
@@ -488,9 +470,9 @@ public partial class MainViewModel
                             }
                         }
                     }
-                    ApplyPreparedError = _exchangeNeedsReload
+                    ApplyPreparedError = recoveryError ?? (_exchangeNeedsReload
                         ? "Локальная служба не подтвердила восстановление прежней конфигурации. Правки остались в открытом окне."
-                        : "Локальная служба не подтвердила применение. Правки остались в открытом окне.";
+                        : "Локальная служба не подтвердила применение. Правки остались в открытом окне.");
                     if (reportRoutingErrors) _dialogService.ShowWarning(ApplyPreparedError);
                     UpdatePendingEdits();
                     return false;
@@ -585,6 +567,66 @@ public partial class MainViewModel
     private async Task<string> RestoreConfigurationAsync(ClientConfigSnapshot original, ClientConfigSnapshot written) =>
         await _configService.TryRestoreAsync(original, written) ??
         throw new IOException("Не удалось восстановить конфигурацию. Правки остались в открытом окне.");
+
+    private async Task<string?> RecoverDeferredRoutingAsync(ClientConfigSnapshot baseline, ClientConfigSnapshot previous,
+        ClientConfigSnapshot written, bool reconnect)
+    {
+        // A rejected reload can leave the old receipt after activating the new plan.
+        _exchangeNeedsReload = true;
+        bool recovered = false;
+        string? recoveryError = null;
+        try
+        {
+            var recoveryRevision = await RestoreConfigurationAsync(baseline, written);
+            try
+            {
+                await UpdateServiceStatusAsync(reportError: false);
+                recovered = !reconnect && _localState == ServiceControllerStatus.Running &&
+                    await ReloadLocalServiceAsync(expectedRevision: recoveryRevision, reportOutcome: false);
+                if (!recovered && (await _configService.ReadSnapshotAsync()).Revision == recoveryRevision)
+                    recovered = await RestartTunnelAsync(recoveryRevision);
+            }
+            finally
+            {
+                await RestoreConfigurationAsync(previous, new(baseline.Config, recoveryRevision, false));
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not restore the deferred routing configuration: {0}", error.Message);
+            recoveryError = "Не удалось восстановить конфигурацию на диске. Правки остались в открытом окне.";
+        }
+
+        if (recovered)
+        {
+            _exchangeNeedsReload = false;
+            RecordAppliedNetwork(baseline.Config);
+            return recoveryError;
+        }
+
+        try
+        {
+            var current = await _configService.ReadSnapshotAsync();
+            if (current.Revision is { } revision && revision != baseline.Revision && revision != written.Revision &&
+                await _localService.HasAppliedConfigurationAsync(_configService.ConfigFilePath, revision))
+            {
+                _confirmedRoutingSnapshot = current;
+                _confirmedRoutingAtOpen = current.Config;
+                _exchangeNeedsReload = false;
+                return recoveryError;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not confirm the current routing configuration: {0}", error.Message);
+        }
+
+        await UpdateServiceStatusAsync(reportError: false);
+        bool stopped = _localState == ServiceControllerStatus.Stopped && !_cleanupPending || await StopLocalServiceAsync();
+        return "Локальная служба не подтвердила восстановление прежней конфигурации. " +
+            (stopped ? "Туннель остановлен. " : "Не удалось остановить туннель. ") +
+            "Правки остались в открытом окне.";
+    }
 
     private async Task<bool> RestartTunnelAsync(string revision)
     {

@@ -534,7 +534,8 @@ internal static class RoutingEditTests
             (await settings.ReadSnapshotAsync()).Revision == legacyCurrent.Revision,
             "a service without receipts and no deferred configuration must still reload A after failed Apply");
 
-        foreach (string scenario in new[] { "reload", "reload-unconfirmed", "stale-receipt", "recovery-failed", "restart", "concurrent-write", "untrusted" })
+        foreach (string scenario in new[] { "reload", "reload-unconfirmed", "stale-receipt", "recovery-failed", "restart",
+            "concurrent-write", "concurrent-stale-receipt", "concurrent-stale-baseline", "concurrent-confirmed", "untrusted" })
         {
             (model, service, settings) = await DeferAsync(scenario);
             var saved = await settings.ReadSnapshotAsync();
@@ -549,9 +550,11 @@ internal static class RoutingEditTests
                 model = await OpenAsync(service, settings, dialogs);
                 Check(await model.SetHomeSplitAsync(false), "the rejected baseline fixture did not stage a restart");
             }
+            bool concurrentWrite = scenario.StartsWith("concurrent-", StringComparison.Ordinal);
             service.FailNext = true;
-            service.LoadBeforeFailedReload = scenario is "reload-unconfirmed" or "stale-receipt" or "recovery-failed";
-            service.KeepReceiptOnFailedReload = scenario is "stale-receipt" or "recovery-failed";
+            service.LoadBeforeFailedReload = concurrentWrite || scenario is "reload-unconfirmed" or "stale-receipt" or "recovery-failed";
+            service.KeepReceiptOnFailedReload = scenario is "stale-receipt" or "recovery-failed" or
+                "concurrent-stale-receipt" or "concurrent-stale-baseline";
             if (scenario == "recovery-failed")
                 service.OnFailedReload = () =>
                 {
@@ -559,21 +562,38 @@ internal static class RoutingEditTests
                     return Task.CompletedTask;
                 };
             ClientConfigSnapshot? concurrent = null;
-            if (scenario == "concurrent-write")
+            if (concurrentWrite)
                 service.OnFailedReload = async () =>
                 {
-                    var other = await settings.LoadAsync();
-                    other.LogLevel = "debug";
-                    await settings.SaveAsync(other);
+                    var current = await settings.ReadSnapshotAsync();
+                    if (scenario == "concurrent-stale-baseline")
+                    {
+                        string path = Path.Combine(UserStateDirectory.ForConfig(settings.ConfigFilePath), "deferred-routing-baseline.json");
+                        var baseline = await ClientConfigService.ReadSnapshotAsync(path);
+                        Check(await settings.TryRestoreAsync(baseline, current) == baseline.Revision,
+                            "the concurrent writer could not restore A's bytes while its stale receipt was visible");
+                    }
+                    else
+                    {
+                        var other = scenario == "concurrent-confirmed" ? current.Config : saved.Config;
+                        if (scenario == "concurrent-confirmed")
+                            other.Choices = new(1, [appConflict.Choose(thirdId), domainConflict.Choose(FirstId)], true);
+                        other.LogLevel = "debug";
+                        await settings.SaveAsync(other);
+                    }
                     concurrent = await settings.ReadSnapshotAsync();
+                    if (scenario == "concurrent-confirmed")
+                        await service.ReloadAndWaitForAppliedConfigurationAsync(settings.ConfigFilePath, concurrent.Revision!, default);
                 };
 
+            int reloads = service.ReloadRequests;
             Check(!await model.ApplyRoutingChoicesAsync(replacement) && model.HasUnsavedNetworkDraft &&
                 model.StagedRoutingChoices!.Items.Any(choice => choice.Area == app && choice.Profile == thirdId),
                 "a failed replacement should keep C in the draft");
             Check((await settings.ReadSnapshotAsync()).Revision == (concurrent ?? saved).Revision,
                 "rollback failed to preserve B or overwrote a concurrent write");
-            Check(model.PlanAppliedRoutes()!.Conflicts.Single(row => row.Area == app).Selected == FirstId,
+            Check(model.PlanAppliedRoutes()!.Conflicts.Single(row => row.Area == app).Selected ==
+                (scenario == "concurrent-confirmed" ? thirdId : FirstId),
                 "the confirmed route changed to the saved-but-deferred choice");
             Check(!service.Applied.Any(config => config.Choices?.Items.Any(choice =>
                 choice.Area == app && choice.Profile == SecondId) == true), "rollback activated deferred B");
@@ -585,10 +605,27 @@ internal static class RoutingEditTests
                 Check(service.GetStatus() == ServiceControllerStatus.Stopped && service.StartedConfig == null &&
                     model.ApplyPreparedError.Contains("не подтвердила восстановление"),
                     "unconfirmed rollback kept a new live route or reported a successful recovery");
+            else if (scenario == "concurrent-confirmed")
+                Check(service.ReloadRequests == reloads + 2 && service.StopRequests == 0 && service.StartedConfig == null &&
+                    await service.ReadAppliedConfigurationRevisionAsync(settings.ConfigFilePath) == concurrent!.Revision &&
+                    service.Applied[0].Choices?.Items.Single(choice => choice.Area == domain).Profile == SecondId &&
+                    service.Applied[1].Choices?.Items.Single(choice => choice.Area == domain).Profile == FirstId,
+                    "rollback interfered with the concurrently acknowledged D after loading C");
+            else if (concurrentWrite)
+                Check(service.ReloadRequests == reloads + 1 && service.StopRequests == 1 && service.StartedConfig == null &&
+                    service.GetStatus() == ServiceControllerStatus.Stopped && model.ApplyPreparedError.Contains("Туннель остановлен") &&
+                    service.Applied.Single().Choices?.Items.Single(choice => choice.Area == app).Profile == thirdId,
+                    $"{scenario} left the unacknowledged C running or tried to replace D");
             else
                 Check(service.Applied.Count == 0 && service.StartedConfig == null &&
                     service.GetStatus() == ServiceControllerStatus.Running,
-                    "rollback loaded a configuration after a concurrent write or without an authenticated baseline");
+                    "rollback loaded a configuration without an authenticated baseline");
+            if (scenario is "concurrent-write" or "concurrent-stale-receipt")
+            {
+                var reopenedDraft = await OpenAsync(service, settings, dialogs);
+                Check(reopenedDraft.HasUnsavedNetworkDraft && reopenedDraft.StagedRoutingChoices!.Items.Any(choice =>
+                    choice.Area == app && choice.Profile == thirdId), "the concurrent metadata write hid draft C after reopening");
+            }
         }
 
         settings = new ClientConfigService(Path.Combine(directory, "overlap-deferred-first.json"));
@@ -601,7 +638,7 @@ internal static class RoutingEditTests
                 new() { ProfileId = SecondId, ServerIp = "192.0.2.41" }
             ]
         });
-        service = new Runtime(ServiceControllerStatus.Running, settings);
+        service = new Runtime(ServiceControllerStatus.Running, settings) { ReceiptUnavailable = true };
         model = await OpenAsync(service, settings, dialogs);
         var first = model.RouteClientProfiles.Single(server => server.ProfileId == FirstId);
         var second = model.RouteClientProfiles.Single(server => server.ProfileId == SecondId);
@@ -609,6 +646,18 @@ internal static class RoutingEditTests
         Check(model.DeleteServerRoutingRules(RedirectKind.Process, first,
             model.GetServerRoutingRules(RedirectKind.Process, first), _ => true) == 1,
             "could not remove the first profile's rule");
+        var firstSaved = await settings.ReadSnapshotAsync();
+        Check(!await model.ConfirmClosingAsync() && model.HasUnsavedNetworkDraft &&
+            model.ApplyPreparedError.Contains("Не удалось сохранить сведения о действующих маршрутах") &&
+            (await settings.ReadSnapshotAsync()).Revision == firstSaved.Revision && service.ReloadRequests == 0 &&
+            service.StopRequests == 0 && service.StartedConfig == null &&
+            !File.Exists(NetworkAppliedState.PathFor(settings.ConfigFilePath)),
+            "without an applied receipt the first save-only change replaced the active routes or lost the draft");
+        var firstReopened = await OpenAsync(service, settings, dialogs);
+        Check(!firstReopened.HasAppliedLag && !firstReopened.HasUnsavedNetworkDraft &&
+            (await settings.LoadAsync()).Servers[0].RedirectProcesses.Contains(app),
+            "reopening without an applied receipt loaded an untracked deferred route");
+        service.ReceiptUnavailable = false;
         string firstBaselinePath = Path.Combine(UserStateDirectory.ForConfig(settings.ConfigFilePath), "deferred-routing-baseline.json");
         Directory.CreateDirectory(firstBaselinePath);
         Check(!await model.ConfirmClosingAsync() && model.HasUnsavedNetworkDraft && service.Applied.Count == 0 &&
