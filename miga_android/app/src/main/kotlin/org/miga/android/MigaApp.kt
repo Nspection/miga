@@ -171,6 +171,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
     val needPublicRules = stringResource(R.string.need_public_rules)
     val selectFullServer = stringResource(R.string.select_full_server)
     val startFailed = stringResource(R.string.state_unavailable)
+    val vpnSettingsUnavailable = stringResource(R.string.auto_restore_vpn_settings_unavailable)
     val githubOpenFailed = stringResource(R.string.github_open_failed)
     val page = Page.valueOf(pageName)
     var managing by rememberSaveable(sshVpsId) { mutableStateOf(false) }
@@ -479,7 +480,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
                                     }
                                     if (!opened) {
                                         scope.launch {
-                                            snack.showSnackbar(context.getString(R.string.auto_restore_vpn_settings_unavailable))
+                                            snack.showSnackbar(vpnSettingsUnavailable)
                                         }
                                     }
                                 },
