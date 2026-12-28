@@ -421,7 +421,7 @@ public partial class MainViewModel
             if (replacementCredentials.Count != 0)
                 plan = RulePlan.Create(desired);
             bool changed = previous.RequiresMigration || !SameConfig(previous.Config, desired) ||
-                desired.Choices?.RetainWorkingRoutes == true && RoutingPlanChanged(previous.Config, plan);
+                desired.Choices?.RetainWorkingRoutes == true && RoutingPlanChanged(previous.Config, desired, plan);
             if (!changed && previous.Revision == null && !_exchangeNeedsReload)
             {
                 return true;
@@ -431,7 +431,7 @@ public partial class MainViewModel
                 var baseline = previousApplied ? previous : deferredBaseline;
                 bool baselineSaved = baseline != null && await SaveDeferredRoutingBaselineAsync(baseline);
                 if (!baselineSaved && (desired.Choices != null || previous.Config.Choices != null ||
-                    RoutingPlanChanged(previous.Config, plan)))
+                    RoutingPlanChanged(previous.Config, desired, plan)))
                 {
                     ApplyPreparedError = "Не удалось сохранить сведения о действующих маршрутах. Примените изменения или оставьте их в открытом окне.";
                     _dialogService.ShowWarning(ApplyPreparedError);
@@ -551,12 +551,34 @@ public partial class MainViewModel
         }
     }
 
-    private static bool RoutingPlanChanged(ClientConfig previous, RulePlan desired)
+    private static bool RoutingPlanChanged(ClientConfig previous, ClientConfig desired, RulePlan desiredPlan)
     {
-        var saved = RulePlan.Create(previous);
-        return saved.Routes.Count != desired.Routes.Count ||
-            saved.Routes.Where((route, index) => !SameRules(route, desired.Routes[index])).Any() ||
-            !SameRules(saved.BlockedRoutes, desired.BlockedRoutes);
+        if (previous.RoutingMode != desired.RoutingMode || previous.FullRoutingProfileId != desired.FullRoutingProfileId ||
+            PrimaryTarget(previous) != PrimaryTarget(desired)) return true;
+
+        var previousPlan = RulePlan.Create(previous);
+        if (!SameRules(previousPlan.BlockedRoutes, desiredPlan.BlockedRoutes)) return true;
+
+        var previousRoutes = RoutesByTarget(previous, previousPlan);
+        var desiredRoutes = RoutesByTarget(desired, desiredPlan);
+        return previousRoutes.Length != desiredRoutes.Length || previousRoutes.Zip(desiredRoutes).Any(pair =>
+            pair.First.Target != pair.Second.Target || !SameRules(pair.First.Rules, pair.Second.Rules));
+
+        static string? PrimaryTarget(ClientConfig config)
+        {
+            bool full = config.RoutingMode == "full";
+            string id = full ? config.FullRoutingProfileId : config.PrimaryProfileId;
+            var eligible = config.Servers.Where(server => HasVpnAccess(server) && (full || !server.HiddenFromRoutes));
+            var server = eligible.FirstOrDefault(row => row.ProfileId == id) ?? (full ? null : eligible.FirstOrDefault());
+            return server == null ? null : RulePlan.Target(server);
+        }
+
+        static (string Target, ServerEntry Rules)[] RoutesByTarget(ClientConfig config, RulePlan plan) => plan.Routes
+            .Select((rules, index) => (Server: config.Servers[index], Rules: rules))
+            .Where(pair => pair.Rules.RedirectProcesses.Count != 0 || pair.Rules.RedirectDomains.Count != 0 ||
+                pair.Rules.RedirectIps.Count != 0)
+            .Select(pair => (Target: RulePlan.Target(pair.Server), pair.Rules))
+            .OrderBy(pair => pair.Target, StringComparer.Ordinal).ToArray();
 
         static bool SameRules(ServerEntry left, ServerEntry right) =>
             RulesEqual(left.RedirectProcesses, right.RedirectProcesses) &&

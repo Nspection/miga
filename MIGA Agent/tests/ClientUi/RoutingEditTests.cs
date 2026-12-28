@@ -247,6 +247,7 @@ internal static class RoutingEditTests
 
         await CheckOverlapAppliedModesAndReopenAsync(directory);
         await CheckDeferredOverlapBaselineAsync(directory);
+        await CheckFirstDeferredRoutingChangeAsync(directory);
 
         void Stage(string profile, RedirectKind kind, string rule)
         {
@@ -395,6 +396,88 @@ internal static class RoutingEditTests
         static Button Apply(RoutingEditor editor) => OverlapElements(editor).OfType<Button>().Single(button => Equals(button.Content, "Применить (1)"));
         static void Back(RoutingEditor editor) => Click(OverlapElements(editor).OfType<Button>().Single(button =>
             System.Windows.Automation.AutomationProperties.GetName(button) == "Назад к правилам"));
+    }
+
+    private static async Task CheckFirstDeferredRoutingChangeAsync(string directory)
+    {
+        string thirdId = new('c', 32);
+        const string app = "bound.exe";
+        const string newAddress = "replacement.example.com";
+        var dialogs = DispatchProxy.Create<IDialogService, Dialogs>();
+        ((Dialogs)(object)dialogs).CloseDecision = UnsavedChangesDecision.Save;
+
+        var (model, runtime, store, saved) = await OpenWithoutReceiptAsync("full-profile", full: true);
+        Check(await model.ChooseHomeProfileAsync(model.Servers.Single(server => server.ProfileId == SecondId)),
+            "could not select full routing profile B");
+        await CheckRefusedAsync(model, runtime, store, saved, "full profile switch");
+        Check((await store.LoadAsync()).FullRoutingProfileId == FirstId && model.HomePrimary?.ProfileId == SecondId,
+            "refusing the first deferred full profile switch must leave A on disk and B in the draft");
+
+        Check(await model.ChooseHomeProfileAsync(model.Servers.Single(server => server.ProfileId == thirdId)),
+            "could not select full routing profile C after the refused save");
+        runtime.FailNext = true;
+        Check(!await model.SaveAndApplyConfigurationAsync() && runtime.ReloadRequests == 2 &&
+            runtime.Applied.Single().FullRoutingProfileId == FirstId && (await store.ReadSnapshotAsync()).Revision == saved.Revision &&
+            model.HomePrimary?.ProfileId == thirdId && model.HasUnsavedNetworkDraft,
+            "a failed Apply of C must restore A and keep C in the draft");
+
+        (model, runtime, store, saved) = await OpenWithoutReceiptAsync("mode");
+        Check(await model.SetHomeSplitAsync(false) && model.IsFullRouting, "could not stage the routing mode switch");
+        await CheckRefusedAsync(model, runtime, store, saved, "routing mode switch with empty split rules");
+
+        (model, runtime, store, saved) = await OpenWithoutReceiptAsync("split-primary");
+        Check(await model.ChooseHomeProfileAsync(model.Servers.Single(server => server.ProfileId == SecondId)),
+            "could not replace the split fallback profile");
+        await CheckRefusedAsync(model, runtime, store, saved, "split fallback switch");
+
+        (model, runtime, store, saved) = await OpenWithoutReceiptAsync("rule-target", withRule: true);
+        var target = model.Servers.Single(server => server.ProfileId == SecondId);
+        target.ServerIp = newAddress;
+        Check(target.RedirectProcesses.SequenceEqual([app]), "the rule target fixture changed the rules");
+        await CheckRefusedAsync(model, runtime, store, saved, "new target with the same compiled rules");
+
+        (model, runtime, store, saved) = await OpenWithoutReceiptAsync("unused-profile-metadata");
+        var spare = model.Servers.Single(server => server.ProfileId == thirdId);
+        spare.HiddenFromRoutes = false;
+        spare.Enabled = true;
+        Check(model.HasUnsavedNetworkDraft && await model.ConfirmClosingAsync() && runtime.ReloadRequests == 0 &&
+            runtime.StopRequests == 0 && runtime.StartedConfig == null &&
+            !(await store.LoadAsync()).Servers.Single(server => server.ProfileId == thirdId).HiddenFromRoutes,
+            "save-only must still persist ruleless profile visibility changes without restarting the tunnel");
+        Console.WriteLine("MIGA-53 Windows first deferred full profile, mode and routing target protection passed");
+
+        async Task<(MainViewModel, Runtime, ClientConfigService, ClientConfigSnapshot)> OpenWithoutReceiptAsync(
+            string name, bool full = false, bool withRule = false)
+        {
+            var settings = new ClientConfigService(Path.Combine(directory, $"first-deferred-{name}.json"));
+            await settings.SaveAsync(new ClientConfig
+            {
+                RoutingMode = full ? "full" : "split",
+                FullRoutingProfileId = full ? FirstId : "",
+                PrimaryProfileId = FirstId,
+                Servers =
+                [
+                    new() { ProfileId = FirstId, ServerIp = "192.0.2.18" },
+                    new() { ProfileId = SecondId, ServerIp = "192.0.2.41", RedirectProcesses = withRule ? [app] : [] },
+                    new() { ProfileId = thirdId, ServerIp = "192.0.2.62", Enabled = full, HiddenFromRoutes = !full }
+                ]
+            });
+            var initial = await settings.ReadSnapshotAsync();
+            var service = new Runtime(ServiceControllerStatus.Running, settings) { ReceiptUnavailable = true };
+            return (await OpenAsync(service, settings, dialogs), service, settings, initial);
+        }
+
+        static async Task CheckRefusedAsync(MainViewModel model, Runtime service, ClientConfigService settings,
+            ClientConfigSnapshot initial, string scenario)
+        {
+            Check(initial.Config.Choices == null && model.HasUnsavedNetworkDraft &&
+                !await model.ConfirmClosingAsync() && model.HasUnsavedNetworkDraft &&
+                model.ApplyPreparedError.Contains("Не удалось сохранить сведения о действующих маршрутах") &&
+                (await settings.ReadSnapshotAsync()).Revision == initial.Revision && service.ReloadRequests == 0 &&
+                service.StopRequests == 0 && service.StartedConfig == null &&
+                !File.Exists(NetworkAppliedState.PathFor(settings.ConfigFilePath)),
+                $"the first deferred {scenario} must keep the active configuration on disk and preserve the draft");
+        }
     }
 
     private static async Task CheckDeferredOverlapBaselineAsync(string directory)
