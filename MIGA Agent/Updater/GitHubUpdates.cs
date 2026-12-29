@@ -17,7 +17,7 @@ public enum UpdateDeliverySource { Unknown, Site, GitHub }
 internal sealed record GitHubRelease(long Id, string Tag, JsonElement Assets);
 internal sealed record GitHubAsset(long ReleaseId, long Id, Uri Download);
 internal sealed record GitHubManifest(GitHubRelease Release, byte[] Envelope);
-internal sealed record GitHubCatalog(List<GitHubManifest> Manifests, bool WindowLimited, bool ManifestMissing);
+internal sealed record GitHubCatalog(List<GitHubManifest> Manifests, bool WindowLimited, bool ManifestMissing, bool PageUnavailable);
 
 /// <summary>Only public release manifests and their named assets in the built-in repository.</summary>
 internal sealed class GitHubUpdates : IDisposable
@@ -54,17 +54,26 @@ internal sealed class GitHubUpdates : IDisposable
         var seenReleases = new HashSet<long>();
         var windowLimited = false;
         var manifestMissing = false;
+        var pageUnavailable = false;
         var candidates = 0;
         for (var page = 1; page <= MaxPages; page++)
         {
-            using var response = await SendAsync(new Uri($"{Api}?per_page={PageSize}&page={page}"),
-                api: true, token).ConfigureAwait(false);
-            EnsureStatus(response, package: false, catalog: true);
-            using var document = JsonDocument.Parse(await ReadBoundedAsync(response, MaxPageBytes, token).ConfigureAwait(false));
-            if (document.RootElement.ValueKind != JsonValueKind.Array ||
-                document.RootElement.GetArrayLength() > PageSize)
-                throw Unavailable("invalid or oversized release list");
-            foreach (var item in document.RootElement.EnumerateArray())
+            using var request = CreateCatalogRequest(token);
+            JsonDocument document;
+            try
+            {
+                document = await FetchPageAsync(page, request.Token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (IsCatalogTransportFailure(error, request.Token, token))
+            {
+                if (page == 1) throw Unavailable(CatalogRequestFailure("releases", page, error, request.Token));
+                UpdateLog.Warn(CatalogRequestFailure("releases", page, error, request.Token));
+                pageUnavailable = true;
+                break;
+            }
+
+            using var pageDocument = document;
+            foreach (var item in pageDocument.RootElement.EnumerateArray())
             {
                 if (item.GetProperty("draft").GetBoolean() ||
                     item.GetProperty("prerelease").GetBoolean() != (options.Channel == "qa")) continue;
@@ -80,7 +89,7 @@ internal sealed class GitHubUpdates : IDisposable
                 if (asset == null) { manifestMissing = true; continue; }
                 releases.Add((release, asset));
             }
-            if (candidates > MaxCandidates || document.RootElement.GetArrayLength() < PageSize) break;
+            if (candidates > MaxCandidates || pageDocument.RootElement.GetArrayLength() < PageSize) break;
             if (page == MaxPages) windowLimited = true;
         }
 
@@ -88,17 +97,58 @@ internal sealed class GitHubUpdates : IDisposable
         // window under one deadline without serial network round trips.
         var downloaded = await Task.WhenAll(releases.Select(item =>
             FetchManifestAsync(item.Release, item.Asset, token))).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         return new GitHubCatalog(downloaded.OfType<GitHubManifest>().ToList(),
-            windowLimited, manifestMissing || downloaded.Any(item => item == null));
+            windowLimited, manifestMissing || downloaded.Any(item => item == null), pageUnavailable);
     }
+
+    private CancellationTokenSource CreateCatalogRequest(CancellationToken token)
+    {
+        var request = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // The pages are serial and the manifest bodies run in parallel. Leave room
+        // inside the shared deadline for the remaining requests after a timeout.
+        request.CancelAfter(TimeSpan.FromTicks(Math.Max(1, options.FetchTimeout.Ticks / (MaxPages + 2))));
+        return request;
+    }
+
+    private async Task<JsonDocument> FetchPageAsync(int page, CancellationToken token)
+    {
+        using var response = await SendAsync(new Uri($"{Api}?per_page={PageSize}&page={page}"),
+            api: true, token).ConfigureAwait(false);
+        EnsureStatus(response, package: false, catalog: true);
+        var document = JsonDocument.Parse(await ReadBoundedAsync(response, MaxPageBytes, token).ConfigureAwait(false));
+        if (document.RootElement.ValueKind == JsonValueKind.Array &&
+            document.RootElement.GetArrayLength() <= PageSize)
+            return document;
+        document.Dispose();
+        throw Unavailable("invalid release list shape");
+    }
+
+    private static bool IsCatalogTransportFailure(Exception error, CancellationToken request, CancellationToken catalog) =>
+        !catalog.IsCancellationRequested &&
+        (error is UpdateFailure { WireCode: "UPD_GITHUB_UNAVAILABLE" } or IOException or JsonException ||
+         (request.IsCancellationRequested && error is OperationCanceledException or ObjectDisposedException));
+
+    private static string CatalogRequestFailure(string kind, long id, Exception error, CancellationToken request) =>
+        $"GitHub {kind} {id} unavailable: " +
+        (request.IsCancellationRequested ? "timeout" : error is UpdateFailure ? error.Message : error.GetType().Name);
 
     private async Task<GitHubManifest?> FetchManifestAsync(GitHubRelease release, GitHubAsset asset, CancellationToken token)
     {
-        using var response = await OpenAssetAsync(asset, false, token).ConfigureAwait(false);
-        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone) return null;
-        EnsureStatus(response, package: false, catalog: false);
-        byte[] bytes = await ReadBoundedAsync(response, options.MaxManifestBytes, token).ConfigureAwait(false);
-        return bytes.Length == 0 ? null : new GitHubManifest(release, bytes);
+        using var request = CreateCatalogRequest(token);
+        try
+        {
+            using var response = await OpenAssetAsync(asset, false, request.Token).ConfigureAwait(false);
+            if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone) return null;
+            EnsureStatus(response, package: false, catalog: false);
+            byte[] bytes = await ReadBoundedAsync(response, options.MaxManifestBytes, request.Token).ConfigureAwait(false);
+            return bytes.Length == 0 ? null : new GitHubManifest(release, bytes);
+        }
+        catch (Exception error) when (IsCatalogTransportFailure(error, request.Token, token))
+        {
+            UpdateLog.Warn(CatalogRequestFailure("manifest", release.Id, error, request.Token));
+            return null;
+        }
     }
 
     internal static GitHubAsset? FindAsset(GitHubRelease release, string name)
@@ -214,12 +264,12 @@ internal sealed class GitHubUpdates : IDisposable
     {
         if (response.Content.Headers.ContentLength > limit) throw Invalid("response exceeds size limit");
         using var closeOnCancel = token.Register(response.Dispose);
-        await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        await using var stream = await response.Content.ReadAsStreamAsync(token).WaitAsync(token).ConfigureAwait(false);
         using var data = new MemoryStream();
         var buffer = new byte[8192];
         while (true)
         {
-            var count = await stream.ReadAsync(buffer, token).ConfigureAwait(false);
+            var count = await stream.ReadAsync(buffer, token).AsTask().WaitAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (count == 0) return data.ToArray();
             if (data.Length + count > limit) throw Invalid("response exceeds size limit");

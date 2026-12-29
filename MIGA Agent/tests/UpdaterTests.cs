@@ -3894,9 +3894,10 @@ internal static partial class UpdaterTests
             string? installDirectory = null, string? keyring = null, string? recoveryRoot = null,
             string? recoveryHostPath = null, long? currentTick = null, DateTimeOffset? currentBoot = null,
             TimeSpan? recoveryReadyTimeout = null, bool? pendingReboot = null, TimeSpan? busyTimeout = null,
-            string? lastShownPath = null, Func<bool?, bool>? tunnelReadiness = null) => new()
+            string? lastShownPath = null, Func<bool?, bool>? tunnelReadiness = null, TimeSpan? fetchTimeout = null) => new()
         {
             Channel = channel,
+            FetchTimeout = fetchTimeout ?? new UpdateOptions().FetchTimeout,
             TrustKeyringJson = keyring ?? this.keyring,
             UpdatesRoot = Path.Combine(baseRoot, "updates"),
             BackupRoot = Path.Combine(baseRoot, "backup"),

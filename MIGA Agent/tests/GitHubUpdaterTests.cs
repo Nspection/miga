@@ -41,9 +41,9 @@ internal static partial class UpdaterTests
         });
 
         UpdateCoordinator Create(ProbeHandler github, ProbeHandler site, IUpdateSourceStore? preferences = null,
-            string installed = "1.3.35", string channel = "qa")
+            string installed = "1.3.35", string channel = "qa", TimeSpan? fetchTimeout = null)
         {
-            var options = fixture.Options(fixture.NewRoot(), channel: channel, installedVersion: installed);
+            var options = fixture.Options(fixture.NewRoot(), channel: channel, installedVersion: installed, fetchTimeout: fetchTimeout);
             return new UpdateCoordinator(options, fixture.Store(options), site, preferences ?? new InMemoryUpdateSourceStore(),
                 gitHubHandler: github);
         }
@@ -272,6 +272,95 @@ internal static partial class UpdaterTests
                 "a missing manifest preserves a verified offer, while a trust failure stops the attempt");
         }
 
+        foreach (var failure in new Func<HttpResponseMessage>[]
+                 {
+                     () => Status(HttpStatusCode.TooManyRequests),
+                     () => Status(HttpStatusCode.ServiceUnavailable),
+                     () => Body(new FailingManifestBody()),
+                     () => Body(new HangingManifestBody())
+                 })
+        {
+            foreach (var installed in new[] { "1.3.35", "1.3.36" })
+            {
+                var github = new ProbeHandler((url, _) => url.Host == "api.github.com"
+                    ? Json(new[] { Release(1, "broken"), Release(2, "valid") })
+                    : url.AbsolutePath.EndsWith("/valid/manifest.json") ? Ok(newer) : failure());
+                var site = new ProbeHandler((_, _) => Ok(newer));
+                using var client = Create(github, site, installed: installed, fetchTimeout: TimeSpan.FromSeconds(2));
+                var result = await client.CheckAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
+                if (installed == "1.3.35")
+                    Check(result.Candidate?.FoundAt == UpdateDeliverySource.GitHub && site.Requests.IsEmpty,
+                        "a failed or timed-out sibling does not erase a valid offer or cause a site request");
+                else
+                    Check(result.Status == UpdateCheckStatus.Partial && site.Requests.Count == 1 &&
+                          result.SourceSummary?.Contains("часть манифестов", StringComparison.Ordinal) == true,
+                        "a failed or timed-out sibling remains partial without a suitable GitHub offer");
+            }
+        }
+
+        foreach (var secondPageFailure in new Func<HttpResponseMessage>[]
+                 {
+                     () => Status(HttpStatusCode.TooManyRequests),
+                     () => Status(HttpStatusCode.ServiceUnavailable),
+                     () => Body(new HangingManifestBody())
+                 })
+        {
+            foreach (var installed in new[] { "1.3.35", "1.3.36" })
+            {
+                var firstPage = new[] { Release(1, "valid") }
+                    .Concat(Enumerable.Range(2, 19).Select(id => Release(id, "stable", qa: false))).ToArray();
+                var github = new ProbeHandler((url, _) => url.Host != "api.github.com"
+                    ? Ok(newer)
+                    : url.Query.EndsWith("&page=1", StringComparison.Ordinal) ? Json(firstPage) : secondPageFailure());
+                var site = new ProbeHandler((_, _) => Ok(newer));
+                using var client = Create(github, site, installed: installed, fetchTimeout: TimeSpan.FromSeconds(2));
+                var result = await client.CheckAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
+                Check(github.Requests.Count == 3, "a failed second page still checks the manifest from the first");
+                if (installed == "1.3.35")
+                    Check(result.Candidate?.FoundAt == UpdateDeliverySource.GitHub && site.Requests.IsEmpty,
+                        "a failed second page cannot erase the offer from the first");
+                else
+                    Check(result.Status == UpdateCheckStatus.Partial && site.Requests.Count == 1 &&
+                          result.SourceSummary?.Contains("часть списка выпусков", StringComparison.Ordinal) == true,
+                        "the failed second page is reported as a partial result when the site has no newer package");
+            }
+        }
+
+        var hanging = new HangingManifestBody();
+        var cancelGitHub = new ProbeHandler((url, _) => url.Host == "api.github.com"
+            ? Json(new[] { Release(1, "valid"), Release(2, "hanging") })
+            : url.AbsolutePath.EndsWith("/valid/manifest.json") ? Ok(newer) : Body(hanging));
+        var cancelSite = new ProbeHandler((_, _) => Ok(newer));
+        using (var client = Create(cancelGitHub, cancelSite))
+        using (var cancel = new CancellationTokenSource())
+        {
+            var check = client.CheckAsync(cancel.Token);
+            await hanging.Reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancel.Cancel();
+            try
+            {
+                await check.WaitAsync(TimeSpan.FromSeconds(5));
+                throw new Exception("the cancelled check returned a result");
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            Check(client.CurrentOffer == null && client.LastCheck == null && cancelSite.Requests.IsEmpty,
+                "user cancellation discards completed and pending manifests without probing the site");
+        }
+
+        var badTrust = new ProbeHandler((url, _) =>
+        {
+            if (url.Host == "api.github.com") return Json(new[] { Release(1, "broken"), Release(2, "valid"), Release(3, "tls") });
+            if (url.AbsolutePath.EndsWith("/broken/manifest.json")) return Status(HttpStatusCode.ServiceUnavailable);
+            if (url.AbsolutePath.EndsWith("/valid/manifest.json")) return Ok(newer);
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError);
+        });
+        using (var client = Create(badTrust, new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"))))
+        {
+            var result = await client.CheckAsync(default);
+            Check(result.Status == UpdateCheckStatus.Failed && result.Failure?.WireCode == "UPD_TLS" && result.Candidate == null,
+                "a sibling network failure cannot hide a TLS failure");
+        }
+
         var tls = new ProbeHandler((_, _) => throw new HttpRequestException(HttpRequestError.SecureConnectionError));
         using (var client = Create(tls, new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"))))
         {
@@ -410,6 +499,35 @@ internal static partial class UpdaterTests
         url = $"https://api.github.com/repos/Nspection/miga/releases/assets/{id}",
         browser_download_url = $"https://github.com/Nspection/miga/releases/download/{tag}/{name}"
     };
+
+    private static HttpResponseMessage Body(Stream stream) => new(HttpStatusCode.OK)
+    {
+        Content = new StreamContent(stream)
+    };
+
+    private sealed class FailingManifestBody : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(new IOException("injected body transport failure"));
+    }
+
+    private sealed class HangingManifestBody : MemoryStream
+    {
+        public TaskCompletionSource Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<int> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Reading.TrySetResult();
+            return new ValueTask<int>(pending.Task);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) pending.TrySetResult(0);
+            base.Dispose(disposing);
+        }
+    }
 
     private sealed class NonSeekableBody(byte[] bytes) : MemoryStream(bytes)
     {

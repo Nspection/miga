@@ -420,9 +420,11 @@ namespace MIGA_Agent.Updater
                                 if (candidate != null)
                                     return CompleteCheck(installed, source, UpdateCheckStatus.UpdateAvailable, candidate, null, null);
                             }
-                            if (catalog.ManifestMissing)
+                            if (catalog.ManifestMissing || catalog.PageUnavailable)
                             {
-                                summary = "GitHub: часть манифестов недоступна.";
+                                summary = catalog.PageUnavailable
+                                    ? "GitHub: часть списка выпусков недоступна."
+                                    : "GitHub: часть манифестов недоступна.";
                                 noUpdateStatus = UpdateCheckStatus.Partial;
                             }
                             else if (catalog.WindowLimited)
