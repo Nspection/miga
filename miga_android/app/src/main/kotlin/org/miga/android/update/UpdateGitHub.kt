@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -202,7 +203,7 @@ internal class UpdateGitHub(
         }
         Dispatchers.IO.dispatch(result.context, Runnable {
             fun checkActive() {
-                if (!result.isActive) throw kotlinx.coroutines.CancellationException()
+                if (!result.isActive) throw CancellationException()
             }
             fun checkDeadline(packageComplete: Boolean = false) {
                 if (deadline != null && nanoTime() - deadline >= 0) {
@@ -256,8 +257,9 @@ internal class UpdateGitHub(
             } catch (error: Exception) {
                 if (result.isActive) {
                     val failure = when {
-                        error is GitHubUnavailable || error is UpdateException -> error
+                        error is CancellationException || error is UpdateException -> error
                         error.isTlsFailure() -> UpdateException(UpdateCodes.TLS, "GitHub TLS validation failed")
+                        error is GitHubUnavailable -> error
                         error is IOException -> GitHubUnavailable("Соединение с GitHub прервалось.")
                         else -> error
                     }

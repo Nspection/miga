@@ -15,6 +15,7 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.security.cert.CertificateException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
@@ -636,6 +637,7 @@ class UpdateGitHubTest {
             body: ByteArray,
             readFailure: Exception? = null,
             closeFailure: IOException? = null,
+            destination: File = temp.newFile(),
         ): Throwable? = runCatching {
             UpdateGitHub { uri ->
                 object : Response(uri, body, 200, emptyMap()) {
@@ -650,25 +652,33 @@ class UpdateGitHubTest {
                         }
                     }
                 }
-            }.download(asset, release, temp.newFile()) { _, _ -> }
+            }.download(asset, release, destination) { _, _ -> }
         }.exceptionOrNull()
 
         val wrongBytes = byteArrayOf(3, 2, 1)
+        val tlsFailure = SSLHandshakeException("untrusted site")
         assertEquals(UpdateCodes.HASH,
             (failure(wrongBytes, readFailure = SocketException("reset")) as? UpdateException)?.code)
         assertEquals(UpdateCodes.HASH,
             (failure(wrongBytes, closeFailure = SocketException("reset")) as? UpdateException)?.code)
+        assertEquals(UpdateCodes.HASH,
+            (failure(wrongBytes, closeFailure = tlsFailure) as? UpdateException)?.code)
+        assertEquals(UpdateCodes.STORAGE, (failure(bytes, closeFailure = tlsFailure,
+            destination = temp.newFolder()) as? UpdateException)?.code)
         assertEquals(UpdateCodes.SIZE,
             (failure(bytes, readFailure = SocketException("reset")) as? UpdateException)?.code)
         assertEquals(UpdateCodes.SIZE,
             (failure(bytes, closeFailure = SocketException("reset")) as? UpdateException)?.code)
         assertTrue(failure(bytes.copyOf(2), readFailure = SocketException("reset")) is GitHubUnavailable)
+        assertTrue(failure(bytes.copyOf(2), closeFailure = SocketException("reset")) is GitHubUnavailable)
+        assertEquals(UpdateCodes.TLS,
+            (failure(bytes.copyOf(2), closeFailure = tlsFailure) as? UpdateException)?.code)
         assertEquals(UpdateCodes.SIZE, (failure(bytes + 4.toByte()) as? UpdateException)?.code)
         assertEquals(UpdateCodes.TLS, (failure(bytes, readFailure = IOException(
             "wrapped TLS failure", SSLHandshakeException("untrusted site"))) as? UpdateException)?.code)
         assertEquals(UpdateCodes.TLS, (failure(bytes,
             closeFailure = SSLHandshakeException("untrusted site")) as? UpdateException)?.code)
-        assertTrue(failure(bytes, readFailure = CancellationException()) is CancellationException)
+        assertTrue(failure(bytes, readFailure = CancellationException(), closeFailure = tlsFailure) is CancellationException)
     }
 
     private enum class DownloadBoundary { BODY_READ, PROGRESS, EOF, STREAM_CLOSE, DISCONNECT }
@@ -686,6 +696,7 @@ class UpdateGitHubTest {
             boundary: DownloadBoundary,
             eofFailure: Exception? = null,
             blockSize: Int = body.size,
+            closeFailure: IOException? = null,
         ): Throwable? {
             var now = 0L
             fun expire(at: DownloadBoundary) {
@@ -707,7 +718,10 @@ class UpdateGitHubTest {
                                 return count
                             }
 
-                            override fun close() = expire(DownloadBoundary.STREAM_CLOSE)
+                            override fun close() {
+                                expire(DownloadBoundary.STREAM_CLOSE)
+                                if (closeFailure != null) throw closeFailure
+                            }
                         }
 
                         override fun disconnect() = expire(DownloadBoundary.DISCONNECT)
@@ -722,6 +736,10 @@ class UpdateGitHubTest {
         assertTrue(failure(bytes.copyOf(2), DownloadBoundary.BODY_READ) is GitHubUnavailable)
         assertTrue(progress.isEmpty())
         assertTrue(failure(bytes.copyOf(2), DownloadBoundary.PROGRESS) is GitHubUnavailable)
+        assertEquals(listOf(2L to 3L), progress)
+        assertEquals(UpdateCodes.TLS, (failure(bytes.copyOf(2), DownloadBoundary.PROGRESS,
+            closeFailure = IOException("wrapped close failure", CertificateException("invalid certificate")))
+            as? UpdateException)?.code)
         assertEquals(listOf(2L to 3L), progress)
         assertEquals(UpdateCodes.SIZE,
             (failure(bytes + 4.toByte(), DownloadBoundary.BODY_READ) as? UpdateException)?.code)
@@ -774,6 +792,12 @@ class UpdateGitHubTest {
             assertEquals(UpdateCodes.TLS, (failure({
                 throw IOException("fixture wraps TLS failure", SSLHandshakeException("untrusted site"))
             }, redirect) as? UpdateException)?.code)
+            val first = IOException("request failed")
+            val second = IOException("cleanup failed", first)
+            first.addSuppressed(second)
+            assertTrue(failure({ throw first }, redirect) is GitHubUnavailable)
+            second.addSuppressed(IOException("TLS wrapper", SSLHandshakeException("untrusted site")))
+            assertEquals(UpdateCodes.TLS, (failure({ throw first }, redirect) as? UpdateException)?.code)
         }
     }
 

@@ -20,6 +20,7 @@ import java.nio.file.StandardOpenOption.WRITE
 import javax.net.ssl.SSLException
 import java.security.MessageDigest
 import java.security.cert.CertificateException
+import java.util.IdentityHashMap
 
 /**
  * HTTPS-only transport for the manifest and the artifact: host allowlist, no redirects,
@@ -269,8 +270,19 @@ internal object UpdateNetwork {
     }
 }
 
-internal fun Throwable.isTlsFailure(): Boolean =
-    generateSequence(this) { it.cause }.any { it is SSLException || it is CertificateException }
+internal fun Throwable.isTlsFailure(): Boolean {
+    val pending = ArrayDeque<Throwable>()
+    val seen = IdentityHashMap<Throwable, Boolean>()
+    pending.addLast(this)
+    while (pending.isNotEmpty()) {
+        val error = pending.removeLast()
+        if (seen.put(error, true) != null) continue
+        if (error is SSLException || error is CertificateException) return true
+        error.cause?.let(pending::addLast)
+        error.suppressed.forEach(pending::addLast)
+    }
+    return false
+}
 
 /** Closes an active blocking HTTPS connection when its owning operation is cancelled. */
 internal suspend fun <T> cancellableHttp(
