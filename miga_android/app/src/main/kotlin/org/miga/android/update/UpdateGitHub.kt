@@ -20,6 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 internal enum class UpdateDelivery(val found: String, val downloaded: String) {
@@ -98,51 +99,51 @@ internal class UpdateGitHub(
         var incomplete = false
         var windowLimited = false
         scan@ for (page in 1..MAX_PAGES) {
-            val (bytes, hasNext) = try {
-                request(URI("$API/releases?per_page=$PAGE_SIZE&page=$page"), asset = false) { response, read ->
+            try {
+                val (bytes, hasNext) = request(URI("$API/releases?per_page=$PAGE_SIZE&page=$page"), asset = false) { response, read ->
                     val list = readLimited(response.inputStream, MAX_PAGE_BYTES, read) {
                         throw GitHubUnavailable("Ответ GitHub API превышает допустимый размер.")
                     }
                     list to response.getHeaderField("Link").orEmpty().contains("rel=\"next\"")
                 }
+                val entries = try { JSONArray(bytes.toString(Charsets.UTF_8)) }
+                catch (_: JSONException) { throw GitHubUnavailable("GitHub вернул некорректный список выпусков.") }
+                if (entries.length() > PAGE_SIZE) throw GitHubUnavailable("Превышен лимит выпусков GitHub.")
+                for (index in 0 until entries.length()) {
+                    val item = entries.optJSONObject(index) ?: throw GitHubUnavailable("Некорректный выпуск GitHub.")
+                    val draft = item.opt("draft") as? Boolean ?: throw GitHubUnavailable("Некорректный выпуск GitHub.")
+                    val prerelease = item.opt("prerelease") as? Boolean ?: throw GitHubUnavailable("Некорректный выпуск GitHub.")
+                    if (draft || prerelease != (channel == "qa")) continue
+                    val release = parseRelease(item)
+                    if (!releaseIds.add(release.id)) updateFailure(UpdateCodes.URL, "duplicate GitHub release")
+                    val manifest = release.asset("manifest.json")
+                    if (manifest == null) {
+                        incomplete = true
+                        continue
+                    }
+                    val slot = requests.size
+                    requests += launch {
+                        try {
+                            val body = request(manifest.url, asset = true) { response, read ->
+                                readLimited(response.inputStream, UpdateManifestParser.MAX_ENVELOPE_BYTES, read)
+                            }
+                            if (body.isNotEmpty()) manifests[slot] = GitHubManifest(release, body)
+                        } catch (_: GitHubUnavailable) {
+                            // An unavailable manifest leaves this catalog entry incomplete.
+                        }
+                    }
+                    if (requests.size == MAX_MANIFESTS) {
+                        windowLimited = index + 1 < entries.length() || hasNext
+                        break@scan
+                    }
+                }
+                if (!hasNext) break
+                if (page == MAX_PAGES) windowLimited = true
             } catch (unavailable: GitHubUnavailable) {
-                if (requests.isEmpty()) throw unavailable
+                if (page == 1) throw unavailable
                 incomplete = true
                 break
             }
-            val entries = try { JSONArray(bytes.toString(Charsets.UTF_8)) }
-            catch (_: Exception) { throw GitHubUnavailable("GitHub вернул некорректный список выпусков.") }
-            if (entries.length() > PAGE_SIZE) throw GitHubUnavailable("Превышен лимит выпусков GitHub.")
-            for (index in 0 until entries.length()) {
-                val item = entries.optJSONObject(index) ?: throw GitHubUnavailable("Некорректный выпуск GitHub.")
-                val draft = item.opt("draft") as? Boolean ?: throw GitHubUnavailable("Некорректный выпуск GitHub.")
-                val prerelease = item.opt("prerelease") as? Boolean ?: throw GitHubUnavailable("Некорректный выпуск GitHub.")
-                if (draft || prerelease != (channel == "qa")) continue
-                val release = parseRelease(item)
-                if (!releaseIds.add(release.id)) updateFailure(UpdateCodes.URL, "duplicate GitHub release")
-                val manifest = release.asset("manifest.json")
-                if (manifest == null) {
-                    incomplete = true
-                    continue
-                }
-                val slot = requests.size
-                requests += launch {
-                    try {
-                        val body = request(manifest.url, asset = true) { response, read ->
-                            readLimited(response.inputStream, UpdateManifestParser.MAX_ENVELOPE_BYTES, read)
-                        }
-                        if (body.isNotEmpty()) manifests[slot] = GitHubManifest(release, body)
-                    } catch (_: GitHubUnavailable) {
-                        // An unavailable manifest leaves this catalog entry incomplete.
-                    }
-                }
-                if (requests.size == MAX_MANIFESTS) {
-                    windowLimited = index + 1 < entries.length() || hasNext
-                    break@scan
-                }
-            }
-            if (!hasNext) break
-            if (page == MAX_PAGES) windowLimited = true
         }
         requests.joinAll()
         val completed = manifests.filterNotNull()

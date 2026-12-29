@@ -59,10 +59,29 @@ internal sealed class GitHubUpdates : IDisposable
         for (var page = 1; page <= MaxPages; page++)
         {
             using var request = CreateCatalogRequest(token);
-            JsonDocument document;
+            int releaseCount;
             try
             {
-                document = await FetchPageAsync(page, request.Token).ConfigureAwait(false);
+                using var document = await FetchPageAsync(page, request.Token).ConfigureAwait(false);
+                releaseCount = document.RootElement.GetArrayLength();
+                foreach (var item in document.RootElement.EnumerateArray())
+                {
+                    if (ReadReleaseFlag(item, "draft") || ReadReleaseFlag(item, "prerelease") != (options.Channel == "qa")) continue;
+                    if (++candidates > MaxCandidates)
+                    {
+                        windowLimited = true;
+                        break;
+                    }
+                    var id = item.GetProperty("id").GetInt64();
+                    if (id <= 0 || !seenReleases.Add(id)) throw Invalid("invalid or repeated release ID");
+                    var tag = item.GetProperty("tag_name").GetString() ?? "";
+                    if (!item.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+                        throw Unavailable("invalid release asset list shape");
+                    var release = new GitHubRelease(id, tag, assets.Clone());
+                    var asset = FindAsset(release, "manifest.json");
+                    if (asset == null) { manifestMissing = true; continue; }
+                    releases.Add((release, asset));
+                }
             }
             catch (Exception error) when (IsCatalogTransportFailure(error, request.Token, token))
             {
@@ -72,24 +91,7 @@ internal sealed class GitHubUpdates : IDisposable
                 break;
             }
 
-            using var pageDocument = document;
-            foreach (var item in pageDocument.RootElement.EnumerateArray())
-            {
-                if (item.GetProperty("draft").GetBoolean() ||
-                    item.GetProperty("prerelease").GetBoolean() != (options.Channel == "qa")) continue;
-                if (++candidates > MaxCandidates)
-                {
-                    windowLimited = true;
-                    break;
-                }
-                var release = new GitHubRelease(item.GetProperty("id").GetInt64(),
-                    item.GetProperty("tag_name").GetString() ?? "", item.GetProperty("assets").Clone());
-                if (release.Id <= 0 || !seenReleases.Add(release.Id)) throw Invalid("invalid or repeated release ID");
-                var asset = FindAsset(release, "manifest.json");
-                if (asset == null) { manifestMissing = true; continue; }
-                releases.Add((release, asset));
-            }
-            if (candidates > MaxCandidates || pageDocument.RootElement.GetArrayLength() < PageSize) break;
+            if (candidates > MaxCandidates || releaseCount < PageSize) break;
             if (page == MaxPages) windowLimited = true;
         }
 
@@ -100,6 +102,14 @@ internal sealed class GitHubUpdates : IDisposable
         token.ThrowIfCancellationRequested();
         return new GitHubCatalog(downloaded.OfType<GitHubManifest>().ToList(),
             windowLimited, manifestMissing || downloaded.Any(item => item == null), pageUnavailable);
+    }
+
+    private static bool ReadReleaseFlag(JsonElement item, string name)
+    {
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(name, out var flag) ||
+            flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw Unavailable("invalid release status fields");
+        return flag.GetBoolean();
     }
 
     private CancellationTokenSource CreateCatalogRequest(CancellationToken token)

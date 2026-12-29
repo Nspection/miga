@@ -302,7 +302,9 @@ internal static partial class UpdaterTests
                  {
                      () => Status(HttpStatusCode.TooManyRequests),
                      () => Status(HttpStatusCode.ServiceUnavailable),
-                     () => Body(new HangingManifestBody())
+                     () => Body(new HangingManifestBody()),
+                     () => Ok("["u8.ToArray()),
+                     () => Ok("[{\"prerelease\":true}]"u8.ToArray())
                  })
         {
             foreach (var installed in new[] { "1.3.35", "1.3.36" })
@@ -324,6 +326,22 @@ internal static partial class UpdaterTests
                           result.SourceSummary?.Contains("часть списка выпусков", StringComparison.Ordinal) == true,
                         "the failed second page is reported as a partial result when the site has no newer package");
             }
+        }
+
+        var badSecondPageUrl = new ProbeHandler((url, _) =>
+        {
+            if (url.Host != "api.github.com") return Ok(newer);
+            if (url.Query.EndsWith("&page=1", StringComparison.Ordinal))
+                return Json(new[] { Release(1, "valid") }.Concat(
+                    Enumerable.Range(2, 19).Select(id => Release(id, "stable", qa: false))));
+            return Json(new[] { new { id = 22, tag_name = "invalid", draft = false, prerelease = true,
+                assets = new[] { Asset(44, "other-tag", "manifest.json") } } });
+        });
+        using (var client = Create(badSecondPageUrl, new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"))))
+        {
+            var result = await client.CheckAsync(default);
+            Check(result.Status == UpdateCheckStatus.Failed && result.Failure?.WireCode == "UPD_URL" && result.Candidate == null,
+                "an unsafe manifest URL on the second page cannot be treated as a partial catalog");
         }
 
         var hanging = new HangingManifestBody();

@@ -137,20 +137,46 @@ class UpdateGitHubTest {
         }
     }
 
-    @Test fun rateLimitOnLaterPagePreservesPreviouslyListedManifest() = runBlocking {
+    @Test fun unavailableOrMalformedSecondPagePreservesVerifiedOffer() = runBlocking {
         val listing = JSONArray(listOf(release(3))).toString().toByteArray()
+        val signed = ManifestFixture().build()
+        val failures = listOf(fixture(status = 429), fixture("[".toByteArray()),
+            fixture("[{\"prerelease\":true}]".toByteArray()))
+        for (failure in failures) {
+            val github = UpdateGitHub { uri ->
+                when {
+                    uri.host != "api.github.com" -> fixture(signed)(uri)
+                    uri.query.endsWith("page=1") -> fixture(listing,
+                        headers = mapOf("Link" to "<https://api.github.com/ignored>; rel=\"next\""))(uri)
+                    else -> failure(uri)
+                }
+            }
+            val catalog = github.catalog("qa")
+            assertTrue(catalog.incomplete)
+            assertFalse(catalog.windowLimited)
+            val verifier = verifierForTests()
+            val (candidate, authentic) = GitHubSelection.authenticated(catalog, verifier, UpdateFixture.NOW).single()
+            assertEquals(3L, candidate.release.id)
+            val offer = verifier.verifyPolicy(authentic, UpdateFixture.installed(), StoredUpdateState())
+            assertNotNull(candidate.release.asset(offer.release.url.substringAfterLast('/')))
+        }
+    }
+
+    @Test fun unsafeUrlOnSecondPageStillAbortsCatalog() = runBlocking {
+        val listing = JSONArray(listOf(release(3))).toString().toByteArray()
+        val invalid = JSONArray(listOf(release(2).put("html_url", "https://wrong.example.org")))
+            .toString().toByteArray()
+        val signed = ManifestFixture().build()
         val github = UpdateGitHub { uri ->
             when {
-                uri.host != "api.github.com" -> fixture(ManifestFixture().build())(uri)
+                uri.host != "api.github.com" -> fixture(signed)(uri)
                 uri.query.endsWith("page=1") -> fixture(listing,
-                    headers = mapOf("Link" to "<https://api.github.com/ignored>; rel=\"next\""))(uri)
-                else -> fixture(status = 429)(uri)
+                    headers = mapOf("Link" to "rel=\"next\""))(uri)
+                else -> fixture(invalid)(uri)
             }
         }
-        val catalog = github.catalog("qa")
-        assertEquals(listOf(3L), catalog.manifests.map { it.release.id })
-        assertTrue(catalog.incomplete)
-        assertFalse(catalog.windowLimited)
+        val error = runCatching { github.catalog("qa") }.exceptionOrNull()
+        assertEquals(UpdateCodes.URL, (error as? UpdateException)?.code)
     }
 
     @Test fun commonDeadlineKeepsVerifiedManifestAndDisconnectsUnfinishedRequest() = runBlocking {
