@@ -460,6 +460,30 @@ class UpdateGitHubTest {
 
         val retry = verifier.verify(siteBytes, UpdateFixture.installed(), interruptedState, UpdateFixture.NOW)
         assertTrue(UpdateGitHub.exactArtifact(original.release, retry.release))
+        val originalAuthorization = UpdateManifestAuthorization(githubBytes, original)
+        val siteAuthorization = UpdateManifestAuthorization(siteBytes, retry)
+        fun recover(candidate: UpdateManifestAuthorization?, stored: StoredUpdateState = previouslyVerified,
+                    now: Long = UpdateFixture.NOW) =
+            recoverDownloadAuthorization(originalAuthorization, candidate, verifier, UpdateFixture.installed(), stored, now)
+        assertSame(originalAuthorization, recover(null, StoredUpdateState()))
+        assertNull(recover(null))
+        assertSame(siteAuthorization, recover(siteAuthorization))
+        assertNull(recover(siteAuthorization.copy(bytes = githubBytes)))
+        assertNull(recover(siteAuthorization, previouslyVerified.copy(revokedReleases = setOf("25"))))
+        assertNull(recover(siteAuthorization, previouslyVerified.copy(revokedKeys = setOf(UpdateFixture.KEY_ID))))
+        assertNull(recover(siteAuthorization, now = UpdateFixture.NOW + UpdateVerifier.MAX_VERIFICATION_AGE_SECONDS + 1))
+        val differentBytes = ManifestFixture(sequence = 101, size = apk.size.toLong(),
+            sha256 = "f".repeat(64), revocationSequence = 1, revokedReleases = listOf("23")).build()
+        val different = verifier.verify(differentBytes, UpdateFixture.installed(), previouslyVerified, UpdateFixture.NOW)
+        assertNull(recover(UpdateManifestAuthorization(differentBytes, different)))
+
+        val importAuthorization = requireNotNull(recover(siteAuthorization))
+        val verifiedImport = verifier.verifyInstall(importAuthorization.bytes, UpdateFixture.installed(),
+            previouslyVerified, hash, apk.size.toLong(), importAuthorization.acceptedAt, UpdateFixture.NOW)
+        assertEquals(101L, verifiedImport.payload.sequence)
+        assertFalse(verifiedImport.retry)
+        assertEquals(100L, previouslyVerified.sequence)
+
         UpdateNetwork.copyArtifact(fixture(apk)(siteUrl), retry.release, destination, {}, { _, _ -> }) {
             error("complete site artifact expected")
         }

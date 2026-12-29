@@ -85,6 +85,39 @@ internal enum class UpdateConsent {
 
 }
 
+internal data class UpdateManifestAuthorization(
+    val bytes: ByteArray,
+    val verified: VerifiedUpdate,
+    val acceptedAt: Long = verified.verifiedAt,
+)
+
+/** A transfer can record newer revocations without accepting any APK. Recheck the
+ * signed manifest used by the file picker against that state. */
+internal fun recoverDownloadAuthorization(
+    current: UpdateManifestAuthorization,
+    site: UpdateManifestAuthorization?,
+    verifier: UpdateVerifier,
+    installed: InstalledApp,
+    stored: StoredUpdateState,
+    now: Long,
+): UpdateManifestAuthorization? {
+    fun allowed(candidate: UpdateManifestAuthorization): Boolean {
+        if (now - candidate.acceptedAt > UpdateVerifier.MAX_VERIFICATION_AGE_SECONDS) return false
+        return try {
+            val authentic = verifier.verifyAuthentic(candidate.bytes, now)
+            if (authentic.manifestSha256 != candidate.verified.manifestSha256) return false
+            verifier.verifyPolicy(authentic, installed, stored)
+            true
+        } catch (_: UpdateException) {
+            false
+        }
+    }
+    if (site != null && UpdateGitHub.exactArtifact(current.verified.release, site.verified.release) && allowed(site)) {
+        return site
+    }
+    return current.takeIf(::allowed)
+}
+
 /** A failed offline check can retain a verified fallback APK but withdraw the remote offer. */
 internal class UpdateRecovery(verified: Boolean, local: Boolean, currentOfferKey: String?) {
     private val key = if (local) null else currentOfferKey
@@ -1013,10 +1046,11 @@ internal class UpdateCoordinator(
         publish { it.copy(busy = true, transferStatus = null) }
         job = cacheJob {
             var downloading = false
+            var persisted = false
+            var siteAuthorization: UpdateManifestAuthorization? = null
             try {
                 var reason = RevalidationReason.RETRY_CACHED
                 var downloadedFrom: UpdateDelivery? = null
-                var siteAuthorization: Pair<ByteArray, VerifiedUpdate>? = null
                 val candidate = if (local) {
                     artifact?.takeIf { it.isFile } ?: run {
                         fail(UpdateCodes.LOCAL_SOURCE, "сначала выберите APK из файла")
@@ -1032,10 +1066,13 @@ internal class UpdateCoordinator(
                         if (!consent.allowsDownload(expectedOfferKey, currentKey())) {
                             updateFailure(UpdateCodes.VERIFICATION_STALE, "offer changed before download")
                         }
+                        requirePolicy(source, generation)
+                        artifact = null
+                        handoff.reset()
+                        publish { it.copy(artifactReady = false) }
                         if (space < release.size * 2.2) {
                             updateFailure(UpdateCodes.STORAGE, "needs ${release.size} bytes, available $space")
                         }
-                        requirePolicy(source, generation)
                         val fromGitHub = discovery == UpdateDelivery.GITHUB
                         publish {
                             it.copy(stage = UpdateStage.DOWNLOADING, busy = true, downloaded = 0, total = release.size,
@@ -1062,7 +1099,7 @@ internal class UpdateCoordinator(
                             }
                             siteAuthorization = authorization
                             publish { it.copy(transferStatus = "Скачиваем тот же пакет с выбранного сайта…") }
-                            return UpdateNetwork.download(authorization.second.release, replacement, ::progress).also {
+                            return UpdateNetwork.download(authorization.verified.release, replacement, ::progress).also {
                                 downloadedFrom = UpdateDelivery.SITE
                             }
                         }
@@ -1121,10 +1158,8 @@ internal class UpdateCoordinator(
                     return@cacheJob
                 }
                 val reauthorized = siteAuthorization
-                val siteOffer = reauthorized?.let { (_, authorization) ->
-                    UpdateOffer.from(
-                        source, gate.copy(verifiedAt = authorization.verifiedAt), installedApp(), source.channel,
-                    )
+                val siteOffer = reauthorized?.let {
+                    UpdateOffer.from(source, it.verified, installedApp(), source.channel)
                 }
                 val siteOfferKey = siteOffer?.context?.key
                 val file = acceptVerified(candidate, gate.release.sha256) {
@@ -1137,13 +1172,9 @@ internal class UpdateCoordinator(
                         verified = gate
                         if (reauthorized != null && siteOffer != null) {
                             // Switch authority with the sequence write, even if the cache move fails.
-                            manifestBytes = reauthorized.first
-                            acceptedAt = siteOffer.acceptedAtSeconds
-                            githubAsset = null
-                            installOffer = siteOffer
-                            acceptedOfferKey = siteOfferKey
-                            mutableOffer.value = siteOffer
+                            activateSiteAuthorization(reauthorized, siteOffer, siteOfferKey)
                         }
+                        persisted = true
                     }
                 }
                 val fileDelivery = downloadedFrom ?: cachedDelivery(gate.release.sha256)
@@ -1175,20 +1206,61 @@ internal class UpdateCoordinator(
                 // user can install the same release from a local APK (point 10 fallback).
                 if (generation != sourceGeneration) return@cacheJob
                 if (downloading && exception.code in DOWNLOAD_TRANSPORT_CODES || exception.code in TRANSIENT_CODES) {
-                    fail(exception.code, exception.message)
+                    if (!persisted && !retainDownloadAuthorization(source, generation, siteAuthorization)) {
+                        resetHandoff(exception.code, exception.message)
+                    } else fail(exception.code, exception.message)
                 } else resetHandoff(exception.code, exception.message)
             } catch (exception: Exception) {
                 if (generation != sourceGeneration) return@cacheJob
                 Log.w(TAG, "update download failed", exception)
-                if (downloading) fail(UpdateCodes.FETCH, exception.message)
-                else resetHandoff(UpdateCodes.FETCH, exception.message)
+                if (downloading && retainDownloadAuthorization(source, generation, siteAuthorization)) {
+                    fail(UpdateCodes.FETCH, exception.message)
+                } else resetHandoff(UpdateCodes.FETCH, exception.message)
             }
+        }
+    }
+
+    private fun activateSiteAuthorization(
+        authorization: UpdateManifestAuthorization, offer: UpdateOffer, consentKey: String?,
+    ) {
+        manifestBytes = authorization.bytes
+        acceptedAt = authorization.acceptedAt
+        githubAsset = null
+        installOffer = offer
+        acceptedOfferKey = consentKey
+        mutableOffer.value = offer
+    }
+
+    private suspend fun retainDownloadAuthorization(
+        source: UpdateSource, generation: Long, site: UpdateManifestAuthorization?,
+    ): Boolean = checks.serialized {
+        requirePolicy(source, generation)
+        val current = verified ?: return@serialized false
+        val bytes = manifestBytes ?: return@serialized false
+        try {
+            val installed = installedApp()
+            val stored = stateStore.readState(source.channel)
+            requirePolicy(source, generation)
+            val retained = recoverDownloadAuthorization(UpdateManifestAuthorization(bytes, current, acceptedAt),
+                site, verifier, installed, stored, System.currentTimeMillis() / 1000) ?: return@serialized false
+            if (retained === site) {
+                val offer = UpdateOffer.from(source, retained.verified, installed, source.channel)
+                verified = retained.verified
+                // The verified site proposal permits import. Any installation requires fresh consent.
+                activateSiteAuthorization(retained, offer, consentKey = null)
+            }
+            true
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            Log.w(TAG, "could not verify the download recovery manifest", failure)
+            false
         }
     }
 
     private suspend fun authorizeFallback(
         source: UpdateSource, generation: Long, original: VerifiedUpdate,
-    ): Pair<ByteArray, VerifiedUpdate> {
+    ): UpdateManifestAuthorization {
         requirePolicy(source, generation)
         val bytes = UpdateNetwork.fetchManifestAsync(source.origin)
         return checks.serialized {
@@ -1203,7 +1275,7 @@ internal class UpdateCoordinator(
             if (!UpdateGitHub.exactArtifact(original.release, gate.release)) {
                 updateFailure(UpdateCodes.FALLBACK_MISMATCH, "На выбранном сайте другой пакет. Загрузка остановлена.")
             }
-            bytes to gate
+            UpdateManifestAuthorization(bytes, gate)
         }
     }
 
@@ -1664,7 +1736,7 @@ internal class UpdateCoordinator(
      * [UpdateVerifier.MAX_VERIFICATION_AGE_SECONDS], and repeats the APK identity check.
      */
     private suspend fun revalidateBeforeInstall(
-        file: File, reason: RevalidationReason, siteAuthorization: Pair<ByteArray, VerifiedUpdate>? = null,
+        file: File, reason: RevalidationReason, siteAuthorization: UpdateManifestAuthorization? = null,
     ): VerifiedUpdate {
         val source = currentSource
         val generation = sourceGeneration
@@ -1673,14 +1745,14 @@ internal class UpdateCoordinator(
         if (expectedKey != null && mutableOffer.value?.context?.key != expectedKey) {
             updateFailure(UpdateCodes.VERIFICATION_STALE, "offer context changed before install")
         }
-        val bytes = siteAuthorization?.first ?: manifestBytes ?: localManifest
+        val bytes = siteAuthorization?.bytes ?: manifestBytes ?: localManifest
             ?: updateFailure(UpdateCodes.STATE, "verified manifest is unavailable")
         val installed = installedApp()
         val stored = stateStore.readState(UpdateDefaults.CHANNEL)
         val sha256 = withContext(Dispatchers.IO) { UpdateNetwork.hashFile(file) }
         val size = file.length()
         val now = System.currentTimeMillis() / 1000
-        val verifiedAt = siteAuthorization?.second?.verifiedAt ?: acceptedAt
+        val verifiedAt = siteAuthorization?.acceptedAt ?: acceptedAt
         val gate = verifier.verifyInstall(bytes, installed, stored, sha256, size, verifiedAt, now)
         val inspected = withContext(Dispatchers.IO) { inspector.inspect(file) }
         ApkIdentityCheck.check(inspected, installed, gate.release, UpdateDefaults.PACKAGE_NAME)
