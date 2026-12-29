@@ -87,12 +87,15 @@ internal static class UpdateDialogUiTests
             await RetryCheckCancellationAsync(workDirectory, model, Say, changePreference: false);
             await RetryCheckCancellationAsync(workDirectory, model, Say, changePreference: true);
             await RetryCheckCancellationAsync(workDirectory, model, Say, changePreference: true, expireAttempt: true);
-            await RetryCheckResultDisplayedOnceAsync(workDirectory, model, Say, HttpStatusCode.NotFound,
-                UpdateTexts.NoManifest, UpdateTexts.CheckNowButton);
-            await RetryCheckResultDisplayedOnceAsync(workDirectory, model, Say, HttpStatusCode.Gone,
-                UpdateTexts.NoManifest, UpdateTexts.CheckNowButton);
-            await RetryCheckResultDisplayedOnceAsync(workDirectory, model, Say, HttpStatusCode.ServiceUnavailable,
-                UpdateTexts.SourceBusy, UpdateTexts.SourceRetryButton);
+            foreach (var blockHistoryWrite in new[] { false, true })
+            {
+                await RetryCheckResultDisplayedOnceAsync(workDirectory, model, Say, HttpStatusCode.NotFound,
+                    UpdateTexts.NoManifest, UpdateTexts.CheckNowButton, blockHistoryWrite);
+                await RetryCheckResultDisplayedOnceAsync(workDirectory, model, Say, HttpStatusCode.Gone,
+                    UpdateTexts.NoManifest, UpdateTexts.CheckNowButton, blockHistoryWrite);
+                await RetryCheckResultDisplayedOnceAsync(workDirectory, model, Say, HttpStatusCode.ServiceUnavailable,
+                    UpdateTexts.SourceBusy, UpdateTexts.SourceRetryButton, blockHistoryWrite);
+            }
             await GitHubPreferenceCancellationAsync(workDirectory, model, Say);
         }
         finally
@@ -1505,9 +1508,10 @@ internal static class UpdateDialogUiTests
     }
 
     private static async Task RetryCheckResultDisplayedOnceAsync(string workDirectory, MainViewModel model,
-        Action<string> say, HttpStatusCode manifestStatus, string message, string checkLabel)
+        Action<string> say, HttpStatusCode manifestStatus, string message, string checkLabel, bool blockHistoryWrite)
     {
         var scenario = $"retry-manifest-{(int)manifestStatus}";
+        if (blockHistoryWrite) scenario += "-history-write-failed";
         using var authority = new DialogAuthority();
         var options = NewOptions(Path.Combine(workDirectory, scenario), authority);
         UpdateMarkerStore.Write(options, new UpdateMarker
@@ -1520,9 +1524,21 @@ internal static class UpdateDialogUiTests
         });
         using var handler = new CountingHandler(authority.Manifest, firstManifestStatus: manifestStatus);
         var store = new FileUpdateStateStore(options, hardenAcl: false, useDpapi: false, useRegistry: false);
+        var history = new UpdateLastCheckStore(options.LastCheckPath);
         using var coordinator = new UpdateCoordinator(options, store, handler,
-            new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
-            new UpdateLastCheckStore(Path.Combine(options.UpdatesRoot, "last-check.json")));
+            new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), history);
+        var persistedHistory = new UpdateLastCheckStore(options.LastCheckPath);
+        var temporaryHistoryPath = options.LastCheckPath + ".tmp";
+        if (blockHistoryWrite)
+        {
+            var source = coordinator.CurrentSource;
+            history.Record(new UpdateLastCheck(DateTimeOffset.UtcNow.AddDays(-1), UpdateLastCheck.OutcomeUpToDate,
+                null, coordinator.Installed.ReleaseVersion, source.Origin, source.Channel,
+                PreferGitHub: source.PreferGitHub));
+            if (persistedHistory.Read()?.Outcome != UpdateLastCheck.OutcomeUpToDate)
+                throw new Exception(scenario + ": failed to seed the previous on-disk check");
+            Directory.CreateDirectory(temporaryHistoryPath);
+        }
         var window = await ShowUpdateWindowAsync(model, coordinator);
         try
         {
@@ -1547,17 +1563,48 @@ internal static class UpdateDialogUiTests
                 handler.ManifestCalls != 1 || handler.ArtifactCalls != 0)
                 throw new Exception(scenario + ": expected one result in the source block and an enabled check");
 
+            if (blockHistoryWrite)
+            {
+                if (persistedHistory.Read()?.Outcome != UpdateLastCheck.OutcomeUpToDate)
+                    throw new Exception(scenario + ": the blocked write changed the on-disk check");
+
+                coordinator.SaveSiteSource("https://other-updates.example");
+                if (coordinator.LastCheck != null)
+                    throw new Exception(scenario + ": a different source received the unsaved result");
+                coordinator.SaveOfficialSource();
+
+                var preference = (CheckBox)window.FindName("GitHubPreference");
+                var checkedAt = (TextBlock)window.FindName("CheckedText");
+                preference.IsChecked = true;
+                preference.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (checkedAt.Text != "" || result.Text != UpdateTexts.SourceCheckNotRun ||
+                    !Equals(check.Content, UpdateTexts.CheckNowButton))
+                    throw new Exception(scenario + ": changed source policy must hide the previous check result");
+                preference.IsChecked = false;
+                preference.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (!result.Text.Split('\n').Contains(message) || !Equals(check.Content, checkLabel))
+                    throw new Exception(scenario + ": returning to the original source policy lost the check result");
+
+                Directory.Delete(temporaryHistoryPath);
+            }
+
             check.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitUntilAsync(window.Dispatcher, () => check.IsEnabled && install.IsVisible, 10,
                 scenario + ": fresh check did not recover the update offer");
             if (coordinator.CurrentOffer?.Candidate.Windows.ProductVersion != "1.4.11" ||
                 window.ErrorCard.IsVisible || !install.IsEnabled || handler.ManifestCalls != 2 || handler.ArtifactCalls != 0)
                 throw new Exception(scenario + ": fresh check did not recover the offer for explicit consent");
-            say($"MIGA-57 R16 HTTP {(int)manifestStatus}: один результат в блоке источника, повторная проверка доступна");
+            var saved = persistedHistory.Read();
+            if (saved?.Outcome != UpdateLastCheck.OutcomeAvailable || coordinator.LastCheck != saved ||
+                !result.Text.Split('\n').Contains(UpdateTexts.Available("1.4.11")) ||
+                !Equals(check.Content, UpdateTexts.CheckNowButton))
+                throw new Exception(scenario + ": the fresh check result did not replace the previous error");
+            say($"MIGA-57 R16 {scenario}: один результат в блоке источника, повторная проверка доступна");
         }
         finally
         {
             window.Close();
+            if (blockHistoryWrite && Directory.Exists(temporaryHistoryPath)) Directory.Delete(temporaryHistoryPath);
         }
     }
 

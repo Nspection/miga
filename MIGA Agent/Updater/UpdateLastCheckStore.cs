@@ -2,8 +2,6 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
 
 namespace MIGA_Agent.Updater
 {
@@ -40,6 +38,8 @@ namespace MIGA_Agent.Updater
 
         private readonly string path;
         private readonly Func<DateTimeOffset> clock;
+        private readonly object gate = new();
+        private UpdateLastCheck? unwritten;
 
         public UpdateLastCheckStore(string path, Func<DateTimeOffset>? clock = null)
         {
@@ -53,6 +53,14 @@ namespace MIGA_Agent.Updater
         public string FilePath => path;
 
         public UpdateLastCheck? Read()
+        {
+            lock (gate)
+            {
+                return unwritten ?? ReadPersisted();
+            }
+        }
+
+        private UpdateLastCheck? ReadPersisted()
         {
             try
             {
@@ -89,32 +97,37 @@ namespace MIGA_Agent.Updater
 
         public void Record(UpdateLastCheck value)
         {
-            try
+            lock (gate)
             {
-                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-                var document = new
+                try
                 {
-                    schema = 1,
-                    checked_at = value.CheckedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
-                    outcome = value.Outcome,
-                    wire_code = value.WireCode,
-                    version = value.Version,
-                    origin = value.Origin,
-                    channel = value.Channel,
-                    http_status = value.HttpStatus,
-                    prefer_github = value.PreferGitHub,
-                    source_summary = value.SourceSummary,
-                    user_text = value.UserText
-                };
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(document, Options);
-                var temporary = path + ".tmp";
-                File.WriteAllBytes(temporary, bytes);
-                File.Move(temporary, path, overwrite: true);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                // Display-only data must never break a check or a start.
-                UpdateLog.Warn("last-check write failed: " + error.Message);
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                    var document = new
+                    {
+                        schema = 1,
+                        checked_at = value.CheckedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+                        outcome = value.Outcome,
+                        wire_code = value.WireCode,
+                        version = value.Version,
+                        origin = value.Origin,
+                        channel = value.Channel,
+                        http_status = value.HttpStatus,
+                        prefer_github = value.PreferGitHub,
+                        source_summary = value.SourceSummary,
+                        user_text = value.UserText
+                    };
+                    var bytes = JsonSerializer.SerializeToUtf8Bytes(document, Options);
+                    var temporary = path + ".tmp";
+                    File.WriteAllBytes(temporary, bytes);
+                    File.Move(temporary, path, overwrite: true);
+                    unwritten = null;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // The current result still belongs in the UI even if the file is stale.
+                    unwritten = value;
+                    UpdateLog.Warn("last-check write failed: " + error.Message);
+                }
             }
         }
 
