@@ -314,7 +314,7 @@ internal fun UpdateSection(
                     }
                     TextButton(onClick = { coordinator.consumeSuccess() }) { Text("Закрыть") }
                 }
-                UpdateStage.NO_UPDATE -> {
+                UpdateStage.NO_UPDATE -> if (!state.githubWindowLimited || state.partialCheck) {
                     val version = state.installedVersionName
                     Text(
                         if (state.partialCheck) "Проверка завершена частично."

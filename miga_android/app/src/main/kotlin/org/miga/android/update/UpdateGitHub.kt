@@ -36,6 +36,7 @@ internal data class GitHubManifest(val release: GitHubRelease, val bytes: ByteAr
 internal data class GitHubCatalog(
     val manifests: List<GitHubManifest>,
     val incomplete: Boolean,
+    val windowLimited: Boolean = false,
 )
 
 internal class UpdateGitHub(
@@ -78,12 +79,19 @@ internal class UpdateGitHub(
         val releases = mutableListOf<Pair<GitHubRelease, GitHubAsset>>()
         val releaseIds = mutableSetOf<Long>()
         var incomplete = false
+        var windowLimited = false
         scan@ for (page in 1..MAX_PAGES) {
-            val (bytes, hasNext) = request(URI("$API/releases?per_page=$PAGE_SIZE&page=$page"), asset = false) { response, read ->
-                val list = readLimited(response.inputStream, MAX_PAGE_BYTES, read) {
-                    throw GitHubUnavailable("Ответ GitHub API превышает допустимый размер.")
+            val (bytes, hasNext) = try {
+                request(URI("$API/releases?per_page=$PAGE_SIZE&page=$page"), asset = false) { response, read ->
+                    val list = readLimited(response.inputStream, MAX_PAGE_BYTES, read) {
+                        throw GitHubUnavailable("Ответ GitHub API превышает допустимый размер.")
+                    }
+                    list to response.getHeaderField("Link").orEmpty().contains("rel=\"next\"")
                 }
-                list to response.getHeaderField("Link").orEmpty().contains("rel=\"next\"")
+            } catch (unavailable: GitHubUnavailable) {
+                if (releases.isEmpty()) throw unavailable
+                incomplete = true
+                break
             }
             val entries = try { JSONArray(bytes.toString(Charsets.UTF_8)) }
             catch (_: Exception) { throw GitHubUnavailable("GitHub вернул некорректный список выпусков.") }
@@ -97,14 +105,17 @@ internal class UpdateGitHub(
                 if (!releaseIds.add(release.id)) updateFailure(UpdateCodes.URL, "duplicate GitHub release")
                 val manifest = release.asset("manifest.json")
                 if (manifest == null) {
-                    if (releases.isEmpty()) incomplete = true
+                    incomplete = true
                     continue
                 }
                 releases += release to manifest
-                if (releases.size == MAX_MANIFESTS) break@scan
+                if (releases.size == MAX_MANIFESTS) {
+                    windowLimited = index + 1 < entries.length() || hasNext
+                    break@scan
+                }
             }
             if (!hasNext) break
-            if (page == MAX_PAGES && releases.isEmpty()) incomplete = true
+            if (page == MAX_PAGES) windowLimited = true
         }
         val results = coroutineScope {
             releases.map { (release, manifest) ->
@@ -120,7 +131,7 @@ internal class UpdateGitHub(
                 }
             }.awaitAll()
         }
-        GitHubCatalog(results.filterNotNull(), incomplete || results.any { it == null })
+        GitHubCatalog(results.filterNotNull(), incomplete || results.any { it == null }, windowLimited)
     } ?: throw GitHubUnavailable("Истекло время проверки GitHub.")
 
     private fun parseRelease(item: JSONObject): GitHubRelease {

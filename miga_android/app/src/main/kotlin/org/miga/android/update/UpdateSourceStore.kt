@@ -271,6 +271,7 @@ internal object UpdateSourceTexts {
     const val REVOKED = "Обновление отозвано издателем. Установка не начнётся."
     const val NOT_CHANGED = "Источник не изменён."
     const val FAILED = "Не удалось проверить обновления. Повторите попытку."
+    const val GITHUB_WINDOW_NO_UPDATE = "В проверенных выпусках GitHub обновлений нет."
     const val CANCELLED = "Проверка отменена."
     const val INTRO = "Введите адрес сайта с обновлениями MIGA. MIGA проверит HTTPS, подпись и версию, прежде чем сохранить источник."
     const val HINT = "Только адрес сайта: без пути, параметров и пароля. Если порт не указан, используется 443."
@@ -466,6 +467,7 @@ internal data class UpdateLastCheckRecord(
     companion object {
         const val OUTCOME_UP_TO_DATE = "up_to_date"
         const val OUTCOME_AVAILABLE = "available"
+        const val OUTCOME_GITHUB_WINDOW = "github_window"
         const val OUTCOME_PARTIAL = "partial"
         const val OUTCOME_FAILED = "failed"
         const val OUTCOME_CANCELLED = "cancelled"

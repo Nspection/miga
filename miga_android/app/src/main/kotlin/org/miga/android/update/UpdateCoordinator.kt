@@ -162,7 +162,15 @@ internal data class UpdateUiState(
     val sourceStatus: List<String> = emptyList(),
     val transferStatus: String? = null,
     val partialCheck: Boolean = false,
-)
+    val githubWindowLimited: Boolean = false,
+) {
+    val noUpdateOutcome: String
+        get() = when {
+            partialCheck -> UpdateLastCheckRecord.OUTCOME_PARTIAL
+            githubWindowLimited -> UpdateLastCheckRecord.OUTCOME_GITHUB_WINDOW
+            else -> UpdateLastCheckRecord.OUTCOME_UP_TO_DATE
+        }
+}
 
 /** Restore through the normal foreground start path once settings are loaded. */
 internal interface TunnelControl {
@@ -632,7 +640,7 @@ internal class UpdateCoordinator(
                 foundDelivery = null, downloadedDelivery = null, checkingDelivery = null,
                 sourceStatus = if (interrupted) listOf("Проверка или загрузка отменена после смены источника.")
                     else emptyList(),
-                transferStatus = null, partialCheck = false,
+                transferStatus = null, partialCheck = false, githubWindowLimited = false,
                 localSource = false, localManifestName = null, localApkName = null)
         }
     }
@@ -779,7 +787,7 @@ internal class UpdateCoordinator(
             it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
                 sourceBusy = false, checkOrigin = selected?.origin, failurePhase = null, successVersionName = null,
                 checkId = it.checkId + 1, manualCheck = manual, checkingDelivery = null,
-                sourceStatus = emptyList(), transferStatus = null, partialCheck = false)
+                sourceStatus = emptyList(), transferStatus = null, partialCheck = false, githubWindowLimited = false)
         }
         job = checks.create(scope) {
             // D2: every started check - automatic or manual, with or without a resolved
@@ -822,6 +830,12 @@ internal class UpdateCoordinator(
                 publish { it.copy(checkingDelivery = delivery) }
                 val (githubStatus, partial) = try {
                     val catalog = github.catalog(source.channel)
+                    requirePolicy(source, generation)
+                    publish { state ->
+                        state.copy(githubWindowLimited = catalog.windowLimited, partialCheck = catalog.incomplete,
+                            sourceStatus = if (catalog.incomplete) listOf("GitHub: не удалось завершить проверку.")
+                                else emptyList())
+                    }
                     val now = System.currentTimeMillis() / 1000
                     val candidates = withContext(Dispatchers.Default) {
                         GitHubSelection.authenticated(catalog, checkVerifier, now)
@@ -850,6 +864,7 @@ internal class UpdateCoordinator(
                     }
                     if (offered) return UpdateCheckOutcome.SUCCESS
                     if (catalog.incomplete) "GitHub: не удалось завершить проверку." to true
+                    else if (catalog.windowLimited) UpdateSourceTexts.GITHUB_WINDOW_NO_UPDATE to false
                     else "GitHub: подходящих обновлений нет." to false
                 } catch (unavailable: GitHubUnavailable) {
                     Log.i(TAG, "GitHub check unavailable: ${unavailable.message}")
@@ -1457,9 +1472,7 @@ internal class UpdateCoordinator(
                 fail(exception.code, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin)
             }
             UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM -> {
-                val outcome = if (mutable.value.partialCheck) UpdateLastCheckRecord.OUTCOME_PARTIAL
-                    else UpdateLastCheckRecord.OUTCOME_UP_TO_DATE
-                recordCheck(outcome, null, mutable.value.installedVersionName, origin)
+                recordCheck(mutable.value.noUpdateOutcome, null, mutable.value.installedVersionName, origin)
                 publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null,
                     checkingDelivery = null, sourceStatus = it.sourceStatus + "Выбранный сайт: обновлений нет.") }
             }
@@ -1965,7 +1978,7 @@ internal class UpdateCheckFlight {
         return state.copy(stage = UpdateStage.IDLE, busy = false, manualCheck = false,
             checkingDelivery = null, checkOrigin = null, sourceStatus = listOf(UpdateSourceTexts.CANCELLED),
             release = null, releaseDate = 0, artifactReady = false, downloaded = 0, total = 0,
-            foundDelivery = null, downloadedDelivery = null, partialCheck = false)
+            foundDelivery = null, downloadedDelivery = null, partialCheck = false, githubWindowLimited = false)
     }
 
     fun create(scope: CoroutineScope, block: suspend CoroutineScope.() -> Unit): Job {

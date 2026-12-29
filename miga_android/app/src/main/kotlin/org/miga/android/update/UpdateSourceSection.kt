@@ -211,6 +211,7 @@ internal fun lastResultText(
         installedVersion.isNotBlank() -> "Установлена версия $installedVersion."
         else -> ""
     }
+    UpdateLastCheckRecord.OUTCOME_GITHUB_WINDOW -> UpdateSourceTexts.GITHUB_WINDOW_NO_UPDATE
     UpdateLastCheckRecord.OUTCOME_PARTIAL -> "Проверка завершена частично."
     UpdateLastCheckRecord.OUTCOME_CANCELLED -> UpdateSourceTexts.CANCELLED
     UpdateLastCheckRecord.OUTCOME_FAILED -> when (record.code) {
@@ -541,7 +542,8 @@ internal fun UpdatesSettingsRow(coordinator: UpdateCoordinator, onOpen: () -> Un
     val detail = when {
         state.stage == UpdateStage.CHECKING -> "Проверяем обновления…"
         record == null -> "Проверка ещё не выполнялась"
-        record.outcome in setOf(UpdateLastCheckRecord.OUTCOME_AVAILABLE, UpdateLastCheckRecord.OUTCOME_PARTIAL) ->
+        record.outcome in setOf(UpdateLastCheckRecord.OUTCOME_AVAILABLE, UpdateLastCheckRecord.OUTCOME_PARTIAL,
+            UpdateLastCheckRecord.OUTCOME_GITHUB_WINDOW) ->
             lastResultText(record, state.installedVersionName, state.installedVersionCode)
                 .trimEnd('.').ifEmpty { lastCheckText(record) }
         record.outcome == UpdateLastCheckRecord.OUTCOME_FAILED -> "Проверка не удалась · источник не изменён"

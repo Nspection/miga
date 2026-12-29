@@ -53,7 +53,7 @@ class UpdateGitHubTest {
     @Test fun catalogFiltersDraftsAndChannelAndBoundsManifestRequests() = runBlocking {
         val log = java.util.Collections.synchronizedList(mutableListOf<String>())
         val items = JSONArray(listOf(release(9, draft = true), release(8, qa = false),
-            release(7), release(6), release(5), release(4)))
+            release(7), release(6), release(5), release(4)) + (10..20).map { release(it) })
         val github = UpdateGitHub { uri ->
             log += uri.toString()
             when {
@@ -65,12 +65,87 @@ class UpdateGitHubTest {
         val qa = github.catalog("qa")
         assertEquals(listOf(7L, 6L, 5L), qa.manifests.map { it.release.id })
         assertFalse(qa.incomplete)
+        assertTrue(qa.windowLimited)
         assertEquals("$api?per_page=30&page=1", log.first())
         assertEquals(4, log.size)
         assertFalse(log.any { it.contains("unrelated-tag-4") })
         log.clear()
         assertEquals(listOf(8L), github.catalog("stable").manifests.map { it.release.id })
         assertEquals(2, log.size)
+    }
+
+    @Test fun pageLimitIsNeutralWhenNoCheckedReleaseMatchesTheChannel() = runBlocking {
+        val pages = mutableListOf<String>()
+        val github = UpdateGitHub { uri ->
+            pages += uri.toString()
+            val base = pages.size * 100
+            fixture(JSONArray((1..30).map { release(base + it) }).toString().toByteArray(),
+                headers = mapOf("Link" to "<https://api.github.com/ignored>; rel=\"next\""))(uri)
+        }
+        val catalog = github.catalog("stable")
+        assertTrue(catalog.manifests.isEmpty())
+        assertTrue(catalog.windowLimited)
+        assertFalse(catalog.incomplete)
+        assertEquals(listOf("$api?per_page=30&page=1", "$api?per_page=30&page=2"), pages)
+        val state = UpdateUiState(githubWindowLimited = catalog.windowLimited, partialCheck = catalog.incomplete)
+        assertEquals(UpdateLastCheckRecord.OUTCOME_GITHUB_WINDOW, state.noUpdateOutcome)
+        val record = UpdateLastCheckRecord(java.time.Instant.EPOCH, state.noUpdateOutcome, null, "1.4.20")
+        assertEquals("В проверенных выпусках GitHub обновлений нет.", lastResultText(record))
+        assertEquals(UpdateLastCheckRecord.OUTCOME_PARTIAL, state.copy(partialCheck = true).noUpdateOutcome)
+    }
+
+    @Test fun missingManifestAfterValidReleaseKeepsItsCandidateAndMarksPartialResult() = runBlocking {
+        val signed = ManifestFixture().build()
+        val listing = JSONArray(listOf(release(3), release(2, names = listOf("standalone.apk"))))
+        val github = UpdateGitHub { uri ->
+            if (uri.host == "api.github.com") fixture(listing.toString().toByteArray())(uri) else fixture(signed)(uri)
+        }
+        val result = github.catalog("qa")
+        assertTrue(result.incomplete)
+        assertFalse(result.windowLimited)
+        val verifier = UpdateVerifier(UpdateFixture.keys(), "qa", allowLocalSource = false)
+        val (candidate, authentic) = GitHubSelection.authenticated(result, verifier, UpdateFixture.NOW).single()
+        assertEquals(3L, candidate.release.id)
+        val stored = StoredUpdateState()
+        val selected = verifier.verifyPolicy(authentic, UpdateFixture.installed(), stored)
+        assertNotNull(candidate.release.asset(selected.release.url.substringAfterLast('/')))
+    }
+
+    @Test fun failedManifestRequestsAfterValidReleaseMarkPartialResult() = runBlocking {
+        val listing = JSONArray(listOf(release(3), release(2))).toString().toByteArray()
+        val signed = ManifestFixture().build()
+        val errors = listOf<(URI) -> HttpURLConnection>(fixture(status = 404), fixture(status = 429), {
+            throw java.net.SocketTimeoutException("fixture timeout")
+        })
+        for (failure in errors) {
+            val github = UpdateGitHub { uri ->
+                when {
+                    uri.host == "api.github.com" -> fixture(listing)(uri)
+                    uri.path.contains("unrelated-tag-3") -> fixture(signed)(uri)
+                    else -> failure(uri)
+                }
+            }
+            val catalog = github.catalog("qa")
+            assertEquals(listOf(3L), catalog.manifests.map { it.release.id })
+            assertTrue(catalog.incomplete)
+            assertFalse(catalog.windowLimited)
+        }
+    }
+
+    @Test fun rateLimitOnLaterPagePreservesPreviouslyListedManifest() = runBlocking {
+        val listing = JSONArray(listOf(release(3))).toString().toByteArray()
+        val github = UpdateGitHub { uri ->
+            when {
+                uri.host != "api.github.com" -> fixture(ManifestFixture().build())(uri)
+                uri.query.endsWith("page=1") -> fixture(listing,
+                    headers = mapOf("Link" to "<https://api.github.com/ignored>; rel=\"next\""))(uri)
+                else -> fixture(status = 429)(uri)
+            }
+        }
+        val catalog = github.catalog("qa")
+        assertEquals(listOf(3L), catalog.manifests.map { it.release.id })
+        assertTrue(catalog.incomplete)
+        assertFalse(catalog.windowLimited)
     }
 
     @Test fun fallbackSignalsAreDistinctFromTrustFailures() = runBlocking {
