@@ -43,6 +43,44 @@ class UpdatePauseAndHandoffTest {
         nowSeconds: Long = now,
     ) = verifierForTests().verifyInstall(envelope, installed, stored, hash, size, verifiedAt, nowSeconds)
 
+    @Test
+    fun revokedWarningTracksOnlyTheCurrentProposal() {
+        val source = UpdateSource(UpdateSourceKind.SITE, "https://example.org", UpdateSourcePriority.SELECTED)
+        fun fix(code: Long) = verifierForTests().verify(
+            ManifestFixture(versionCode = code, versionName = "1.3.$code-qa", revokedReleases = listOf("24")).build(),
+            installed, 0, now)
+        fun offer(update: VerifiedUpdate) = UpdateOffer.from(source, update, installed, source.channel)
+        val first = fix(25)
+        val next = fix(26)
+        val available = UpdateUiState(stage = UpdateStage.AVAILABLE, installedVersionName = installed.versionName,
+            installedVersionCode = installed.versionCode, installedRevoked = first.installedRevoked, release = first.release)
+            .withCurrentProposal(first, offer(first), true, false)
+        val warning = UpdateTexts.revokedInstalled(installed.versionName)
+        val firstWarning = UpdateTexts.revokedInstalledFix(installed.versionName, first.release.versionName)
+        assertEquals(firstWarning, available.revokedWarning)
+        for (lost in listOf(
+            available.copy(stage = UpdateStage.IDLE, release = null),
+            available.copy(stage = UpdateStage.IDLE, release = null, manualCheckCancelled = true),
+            available.copy(stage = UpdateStage.FAILED, release = null, failurePhase = UpdateFailurePhase.BEFORE_INSTALL),
+            available.copy(stage = UpdateStage.FAILED, failurePhase = UpdateFailurePhase.INSTALL),
+            available.copy(stage = UpdateStage.NEEDS_PERMISSION).withoutPendingInstall(),
+        )) {
+            assertEquals(warning, lost.withCurrentProposal(null, null, false, false).revokedWarning)
+        }
+        val failed = available.copy(stage = UpdateStage.FAILED, failurePhase = UpdateFailurePhase.CHECK)
+            .withCurrentProposal(first, null, true, false)
+        assertTrue(failed.fallbackManifestAvailable)
+        assertEquals(warning, failed.revokedWarning)
+        assertEquals(warning, available.withCurrentProposal(first, null, true, false).revokedWarning)
+        assertEquals(firstWarning, available.copy(localSource = true)
+            .withCurrentProposal(first, null, true, true).revokedWarning)
+        val replacement = available.copy(release = next.release)
+        assertEquals(warning, replacement.withCurrentProposal(next, offer(first), true, false).revokedWarning)
+        assertEquals(UpdateTexts.revokedInstalledFix(installed.versionName, next.release.versionName),
+            replacement.withCurrentProposal(next, offer(next), true, false).revokedWarning)
+        assertNull(replacement.copy(installedRevoked = false).withCurrentProposal(next, offer(next), true, false).revokedWarning)
+    }
+
     // ===== signed pause =====
 
     @Test
@@ -159,7 +197,7 @@ class UpdatePauseAndHandoffTest {
                     installedVersionName = installed.versionName, installedVersionCode = installed.versionCode,
                     manualCheckCancelled = old.cancelled, sourceBusy = old.completed == busy,
                     latestCheck = UpdateCheckSnapshot(source, old.completed, old.cancelled),
-                    pausedWarning = "old", revokedWarning = "old fix", artifactReady = true)
+                    pausedWarning = "old", installedRevoked = true, fixAvailable = true, artifactReady = true)
                     .finishRevocationCheck(snapshot, error, paused)
                 assertFalse(state.busy || state.sourceBusy || state.manualCheckCancelled || state.artifactReady)
                 assertNull(state.checkingDelivery)

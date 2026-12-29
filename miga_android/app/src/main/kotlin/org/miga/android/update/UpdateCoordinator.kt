@@ -203,7 +203,8 @@ internal data class UpdateUiState(
     val fallbackManifestAvailable: Boolean = false,
     val busy: Boolean = false,
     /** Persistent warning when the installed version was revoked by a saved manifest. */
-    val revokedWarning: String? = null,
+    val installedRevoked: Boolean = false,
+    val fixAvailable: Boolean = false,
     /** Persistent warning while a signed `revoked:true` manifest pauses the channel. */
     val pausedWarning: String? = null,
     val checkingDelivery: UpdateDelivery? = null,
@@ -215,6 +216,13 @@ internal data class UpdateUiState(
     val githubWindowLimited: Boolean = false,
     val latestCheck: UpdateCheckSnapshot? = null,
 ) {
+    val revokedWarning: String?
+        get() = when {
+            !installedRevoked -> null
+            fixAvailable && release != null -> UpdateTexts.revokedInstalledFix(installedVersionName, release.versionName)
+            else -> UpdateTexts.revokedInstalled(installedVersionName)
+        }
+
     val noUpdateOutcome: String
         get() = when {
             partialCheck -> UpdateLastCheckRecord.OUTCOME_PARTIAL
@@ -392,8 +400,7 @@ internal class UpdateCoordinator(
         invalidateInstall()
         retryCacheCleanup()
         localManifest = null
-        publish { UpdateUiState(installedVersionName = it.installedVersionName,
-            installedVersionCode = it.installedVersionCode, latestCheck = it.latestCheck) }
+        publish { it.withoutPendingInstall() }
     }
 
     private var autoJob: Job? = null
@@ -670,7 +677,7 @@ internal class UpdateCoordinator(
         automaticCheckAfter = 0L
         if (activeSessionId != null) {
             clearPendingInstall()
-            mutableOffer.value = null
+            clearOffer()
             installOffer = null
             acceptedOfferKey = null
             verified = null
@@ -777,7 +784,7 @@ internal class UpdateCoordinator(
                         pending.clear()
                         retryCacheCleanup()
                         acceptedOfferKey = null
-                        mutableOffer.value = null
+                        clearOffer()
                         val installed = currentInstalled()
                         publish {
                             it.copy(
@@ -880,7 +887,7 @@ internal class UpdateCoordinator(
                 (selected ?: effectiveSource()).also {
                     if (!samePolicy(currentSource, it)) {
                         sourceGeneration++
-                        mutableOffer.value = null
+                        clearOffer()
                     }
                     currentSource = it
                     generation = sourceGeneration
@@ -1022,7 +1029,9 @@ internal class UpdateCoordinator(
         currentCoroutineContext().ensureActive()
         val snapshot = completedCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null,
             result.release.versionName, source.origin, versionCode = result.release.versionCode)
-        publish {
+        val offer = UpdateOffer.from(source, result, installed, source.channel,
+            delivery ?: UpdateDelivery.SITE, releaseId, githubAsset?.id)
+        publish(offer) {
             it.copy(
                 latestCheck = snapshot,
                 stage = UpdateStage.AVAILABLE,
@@ -1039,14 +1048,11 @@ internal class UpdateCoordinator(
                 artifactReady = false,
                 pausedWarning = null,
                 checkingDelivery = null, foundDelivery = delivery, downloadedDelivery = null,
-                revokedWarning = if (result.installedRevoked) {
-                    UpdateTexts.revokedInstalledFix(installed.versionName, result.release.versionName)
-                } else null,
+                installedRevoked = result.installedRevoked,
             )
         }
-        mutableOffer.value = UpdateOffer.from(source, result, installed, source.channel,
-            delivery ?: UpdateDelivery.SITE, releaseId, githubAsset?.id)
-        installOffer = mutableOffer.value
+        mutableOffer.value = offer
+        installOffer = offer
         recordCheck(snapshot)
     }
 
@@ -1216,12 +1222,7 @@ internal class UpdateCoordinator(
                     it.copy(
                         stage = UpdateStage.VERIFYING, busy = true, artifactReady = true, details = null,
                         downloadedDelivery = fileDelivery, transferStatus = null,
-                        revokedWarning = if (gate.installedRevoked) {
-                            UpdateTexts.revokedInstalledFix(
-                                currentInstalled()?.versionName ?: it.installedVersionName,
-                                gate.release.versionName,
-                            )
-                        } else null,
+                        installedRevoked = gate.installedRevoked,
                     )
                 }
                 if (!installer.canInstallPackages()) {
@@ -1450,7 +1451,7 @@ internal class UpdateCoordinator(
 
     fun consumeSuccess() {
         clearPendingInstall()
-        mutableOffer.value = null
+        clearOffer()
         acceptedOfferKey = null
         publish { it.copy(stage = UpdateStage.IDLE, successVersionName = null) }
     }
@@ -1497,9 +1498,7 @@ internal class UpdateCoordinator(
                         release = result.release, releaseDate = result.payload.generatedAt, total = result.release.size,
                         downloaded = 0, checkedAt = now, errorCode = null, details = null,
                         pausedWarning = null,
-                        revokedWarning = if (result.installedRevoked) {
-                            UpdateTexts.revokedInstalledFix(installed.versionName, result.release.versionName)
-                        } else null,
+                        installedRevoked = result.installedRevoked,
                     )
                 }
                 recordCheck(snapshot)
@@ -1617,7 +1616,7 @@ internal class UpdateCoordinator(
     private suspend fun handleCheckFailure(exception: UpdateException, origin: String?) {
         // A completed check that did not produce a new AVAILABLE result annuls the old card
         // proposal; an offline start therefore has no card until a verified manifest arrives.
-        mutableOffer.value = null
+        clearOffer()
         // Codex round 4: rejecting a new manifest annuls the previously allowed install, so
         // retry / return-from-settings / pre-commit cannot keep using the old APK.
         if (InstallInvalidation.shouldInvalidate(exception.code)) invalidateInstall()
@@ -1656,6 +1655,13 @@ internal class UpdateCoordinator(
     }
 
     /** Drops the artifact reference, hand-off, session and pending continuation (not revocation). */
+    private fun clearOffer() {
+        mutableOffer.value = null
+        // Invalidation can suspend for storage reads or leave an active installer running
+        // without another UI transition. Withdraw the version promise immediately.
+        mutable.update { if (it.fixAvailable) it.copy(fixAvailable = false) else it }
+    }
+
     private fun invalidateInstall() {
         permissionReturn.consume()
         activeSessionId?.let {
@@ -1667,7 +1673,7 @@ internal class UpdateCoordinator(
         verified = null
         artifact = null
         acceptedOfferKey = null
-        mutableOffer.value = null
+        clearOffer()
         installOffer = null
         githubAsset = null
         manifestBytes = null
@@ -1904,7 +1910,7 @@ internal class UpdateCoordinator(
         // A pending continuation belongs to the offer context the user confirmed. Source or
         // version changes while awaiting permission must not install the old package.
         acceptedOfferKey = null
-        mutableOffer.value = null
+        clearOffer()
         verifier = UpdateVerifier(origin = restoredSource.origin)
         try {
             verified = revalidateBeforeInstall(record.artifact, RevalidationReason.RETRY_CACHED)
@@ -1957,7 +1963,7 @@ internal class UpdateCoordinator(
     ) {
         val wasChecking = phase == UpdateFailurePhase.CHECK
         val snapshot = if (wasChecking) {
-            mutableOffer.value = null
+            clearOffer()
             // Display-only: the source is never changed by a failed check (D9/F-01).
             // D2: the schedule outcome is reported exactly once by the started attempt
             // (executeCheck/runAttempt), not from this UI/persistence helper and not only
@@ -1992,7 +1998,7 @@ internal class UpdateCoordinator(
         val installed = currentInstalled()
         when (stored.stage) {
             UpdateMarker.STAGE_SUCCEEDED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
-                mutableOffer.value = null
+                clearOffer()
                 acceptedOfferKey = null
                 publish {
                     it.copy(
@@ -2013,7 +2019,7 @@ internal class UpdateCoordinator(
             }
             UpdateMarker.STAGE_COMMITTED -> if (installed != null && installed.versionCode >= stored.toVersionCode) {
                 pending.clear()
-                mutableOffer.value = null
+                clearOffer()
                 acceptedOfferKey = null
                 publish { it.copy(stage = UpdateStage.SUCCEEDED, busy = false, successVersionName = installed.versionName,
                     tunnelWasActive = stored.vpnWasActive, foundDelivery = stored.foundDelivery,
@@ -2042,8 +2048,11 @@ internal class UpdateCoordinator(
         return bytes
     }
 
-    private fun publish(transform: (UpdateUiState) -> UpdateUiState) {
-        mutable.update { transform(it).copy(fallbackManifestAvailable = verified != null && manifestBytes != null) }
+    private fun publish(offer: UpdateOffer? = mutableOffer.value, transform: (UpdateUiState) -> UpdateUiState) {
+        mutable.update {
+            transform(it).withCurrentProposal(verified, offer, manifestBytes != null,
+                localManifest != null && localManifest === manifestBytes)
+        }
     }
 
     private companion object {
@@ -2117,10 +2126,26 @@ internal suspend fun readWarningState(read: suspend () -> StoredUpdateState): St
     return stored
 }
 
+internal fun UpdateUiState.withoutPendingInstall() = UpdateUiState(
+    installedVersionName = installedVersionName, installedVersionCode = installedVersionCode,
+    latestCheck = latestCheck, installedRevoked = installedRevoked, pausedWarning = pausedWarning,
+)
+
+// Recompute after every transition, including cancellation snapshots taken before invalidation.
+// A retained manifest for APK import alone is not a current update proposal.
+internal fun UpdateUiState.withCurrentProposal(
+    verified: VerifiedUpdate?, offer: UpdateOffer?, hasManifest: Boolean, localProposal: Boolean,
+): UpdateUiState = copy(
+    fallbackManifestAvailable = verified != null && hasManifest,
+    fixAvailable = installedRevoked && verified != null && hasManifest && release == verified.release &&
+        stage != UpdateStage.SUCCEEDED && stage != UpdateStage.NO_UPDATE && failurePhase != UpdateFailurePhase.CHECK &&
+        (offer?.keyForManifest(verified) != null || (localSource && localProposal)),
+)
+
 internal fun UpdateUiState.withWarnings(stored: StoredUpdateState): UpdateUiState = copy(
     pausedWarning = if (PauseRules.isPaused(stored)) UpdateTexts.paused() else null,
-    revokedWarning = if (UpdateStateRules.isReleaseRevoked(stored.revokedReleases, installedVersionCode, installedVersionName))
-        UpdateTexts.revokedInstalled(installedVersionName) else null,
+    installedRevoked = UpdateStateRules.isReleaseRevoked(stored.revokedReleases, installedVersionCode, installedVersionName),
+    fixAvailable = false,
 )
 
 internal fun UpdateSource.revocationSnapshot(error: UpdateException, origin: String?): UpdateCheckSnapshot =
@@ -2136,9 +2161,7 @@ internal fun UpdateUiState.finishRevocationCheck(
     val record = requireNotNull(snapshot.completed)
     val paused = error.signedPause
     // A read failure cannot turn an old offer into a fix or a rejection into a signed pause.
-    val warnings = stored?.let { withWarnings(it) } ?: copy(
-        revokedWarning = revokedWarning?.let { UpdateTexts.revokedInstalled(installedVersionName) },
-    )
+    val warnings = stored?.let { withWarnings(it) } ?: copy(fixAvailable = false)
     return warnings.copy(
         latestCheck = snapshot, checkedAt = record.checkedAt.epochSecond, checkOrigin = record.origin,
         sourceStatus = if (record.origin == null) emptyList() else sourceStatus,
