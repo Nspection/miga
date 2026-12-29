@@ -100,7 +100,9 @@ internal fun recoverDownloadAuthorization(
     installed: InstalledApp,
     stored: StoredUpdateState,
     now: Long,
+    onRevocation: (UpdateException) -> Unit = {},
 ): UpdateManifestAuthorization? {
+    var rejection: UpdateException? = null
     fun allowed(candidate: UpdateManifestAuthorization): Boolean {
         if (now - candidate.acceptedAt > UpdateVerifier.MAX_VERIFICATION_AGE_SECONDS) return false
         return try {
@@ -108,14 +110,17 @@ internal fun recoverDownloadAuthorization(
             if (authentic.manifestSha256 != candidate.verified.manifestSha256) return false
             verifier.verifyPolicy(authentic, installed, stored)
             true
-        } catch (_: UpdateException) {
+        } catch (error: UpdateException) {
+            if (error.isRevocation) rejection = error
             false
         }
     }
     if (site != null && UpdateGitHub.exactArtifact(current.verified.release, site.verified.release) && allowed(site)) {
         return site
     }
-    return current.takeIf(::allowed)
+    if (allowed(current)) return current
+    rejection?.let(onRevocation)
+    return null
 }
 
 /** A failed offline check can retain a verified fallback APK but withdraw the remote offer. */
@@ -1238,16 +1243,14 @@ internal class UpdateCoordinator(
                 // user can install the same release from a local APK (point 10 fallback).
                 if (generation != sourceGeneration) return@cacheJob
                 if (downloading && exception.code in DOWNLOAD_TRANSPORT_CODES || exception.code in TRANSIENT_CODES) {
-                    if (!persisted && !retainDownloadAuthorization(source, generation, siteAuthorization)) {
-                        resetHandoff(exception.code, exception.message)
-                    } else fail(exception.code, exception.message)
-                } else resetHandoff(exception.code, exception.message)
+                    if (persisted) fail(exception.code, exception.message)
+                    else recoverDownload(source, generation, siteAuthorization, exception.code, exception.message)
+                } else rejectHandoff(exception)
             } catch (exception: Exception) {
                 if (generation != sourceGeneration) return@cacheJob
                 Log.w(TAG, "update download failed", exception)
-                if (downloading && retainDownloadAuthorization(source, generation, siteAuthorization)) {
-                    fail(UpdateCodes.FETCH, exception.message)
-                } else resetHandoff(UpdateCodes.FETCH, exception.message)
+                if (downloading) recoverDownload(source, generation, siteAuthorization, UpdateCodes.FETCH, exception.message)
+                else resetHandoff(UpdateCodes.FETCH, exception.message)
             }
         }
     }
@@ -1263,8 +1266,23 @@ internal class UpdateCoordinator(
         mutableOffer.value = offer
     }
 
+    private suspend fun recoverDownload(
+        source: UpdateSource, generation: Long, site: UpdateManifestAuthorization?, code: String, details: String?,
+    ) {
+        var rejection: UpdateException? = null
+        val retained = retainDownloadAuthorization(source, generation, site) { rejection = it }
+        requirePolicy(source, generation)
+        val error = rejection
+        when {
+            error != null -> handleRevocation(error)
+            retained -> fail(code, details)
+            else -> resetHandoff(code, details)
+        }
+    }
+
     private suspend fun retainDownloadAuthorization(
         source: UpdateSource, generation: Long, site: UpdateManifestAuthorization?,
+        onRevocation: (UpdateException) -> Unit,
     ): Boolean = checks.serialized {
         requirePolicy(source, generation)
         val current = verified ?: return@serialized false
@@ -1274,7 +1292,7 @@ internal class UpdateCoordinator(
             val stored = stateStore.readState(source.channel)
             requirePolicy(source, generation)
             val retained = recoverDownloadAuthorization(UpdateManifestAuthorization(bytes, current, acceptedAt),
-                site, verifier, installed, stored, System.currentTimeMillis() / 1000) ?: return@serialized false
+                site, verifier, installed, stored, System.currentTimeMillis() / 1000, onRevocation) ?: return@serialized false
             if (retained === site) {
                 val offer = UpdateOffer.from(source, retained.verified, installed, source.channel)
                 verified = retained.verified
@@ -1301,9 +1319,13 @@ internal class UpdateCoordinator(
             val stored = stateStore.readState(source.channel)
             verifier.verifySignerAuthority(authentic, stored)
             GitHubSelection.verifySequence(authentic, original.payload.sequence, original.manifestSha256)
-            recordRevocation(authentic)
-            recordPauseIfSigned(authentic)
-            val gate = verifier.verifyPolicy(authentic, installedApp(), stateStore.readState(source.channel))
+            // Once signed policy starts being persisted, finish evaluating it even if
+            // download cancellation arrives. The caller checks cancellation before I/O.
+            val gate = withContext(NonCancellable) {
+                recordRevocation(authentic)
+                recordPauseIfSigned(authentic)
+                verifier.verifyPolicy(authentic, installedApp(), stateStore.readState(source.channel))
+            }
             if (!UpdateGitHub.exactArtifact(original.release, gate.release)) {
                 updateFailure(UpdateCodes.FALLBACK_MISMATCH, "На выбранном сайте другой пакет. Загрузка остановлена.")
             }
@@ -1381,6 +1403,7 @@ internal class UpdateCoordinator(
             Log.i(TAG, "install hand-off already in flight; ignoring duplicate request")
             return
         }
+        val generation = sourceGeneration
         publish { it.copy(stage = UpdateStage.VERIFYING, busy = true) }
         job = cacheJob {
             try {
@@ -1390,9 +1413,9 @@ internal class UpdateCoordinator(
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
-                resetHandoff(exception.code, exception.message)
+                if (generation == sourceGeneration) rejectHandoff(exception)
             } catch (exception: Exception) {
-                resetHandoff(UpdateCodes.INSTALL, exception.message)
+                if (generation == sourceGeneration) resetHandoff(UpdateCodes.INSTALL, exception.message)
             }
         }
     }
@@ -1418,7 +1441,7 @@ internal class UpdateCoordinator(
         job = scope.launch {
             try {
                 download.cancelAndJoin()
-                if (generation != sourceGeneration) return@launch
+                if (generation != sourceGeneration || mutable.value.stage != UpdateStage.DOWNLOADING) return@launch
                 artifact = null
                 handoff.reset()
                 clearPendingInstall()
@@ -1571,7 +1594,7 @@ internal class UpdateCoordinator(
             throw exception
         } catch (exception: UpdateException) {
             if (generation != sourceGeneration) return
-            if (exception.code in ARTIFACT_STATE_CODES) resetHandoff(exception.code, exception.message)
+            if (exception.isRevocation || exception.code in ARTIFACT_STATE_CODES) rejectHandoff(exception)
             else fail(exception.code, exception.message)
         } catch (exception: Exception) {
             if (generation == sourceGeneration) fail(UpdateCodes.LOCAL_SOURCE, exception.message)
@@ -1613,7 +1636,33 @@ internal class UpdateCoordinator(
         loadStoredRevocation()
     }
 
+    // A rejected authorization supersedes AVAILABLE even outside a manual check. Withdraw
+    // both the install authority and the UI promise before the first storage suspension.
+    private suspend fun handleRevocation(
+        error: UpdateException, origin: String? = if (localManifest != null) null else currentSource.origin,
+    ) {
+        val source = currentSource
+        val generation = sourceGeneration
+        val snapshot = source.revocationSnapshot(error, origin)
+        invalidateInstall()
+        localManifest = null
+        publish { it.finishRevocationCheck(snapshot, error, stored = null) }
+        recordCheck(snapshot)
+        val stored = readWarningState { stateStore.readState(source.channel) } ?: return
+        requirePolicy(source, generation)
+        publish {
+            if (it.latestCheck !== snapshot) it else it.withWarnings(stored).let { warnings ->
+                if (error.signedPause) warnings.copy(pausedWarning = UpdateTexts.paused()) else warnings
+            }
+        }
+    }
+
+    private suspend fun rejectHandoff(error: UpdateException) {
+        if (error.isRevocation) handleRevocation(error) else resetHandoff(error.code, error.message)
+    }
+
     private suspend fun handleCheckFailure(exception: UpdateException, origin: String?) {
+        if (exception.isRevocation) return handleRevocation(exception, origin)
         // A completed check that did not produce a new AVAILABLE result annuls the old card
         // proposal; an offline start therefore has no card until a verified manifest arrives.
         clearOffer()
@@ -1630,15 +1679,6 @@ internal class UpdateCoordinator(
                 val snapshot = completedCheck(mutable.value.noUpdateOutcome, null, mutable.value.installedVersionName, origin)
                 publish { it.copy(latestCheck = snapshot, stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null,
                     checkingDelivery = null, sourceStatus = it.sourceStatus + "Выбранный сайт: обновлений нет.") }
-                recordCheck(snapshot)
-            }
-            UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
-                val source = currentSource
-                val generation = sourceGeneration
-                val stored = readWarningState { stateStore.readState(UpdateDefaults.CHANNEL) }
-                requirePolicy(source, generation)
-                val snapshot = source.revocationSnapshot(exception, origin)
-                publish { it.finishRevocationCheck(snapshot, exception, stored) }
                 recordCheck(snapshot)
             }
             else -> fail(exception.code, exception.message, UpdateFailurePhase.CHECK,
@@ -1739,7 +1779,7 @@ internal class UpdateCoordinator(
         } catch (exception: UpdateException) {
             activeSessionId = null
             finishFailedInstall()
-            resetHandoff(exception.code, exception.message)
+            if (generation == sourceGeneration) rejectHandoff(exception)
         } finally {
             installFlight.exit()
         }
@@ -1882,11 +1922,23 @@ internal class UpdateCoordinator(
             return
         }
         val installed = currentInstalled()
-        val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull()
+        val generation = sourceGeneration
+        val stored = readWarningState { stateStore.readState(UpdateDefaults.CHANNEL) }
+        if (generation != sourceGeneration) return
         val paused = stored != null && PauseRules.isPaused(stored)
         if (!PendingRestoreRules.shouldRestore(record.toVersionCode, installed?.versionCode ?: 0, paused)) {
             Log.i(TAG, "stale pending install dropped (installed=${installed?.versionCode}, to=${record.toVersionCode}, paused=$paused)")
             pending.clear()
+            if (paused && activeSessionId == null && mutable.value.stage != UpdateStage.SUCCEEDED &&
+                (installed?.versionCode ?: 0) < record.toVersionCode) {
+                val source = try { effectiveSource() }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { return }
+                if (generation != sourceGeneration) return
+                currentSource = source
+                handleRevocation(UpdateException(UpdateCodes.REVOKED, "channel paused", signedPause = true),
+                    source.origin.takeUnless { record.offline })
+            }
             return
         }
         manifestBytes = record.manifestBytes
@@ -1899,6 +1951,7 @@ internal class UpdateCoordinator(
             resetHandoff(UpdateCodes.STATE, "saved update policy could not be read")
             return
         }
+        if (generation != sourceGeneration) return
         currentSource = restoredSource
         val authorization = record.authorization
         if ((record.offline && !allowLocalSource()) || (!record.offline &&
@@ -1917,7 +1970,9 @@ internal class UpdateCoordinator(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            resetHandoff((e as? UpdateException)?.code ?: UpdateCodes.STATE, e.message)
+            if (generation != sourceGeneration) return
+            if (e is UpdateException && e.isRevocation) handleRevocation(e, restoredSource.origin.takeUnless { record.offline })
+            else resetHandoff((e as? UpdateException)?.code ?: UpdateCodes.STATE, e.message)
             return
         }
         val restoredOffer = if (record.offline) null else verified?.let { gate ->
@@ -2148,6 +2203,9 @@ internal fun UpdateUiState.withWarnings(stored: StoredUpdateState): UpdateUiStat
     fixAvailable = false,
 )
 
+internal val UpdateException.isRevocation: Boolean
+    get() = code == UpdateCodes.REVOKED || code == UpdateCodes.KEY_REVOKED || code == UpdateCodes.REVOKED_OFFERED
+
 internal fun UpdateSource.revocationSnapshot(error: UpdateException, origin: String?): UpdateCheckSnapshot =
     UpdateCheckSnapshot(this, UpdateLastCheckRecord(
         Instant.now(),
@@ -2173,6 +2231,7 @@ internal fun UpdateUiState.finishRevocationCheck(
         release = null, releaseDate = 0, artifactReady = false, downloaded = 0, total = 0,
         foundDelivery = null, downloadedDelivery = null, transferStatus = null,
         partialCheck = false, githubWindowLimited = false,
+        fallbackManifestAvailable = false, localSource = false, localManifestName = null, localApkName = null,
     )
 }
 

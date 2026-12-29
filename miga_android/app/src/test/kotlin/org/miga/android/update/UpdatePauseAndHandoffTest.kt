@@ -147,6 +147,52 @@ class UpdatePauseAndHandoffTest {
     }
 
     @Test
+    fun revokedHandoffWithdrawsLocalAndOnlineOffersBeforeHistoryWrite() = runBlocking {
+        val source = UpdateSource(UpdateSourceKind.SITE, "https://a.example.org", UpdateSourcePriority.SELECTED,
+            revision = 9)
+        val bytes = ManifestFixture(sequence = 6).build()
+        val candidate = gate(bytes, StoredUpdateState())
+        val old = UpdateLastCheckRecord(Instant.EPOCH, UpdateLastCheckRecord.OUTCOME_AVAILABLE, null,
+            candidate.release.versionName, origin = source.origin, revision = source.revision,
+            versionCode = candidate.release.versionCode)
+        assertFalse(UpdateException(UpdateCodes.HASH, "bad APK").isRevocation)
+        for (stored in listOf(StoredUpdateState(pauseSequence = 7),
+                StoredUpdateState(revokedKeys = setOf(UpdateFixture.KEY_ID)),
+                StoredUpdateState(revokedReleases = setOf(candidate.release.versionCode.toString())))) {
+            var rejected: UpdateException? = null
+            assertNull(recoverDownloadAuthorization(UpdateManifestAuthorization(bytes, candidate), null,
+                verifierForTests(), installed, stored, now) { rejected = it })
+            val error = requireNotNull(rejected)
+            assertTrue(error.isRevocation)
+            for (stage in listOf(UpdateStage.DOWNLOADING, UpdateStage.VERIFYING,
+                    UpdateStage.NEEDS_PERMISSION, UpdateStage.INSTALLING)) {
+                for (local in listOf(true, false)) {
+                    val origin = source.origin.takeUnless { local }
+                    val snapshot = source.revocationSnapshot(error, origin)
+                    val state = UpdateUiState(stage = stage, busy = true, release = candidate.release,
+                        artifactReady = true, fallbackManifestAvailable = true, localSource = local,
+                        localManifestName = "manifest", localApkName = "apk", transferStatus = "download",
+                        latestCheck = UpdateCheckSnapshot(source, old))
+                        .finishRevocationCheck(snapshot, error, stored = null)
+                    assertNull(state.release)
+                    assertNull(state.localManifestName)
+                    assertNull(state.localApkName)
+                    assertNull(state.transferStatus)
+                    assertFalse(state.busy || state.localSource || state.artifactReady || state.fallbackManifestAvailable)
+                    val history = state.checkHistory(source, UpdateCheckHistory(old))
+                    val record = requireNotNull(history.completed)
+                    assertEquals(origin, record.origin)
+                    assertEquals(source.revision, record.revision)
+                    assertNull(record.version)
+                    assertEquals(if (error.signedPause) UpdateStage.PAUSED else UpdateStage.FAILED, state.stage)
+                    assertTrue(snapshot.writeHistory { throw java.io.IOException() } is java.io.IOException)
+                    assertEquals(history, state.checkHistory(source, UpdateCheckHistory(old)))
+                }
+            }
+        }
+    }
+
+    @Test
     fun pauseIsAStateNotAnError() {
         val source = UpdateSource(UpdateSourceKind.SITE, "https://a.example.org", UpdateSourcePriority.SELECTED)
         val paused = StoredUpdateState(pauseSequence = 6)
