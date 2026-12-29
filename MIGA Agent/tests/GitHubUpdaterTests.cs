@@ -492,6 +492,7 @@ internal static partial class UpdaterTests
 
         await RunGitHubPackageFailoverTestsAsync(fixture, bytes);
         await RunSiteRetryAfterFallbackTestsAsync(fixture, bytes);
+        await RunSiteRetryWithIdenticalGitHubManifestAsync(fixture, bytes);
         Console.WriteLine("Windows GitHub policy, catalog, cache, package failover and persisted sequence checks passed");
     }
 
@@ -642,8 +643,9 @@ internal static partial class UpdaterTests
                 "a same-window retry uses the verified site authorization and cached package without a manual check");
 
             var checkedAgain = await client.CheckAsync(default);
-            Check(checkedAgain.Candidate?.Payload.Sequence == 101 && checkedAgain.Candidate.FoundAt == UpdateDeliverySource.Site,
-                "the updater can reoffer the same package after cancellation");
+            Check(checkedAgain.Candidate is { FoundAt: UpdateDeliverySource.Site } fresh &&
+                  fresh.Payload.Sequence == 101 && client.AcceptsInstallRecheck(retryOffer.Context, fresh, default),
+                "the newer site snapshot reauthorizes the cached package at hand-off after cancellation");
 
             client.SaveSiteSource("https://mirror.example.org");
             await ExpectFailure("UPD_OFFER_CHANGED", () => client.DownloadAsync(promoted, null, default, allowNetworkDownload: false));
@@ -746,6 +748,90 @@ internal static partial class UpdaterTests
             site = new ProbeHandler((url, _) => Ok(url.AbsolutePath.EndsWith("/manifest.json") ? siteResponse : bytes));
             return new UpdateCoordinator(options, fixture.Store(options), site, preferences, gitHubHandler: github);
         }
+    }
+
+    private static async Task RunSiteRetryWithIdenticalGitHubManifestAsync(Fixture fixture, byte[] bytes)
+    {
+        var manifest = fixture.Manifest(sequence: 100, packageBytes: bytes);
+        var siteAvailable = true;
+        var hasAsset = true;
+        var assetAvailable = false;
+        var githubManifest = manifest;
+        var github = new ProbeHandler((url, _) =>
+        {
+            if (url.Host == "api.github.com")
+            {
+                var release = Release(1, "qa");
+                if (!hasAsset) ((JsonArray)release["assets"]!).RemoveAt(1);
+                return Json(new[] { release });
+            }
+            if (url.AbsolutePath.EndsWith("/manifest.json")) return Ok(githubManifest);
+            return assetAvailable ? Ok(bytes) : Status(HttpStatusCode.ServiceUnavailable);
+        });
+        var site = new ProbeHandler((url, _) => siteAvailable
+            ? Ok(url.AbsolutePath.EndsWith("/manifest.json") ? manifest : bytes)
+            : Status(HttpStatusCode.ServiceUnavailable));
+        var options = fixture.Options(fixture.NewRoot());
+        using var client = new UpdateCoordinator(options, fixture.Store(options), site,
+            new InMemoryUpdateSourceStore(), gitHubHandler: github);
+
+        var initial = (await client.CheckAsync(default)).Candidate!;
+        var initialContext = client.CurrentOffer!.Context;
+        var downloaded = await client.DownloadAsync(initial, null, default);
+        var authorization = downloaded.Authorization!;
+        client.Verifier.VerifyDownloadedArtifact(authorization, downloaded.Path);
+        client.Verifier.Record(authorization);
+        var promoted = client.PromoteVerifiedFallback(initialContext, initial, authorization, default);
+        var siteContext = client.CurrentOffer!.Context;
+        Check(downloaded.DownloadedFrom == UpdateDeliverySource.Site &&
+              promoted.ManifestSha256 == initial.ManifestSha256 &&
+              promoted.Payload.Sequence == initial.Payload.Sequence && siteContext != initialContext,
+            "GitHub 503 promotes a site offer authorized by the identical signed manifest");
+
+        var notice = new UpdateNoticeController((DateTimeOffset?)null);
+        Check(notice.Evaluate(siteContext.Key, true, Now) == UpdateNoticeDecision.Show &&
+              notice.CommitFirstFrame(siteContext.Key, true, Now) == UpdateNoticeCommitResult.Recorded,
+            "the site offer is visible on the card after the cancelled installer");
+        var requests = github.Requests.Count + site.Requests.Count;
+        var cached = await client.DownloadAsync(promoted, null, default, allowNetworkDownload: false);
+        client.Verifier.VerifyDownloadedArtifact(promoted, cached.Path);
+        Check(cached.Path == downloaded.Path && cached.DownloadedFrom == UpdateDeliverySource.Site &&
+              github.Requests.Count + site.Requests.Count == requests,
+            "the site retry verifies the same MSI from cache before revalidation");
+
+        siteAvailable = false;
+        hasAsset = false;
+        var fresh = (await client.CheckAsync(default)).Candidate!;
+        var freshOffer = client.CurrentOffer!;
+        Check(fresh.FoundAt == UpdateDeliverySource.GitHub && fresh.GitHubPackage == null &&
+              client.AcceptsInstallRecheck(siteContext, fresh, default) &&
+              github.Requests.Count + site.Requests.Count == requests + 2,
+            "identical GitHub metadata reauthorizes cached MSI with neither site access nor a release asset");
+        Check(freshOffer.ReplacesContextKey == siteContext.Key &&
+              notice.TryReplaceOpenOffer(freshOffer.ReplacesContextKey!, freshOffer.Context.Key) &&
+              notice.Evaluate(freshOffer.Context.Key, true, Now) == UpdateNoticeDecision.None &&
+              notice.WantsVisible && notice.LastShownAtUtc == Now,
+            "the visible card follows the identical GitHub offer with its original presentation time");
+
+        hasAsset = true;
+        assetAvailable = true;
+        var recovered = (await client.CheckAsync(default)).Candidate!;
+        Check(recovered.GitHubPackage != null && client.AcceptsInstallRecheck(siteContext, recovered, default) &&
+              !client.AcceptsInstallRecheck(freshOffer.Context, recovered, default),
+            "a recovered GitHub asset confirms the identical site offer; GitHub asset identity still binds GitHub consent");
+
+        githubManifest = fixture.Manifest(sequence: 101, packageBytes: bytes);
+        var changedManifest = (await client.CheckAsync(default)).Candidate!;
+        Check(!client.AcceptsInstallRecheck(siteContext, changedManifest, default),
+            "different signed metadata requires new consent even for the same MSI");
+        githubManifest = fixture.Manifest(sequence: 102, packageBytes: [1, 2, 3]);
+        var changedArtifact = (await client.CheckAsync(default)).Candidate!;
+        Check(!client.AcceptsInstallRecheck(siteContext, changedArtifact, default),
+            "a different signed MSI cannot inherit the cached install consent");
+        client.SaveSiteSource("https://mirror.example.org");
+        Check(!client.AcceptsInstallRecheck(siteContext, recovered, default),
+            "switching the configured source invalidates the original authorization");
+        Console.WriteLine("MIGA-57 R6 Windows: identical signed site retry, GitHub recovery and card revalidation passed");
     }
 
     private static ProbeHandler PackageProbe(byte[] manifest, bool redirect,

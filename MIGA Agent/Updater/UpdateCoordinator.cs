@@ -179,6 +179,8 @@ namespace MIGA_Agent.Updater
                 changed = currentOffer?.Context.Key != offer.Context.Key;
                 if (!changed && currentOffer?.ReplacesContextKey is { } previous)
                     offer = offer with { ReplacesContextKey = previous };
+                else if (currentOffer is { } current && current.Context.IsSameSiteOfferOnGitHub(offer.Context))
+                    offer = offer with { ReplacesContextKey = current.Context.Key };
                 currentOffer = offer;
             }
             if (changed) PublishOfferChanged();
@@ -790,6 +792,18 @@ namespace MIGA_Agent.Updater
                 return !token.IsCancellationRequested &&
                     (candidate.SourceGeneration < 0 || candidate.SourceGeneration == sourceGeneration) &&
                     (candidate.FoundAt != UpdateDeliverySource.GitHub || CurrentSource.PreferGitHub);
+        }
+
+        internal bool AcceptsInstallRecheck(UpdateOfferContext expected, UpdateCandidate fresh, CancellationToken token)
+        {
+            lock (offerLock)
+            {
+                var actual = UpdateOfferContext.Windows(fresh, Installed, CurrentSource, Options.Channel);
+                // The cached bytes were already verified. An identical signed site offer
+                // can be reauthorized by GitHub without a request to either package URL.
+                return CanUseCandidate(fresh, token) && currentOffer?.Context == actual &&
+                    (expected == actual || expected.IsSameSiteOfferOnGitHub(actual));
+            }
         }
 
         /// <summary>Final integrity and package identity check immediately before installation.</summary>

@@ -606,8 +606,16 @@ namespace MIGA_Agent.Views
                     package != null || cachedConsent);
                 return;
             }
-            if (!IsSameCurrentOffer(UpdateOfferContext.Windows(selected,
-                    coordinator.Installed, coordinator.CurrentSource, coordinator.Options.Channel)))
+            var shown = UpdateOfferContext.Windows(selected,
+                coordinator.Installed, coordinator.CurrentSource, coordinator.Options.Channel);
+            if (!alreadyConfirmed && coordinator.CurrentOffer is { } refreshed &&
+                shown.IsSameSiteOfferOnGitHub(refreshed.Context))
+            {
+                selected = refreshed.Candidate;
+                DisplayOfferDetails(selected);
+                shown = refreshed.Context;
+            }
+            if (!IsSameCurrentOffer(shown))
             {
                 UpdateLog.Warn("begin install stopped: offer context changed before start");
                 StatusText.Text = UpdateTexts.OfferChanged;
@@ -829,19 +837,16 @@ namespace MIGA_Agent.Views
             }
         }
 
-        /// <summary>
-        /// Re-fetches and verifies metadata immediately before installer hand-off. Busy is not
-        /// treated as a result; the check is retried after the other check finishes. Only the
-        /// same complete offer context (platform, source, channel, installed/target version,
-        /// manifest signer and SHA-256, artifact kind and size) may continue.
-        /// A same-package site fallback has already fetched its own manifest for this attempt.
-        /// </summary>
         private void ShowDownloadedFrom(DownloadedPackage downloaded)
         {
             DownloadedFromText.Text = UpdateTexts.DownloadedFrom(downloaded.DownloadedFrom);
             DownloadedFromText.Visibility = Visibility.Visible;
         }
 
+        /// <summary>
+        /// Re-fetches and verifies metadata immediately before installer hand-off. A
+        /// same-package site fallback has already fetched its manifest for this attempt.
+        /// </summary>
         private async Task<UpdateCandidate?> RevalidateBeforeInstallerAsync(UpdateOfferContext expected, UpdateCandidate selected,
             DownloadedPackage downloaded, CancellationToken token)
         {
@@ -870,15 +875,13 @@ namespace MIGA_Agent.Views
                         StatusText.Text = result.Failure?.UserText ?? UpdateTexts.Stale;
                         return null;
                     }
-                    var actual = UpdateOfferContext.Windows(fresh, coordinator.Installed,
-                        coordinator.CurrentSource, coordinator.Options.Channel);
-                    if (actual.Key != expected.Key)
+                    if (!coordinator.AcceptsInstallRecheck(expected, fresh, token))
                     {
                         UpdateLog.Warn("pre-install revalidation: offer context changed; installation refused");
                         StatusText.Text = UpdateTexts.OfferChanged;
                         return null;
                     }
-                    return selected;
+                    return fresh;
                 }
                 if (windowClosed) return null;
                 StatusText.Text = "Не удалось подтвердить актуальность обновления. Повторите попытку.";
@@ -1405,6 +1408,7 @@ namespace MIGA_Agent.Views
                     ShowDownloadedFrom(verifiedPackage);
                     if (!IsSameCurrentOffer(expected))
                         throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
+                    DisplayOfferDetails(selected);
                     Progress.IsIndeterminate = false;
                     Progress.Value = 100;
                     await InstallAsync(selected, verifiedPackage, token);

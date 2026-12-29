@@ -37,6 +37,10 @@ namespace MIGA_Agent.Updater
             SourceGeneration.ToString(CultureInfo.InvariantCulture), FoundAt.ToString(), ArtifactSha256,
             ReleaseId.ToString(CultureInfo.InvariantCulture), AssetId.ToString(CultureInfo.InvariantCulture))))).ToLowerInvariant();
 
+        internal bool IsSameSiteOfferOnGitHub(UpdateOfferContext fresh) =>
+            FoundAt == UpdateDeliverySource.Site && fresh.FoundAt == UpdateDeliverySource.GitHub &&
+            this == (fresh with { FoundAt = UpdateDeliverySource.Site, ReleaseId = 0, AssetId = 0 });
+
         public static UpdateOfferContext Windows(UpdateCandidate candidate, InstalledProduct installed,
             UpdateSource source, string channel)
         {
