@@ -331,7 +331,7 @@ class UpdateGitHubTest {
 
         val site = verifier.verifyAuthentic(siteBytes, UpdateFixture.NOW)
         GitHubSelection.verifySequence(site, github.payload.sequence, github.manifestSha256)
-        val siteUrl = URI(site.payload.android!!.url)
+        val siteUrl = URI(UpdateDefaults.SOURCE_ORIGIN).resolve(site.payload.android!!.url)
         // The authenticated site manifest advances revocations before artifact acceptance.
         val interruptedState = StoredUpdateState(revocationSequence = site.payload.revocationSequence,
             revokedReleases = site.payload.revokedReleases.toSet())
