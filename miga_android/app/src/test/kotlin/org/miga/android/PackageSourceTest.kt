@@ -1,7 +1,11 @@
 package org.miga.android
 
+import androidx.datastore.core.okio.OkioStorage
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.PreferencesSerializer
 import kotlinx.coroutines.*
+import okio.FileSystem
+import okio.Path.Companion.toPath
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -18,7 +22,14 @@ class PackageSourceTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val sources = PreferenceDataStoreFactory.create(scope = scope) { directory.resolve("sources.preferences_pb") }
-            val checks = PreferenceDataStoreFactory.create(scope = scope) { directory.resolve("checks.preferences_pb") }
+            // Okio uses NIO's atomic replacement on the JVM. FileStorage uses File.renameTo,
+            // which cannot replace an existing preferences file on Windows.
+            val checks = PreferenceDataStoreFactory.create(
+                storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer) {
+                    directory.resolve("checks.preferences_pb").absolutePath.toPath()
+                },
+                scope = scope,
+            )
             action(UpdateSourceStore(sources, checks, seed))
         } finally {
             scope.coroutineContext.job.cancelAndJoin()
