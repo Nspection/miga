@@ -217,6 +217,7 @@ internal fun lastResultText(
     }
     UpdateLastCheckRecord.OUTCOME_GITHUB_WINDOW -> UpdateSourceTexts.GITHUB_WINDOW_NO_UPDATE
     UpdateLastCheckRecord.OUTCOME_PARTIAL -> "Проверка завершена частично."
+    UpdateLastCheckRecord.OUTCOME_PAUSED -> "Обновления приостановлены."
     UpdateLastCheckRecord.OUTCOME_CANCELLED -> UpdateSourceTexts.CANCELLED
     UpdateLastCheckRecord.OUTCOME_FAILED -> when (record.code) {
         UpdateCodes.SOURCE_UNREACHABLE -> UpdateSourceTexts.UNREACHABLE
@@ -225,7 +226,7 @@ internal fun lastResultText(
         UpdateCodes.SEQUENCE, UpdateCodes.SEQUENCE_CONFLICT -> UpdateSourceTexts.STALE
         UpdateCodes.CHANNEL -> UpdateSourceTexts.CHANNEL
         UpdateCodes.NOT_YET, UpdateCodes.EXPIRED -> UpdateSourceTexts.WINDOW
-        UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED -> UpdateSourceTexts.REVOKED
+        UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> UpdateSourceTexts.REVOKED
         else -> if (record.code in manifestSignatureCodes) UpdateSourceTexts.CHECK_SIGNATURE else UpdateSourceTexts.FAILED
     }
     else -> ""
@@ -556,7 +557,7 @@ internal fun updatesSettingsStatus(state: UpdateUiState, history: UpdateCheckHis
         state.stage == UpdateStage.CHECKING -> "Проверяем обновления…"
         cancelled -> UpdateSourceTexts.CANCELLED
         record == null -> "Проверка ещё не выполнялась"
-        record.outcome in setOf(UpdateLastCheckRecord.OUTCOME_AVAILABLE, UpdateLastCheckRecord.OUTCOME_PARTIAL,
+        record.outcome in setOf(UpdateLastCheckRecord.OUTCOME_PAUSED, UpdateLastCheckRecord.OUTCOME_AVAILABLE, UpdateLastCheckRecord.OUTCOME_PARTIAL,
             UpdateLastCheckRecord.OUTCOME_GITHUB_WINDOW) ->
             lastResultText(record, state.installedVersionName, state.installedVersionCode)
                 .trimEnd('.').ifEmpty { lastCheckText(record) }

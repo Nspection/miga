@@ -1,5 +1,9 @@
 package org.miga.android.update
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import java.time.Instant
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -106,10 +110,103 @@ class UpdatePauseAndHandoffTest {
 
     @Test
     fun pauseIsAStateNotAnError() {
-        // P0: a REVOKED refusal with an active pause maps to the PAUSED UI state.
-        assertTrue(PauseRules.isPausedState(UpdateCodes.REVOKED, "paused"))
-        assertFalse(PauseRules.isPausedState(UpdateCodes.REVOKED, null))
-        assertFalse(PauseRules.isPausedState(UpdateCodes.KEY_REVOKED, "paused"))
+        val source = UpdateSource(UpdateSourceKind.SITE, "https://a.example.org", UpdateSourcePriority.SELECTED)
+        val paused = StoredUpdateState(pauseSequence = 6)
+        val error = assertThrows(UpdateException::class.java) {
+            gate(ManifestFixture(sequence = 6).build(), paused)
+        }
+        val snapshot = source.revocationSnapshot(error, source.origin)
+        val state = UpdateUiState().finishRevocationCheck(snapshot, error, stored = null)
+        assertEquals(UpdateStage.PAUSED, state.stage)
+        assertNull(state.errorCode)
+        assertEquals(UpdateTexts.paused(), state.pausedWarning)
+        val lifted = PauseRules.lift(paused)
+        val newer = gate(ManifestFixture(sequence = 7).build(), paused)
+        val offer = UpdateLastCheckRecord(Instant.now(), UpdateLastCheckRecord.OUTCOME_AVAILABLE, null,
+            newer.release.versionName, origin = source.origin, versionCode = newer.release.versionCode)
+        val accepted = state.withWarnings(lifted).copy(stage = UpdateStage.AVAILABLE,
+            latestCheck = UpdateCheckSnapshot(source, offer), installedVersionName = installed.versionName,
+            installedVersionCode = installed.versionCode)
+        assertNull(accepted.pausedWarning)
+        val effective = accepted.checkHistory(source, UpdateCheckHistory(snapshot.completed))
+        assertTrue(updatesSettingsStatus(accepted, effective).second)
+    }
+
+    @Test
+    fun pauseAndRevocationReplaceOfferCancellationAndBusyHistory() = runBlocking {
+        val source = UpdateSource(UpdateSourceKind.SITE, "https://a.example.org", UpdateSourcePriority.SELECTED,
+            revision = 7)
+        val paused = StoredUpdateState(pauseSequence = 6, revokedReleases = setOf("24"))
+        val pause = assertThrows(UpdateException::class.java) {
+            gate(ManifestFixture(sequence = 6).build(), paused)
+        }
+        assertTrue(pause.signedPause)
+        val contradiction = assertThrows(UpdateException::class.java) {
+            gate(ManifestFixture(sequence = 7, revoked = true).build(), paused)
+        }
+        assertEquals(UpdateCodes.REVOKED, contradiction.code)
+        assertFalse(contradiction.signedPause)
+        val offer = UpdateLastCheckRecord(Instant.EPOCH, UpdateLastCheckRecord.OUTCOME_AVAILABLE,
+            null, "1.4.21", origin = source.origin, revision = source.revision, versionCode = 52)
+        val busy = offer.copy(outcome = UpdateLastCheckRecord.OUTCOME_FAILED, code = UpdateCodes.SOURCE_UNREACHABLE,
+            busyOrigin = source.origin)
+        for (old in listOf(UpdateCheckHistory(offer), UpdateCheckHistory(offer, true), UpdateCheckHistory(busy))) {
+            for (error in listOf(pause, contradiction, UpdateException(UpdateCodes.KEY_REVOKED, "key"),
+                    UpdateException(UpdateCodes.REVOKED_OFFERED, "release"))) {
+                val snapshot = source.revocationSnapshot(error, source.origin)
+                val record = requireNotNull(snapshot.completed)
+                val state = UpdateUiState(stage = UpdateStage.CHECKING, busy = true, checkingDelivery = UpdateDelivery.SITE,
+                    installedVersionName = installed.versionName, installedVersionCode = installed.versionCode,
+                    manualCheckCancelled = old.cancelled, sourceBusy = old.completed == busy,
+                    latestCheck = UpdateCheckSnapshot(source, old.completed, old.cancelled),
+                    pausedWarning = "old", revokedWarning = "old fix", artifactReady = true)
+                    .finishRevocationCheck(snapshot, error, paused)
+                assertFalse(state.busy || state.sourceBusy || state.manualCheckCancelled || state.artifactReady)
+                assertNull(state.checkingDelivery)
+                assertEquals(source.origin, state.checkOrigin)
+                assertEquals(source.revision, record.revision)
+                assertEquals(UpdateTexts.revokedInstalled(installed.versionName), state.revokedWarning)
+                assertEquals(UpdateTexts.paused(), state.pausedWarning)
+                assertEquals(error === pause, checkFailureSourceStatus(UpdateDelivery.SITE, error.code, error.signedPause) == null)
+                if (error === pause) {
+                    assertEquals(UpdateStage.PAUSED, state.stage)
+                    assertNull(state.errorCode)
+                    assertNull(state.failurePhase)
+                    assertEquals("Обновления приостановлены.", lastResultText(record))
+                } else {
+                    assertEquals(UpdateStage.FAILED, state.stage)
+                    assertEquals(error.code, state.errorCode)
+                    assertEquals(UpdateFailurePhase.CHECK, state.failurePhase)
+                    assertEquals(UpdateSourceTexts.REVOKED, lastResultText(record))
+                }
+                for (reject in listOf(false, true)) {
+                    var disk = old
+                    val failure = snapshot.writeHistory {
+                        if (reject) throw java.io.IOException("disk full")
+                        disk = UpdateCheckHistory(it)
+                    }
+                    assertEquals(reject, failure != null)
+                    assertEquals(if (reject) old else UpdateCheckHistory(record), disk)
+                    val history = state.checkHistory(source, disk)
+                    assertEquals(UpdateCheckHistory(record), history)
+                    assertFalse(record.isSourceBusy(source.origin))
+                    assertEquals((if (error === pause) "Обновления приостановлены"
+                        else "Проверка не удалась · источник не изменён") to false, updatesSettingsStatus(state, history))
+                    assertEquals(old, state.checkHistory(source.copy(revision = 8), old))
+                }
+                val cleared = state.withWarnings(PauseRules.lift(StoredUpdateState(pauseSequence = 6)))
+                assertNull(cleared.pausedWarning)
+                assertNull(cleared.revokedWarning)
+            }
+        }
+    }
+
+    @Test
+    fun warningReadPropagatesCancellation() {
+        assertThrows(CancellationException::class.java) {
+            runBlocking { readWarningState { throw CancellationException() } }
+        }
+        assertNull(runBlocking { readWarningState { throw java.io.IOException() } })
     }
 
     // ===== invalidation of the previously allowed install =====

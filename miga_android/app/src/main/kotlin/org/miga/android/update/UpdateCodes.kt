@@ -51,7 +51,11 @@ internal object UpdateCodes {
     const val FALLBACK_MISMATCH = "UPD_FALLBACK_MISMATCH"
 }
 
-internal class UpdateException(val code: String, message: String, val httpStatus: Int? = null) : Exception(message)
+internal class UpdateException(
+    val code: String, message: String, val httpStatus: Int? = null,
+    // REVOKED also covers contradictory manifests and revocation rollbacks.
+    val signedPause: Boolean = false,
+) : Exception(message)
 
 internal val manifestSignatureCodes = setOf(
     UpdateCodes.ENVELOPE, UpdateCodes.BASE64, UpdateCodes.KEY_UNKNOWN, UpdateCodes.SIG_INVALID,

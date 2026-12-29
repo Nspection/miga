@@ -721,17 +721,12 @@ internal class UpdateCoordinator(
     // The terminal state and its history are published together before this best-effort write.
     // A delayed write must never publish over a newer check, cancellation or source selection.
     private suspend fun recordCheck(snapshot: UpdateCheckSnapshot) {
-        val record = requireNotNull(snapshot.completed)
-        try {
+        snapshot.writeHistory { record ->
             withContext(Dispatchers.IO) {
                 sourceStore.recordLastCheck(record.checkedAt, record.outcome, record.code, record.version,
                     record.origin, record.busyOrigin != null, record.revision, record.versionCode)
             }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            Log.w(TAG, "last update check could not be saved", error)
-        }
+        }?.let { Log.w(TAG, "last update check could not be saved", it) }
     }
 
     suspend fun lastCheckWasBusy(): Boolean {
@@ -878,6 +873,7 @@ internal class UpdateCoordinator(
     private suspend fun executeCheck(selected: UpdateSource?): UpdateCheckOutcome {
         var origin = selected?.origin
         var generation = sourceGeneration
+        var policy = currentSource
         var delivery: UpdateDelivery? = null
         try {
             val source = checks.serialized {
@@ -891,6 +887,7 @@ internal class UpdateCoordinator(
                     publish { state -> state.copy(checkOrigin = it.origin) }
                 }
             }
+            policy = source
             origin = source.origin
             val installed = installedApp()
             val checkVerifier = UpdateVerifier(origin = source.origin)
@@ -968,8 +965,8 @@ internal class UpdateCoordinator(
             throw exception
         } catch (exception: UpdateException) {
             return checks.serialized {
-                if (generation != sourceGeneration) return@serialized UpdateCheckOutcome.CANCELLED
-                checkFailureSourceStatus(delivery, exception.code)?.let { status ->
+                if (generation != sourceGeneration || !samePolicy(policy, currentSource)) return@serialized UpdateCheckOutcome.CANCELLED
+                checkFailureSourceStatus(delivery, exception.code, exception.signedPause)?.let { status ->
                     publish { it.copy(sourceStatus = it.sourceStatus + status) }
                 }
                 handleCheckFailure(exception, origin)
@@ -979,7 +976,7 @@ internal class UpdateCoordinator(
         } catch (exception: Exception) {
             Log.w(TAG, "update check failed", exception)
             return checks.serialized {
-                if (generation != sourceGeneration) return@serialized UpdateCheckOutcome.CANCELLED
+                if (generation != sourceGeneration || !samePolicy(policy, currentSource)) return@serialized UpdateCheckOutcome.CANCELLED
                 fail(UpdateCodes.FETCH, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin)
                 UpdateCheckOutcome.forFailure(UpdateCodes.FETCH)
             }
@@ -1044,7 +1041,7 @@ internal class UpdateCoordinator(
                 checkingDelivery = null, foundDelivery = delivery, downloadedDelivery = null,
                 revokedWarning = if (result.installedRevoked) {
                     UpdateTexts.revokedInstalledFix(installed.versionName, result.release.versionName)
-                } else it.revokedWarning,
+                } else null,
             )
         }
         mutableOffer.value = UpdateOffer.from(source, result, installed, source.channel,
@@ -1224,7 +1221,7 @@ internal class UpdateCoordinator(
                                 currentInstalled()?.versionName ?: it.installedVersionName,
                                 gate.release.versionName,
                             )
-                        } else it.revokedWarning,
+                        } else null,
                     )
                 }
                 if (!installer.canInstallPackages()) {
@@ -1463,6 +1460,8 @@ internal class UpdateCoordinator(
     /** Stand-only path: verify a manifest picked from a local file instead of HTTPS. */
     fun selectLocalManifest(uri: Uri, displayName: String?) {
         if (!allowLocalSource() || operationInFlight) return
+        val source = currentSource
+        val generation = sourceGeneration
         job = scope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) { readUri(uri, UpdateManifestParser.MAX_ENVELOPE_BYTES) }
@@ -1479,6 +1478,9 @@ internal class UpdateCoordinator(
                 if (PauseRules.isPaused(stored) && result.payload.sequence > stored.pauseSequence) {
                     stateStore.clearPause(UpdateDefaults.CHANNEL)
                 }
+                requirePolicy(source, generation)
+                val snapshot = completedCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null,
+                    result.release.versionName, origin = null, versionCode = result.release.versionCode)
                 Log.i(TAG, "local manifest accepted sequence=${result.payload.sequence} version=${result.release.versionName}")
                 manifestBytes = bytes
                 acceptedAt = result.verifiedAt
@@ -1488,6 +1490,8 @@ internal class UpdateCoordinator(
                 publish {
                     it.copy(
                         stage = UpdateStage.AVAILABLE, busy = false, localSource = true,
+                        latestCheck = snapshot, manualCheckCancelled = false, sourceBusy = false,
+                        checkOrigin = null, failurePhase = null, sourceStatus = emptyList(),
                         localManifestName = displayName, localApkName = null, artifactReady = false,
                         installedVersionName = installed.versionName, installedVersionCode = installed.versionCode,
                         release = result.release, releaseDate = result.payload.generatedAt, total = result.release.size,
@@ -1495,14 +1499,18 @@ internal class UpdateCoordinator(
                         pausedWarning = null,
                         revokedWarning = if (result.installedRevoked) {
                             UpdateTexts.revokedInstalledFix(installed.versionName, result.release.versionName)
-                        } else it.revokedWarning,
+                        } else null,
                     )
                 }
+                recordCheck(snapshot)
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: UpdateException) {
                 Log.w(TAG, "local manifest rejected code=${exception.code}: ${exception.message}")
-                handleCheckFailure(exception, origin = null)
+                checks.serialized {
+                    requirePolicy(source, generation)
+                    handleCheckFailure(exception, origin = null)
+                }
             } catch (exception: Exception) {
                 Log.w(TAG, "local manifest failed", exception)
                 fail(UpdateCodes.LOCAL_SOURCE, exception.message)
@@ -1603,7 +1611,7 @@ internal class UpdateCoordinator(
             authentic.payload.revokedReleases.toSet(),
         )
         // A later applicability failure must not hide the newly persisted warning.
-        revokedWarning()?.let { warning -> publish { it.copy(revokedWarning = warning) } }
+        loadStoredRevocation()
     }
 
     private suspend fun handleCheckFailure(exception: UpdateException, origin: String?) {
@@ -1626,32 +1634,13 @@ internal class UpdateCoordinator(
                 recordCheck(snapshot)
             }
             UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
-                val revoked = revokedWarning()
-                val paused = pausedWarning()
-                if (PauseRules.isPausedState(exception.code, paused)) {
-                    // P0: a signed pause is a channel state, not an error.
-                    publish {
-                        it.copy(
-                            stage = UpdateStage.PAUSED,
-                            busy = false,
-                            errorCode = null,
-                            details = exception.message,
-                            revokedWarning = revoked ?: it.revokedWarning,
-                            pausedWarning = paused,
-                        )
-                    }
-                    return
-                }
-                publish {
-                    it.copy(
-                        stage = UpdateStage.FAILED,
-                        busy = false,
-                        errorCode = exception.code,
-                        details = exception.message,
-                        revokedWarning = revoked ?: it.revokedWarning,
-                        pausedWarning = paused ?: it.pausedWarning,
-                    )
-                }
+                val source = currentSource
+                val generation = sourceGeneration
+                val stored = readWarningState { stateStore.readState(UpdateDefaults.CHANNEL) }
+                requirePolicy(source, generation)
+                val snapshot = source.revocationSnapshot(exception, origin)
+                publish { it.finishRevocationCheck(snapshot, exception, stored) }
+                recordCheck(snapshot)
             }
             else -> fail(exception.code, exception.message, UpdateFailurePhase.CHECK,
                 sourceBusy = exception.httpStatus == HttpURLConnection.HTTP_UNAVAILABLE, checkOrigin = origin)
@@ -1686,22 +1675,9 @@ internal class UpdateCoordinator(
         pending.clear()
     }
 
-    private suspend fun pausedWarning(): String? {
-        val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull() ?: return null
-        return if (PauseRules.isPaused(stored)) UpdateTexts.paused() else null
-    }
-
-    private suspend fun revokedWarning(): String? {
-        val installed = currentInstalled() ?: return null
-        val stored = runCatching { stateStore.readState(UpdateDefaults.CHANNEL) }.getOrNull() ?: return null
-        return if (UpdateStateRules.isReleaseRevoked(stored.revokedReleases, installed.versionCode, installed.versionName)) {
-            UpdateTexts.revokedInstalled(installed.versionName)
-        } else null
-    }
-
     private suspend fun loadStoredRevocation() {
-        revokedWarning()?.let { warning -> publish { it.copy(revokedWarning = warning) } }
-        pausedWarning()?.let { warning -> publish { it.copy(pausedWarning = warning) } }
+        val stored = readWarningState { stateStore.readState(UpdateDefaults.CHANNEL) } ?: return
+        publish { it.withWarnings(stored) }
     }
 
     private suspend fun beginInstall(file: File) {
@@ -2117,8 +2093,68 @@ internal suspend fun persistSource(
     return SourceSaveResult(actual, saved = matches(actual), attempted = true)
 }
 
-internal fun checkFailureSourceStatus(delivery: UpdateDelivery?, code: String): String? =
-    when (code) {
+internal suspend fun UpdateCheckSnapshot.writeHistory(write: suspend (UpdateLastCheckRecord) -> Unit): Exception? {
+    val record = requireNotNull(completed)
+    return try {
+        write(record)
+        null
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        error
+    }
+}
+
+internal suspend fun readWarningState(read: suspend () -> StoredUpdateState): StoredUpdateState? {
+    val stored = try {
+        read()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
+    currentCoroutineContext().ensureActive()
+    return stored
+}
+
+internal fun UpdateUiState.withWarnings(stored: StoredUpdateState): UpdateUiState = copy(
+    pausedWarning = if (PauseRules.isPaused(stored)) UpdateTexts.paused() else null,
+    revokedWarning = if (UpdateStateRules.isReleaseRevoked(stored.revokedReleases, installedVersionCode, installedVersionName))
+        UpdateTexts.revokedInstalled(installedVersionName) else null,
+)
+
+internal fun UpdateSource.revocationSnapshot(error: UpdateException, origin: String?): UpdateCheckSnapshot =
+    UpdateCheckSnapshot(this, UpdateLastCheckRecord(
+        Instant.now(),
+        if (error.signedPause) UpdateLastCheckRecord.OUTCOME_PAUSED else UpdateLastCheckRecord.OUTCOME_FAILED,
+        error.code.takeUnless { error.signedPause }, version = null, origin = origin, revision = revision,
+    ))
+
+internal fun UpdateUiState.finishRevocationCheck(
+    snapshot: UpdateCheckSnapshot, error: UpdateException, stored: StoredUpdateState?,
+): UpdateUiState {
+    val record = requireNotNull(snapshot.completed)
+    val paused = error.signedPause
+    // A read failure cannot turn an old offer into a fix or a rejection into a signed pause.
+    val warnings = stored?.let { withWarnings(it) } ?: copy(
+        revokedWarning = revokedWarning?.let { UpdateTexts.revokedInstalled(installedVersionName) },
+    )
+    return warnings.copy(
+        latestCheck = snapshot, checkedAt = record.checkedAt.epochSecond, checkOrigin = record.origin,
+        sourceStatus = if (record.origin == null) emptyList() else sourceStatus,
+        stage = if (paused) UpdateStage.PAUSED else UpdateStage.FAILED,
+        failurePhase = if (paused) null else UpdateFailurePhase.CHECK,
+        errorCode = record.code, details = error.message.takeUnless { paused },
+        pausedWarning = if (paused) UpdateTexts.paused() else warnings.pausedWarning,
+        busy = false, manualCheckCancelled = false, sourceBusy = false, checkingDelivery = null,
+        release = null, releaseDate = 0, artifactReady = false, downloaded = 0, total = 0,
+        foundDelivery = null, downloadedDelivery = null, transferStatus = null,
+        partialCheck = false, githubWindowLimited = false,
+    )
+}
+
+internal fun checkFailureSourceStatus(delivery: UpdateDelivery?, code: String, signedPause: Boolean = false): String? =
+    if (signedPause) null else when (code) {
         // A missing site manifest is explained once by the source panel.
         UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM, UpdateCodes.NO_MANIFEST -> null
         else -> {

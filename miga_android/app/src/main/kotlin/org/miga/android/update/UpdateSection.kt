@@ -201,7 +201,7 @@ internal fun UpdateSection(
                 Text(revokedWarning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
             val pausedWarning = state.pausedWarning
-            if (pausedWarning != null) {
+            if (pausedWarning != null && state.stage != UpdateStage.PAUSED) {
                 // A signed pause is a channel state, not an error: no red styling.
                 Text(pausedWarning, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }

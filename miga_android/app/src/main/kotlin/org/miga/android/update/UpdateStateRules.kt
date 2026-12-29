@@ -135,10 +135,6 @@ internal object UpdateManualResult {
 internal object PauseRules {
     fun isPaused(stored: StoredUpdateState): Boolean = stored.pauseSequence > 0
 
-    /** P0: a `revoked:true` refusal with an active pause is a channel state, not an error. */
-    fun isPausedState(code: String, pausedWarning: String?): Boolean =
-        code == UpdateCodes.REVOKED && pausedWarning != null
-
     fun blocks(stored: StoredUpdateState, candidateSequence: Long): Boolean =
         isPaused(stored) && candidateSequence <= stored.pauseSequence
 

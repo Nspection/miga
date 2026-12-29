@@ -493,6 +493,7 @@ internal data class UpdateLastCheckRecord(
         const val OUTCOME_AVAILABLE = "available"
         const val OUTCOME_GITHUB_WINDOW = "github_window"
         const val OUTCOME_PARTIAL = "partial"
+        const val OUTCOME_PAUSED = "paused"
         const val OUTCOME_FAILED = "failed"
         const val OUTCOME_CANCELLED = "cancelled"
     }
