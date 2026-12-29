@@ -336,7 +336,7 @@ internal fun UpdateOfferBanner(
                         )
                     }
                 }
-                Text(visibleOffer.context.delivery.found, modifier = Modifier.padding(start = 40.dp),
+                Text((state.foundDelivery ?: visibleOffer.context.delivery).found, modifier = Modifier.padding(start = 40.dp),
                     style = MaterialTheme.typography.bodySmall)
                 Row(
                     Modifier.padding(start = 40.dp),

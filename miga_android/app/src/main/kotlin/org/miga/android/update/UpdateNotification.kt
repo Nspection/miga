@@ -267,6 +267,9 @@ internal data class UpdateOffer(
     val notAfterSeconds: Long,
     val artifactSize: Long,
 ) {
+    fun keyForManifest(verified: VerifiedUpdate): String? =
+        takeIf { manifestSha256 == verified.manifestSha256 }?.context?.key
+
     fun isFreshAt(nowSeconds: Long): Boolean {
         if (nowSeconds < acceptedAtSeconds) return false
         if (nowSeconds - acceptedAtSeconds > 24 * 60 * 60L) return false

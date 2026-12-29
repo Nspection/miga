@@ -993,9 +993,9 @@ internal class UpdateCoordinator(
         val proposal = verified ?: return
         val release = proposal.release
         val local = localManifest != null
-        fun currentKey(): String? = mutableOffer.value?.takeIf {
-            localManifest == null && verified === proposal && it.manifestSha256 == proposal.manifestSha256
-        }?.context?.key
+        fun currentKey(): String? = if (localManifest == null && verified === proposal) {
+            mutableOffer.value?.keyForManifest(proposal)
+        } else null
         if (local) {
             if (expectedOfferKey != null || consent != UpdateConsent.INSTALL_ONLY) return
         } else if (expectedOfferKey == null || expectedOfferKey != currentKey()) return
@@ -1056,8 +1056,11 @@ internal class UpdateCoordinator(
                             requirePolicy(source, generation)
                             publish { it.copy(transferStatus = status, downloaded = 0) }
                             val authorization = authorizeFallback(source, generation, proposal)
-                            siteAuthorization = authorization
                             requirePolicy(source, generation)
+                            if (!consent.allowsDownload(expectedOfferKey, currentKey())) {
+                                updateFailure(UpdateCodes.VERIFICATION_STALE, "offer changed before fallback download")
+                            }
+                            siteAuthorization = authorization
                             publish { it.copy(transferStatus = "Скачиваем тот же пакет с выбранного сайта…") }
                             return UpdateNetwork.download(authorization.second.release, replacement, ::progress).also {
                                 downloadedFrom = UpdateDelivery.SITE
@@ -1113,7 +1116,7 @@ internal class UpdateCoordinator(
                 }
                 requirePolicy(source, generation)
                 val gate = revalidateBeforeInstall(candidate, reason, siteAuthorization)
-                if (expectedOfferKey != null && mutableOffer.value?.context?.key != expectedOfferKey) {
+                if (expectedOfferKey != null && currentKey() != expectedOfferKey) {
                     resetHandoff(UpdateCodes.VERIFICATION_STALE, "offer context changed during download")
                     return@cacheJob
                 }
@@ -1121,6 +1124,9 @@ internal class UpdateCoordinator(
                 // A failed download or hash stays retryable with the same manifest.
                 checks.serialized {
                     requirePolicy(source, generation)
+                    if (expectedOfferKey != null && currentKey() != expectedOfferKey) {
+                        updateFailure(UpdateCodes.VERIFICATION_STALE, "offer context changed before acceptance")
+                    }
                     stateStore.write(
                         UpdateDefaults.CHANNEL,
                         gate.payload.sequence,
@@ -1135,12 +1141,18 @@ internal class UpdateCoordinator(
                 val file = promote(candidate, gate.release.sha256)
                 val fileDelivery = downloadedFrom ?: cachedDelivery(gate.release.sha256)
                 if (downloadedFrom != null) rememberDelivery(gate.release.sha256, downloadedFrom)
+                verified = gate
                 siteAuthorization?.let { (bytes, authorization) ->
                     manifestBytes = bytes
                     acceptedAt = authorization.verifiedAt
-                    installOffer = UpdateOffer.from(source, gate, installedApp(), source.channel)
+                    // The verified fallback authorizes the same APK for this hand-off. New
+                    // actions must use the site offer key; discovery and download history stay in state.
+                    val siteOffer = UpdateOffer.from(source, gate, installedApp(), source.channel)
+                    githubAsset = null
+                    installOffer = siteOffer
+                    acceptedOfferKey = siteOffer.context.key
+                    mutableOffer.value = siteOffer
                 }
-                verified = gate
                 artifact = file
                 handoff.arm(gate, gate.release.sha256)
                 publish {

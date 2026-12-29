@@ -294,6 +294,47 @@ class UpdateGitHubTest {
         }.exceptionOrNull() as? UpdateException)?.code)
     }
 
+    @Test fun storageFailureAfterSiteFallbackRetriesTheVerifiedApkWithTheNewOfferKey() = runBlocking {
+        val verifier = verifierForTests()
+        val installed = UpdateFixture.installed()
+        val now = UpdateFixture.NOW
+        val source = UpdateSource(UpdateSourceKind.SITE, UpdateDefaults.SOURCE_ORIGIN,
+            UpdateSourcePriority.SELECTED, preferGitHub = true)
+        val apk = byteArrayOf(1, 2, 3)
+        val cached = temp.newFile().apply { writeBytes(apk) }
+        val hash = UpdateNetwork.hashFile(cached)
+        val githubBytes = ManifestFixture(sequence = 100, size = cached.length(), sha256 = hash).build()
+        val siteBytes = ManifestFixture(sequence = 101, size = cached.length(), sha256 = hash).build()
+        val github = verifier.verify(githubBytes, installed, StoredUpdateState(), now)
+        val original = UpdateOffer.from(source, github, installed, source.channel, UpdateDelivery.GITHUB, 1, 10)
+        val site = verifier.verifyInstall(siteBytes, installed, StoredUpdateState(), hash, cached.length(), now, now)
+        assertTrue(UpdateGitHub.exactArtifact(github.release, site.release))
+        val refreshed = UpdateOffer.from(source, site, installed, source.channel)
+        val retryKey = refreshed.keyForManifest(site)
+        assertNull(original.keyForManifest(site))
+        assertNotNull(retryKey)
+        assertNotEquals(original.context.key, retryKey)
+        assertEquals(UpdateDelivery.SITE, refreshed.context.delivery)
+        val failureCode = UpdateInstallReceiver.codeFor(android.content.pm.PackageInstaller.STATUS_FAILURE_STORAGE)
+        assertFalse(InstallInvalidation.shouldInvalidate(failureCode))
+        val recovery = UpdateRecovery(verified = true, local = false, currentOfferKey = retryKey)
+        assertEquals(UpdateRecovery.Retry.IGNORE, recovery.retry(original.context.key, hasArtifact = true))
+        assertEquals(UpdateRecovery.Retry.INSTALL_ONLY, recovery.retry(retryKey, hasArtifact = true))
+        val candidate = UpdateCachedArtifact.resolve(cached, cached, site.release.size, site.release.sha256,
+            UpdateNetwork::hashFile, UpdateConsent.INSTALL_ONLY, retryKey, { refreshed.keyForManifest(site) }) {
+            error("retry must reuse the downloaded APK")
+        }
+        assertEquals(cached, candidate)
+
+        val stored = StoredUpdateState(sequence = 101, keyId = site.payload.keyId, manifestSha256 = site.manifestSha256)
+        assertTrue(verifier.verifyInstall(siteBytes, installed, stored, hash, cached.length(), now, now).retry)
+        val revoked = runCatching {
+            verifier.verifyInstall(siteBytes, installed, stored.copy(revokedReleases = setOf("25")),
+                hash, cached.length(), now, now)
+        }.exceptionOrNull()
+        assertEquals(UpdateCodes.REVOKED_OFFERED, (revoked as? UpdateException)?.code)
+    }
+
     @Test fun staleCatalogWithSignedPauseOrUnresolvedRevocationBlocksSiteCheck() {
         val verifier = verifierForTests()
         val stored = StoredUpdateState(sequence = 101, revocationSequence = 2, revokedReleases = setOf("25"))
