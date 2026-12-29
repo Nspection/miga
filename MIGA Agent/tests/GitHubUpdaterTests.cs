@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MIGA_Agent.Updater;
 using Microsoft.Win32;
 
@@ -304,7 +305,12 @@ internal static partial class UpdaterTests
                      () => Status(HttpStatusCode.ServiceUnavailable),
                      () => Body(new HangingManifestBody()),
                      () => Ok("["u8.ToArray()),
-                     () => Ok("[{\"prerelease\":true}]"u8.ToArray())
+                     () =>
+                     {
+                         var release = Release(22, "1.3.36-qa");
+                         release.Remove("draft");
+                         return Json(new[] { release });
+                     }
                  })
         {
             foreach (var installed in new[] { "1.3.35", "1.3.36" })
@@ -328,20 +334,75 @@ internal static partial class UpdaterTests
             }
         }
 
-        var badSecondPageUrl = new ProbeHandler((url, _) =>
+        const string tag = "1.3.36-qa";
+        var invalidIdentities = new (string Scenario, Action<JsonObject> Change)[]
         {
-            if (url.Host != "api.github.com") return Ok(newer);
-            if (url.Query.EndsWith("&page=1", StringComparison.Ordinal))
-                return Json(new[] { Release(1, "valid") }.Concat(
-                    Enumerable.Range(2, 19).Select(id => Release(id, "stable", qa: false))));
-            return Json(new[] { new { id = 22, tag_name = "invalid", draft = false, prerelease = true,
-                assets = new[] { Asset(44, "other-tag", "manifest.json") } } });
-        });
-        using (var client = Create(badSecondPageUrl, new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"))))
+            ("missing release ID", release => release.Remove("id")),
+            ("non-numeric release ID", release => release["id"] = "22"),
+            ("out-of-range release ID", release => release["id"] = ulong.MaxValue),
+            ("non-positive release ID", release => release["id"] = 0),
+            ("missing tag", release => release.Remove("tag_name")),
+            ("non-string tag", release => release["tag_name"] = 22),
+            ("unsafe tag with matching URLs", release => ChangeTag(release, "../miga")),
+            ("missing release API URL", release => release.Remove("url")),
+            ("non-string release API URL", release => release["url"] = new JsonObject()),
+            ("mismatched release API URL", release => release["url"] = $"{GitHubReleaseApi}/33"),
+            ("missing release page URL", release => release.Remove("html_url")),
+            ("non-string release page URL", release => release["html_url"] = true),
+            ("foreign release page URL", release => release["html_url"] = $"https://github.com/other/miga/releases/tag/{tag}"),
+            ("repeated release ID", release =>
+            {
+                release["id"] = 1;
+                release["url"] = $"{GitHubReleaseApi}/1";
+            }),
+            ("repeated tag", release => ChangeTag(release, "valid")),
+            ("non-object asset", release => Assets(release)[0] = false),
+            ("missing asset name", release => AssetEntry(release, 0).Remove("name")),
+            ("non-string asset name", release => AssetEntry(release, 0)["name"] = 44),
+            ("unsafe asset name with matching URLs", release => Assets(release)[0] = Asset(44, tag, "../manifest.json")),
+            ("missing asset ID", release => AssetEntry(release, 0).Remove("id")),
+            ("non-numeric asset ID", release => AssetEntry(release, 0)["id"] = "44"),
+            ("missing asset API URL", release => AssetEntry(release, 0).Remove("url")),
+            ("non-string asset API URL", release => AssetEntry(release, 0)["url"] = new JsonArray()),
+            ("mismatched asset API URL", release => AssetEntry(release, 0)["url"] = $"{GitHubReleaseApi}/assets/55"),
+            ("missing asset download URL", release => AssetEntry(release, 0).Remove("browser_download_url")),
+            ("non-string asset download URL", release => AssetEntry(release, 0)["browser_download_url"] = false),
+            ("mismatched asset download URL", release => Assets(release)[0] = Asset(44, "other-tag", "manifest.json")),
+            ("invalid package download URL", release => AssetEntry(release, 1)["browser_download_url"] =
+                $"{GitHubReleaseWeb}/download/{tag}/{QaPackage}?download=1"),
+            ("repeated asset ID", release => Assets(release).Add(Asset(44, tag, "checksums.txt"))),
+            ("repeated asset name ignoring case", release => Assets(release).Add(Asset(46, tag, "MANIFEST.JSON")))
+        };
+        foreach (var (scenario, change) in invalidIdentities)
         {
-            var result = await client.CheckAsync(default);
-            Check(result.Status == UpdateCheckStatus.Failed && result.Failure?.WireCode == "UPD_URL" && result.Candidate == null,
-                "an unsafe manifest URL on the second page cannot be treated as a partial catalog");
+            foreach (var page in new[] { 1, 2 })
+            {
+                var invalid = Release(22, tag);
+                change(invalid);
+                var valid = Release(1, "valid");
+                var firstPage = page == 1 ? new[] { valid, invalid } : new[] { valid }.Concat(
+                    Enumerable.Range(2, 19).Select(id => Release(id, $"stable-{id}", qa: false))).ToArray();
+                var github = new ProbeHandler((url, _) => url.Host != "api.github.com"
+                    ? Ok(newer)
+                    : url.Query.EndsWith("&page=1", StringComparison.Ordinal) ? Json(firstPage) : Json(new[] { invalid }));
+                var site = new ProbeHandler((_, _) => Ok(newer));
+                using var client = Create(github, site);
+                var result = await client.CheckAsync(default);
+                Check(result.Status == UpdateCheckStatus.Failed && result.Failure?.WireCode == "UPD_URL" &&
+                      result.Candidate == null && site.Requests.IsEmpty && github.Requests.Count == page &&
+                      github.Requests.All(url => url.Host == "api.github.com"),
+                    $"{scenario} on page {page} must stop the catalog before manifest and site requests");
+            }
+        }
+
+        static JsonArray Assets(JsonObject release) => release["assets"]!.AsArray();
+        static JsonObject AssetEntry(JsonObject release, int index) => Assets(release)[index]!.AsObject();
+        static void ChangeTag(JsonObject release, string tag)
+        {
+            release["tag_name"] = tag;
+            release["html_url"] = $"{GitHubReleaseWeb}/tag/{tag}";
+            Assets(release)[0] = Asset(44, tag, "manifest.json");
+            Assets(release)[1] = Asset(45, tag, QaPackage);
         }
 
         var hanging = new HangingManifestBody();
@@ -736,19 +797,28 @@ internal static partial class UpdaterTests
 
     private static HttpResponseMessage Json(object value) => Ok(JsonSerializer.SerializeToUtf8Bytes(value));
 
-    private static object Release(long id, string tag, bool qa = true, bool draft = false, bool manifest = true) => new
+    private const string GitHubReleaseApi = "https://api.github.com/repos/Nspection/miga/releases";
+    private const string GitHubReleaseWeb = "https://github.com/Nspection/miga/releases";
+
+    private static JsonObject Release(long id, string tag, bool qa = true, bool draft = false, bool manifest = true) => new()
     {
-        id, tag_name = tag, prerelease = qa, draft,
-        assets = manifest
-            ? new[] { Asset(id * 2, tag, "manifest.json"), Asset(id * 2 + 1, tag, QaPackage) }
-            : new[] { Asset(id * 2 + 1, tag, QaPackage) }
+        ["id"] = id,
+        ["tag_name"] = tag,
+        ["url"] = $"{GitHubReleaseApi}/{id}",
+        ["html_url"] = $"{GitHubReleaseWeb}/tag/{tag}",
+        ["prerelease"] = qa,
+        ["draft"] = draft,
+        ["assets"] = manifest
+            ? new JsonArray(Asset(id * 2, tag, "manifest.json"), Asset(id * 2 + 1, tag, QaPackage))
+            : new JsonArray(Asset(id * 2 + 1, tag, QaPackage))
     };
 
-    private static object Asset(long id, string tag, string name) => new
+    private static JsonObject Asset(long id, string tag, string name) => new()
     {
-        id, name,
-        url = $"https://api.github.com/repos/Nspection/miga/releases/assets/{id}",
-        browser_download_url = $"https://github.com/Nspection/miga/releases/download/{tag}/{name}"
+        ["id"] = id,
+        ["name"] = name,
+        ["url"] = $"{GitHubReleaseApi}/assets/{id}",
+        ["browser_download_url"] = $"{GitHubReleaseWeb}/download/{tag}/{name}"
     };
 
     private static HttpResponseMessage Body(Stream stream) => new(HttpStatusCode.OK)

@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Authentication;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -14,8 +15,8 @@ namespace MIGA_Agent.Updater;
 
 public enum UpdateDeliverySource { Unknown, Site, GitHub }
 
-internal sealed record GitHubRelease(long Id, string Tag, JsonElement Assets);
-internal sealed record GitHubAsset(long ReleaseId, long Id, Uri Download);
+internal sealed record GitHubRelease(long Id, IReadOnlyDictionary<string, GitHubAsset> Assets);
+internal sealed record GitHubAsset(long ReleaseId, long Id, string Name, Uri Download);
 internal sealed record GitHubManifest(GitHubRelease Release, byte[] Envelope);
 internal sealed record GitHubCatalog(List<GitHubManifest> Manifests, bool WindowLimited, bool ManifestMissing, bool PageUnavailable);
 
@@ -24,11 +25,12 @@ internal sealed class GitHubUpdates : IDisposable
 {
     internal const string Repository = "Nspection/miga";
     private const string Api = "https://api.github.com/repos/" + Repository + "/releases";
-    private const string ReleasePath = "/" + Repository + "/releases/download/";
+    private const string Web = "https://github.com/" + Repository + "/releases";
     private const int PageSize = 20;
     private const int MaxPages = 2;
     private const int MaxCandidates = 3;
     private const int MaxPageBytes = 2 * 1024 * 1024;
+    private static readonly Regex IdentitySegment = new(@"\A[A-Za-z0-9][A-Za-z0-9._+~-]{0,179}\z");
     private readonly HttpClient client;
     private readonly UpdateOptions options;
 
@@ -51,7 +53,8 @@ internal sealed class GitHubUpdates : IDisposable
     internal async Task<GitHubCatalog> FetchCatalogAsync(CancellationToken token)
     {
         var releases = new List<(GitHubRelease Release, GitHubAsset Asset)>();
-        var seenReleases = new HashSet<long>();
+        var releaseIds = new HashSet<long>();
+        var releaseTags = new HashSet<string>(StringComparer.Ordinal);
         var windowLimited = false;
         var manifestMissing = false;
         var pageUnavailable = false;
@@ -72,12 +75,7 @@ internal sealed class GitHubUpdates : IDisposable
                         windowLimited = true;
                         break;
                     }
-                    var id = item.GetProperty("id").GetInt64();
-                    if (id <= 0 || !seenReleases.Add(id)) throw Invalid("invalid or repeated release ID");
-                    var tag = item.GetProperty("tag_name").GetString() ?? "";
-                    if (!item.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
-                        throw Unavailable("invalid release asset list shape");
-                    var release = new GitHubRelease(id, tag, assets.Clone());
+                    var release = ParseRelease(item, releaseIds, releaseTags);
                     var asset = FindAsset(release, "manifest.json");
                     if (asset == null) { manifestMissing = true; continue; }
                     releases.Add((release, asset));
@@ -161,27 +159,53 @@ internal sealed class GitHubUpdates : IDisposable
         }
     }
 
+    private static GitHubRelease ParseRelease(JsonElement item, HashSet<long> releaseIds, HashSet<string> releaseTags)
+    {
+        var id = ReadIdentityId(item);
+        var tag = ReadIdentityString(item, "tag_name");
+        if (!IdentitySegment.IsMatch(tag) || ReadIdentityString(item, "url") != $"{Api}/{id}" ||
+            ReadIdentityString(item, "html_url") != $"{Web}/tag/{tag}" ||
+            !releaseIds.Add(id) || !releaseTags.Add(tag))
+            throw Invalid("invalid or repeated release identity");
+
+        if (!item.TryGetProperty("assets", out var entries) || entries.ValueKind != JsonValueKind.Array)
+            throw Unavailable("invalid release asset list shape");
+        var assetIds = new HashSet<long>();
+        var assets = new Dictionary<string, GitHubAsset>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries.EnumerateArray())
+        {
+            var assetId = ReadIdentityId(entry);
+            var name = ReadIdentityString(entry, "name");
+            var expected = $"{Web}/download/{tag}/{name}";
+            if (!IdentitySegment.IsMatch(name) || ReadIdentityString(entry, "url") != $"{Api}/assets/{assetId}" ||
+                ReadIdentityString(entry, "browser_download_url") != expected ||
+                !assetIds.Add(assetId) || !assets.TryAdd(name, new GitHubAsset(id, assetId, name, new Uri(expected))))
+                throw Invalid("invalid or ambiguous release asset identity");
+        }
+        return new GitHubRelease(id, assets);
+    }
+
+    private static long ReadIdentityId(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var value) ||
+            value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out var id) || id <= 0)
+            throw Invalid("invalid identity field: id");
+        return id;
+    }
+
+    private static string ReadIdentityString(JsonElement item, string name)
+    {
+        if (!item.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String)
+            throw Invalid("invalid identity field: " + name);
+        try { return value.GetString()!; }
+        catch (InvalidOperationException) { throw Invalid("invalid identity field: " + name); }
+    }
+
     internal static GitHubAsset? FindAsset(GitHubRelease release, string name)
     {
-        GitHubAsset? found = null;
-        foreach (var item in release.Assets.EnumerateArray())
-        {
-            var assetName = item.GetProperty("name").GetString();
-            if (!string.Equals(name, assetName, StringComparison.OrdinalIgnoreCase)) continue;
-            if (found != null || assetName != name) throw Invalid("ambiguous release asset name");
-            var id = item.GetProperty("id").GetInt64();
-            var raw = item.GetProperty("browser_download_url").GetString();
-            var assetApi = item.GetProperty("url").GetString();
-            var expected = "https://github.com" + ReleasePath + Uri.EscapeDataString(release.Tag) +
-                           "/" + Uri.EscapeDataString(name);
-            if (id <= 0 || assetApi != Api + "/assets/" + id || raw != expected ||
-                !Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
-                !CleanHttps(uri) || uri.Host != "github.com" ||
-                uri.AbsolutePath != expected["https://github.com".Length..] || uri.Query.Length != 0)
-                throw Invalid("asset URL does not match the release and repository");
-            found = new GitHubAsset(release.Id, id, uri);
-        }
-        return found;
+        if (!release.Assets.TryGetValue(name, out var asset)) return null;
+        if (asset.Name != name) throw Invalid("ambiguous release asset name");
+        return asset;
     }
 
     internal async Task<HttpResponseMessage> OpenPackageAsync(GitHubAsset asset, CancellationToken token)
