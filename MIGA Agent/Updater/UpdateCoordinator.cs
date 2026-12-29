@@ -508,30 +508,33 @@ namespace MIGA_Agent.Updater
                         "GitHub releases reuse the same sequence for different signed manifests");
             }
 
-            var checkedCurrent = false;
+            var checkedNewer = false;
             foreach (var (item, signed) in manifests)
             {
                 token.ThrowIfCancellationRequested();
-                // A valid current manifest already confirmed the installed version.
-                // Older expired history cannot supersede it.
+                // Older expired history cannot supersede a newer valid snapshot.
                 try { Verifier.VerifyTime(signed); }
-                catch (UpdateFailure failure) when (checkedCurrent && failure.WireCode == "UPD_EXPIRED") { continue; }
-                if (checkedCurrent && IsHistorical(signed)) continue;
+                catch (UpdateFailure failure) when (checkedNewer && failure.WireCode == "UPD_EXPIRED") { continue; }
+                // A saved site offer can supersede the GitHub catalog. Only the site can
+                // authorize a retry, using the full verifier against the saved state.
+                var saved = Verifier.Store.Read(signed.Payload.Channel);
+                if (saved != null && signed.Payload.Sequence < saved.Sequence)
+                {
+                    if (Verifier.CanSkipHistoricalGitHubSnapshot(signed, saved))
+                    {
+                        checkedNewer = true;
+                        UpdateLog.Info($"GitHub historical manifest skipped seq={signed.Payload.Sequence}");
+                        continue;
+                    }
+                }
+                else if (checkedNewer && saved?.Sequence != signed.Payload.Sequence && IsOlderInstalledOffer(signed))
+                    continue;
                 Verifier.RecordRevocation(signed);
                 UpdateCandidate verified;
                 try { verified = Verifier.VerifyPolicy(signed, installed); }
-                catch (UpdateFailure failure) when (failure.WireCode == "UPD_SEQUENCE" &&
-                    !signed.Payload.Revoked &&
-                    !signed.Payload.RevokedReleases.Contains(signed.Payload.Windows?.ProductVersion ?? "", StringComparer.Ordinal))
-                {
-                    // An already accepted site manifest can be newer than the whole GitHub window.
-                    // The site must independently pass verification against the same saved sequence.
-                    UpdateLog.Info($"GitHub offer below saved sequence: {failure.Message}");
-                    return null;
-                }
                 catch (UpdateFailure failure) when (IsNoUpdate(failure))
                 {
-                    checkedCurrent = true;
+                    checkedNewer = true;
                     continue;
                 }
                 var asset = GitHubUpdates.FindAsset(item.Release, Path.GetFileName(new Uri(verified.Artifact.Url).AbsolutePath));
@@ -540,14 +543,10 @@ namespace MIGA_Agent.Updater
             }
             return null;
 
-            bool IsHistorical(AuthenticManifest signed)
-            {
-                var saved = Verifier.Store.Read(signed.Payload.Channel);
-                return saved != null && signed.Payload.Sequence < saved.Sequence ||
-                    signed.Payload.Windows is { } windows &&
-                    Version.TryParse(installed.ReleaseVersion, out var installedVersion) &&
-                    Version.Parse(windows.ProductVersion) <= installedVersion;
-            }
+            bool IsOlderInstalledOffer(AuthenticManifest signed) =>
+                signed.Payload.Windows is { } windows &&
+                Version.TryParse(installed.ReleaseVersion, out var installedVersion) &&
+                Version.Parse(windows.ProductVersion) <= installedVersion;
         }
 
         private UpdateCandidate VerifySite(byte[] envelope, UpdateSource source, InstalledProduct installed, long generation) =>

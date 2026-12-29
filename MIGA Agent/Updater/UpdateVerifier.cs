@@ -172,6 +172,17 @@ namespace MIGA_Agent.Updater
 
         private static bool OffersInstall(UpdatePayload payload) => payload.Windows is not null;
 
+        internal bool CanSkipHistoricalGitHubSnapshot(AuthenticManifest authentic, UpdateSequenceState saved)
+        {
+            var payload = authentic.Payload;
+            AuthorityGate(authentic, saved);
+            return !payload.Revoked &&
+                !payload.RevokedReleases.Contains(payload.Windows?.ProductVersion ?? "", StringComparer.Ordinal) &&
+                payload.RevocationSequence <= saved.RevocationSequence &&
+                !payload.RevokedKeys.Except(saved.RevokedKeys ?? Array.Empty<string>(), StringComparer.Ordinal).Any() &&
+                !payload.RevokedReleases.Except(saved.RevokedReleases ?? Array.Empty<string>(), StringComparer.Ordinal).Any();
+        }
+
         /// <summary>
         /// R1: persists revocation from an authenticated manifest before applicability and
         /// before <c>revoked:true</c> is answered. It never advances the artifact sequence.

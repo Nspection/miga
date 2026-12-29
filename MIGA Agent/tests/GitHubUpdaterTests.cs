@@ -504,18 +504,23 @@ internal static partial class UpdaterTests
 
     private static async Task RunSiteRetryAfterFallbackTestsAsync(Fixture fixture, byte[] bytes)
     {
+        const string oldRelease = "1.3.20";
         var githubManifest = fixture.Manifest(sequence: 100, packageBytes: bytes);
-        var siteManifest = fixture.Manifest(sequence: 101, packageBytes: bytes);
+        var siteManifest = fixture.Manifest(sequence: 101, packageBytes: bytes,
+            revokedReleases: [oldRelease], revocationSequence: 1);
         var options = fixture.Options(fixture.NewRoot());
         var preferences = new InMemoryUpdateSourceStore();
+        string downloadedPath;
         using (var client = Open(siteManifest, out _, out _))
         {
             var initial = (await client.CheckAsync(default)).Candidate!;
             Check(initial.Payload.Sequence == 100 && initial.FoundAt == UpdateDeliverySource.GitHub,
                 "GitHub initializes the offer before the site fallback");
             var package = await client.DownloadAsync(initial, null, default);
+            downloadedPath = package.Path;
             var authorization = package.Authorization!;
-            Check(authorization.Payload.Sequence == 101 && package.DownloadedFrom == UpdateDeliverySource.Site,
+            Check(authorization.Payload.Sequence == 101 && authorization.Payload.RevocationSequence == 1 &&
+                  package.DownloadedFrom == UpdateDeliverySource.Site,
                 "an identical package is authorized by the newer site manifest");
             client.RevalidateFallback(initial, authorization, default);
             // This test uses fixture bytes in place of an MSI. Record the sequence that
@@ -526,40 +531,52 @@ internal static partial class UpdaterTests
                 "the updater can reoffer the same package after cancellation");
         }
 
-        using (var restarted = Open(siteManifest, out var github, out var site))
+        var expiredHistory = fixture.Manifest(sequence: 99, packageBytes: bytes,
+            notBefore: Now.AddDays(-3), notAfter: Now.AddDays(-2));
+        using (var restarted = Open(siteManifest, out var github, out var site, olderGitHubResponse: expiredHistory))
         {
             var result = await restarted.CheckAsync(default);
             var retry = result.Candidate!;
             Check(restarted.CurrentSource.PreferGitHub && retry.FoundAt == UpdateDeliverySource.Site &&
-                  retry.Payload.Sequence == 101 && github.Requests.Count == 2 && site.Requests.Count == 1,
-                "a reopened coordinator checks GitHub first and retries the site at the persisted sequence");
+                  retry.Payload.Sequence == 101 && github.Requests.Count == 3 && site.Requests.Count == 1,
+                "a reopened coordinator checks the GitHub catalog with expired history, then retries the saved site offer");
             var cached = await restarted.DownloadAsync(retry, null, default, allowNetworkDownload: false);
+            var saved = restarted.Store.Read("qa");
             Check(cached.DownloadedFrom == UpdateDeliverySource.Site && site.Requests.Count == 1 &&
-                  restarted.Store.Read("qa")?.Sequence == 101, "the retry reuses one verified site MSI");
+                  saved is { Sequence: 101, RevocationSequence: 1 } &&
+                  saved.RevokedReleases?.SequenceEqual([oldRelease]) == true &&
+                  saved.ManifestSha256 == retry.ManifestSha256 && cached.Path == downloadedPath,
+                "the retry reuses one verified site MSI and preserves the site's sequence, revocation and hash");
         }
 
         var invalidSignature = fixture.EnvelopeWithOriginalSignatureFor(
             Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(fixture.PayloadBytes()).Replace("1.3.36", "1.3.37")));
         foreach (var (siteResponse, wireCode) in new[]
                  {
-                     (githubManifest, "UPD_SEQUENCE"),
-                     (fixture.Manifest(sequence: 101, packageBytes: [1, 2, 3]), "UPD_SEQUENCE_CONFLICT"),
+                     (githubManifest, "UPD_REVOKED"),
+                     (fixture.Manifest(sequence: 100, packageBytes: bytes,
+                         revokedReleases: [oldRelease], revocationSequence: 1), "UPD_SEQUENCE"),
+                     (fixture.Manifest(sequence: 101, packageBytes: [1, 2, 3],
+                         revokedReleases: [oldRelease], revocationSequence: 1), "UPD_SEQUENCE_CONFLICT"),
                      (invalidSignature, "UPD_SIG_INVALID"),
-                     (fixture.Manifest(sequence: 102, packageBytes: bytes, revoked: true), "UPD_REVOKED")
+                     (fixture.Manifest(sequence: 102, packageBytes: bytes, revoked: true,
+                         revokedReleases: [oldRelease], revocationSequence: 1), "UPD_REVOKED")
                  })
         {
             using var reopened = Open(siteResponse, out var github, out var site);
             var result = await reopened.CheckAsync(default);
             Check(result.Failure?.WireCode == wireCode && result.Candidate == null &&
-                  github.Requests.Count == 2 && site.Requests.Count == 1 && reopened.Store.Read("qa")?.Sequence == 101,
+                  github.Requests.Count == 2 && site.Requests.Count == 1 &&
+                  reopened.Store.Read("qa") is { Sequence: 101, RevocationSequence: 1 },
                 $"site {wireCode} cannot authorize a package or change the saved sequence");
         }
 
         foreach (var (githubResponse, wireCode) in new[]
                  {
                      (invalidSignature, "UPD_SIG_INVALID"),
-                     (fixture.Manifest(sequence: 101, packageBytes: [1, 2, 3]), "UPD_SEQUENCE_CONFLICT"),
-                     (fixture.Manifest(sequence: 100, packageBytes: bytes, revoked: true), "UPD_SEQUENCE")
+                     (fixture.Manifest(sequence: 101, packageBytes: [1, 2, 3],
+                         revokedReleases: [oldRelease], revocationSequence: 1), "UPD_SEQUENCE_CONFLICT"),
+                     (fixture.Manifest(sequence: 100, packageBytes: bytes, revoked: true), "UPD_REVOKED")
                  })
         {
             using var reopened = Open(siteManifest, out _, out var site, githubResponse);
@@ -568,8 +585,20 @@ internal static partial class UpdaterTests
                 $"GitHub {wireCode} stops the check before contacting the site");
         }
 
-        var revokedRelease = fixture.Manifest(sequence: 102, packageBytes: bytes, revokedReleases: ["1.3.36"],
-            revocationSequence: 1);
+        var newGitHubRevocation = fixture.Manifest(sequence: 100, packageBytes: bytes,
+            revokedReleases: [oldRelease, "1.3.21"], revocationSequence: 2);
+        using (var reopened = Open(siteManifest, out _, out var site, newGitHubRevocation))
+        {
+            var result = await reopened.CheckAsync(default);
+            var saved = reopened.Store.Read("qa");
+            Check(result.Failure?.WireCode == "UPD_SEQUENCE" && result.Candidate == null && site.Requests.IsEmpty &&
+                  saved is { Sequence: 101, RevocationSequence: 2 } &&
+                  saved.RevokedReleases?.Contains("1.3.21") == true,
+                "a new trusted GitHub revocation is retained and blocks fallback from the stale catalog");
+        }
+
+        var revokedRelease = fixture.Manifest(sequence: 102, packageBytes: bytes, signingKey: "b",
+            revokedKeys: [KeyId], revokedReleases: [oldRelease, "1.3.21", "1.3.36"], revocationSequence: 3);
         using (var reopened = Open(revokedRelease, out _, out var site))
         {
             var result = await reopened.CheckAsync(default);
@@ -579,21 +608,34 @@ internal static partial class UpdaterTests
             Check(reopened.Store.Read("qa")?.RevokedReleases?.Contains("1.3.36") == true,
                 "the next check cannot forget the authenticated revocation");
         }
+        using (var reopened = Open(siteManifest, out _, out var site))
+        {
+            var result = await reopened.CheckAsync(default);
+            Check(result.Failure?.WireCode == "UPD_KEY_REVOKED" && result.Candidate == null && site.Requests.IsEmpty &&
+                  reopened.Store.Read("qa") is { Sequence: 101, RevocationSequence: 3 },
+                "a previously revoked GitHub signing key blocks the site check");
+        }
         Console.WriteLine("MIGA-57 R2 Windows: persisted site retry, cache reuse, sequence, signature and revocation passed");
 
-        UpdateCoordinator Open(byte[] siteResponse, out ProbeHandler github, out ProbeHandler site, byte[]? githubResponse = null)
+        UpdateCoordinator Open(byte[] siteResponse, out ProbeHandler github, out ProbeHandler site,
+            byte[]? githubResponse = null, byte[]? olderGitHubResponse = null)
         {
             github = PackageProbe(githubResponse ?? githubManifest, redirect: false,
-                _ => Task.FromResult(Status(HttpStatusCode.ServiceUnavailable)));
+                _ => Task.FromResult(Status(HttpStatusCode.ServiceUnavailable)), olderGitHubResponse);
             site = new ProbeHandler((url, _) => Ok(url.AbsolutePath.EndsWith("/manifest.json") ? siteResponse : bytes));
             return new UpdateCoordinator(options, fixture.Store(options), site, preferences, gitHubHandler: github);
         }
     }
 
     private static ProbeHandler PackageProbe(byte[] manifest, bool redirect,
-        Func<CancellationToken, Task<HttpResponseMessage>> respond) => new((url, token) =>
+        Func<CancellationToken, Task<HttpResponseMessage>> respond, byte[]? olderManifest = null) => new((url, token) =>
     {
-        if (url.Host == "api.github.com") return Task.FromResult(Json(new[] { Release(1, "qa") }));
+        if (url.Host == "api.github.com")
+            return Task.FromResult(Json(olderManifest == null
+                ? new[] { Release(1, "qa") }
+                : new[] { Release(1, "qa"), Release(2, "old") }));
+        if (olderManifest != null && url.AbsolutePath.EndsWith("/old/manifest.json"))
+            return Task.FromResult(Ok(olderManifest));
         if (url.AbsolutePath.EndsWith("/manifest.json")) return Task.FromResult(Ok(manifest));
         if (redirect && url.Host == "github.com")
         {
