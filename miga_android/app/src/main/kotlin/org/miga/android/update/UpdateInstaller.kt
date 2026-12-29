@@ -8,6 +8,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.IntentCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -56,10 +57,13 @@ internal class UpdateMarker(context: Context) {
         val at: Long,
         val sessionId: Int,
         val stoppedForInstall: Boolean,
+        val foundDelivery: UpdateDelivery? = null,
+        val downloadedDelivery: UpdateDelivery? = null,
     )
 
     fun writeCommitted(
         fromVersionCode: Long, toVersionCode: Long, toVersionName: String, vpnWasActive: Boolean, sessionId: Int,
+        foundDelivery: UpdateDelivery? = null, downloadedDelivery: UpdateDelivery? = null,
     ) {
         val saved = preferences.edit()
             .putLong("from", fromVersionCode)
@@ -72,6 +76,8 @@ internal class UpdateMarker(context: Context) {
             .putString("stage", STAGE_COMMITTED)
             .putInt("status", STATUS_COMMITTING)
             .putInt("session", sessionId)
+            .putString("found_delivery", foundDelivery?.name)
+            .putString("downloaded_delivery", downloadedDelivery?.name)
             .remove("message")
             .putLong("at", System.currentTimeMillis())
             .commit()
@@ -103,6 +109,8 @@ internal class UpdateMarker(context: Context) {
             sessionId = preferences.getInt("session", 0),
             // Older clients deliberately stopped the service before committing.
             stoppedForInstall = preferences.getBoolean("stoppedForInstall", true),
+            foundDelivery = UpdateDelivery.entries.firstOrNull { it.name == preferences.getString("found_delivery", null) },
+            downloadedDelivery = UpdateDelivery.entries.firstOrNull { it.name == preferences.getString("downloaded_delivery", null) },
         )
     }
 
@@ -146,10 +154,16 @@ internal class UpdatePending(context: Context) {
         val sequence: Long,
         val toVersionCode: Long,
         val offerKey: String? = null,
+        val discovery: UpdateDelivery? = null,
+        val downloaded: UpdateDelivery? = null,
+        val authorization: UpdateDelivery? = null,
+        val releaseId: Long? = null,
+        val assetId: Long? = null,
+        val offline: Boolean = false,
     )
 
     fun save(artifact: File, manifestBytes: ByteArray, acceptedAt: Long, sequence: Long, toVersionCode: Long,
-             offerKey: String? = null) {
+             offer: UpdateOfferContext?, discovery: UpdateDelivery?, downloaded: UpdateDelivery?, offline: Boolean) {
         val saved = runCatching {
             manifestFile.parentFile?.mkdirs()
             val target = android.util.AtomicFile(manifestFile)
@@ -166,7 +180,13 @@ internal class UpdatePending(context: Context) {
                 .putLong("accepted_at", acceptedAt)
                 .putLong("sequence", sequence)
                 .putLong("to_version_code", toVersionCode)
-            if (offerKey == null) edit.remove("offer_key") else edit.putString("offer_key", offerKey)
+            edit.putString("offer_key", offer?.key)
+                .putString("discovery", discovery?.name)
+                .putString("downloaded", downloaded?.name)
+                .putString("authorization", offer?.delivery?.name)
+                .putLong("release_id", offer?.releaseId ?: 0)
+                .putLong("asset_id", offer?.assetId ?: 0)
+                .putBoolean("offline", offline)
             edit.commit()
         }.getOrDefault(false)
         if (!saved) updateFailure(UpdateCodes.STORAGE, "cannot persist update")
@@ -187,6 +207,7 @@ internal class UpdatePending(context: Context) {
             clear()
             return null
         }
+        fun delivery(key: String) = UpdateDelivery.entries.firstOrNull { it.name == preferences.getString(key, null) }
         return Record(
             artifact = artifact,
             manifestBytes = bytes,
@@ -194,6 +215,11 @@ internal class UpdatePending(context: Context) {
             sequence = preferences.getLong("sequence", 0),
             toVersionCode = preferences.getLong("to_version_code", 0),
             offerKey = preferences.getString("offer_key", null),
+            discovery = delivery("discovery"), downloaded = delivery("downloaded"),
+            authorization = delivery("authorization"),
+            releaseId = preferences.getLong("release_id", 0).takeIf { it > 0 },
+            assetId = preferences.getLong("asset_id", 0).takeIf { it > 0 },
+            offline = preferences.getBoolean("offline", false),
         )
     }
 
@@ -220,7 +246,7 @@ internal class UpdateInstaller(private val context: Context) {
         false
     }
 
-    suspend fun install(apk: File, beforeCommit: suspend (Int) -> Unit): Int = withContext(Dispatchers.IO) {
+    suspend fun install(apk: File, commit: suspend (Int, () -> Unit) -> Unit): Int = withContext(Dispatchers.IO) {
         if (!canInstallPackages()) updateFailure(UpdateCodes.NOT_ALLOWED, "install permission is missing")
         val installer = context.packageManager.packageInstaller
         val parameters = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -235,7 +261,15 @@ internal class UpdateInstaller(private val context: Context) {
         try {
             installer.openSession(sessionId).use { session ->
                 session.openWrite(WRITE_NAME, 0, apk.length()).use { output ->
-                    apk.inputStream().use { input -> input.copyTo(output) }
+                    apk.inputStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
                     session.fsync(output)
                 }
                 val callback = Intent(context, UpdateInstallReceiver::class.java)
@@ -248,9 +282,11 @@ internal class UpdateInstaller(private val context: Context) {
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE,
                 )
                 // Revalidate and persist the session before any result can be delivered.
-                beforeCommit(sessionId)
-                session.commit(pending.intentSender)
+                commit(sessionId) { session.commit(pending.intentSender) }
             }
+        } catch (exception: kotlinx.coroutines.CancellationException) {
+            runCatching { installer.abandonSession(sessionId) }
+            throw exception
         } catch (exception: UpdateException) {
             runCatching { installer.abandonSession(sessionId) }
             throw exception

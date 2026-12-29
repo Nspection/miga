@@ -200,7 +200,7 @@ internal fun MigaApp(model: MigaViewModel, catalog: AppCatalogState, directAvail
         val visible = page == Page.UPDATES
         if (UpdateManualResult.shouldToastNoUpdate(updateUi, visible, handledUpdateCheckId)) {
             handledUpdateCheckId = updateUi.checkId
-            snack.showSnackbar("Нет доступных обновлений")
+            snack.showSnackbar(if (updateUi.partialCheck) "Проверка завершена частично." else "Нет доступных обновлений")
         } else if (UpdateManualResult.shouldConsumeAway(updateUi, visible, handledUpdateCheckId)) {
             // The result arrived while another page was open: consume it so returning to
             // the updates screen never scrolls or toasts unexpectedly.

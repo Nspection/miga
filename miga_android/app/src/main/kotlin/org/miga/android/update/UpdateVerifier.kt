@@ -61,7 +61,7 @@ internal class UpdateVerifier(
     private val origin: String = UpdateDefaults.SOURCE_ORIGIN,
     private val allowLocalSource: Boolean = BuildConfigBinding.localSourceEnabled(),
 ) {
-    fun verifyAuthentic(envelopeBytes: ByteArray, nowSeconds: Long): AuthenticManifest {
+    fun verifyAuthentic(envelopeBytes: ByteArray, nowSeconds: Long, checkWindow: Boolean = true): AuthenticManifest {
         val envelope = UpdateManifestParser.parseEnvelope(envelopeBytes)
         val payloadJson = UpdateManifestParser.parsePayload(envelope.payloadBytes)
         val keyId = UpdateManifestParser.peekKeyId(payloadJson)
@@ -71,7 +71,7 @@ internal class UpdateVerifier(
         val payload = UpdateManifestParser.toPayload(payloadJson)
         if (payload.keyId != keyId) updateFailure(UpdateCodes.SIG_INVALID, "envelope and payload key ids differ")
         if (payload.channel != channel) updateFailure(UpdateCodes.CHANNEL, "manifest channel differs from the build channel")
-        verifyTime(payload, nowSeconds)
+        if (checkWindow) verifyTime(payload, nowSeconds)
         return AuthenticManifest(
             payload = payload,
             manifestSha256 = UpdateManifestParser.sha256Hex(envelopeBytes),
@@ -266,6 +266,8 @@ internal class UpdateVerifier(
         }
         return end
     }
+
+    fun verifyWindow(authentic: AuthenticManifest) = verifyTime(authentic.payload, authentic.verifiedAt)
 
     private fun verifyTime(payload: UpdatePayload, nowSeconds: Long) {
         if (payload.generatedAt > nowSeconds + GENERATED_FUTURE_SECONDS) {

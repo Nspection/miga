@@ -15,6 +15,21 @@ import java.time.Instant
  * DataStore persistence itself is covered by the runtime acceptance plan (AVD, Q1).
  */
 class UpdateSourceStoreTest {
+    @Test fun acceptedOfferIsRenderedAsInstalledWithoutChangingCheckHistory() {
+        val checkedAt = Instant.parse("2026-12-12T00:00:00Z")
+        val history = UpdateLastCheckRecord(checkedAt, UpdateLastCheckRecord.OUTCOME_AVAILABLE,
+            null, "1.4.21-qa", versionCode = 52)
+        assertEquals("Доступна версия 1.4.21-qa.", lastResultText(history, "1.4.20-qa", 51))
+        assertTrue(history.isOfferAvailable("1.4.21-qa", 51))
+        assertEquals("Установлена версия 1.4.21-qa.", lastResultText(history, "1.4.21-qa", 52))
+        assertFalse(history.isOfferAvailable("1.4.21-qa", 52))
+        assertEquals("Установлена версия 1.4.22-qa.", lastResultText(history, "1.4.22-qa", 53))
+        assertEquals("Установлена версия 1.4.21-qa.", lastResultText(history.copy(versionCode = null), "1.4.21-qa", 52))
+        assertEquals("", lastResultText(history))
+        assertEquals(checkedAt, history.checkedAt)
+        assertEquals(UpdateLastCheckRecord.OUTCOME_AVAILABLE, history.outcome)
+    }
+
     @Test fun checkRecordReadbackKeepsOnlyTheEffectiveOrigin() {
         val a = "https://a.example.org"
         val b = "https://b.example.org"

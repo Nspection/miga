@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.miga.android.BuildConfig
@@ -155,6 +156,12 @@ internal data class UpdateUiState(
     val revokedWarning: String? = null,
     /** Persistent warning while a signed `revoked:true` manifest pauses the channel. */
     val pausedWarning: String? = null,
+    val checkingDelivery: UpdateDelivery? = null,
+    val foundDelivery: UpdateDelivery? = null,
+    val downloadedDelivery: UpdateDelivery? = null,
+    val sourceStatus: List<String> = emptyList(),
+    val transferStatus: String? = null,
+    val partialCheck: Boolean = false,
 )
 
 /** Restore through the normal foreground start path once settings are loaded. */
@@ -182,6 +189,7 @@ internal class UpdateCoordinator(
     private val marker: UpdateMarker = UpdateMarker(context),
     private val sourceStore: UpdateSourceStore = UpdateSourceStore(context),
     private val hasDraft: () -> Boolean = { false },
+    private val github: UpdateGitHub = UpdateGitHub(),
 ) {
     private val mutable = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = mutable.asStateFlow()
@@ -203,7 +211,7 @@ internal class UpdateCoordinator(
         // monotonic elapsedRealtime clock, not by wall time (which can jump).
         monotonicClock = { SystemClock.elapsedRealtime() },
     )
-    private var sourceGeneration = 0L
+    @Volatile private var sourceGeneration = 0L
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val networkLock = Any()
     @Volatile private var closed = false
@@ -222,6 +230,8 @@ internal class UpdateCoordinator(
     private var drainingDownload = false
     private var verified: VerifiedUpdate? = null
     private var artifact: File? = null
+    private var githubAsset: GitHubAsset? = null
+    private var installOffer: UpdateOffer? = null
     /** Offer context the user confirmed and the artifact/session belongs to. */
     private var acceptedOfferKey: String? = null
     private var localManifest: ByteArray? = null
@@ -454,10 +464,11 @@ internal class UpdateCoordinator(
         if (gate.manifestSha256 != current.manifestSha256) return false
         val existing = artifact
         val release = gate.release
-        return withContext(Dispatchers.IO) {
+        val ready = withContext(Dispatchers.IO) {
             val cached = cache.candidate(release)
             UpdateCachedArtifact.find(existing, cached, release.size, release.sha256, UpdateNetwork::hashFile) != null
         }
+        return ready && mutableOffer.value?.context?.key == offerKey
     }
 
     /**
@@ -525,7 +536,8 @@ internal class UpdateCoordinator(
         }
         val record = withContext(Dispatchers.IO) {
             try {
-                sourceStore.lastCheck()?.forSource(source.origin, sourceStore.selection())
+                sourceStore.lastCheck()?.takeIf { it.revision == source.revision }
+                    ?.forSource(source.origin, sourceStore.selection())
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -557,17 +569,67 @@ internal class UpdateCoordinator(
                     persistSource(kind, origin, sourceStore::resolve, save)
                 }
                 result.actual?.let { source ->
-                    val changed = !UpdateOrigin.sameOrigin(currentSource.origin, source.origin) ||
-                        currentSource.channel != source.channel
-                    if (changed) {
-                        sourceGeneration++
-                        mutableOffer.value = null
-                    }
-                    currentSource = source
+                    val changed = !samePolicy(currentSource, source)
+                    if (changed) changePolicy(source)
+                    else currentSource = source
                     if (result.saved && (changed || result.attempted)) checkSelectedSource(source)
                 }
                 result
             }
+        }
+    }
+
+    suspend fun saveGitHubPreference(origin: String, enabled: Boolean): SourceSaveResult {
+        initialization.join()
+        return checks.serialized {
+            withContext(NonCancellable) {
+                val actual = withContext(Dispatchers.IO) {
+                    try {
+                        sourceStore.saveGitHubPreference(origin, enabled)
+                    } catch (error: Exception) {
+                        Log.w(TAG, "GitHub preference could not be saved", error)
+                    }
+                    runCatching { sourceStore.resolve() }.getOrNull()
+                }
+                val saved = actual != null && UpdateOrigin.sameOrigin(origin, actual.origin) &&
+                    actual.preferGitHub == enabled
+                if (actual != null && !samePolicy(currentSource, actual)) {
+                    changePolicy(actual, reportCancellation = true)
+                }
+                SourceSaveResult(actual, saved, attempted = true)
+            }
+        }
+    }
+
+    private fun samePolicy(left: UpdateSource, right: UpdateSource): Boolean =
+        UpdateOrigin.sameOrigin(left.origin, right.origin) && left.channel == right.channel &&
+            left.preferGitHub == right.preferGitHub && left.revision == right.revision
+
+    private fun changePolicy(source: UpdateSource, reportCancellation: Boolean = false) {
+        val interrupted = reportCancellation && mutable.value.stage in setOf(UpdateStage.CHECKING, UpdateStage.DOWNLOADING)
+        currentSource = source
+        sourceGeneration++
+        if (activeSessionId != null) {
+            clearPendingInstall()
+            mutableOffer.value = null
+            installOffer = null
+            acceptedOfferKey = null
+            verified = null
+            manifestBytes = null
+            return
+        }
+        job?.cancel()
+        invalidateInstall()
+        localManifest = null
+        publish {
+            it.copy(stage = UpdateStage.IDLE, busy = false, release = null, releaseDate = 0,
+                artifactReady = false, downloaded = 0, total = 0, errorCode = null, details = null,
+                checkOrigin = null, checkedAt = 0, sourceBusy = false, failurePhase = null,
+                foundDelivery = null, downloadedDelivery = null, checkingDelivery = null,
+                sourceStatus = if (interrupted) listOf("Проверка или загрузка отменена после смены источника.")
+                    else emptyList(),
+                transferStatus = null, partialCheck = false,
+                localSource = false, localManifestName = null, localApkName = null)
         }
     }
 
@@ -577,11 +639,11 @@ internal class UpdateCoordinator(
         if (!canStartCheck(preserveInstallResult = true)) return
         val active = job
         if (active?.isActive == true && !checks.owns(active)) {
-            // Let the download or pre-commit validation finish. Recheck ownership after join.
+            // Drain the cancelled cache/installer transaction before launching another check.
             publish { it.copy(sourceBusy = false, checkOrigin = null) }
             queuedSourceCheck = scope.launch {
                 active.join()
-                checks.serialized { startCheck(source) }
+                checks.serialized { if (samePolicy(source, currentSource)) startCheck(source) }
             }
         } else {
             startCheck(source)
@@ -590,10 +652,12 @@ internal class UpdateCoordinator(
 
     private suspend fun recordCheck(
         outcome: String, code: String?, version: String?, origin: String?, sourceBusy: Boolean = false,
+        versionCode: Long? = null,
     ) {
         try {
             withContext(Dispatchers.IO) {
-                sourceStore.recordLastCheck(Instant.now(), outcome, code, version, origin, sourceBusy)
+                sourceStore.recordLastCheck(Instant.now(), outcome, code, version, origin, sourceBusy,
+                    currentSource.revision, versionCode)
             }
         } catch (error: CancellationException) {
             throw error
@@ -700,7 +764,8 @@ internal class UpdateCoordinator(
         publish {
             it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
                 sourceBusy = false, checkOrigin = selected?.origin, failurePhase = null, successVersionName = null,
-                checkId = it.checkId + 1, manualCheck = manual)
+                checkId = it.checkId + 1, manualCheck = manual, checkingDelivery = null,
+                sourceStatus = emptyList(), transferStatus = null, partialCheck = false)
         }
         job = checks.create(scope) {
             // D2: every started check - automatic or manual, with or without a resolved
@@ -720,13 +785,12 @@ internal class UpdateCoordinator(
      */
     private suspend fun executeCheck(selected: UpdateSource?): UpdateCheckOutcome {
         var origin = selected?.origin
+        var generation = sourceGeneration
+        var delivery: UpdateDelivery? = null
         try {
-            var generation = sourceGeneration
             val source = checks.serialized {
                 (selected ?: effectiveSource()).also {
-                    val changed = !UpdateOrigin.sameOrigin(currentSource.origin, it.origin) ||
-                        currentSource.channel != it.channel
-                    if (changed) {
+                    if (!samePolicy(currentSource, it)) {
                         sourceGeneration++
                         mutableOffer.value = null
                     }
@@ -737,51 +801,107 @@ internal class UpdateCoordinator(
             }
             origin = source.origin
             val installed = installedApp()
-            val now = System.currentTimeMillis() / 1000
             val checkVerifier = UpdateVerifier(origin = source.origin)
-            val bytes = localManifest ?: withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(source.origin) }
-            val applied = checks.serialized {
-                if (generation != sourceGeneration ||
-                    !UpdateOrigin.sameOrigin(source.origin, currentSource.origin)) {
-                    // A late response from a replaced source must never become the offer.
-                    Log.i(TAG, "stale update check result dropped origin=${source.origin}")
-                    false
-                } else {
-                    completeCheck(source, checkVerifier, bytes, installed, now)
-                    true
+            val local = localManifest
+            if (local == null && source.preferGitHub) {
+                delivery = UpdateDelivery.GITHUB
+                publish { it.copy(checkingDelivery = delivery) }
+                val (githubStatus, partial) = try {
+                    val catalog = github.catalog(source.channel)
+                    val now = System.currentTimeMillis() / 1000
+                    val candidates = withContext(Dispatchers.Default) {
+                        GitHubSelection.authenticated(catalog, checkVerifier, now)
+                    }
+                    val offered = checks.serialized {
+                        requirePolicy(source, generation)
+                        val stored = stateStore.readState(source.channel)
+                        val eligible = candidates.filter { it.second.payload.sequence >= stored.sequence }
+                        if (eligible.isEmpty() && candidates.isNotEmpty()) {
+                            updateFailure(UpdateCodes.SEQUENCE, "GitHub manifests are older than the saved sequence")
+                        }
+                        for ((manifest, authentic) in eligible) {
+                            val gate = try {
+                                applyManifest(checkVerifier, authentic, installed)
+                            } catch (error: UpdateException) {
+                                if (error.code in setOf(UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM, UpdateCodes.APPLICABILITY)) continue
+                                throw error
+                            }
+                            val filename = gate.release.url.substringAfterLast('/')
+                            githubAsset = manifest.release.asset(filename)
+                            acceptCheck(source, checkVerifier, manifest.bytes, installed, now, gate,
+                                UpdateDelivery.GITHUB, manifest.release.id)
+                            return@serialized true
+                        }
+                        false
+                    }
+                    if (offered) return UpdateCheckOutcome.SUCCESS
+                    if (catalog.incomplete) "GitHub: не удалось завершить проверку." to true
+                    else "GitHub: подходящих обновлений нет." to false
+                } catch (unavailable: GitHubUnavailable) {
+                    Log.i(TAG, "GitHub check unavailable: ${unavailable.message}")
+                    "GitHub: недоступен." to true
                 }
+                publish { it.copy(sourceStatus = listOf(githubStatus), partialCheck = partial) }
             }
-            return if (applied) UpdateCheckOutcome.SUCCESS else UpdateCheckOutcome.CANCELLED
+            requirePolicy(source, generation)
+            delivery = if (local != null) null else UpdateDelivery.SITE
+            publish { it.copy(checkingDelivery = delivery) }
+            val bytes = local ?: UpdateNetwork.fetchManifestAsync(source.origin)
+            val now = System.currentTimeMillis() / 1000
+            checks.serialized {
+                requirePolicy(source, generation)
+                val authentic = checkVerifier.verifyAuthentic(bytes, now)
+                val gate = applyManifest(checkVerifier, authentic, installed)
+                githubAsset = null
+                acceptCheck(source, checkVerifier, bytes, installed, now, gate, delivery)
+            }
+            return UpdateCheckOutcome.SUCCESS
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: UpdateException) {
-            // handleCheckFailure reports the failure state/last-check, also when origin is
-            // null; the schedule outcome below no longer depends on the origin being known.
-            checks.serialized { handleCheckFailure(exception, origin) }
-            return UpdateCheckOutcome.forFailure(exception.code)
+            return checks.serialized {
+                if (generation != sourceGeneration) return@serialized UpdateCheckOutcome.CANCELLED
+                if (exception.code !in setOf(UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM)) {
+                    val label = if (delivery == UpdateDelivery.GITHUB) "GitHub" else "Выбранный сайт"
+                    val outcome = if (exception.code in setOf(UpdateCodes.SOURCE_UNREACHABLE, UpdateCodes.NO_MANIFEST))
+                        "недоступен" else "проверка доверия не пройдена"
+                    publish { it.copy(sourceStatus = it.sourceStatus + "$label: $outcome.") }
+                }
+                handleCheckFailure(exception, origin)
+                if (mutable.value.stage == UpdateStage.NO_UPDATE && mutable.value.partialCheck)
+                    UpdateCheckOutcome.forFailure(UpdateCodes.SOURCE_UNREACHABLE) else UpdateCheckOutcome.forFailure(exception.code)
+            }
         } catch (exception: Exception) {
             Log.w(TAG, "update check failed", exception)
-            val code = UpdateCodes.FETCH
-            checks.serialized { fail(code, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin) }
-            return UpdateCheckOutcome.forFailure(code)
+            return checks.serialized {
+                if (generation != sourceGeneration) return@serialized UpdateCheckOutcome.CANCELLED
+                fail(UpdateCodes.FETCH, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin)
+                UpdateCheckOutcome.forFailure(UpdateCodes.FETCH)
+            }
         }
     }
 
-    private suspend fun completeCheck(
-        source: UpdateSource, checkVerifier: UpdateVerifier, bytes: ByteArray, installed: InstalledApp, now: Long,
-    ) {
-        val authentic = checkVerifier.verifyAuthentic(bytes, now)
-        // B1.2: a check is never blocked by a pending permission continuation. A
-        // different manifest annuls the cached install; only the same manifest may
-        // keep it (and is revalidated again before hand-off).
+    private suspend fun requirePolicy(source: UpdateSource, generation: Long) {
+        currentCoroutineContext().ensureActive()
+        if (generation != sourceGeneration || !samePolicy(source, currentSource)) throw CancellationException()
+    }
+
+    private suspend fun applyManifest(
+        checkVerifier: UpdateVerifier, authentic: AuthenticManifest, installed: InstalledApp,
+    ): VerifiedUpdate {
         if (verified?.manifestSha256 != authentic.manifestSha256) invalidateInstall()
-        // A: authority is checked against saved state before any revocation is written.
         val storedBefore = stateStore.readState(UpdateDefaults.CHANNEL)
         checkVerifier.verifySignerAuthority(authentic, storedBefore)
         recordRevocation(authentic)
         recordPauseIfSigned(authentic)
+        return checkVerifier.verifyPolicy(authentic, installed, stateStore.readState(UpdateDefaults.CHANNEL))
+    }
+
+    private suspend fun acceptCheck(
+        source: UpdateSource, checkVerifier: UpdateVerifier, bytes: ByteArray, installed: InstalledApp, now: Long,
+        result: VerifiedUpdate, delivery: UpdateDelivery?, releaseId: Long? = null,
+    ) {
         val stored = stateStore.readState(UpdateDefaults.CHANNEL)
-        val result = checkVerifier.verifyPolicy(authentic, installed, stored)
         if (result.retry) {
             Log.i(TAG, "retry allowed seq=${result.payload.sequence} sha=${result.manifestSha256}")
         }
@@ -795,7 +915,8 @@ internal class UpdateCoordinator(
         val sameManifest = verified?.manifestSha256 == result.manifestSha256
         verified = result
         if (!sameManifest) artifact = null
-        recordCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, result.release.versionName, source.origin)
+        recordCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, result.release.versionName, source.origin,
+            versionCode = result.release.versionCode)
         publish {
             it.copy(
                 stage = UpdateStage.AVAILABLE,
@@ -811,12 +932,15 @@ internal class UpdateCoordinator(
                 details = null,
                 artifactReady = false,
                 pausedWarning = null,
+                checkingDelivery = null, foundDelivery = delivery, downloadedDelivery = null,
                 revokedWarning = if (result.installedRevoked) {
                     UpdateTexts.revokedInstalledFix(installed.versionName, result.release.versionName)
                 } else it.revokedWarning,
             )
         }
-        mutableOffer.value = UpdateOffer.from(source, result, installed, UpdateDefaults.CHANNEL)
+        mutableOffer.value = UpdateOffer.from(source, result, installed, source.channel,
+            delivery ?: UpdateDelivery.SITE, releaseId, githubAsset?.id)
+        installOffer = mutableOffer.value
     }
 
     /**
@@ -841,10 +965,17 @@ internal class UpdateCoordinator(
             )) return
         if (afterCleanup { confirmDownload(expectedOfferKey, consent) }) return
         acceptedOfferKey = expectedOfferKey
+        val source = currentSource
+        val generation = sourceGeneration
+        val discovery = mutableOffer.value?.context?.delivery
+        val asset = githubAsset
+        publish { it.copy(busy = true, transferStatus = null) }
         job = cacheJob {
             var downloading = false
             try {
                 var reason = RevalidationReason.RETRY_CACHED
+                var downloadedFrom: UpdateDelivery? = null
+                var siteAuthorization: Pair<ByteArray, VerifiedUpdate>? = null
                 val candidate = if (local) {
                     artifact?.takeIf { it.isFile } ?: run {
                         fail(UpdateCodes.LOCAL_SOURCE, "сначала выберите APK из файла")
@@ -863,13 +994,47 @@ internal class UpdateCoordinator(
                         if (space < release.size * 2.2) {
                             updateFailure(UpdateCodes.STORAGE, "needs ${release.size} bytes, available $space")
                         }
-                        publish { it.copy(stage = UpdateStage.DOWNLOADING, busy = true, downloaded = 0, total = release.size, errorCode = null) }
+                        requirePolicy(source, generation)
+                        val fromGitHub = discovery == UpdateDelivery.GITHUB
+                        publish {
+                            it.copy(stage = UpdateStage.DOWNLOADING, busy = true, downloaded = 0, total = release.size,
+                                errorCode = null, downloadedDelivery = null,
+                                transferStatus = if (fromGitHub) "Скачиваем обновление с GitHub…"
+                                    else "Скачиваем обновление с выбранного сайта…")
+                        }
                         downloading = true
-                        val downloadedFile = withContext(Dispatchers.IO) {
-                            UpdateNetwork.download(release, stage()) { downloaded, total ->
-                                publish { it.copy(downloaded = downloaded, total = total) }
+                        fun progress(downloaded: Long, total: Long) {
+                            publish {
+                                if (generation != sourceGeneration || it.stage != UpdateStage.DOWNLOADING) it
+                                else it.copy(downloaded = downloaded, total = total)
                             }
                         }
+                        val destination = stage()
+                        requirePolicy(source, generation)
+                        val downloadedFile = if (fromGitHub) {
+                            try {
+                                github.download(asset, release, destination, ::progress).also {
+                                    downloadedFrom = UpdateDelivery.GITHUB
+                                }
+                            } catch (unavailable: GitHubUnavailable) {
+                                requirePolicy(source, generation)
+                                Log.i(TAG, "GitHub file unavailable: ${unavailable.message}")
+                                val replacement = restart()
+                                requirePolicy(source, generation)
+                                publish { it.copy(transferStatus =
+                                    "Файл недоступен на GitHub. Проверяем тот же пакет на выбранном сайте…", downloaded = 0) }
+                                val authorization = authorizeFallback(source, generation, proposal)
+                                siteAuthorization = authorization
+                                requirePolicy(source, generation)
+                                publish { it.copy(transferStatus = "Скачиваем тот же пакет с выбранного сайта…") }
+                                UpdateNetwork.download(authorization.second.release, replacement, ::progress).also {
+                                    downloadedFrom = UpdateDelivery.SITE
+                                }
+                            }
+                        } else UpdateNetwork.download(release, destination, ::progress).also {
+                            downloadedFrom = UpdateDelivery.SITE
+                        }
+                        requirePolicy(source, generation)
                         downloading = false
                         reason = RevalidationReason.FRESH_DOWNLOAD
                         publish { it.copy(stage = UpdateStage.VERIFYING, downloaded = release.size) }
@@ -888,6 +1053,12 @@ internal class UpdateCoordinator(
                         return@cacheJob
                     }
                 }
+                requirePolicy(source, generation)
+                siteAuthorization?.let { (bytes, gate) ->
+                    manifestBytes = bytes
+                    acceptedAt = gate.verifiedAt
+                    installOffer = UpdateOffer.from(source, gate, installedApp(), source.channel)
+                }
                 val gate = revalidateBeforeInstall(candidate, reason)
                 if (expectedOfferKey != null && mutableOffer.value?.context?.key != expectedOfferKey) {
                     resetHandoff(UpdateCodes.VERIFICATION_STALE, "offer context changed during download")
@@ -895,23 +1066,29 @@ internal class UpdateCoordinator(
                 }
                 // F-04/R2.4: record the sequence only after revalidation and identity passed.
                 // A failed download or hash stays retryable with the same manifest.
-                stateStore.write(
-                    UpdateDefaults.CHANNEL,
-                    gate.payload.sequence,
-                    gate.payload.keyId,
-                    gate.manifestSha256,
-                    gate.payload.revocationSequence,
-                    gate.payload.revokedKeys.toSet(),
-                    gate.payload.revokedReleases.toSet(),
-                )
-                currentCoroutineContext().ensureActive()
+                checks.serialized {
+                    requirePolicy(source, generation)
+                    stateStore.write(
+                        UpdateDefaults.CHANNEL,
+                        gate.payload.sequence,
+                        gate.payload.keyId,
+                        gate.manifestSha256,
+                        gate.payload.revocationSequence,
+                        gate.payload.revokedKeys.toSet(),
+                        gate.payload.revokedReleases.toSet(),
+                    )
+                }
+                requirePolicy(source, generation)
                 val file = promote(candidate, gate.release.sha256)
+                val fileDelivery = downloadedFrom ?: cachedDelivery(gate.release.sha256)
+                if (downloadedFrom != null) rememberDelivery(gate.release.sha256, downloadedFrom)
                 verified = gate
                 artifact = file
                 handoff.arm(gate, gate.release.sha256)
                 publish {
                     it.copy(
                         stage = UpdateStage.VERIFYING, busy = true, artifactReady = true, details = null,
+                        downloadedDelivery = fileDelivery, transferStatus = null,
                         revokedWarning = if (gate.installedRevoked) {
                             UpdateTexts.revokedInstalledFix(
                                 currentInstalled()?.versionName ?: it.installedVersionName,
@@ -931,14 +1108,54 @@ internal class UpdateCoordinator(
             } catch (exception: UpdateException) {
                 // A failed download must keep the already verified signed manifest so the
                 // user can install the same release from a local APK (point 10 fallback).
-                if (downloading || exception.code in TRANSIENT_CODES) fail(exception.code, exception.message)
-                else resetHandoff(exception.code, exception.message)
+                if (generation != sourceGeneration) return@cacheJob
+                if (downloading && exception.code in DOWNLOAD_TRANSPORT_CODES || exception.code in TRANSIENT_CODES) {
+                    fail(exception.code, exception.message)
+                } else resetHandoff(exception.code, exception.message)
             } catch (exception: Exception) {
+                if (generation != sourceGeneration) return@cacheJob
                 Log.w(TAG, "update download failed", exception)
                 if (downloading) fail(UpdateCodes.FETCH, exception.message)
                 else resetHandoff(UpdateCodes.FETCH, exception.message)
             }
         }
+    }
+
+    private suspend fun authorizeFallback(
+        source: UpdateSource, generation: Long, original: VerifiedUpdate,
+    ): Pair<ByteArray, VerifiedUpdate> {
+        requirePolicy(source, generation)
+        val bytes = UpdateNetwork.fetchManifestAsync(source.origin)
+        return checks.serialized {
+            requirePolicy(source, generation)
+            val authentic = verifier.verifyAuthentic(bytes, System.currentTimeMillis() / 1000)
+            val stored = stateStore.readState(source.channel)
+            verifier.verifySignerAuthority(authentic, stored)
+            if (authentic.payload.sequence < original.payload.sequence) {
+                updateFailure(UpdateCodes.SEQUENCE, "site manifest predates the GitHub manifest")
+            }
+            if (authentic.payload.sequence == original.payload.sequence &&
+                authentic.manifestSha256 != original.manifestSha256) {
+                updateFailure(UpdateCodes.SEQUENCE_CONFLICT, "site and GitHub manifests conflict at the same sequence")
+            }
+            recordRevocation(authentic)
+            recordPauseIfSigned(authentic)
+            val gate = verifier.verifyPolicy(authentic, installedApp(), stateStore.readState(source.channel))
+            if (!UpdateGitHub.exactArtifact(original.release, gate.release)) {
+                updateFailure(UpdateCodes.FALLBACK_MISMATCH, "На выбранном сайте другой пакет. Загрузка остановлена.")
+            }
+            bytes to gate
+        }
+    }
+
+    private fun cachedDelivery(hash: String): UpdateDelivery? =
+        UpdateDelivery.entries.firstOrNull { cacheState.getString("download_origin", null) == "$hash:${it.name}" }
+
+    private fun rememberDelivery(hash: String, delivery: UpdateDelivery?) {
+        val edit = cacheState.edit()
+        if (delivery == null) edit.remove("download_origin")
+        else edit.putString("download_origin", "$hash:${delivery.name}")
+        edit.commit()
     }
 
     // A ready state can be published before the cache transaction finishes its IO sweep.
@@ -1007,6 +1224,8 @@ internal class UpdateCoordinator(
                 val gate = revalidateBeforeInstall(file, reason)
                 verified = gate
                 beginInstall(file)
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: UpdateException) {
                 resetHandoff(exception.code, exception.message)
             } catch (exception: Exception) {
@@ -1032,9 +1251,11 @@ internal class UpdateCoordinator(
         val download = job ?: return
         if (drainingDownload || mutable.value.stage != UpdateStage.DOWNLOADING) return
         drainingDownload = true
+        val generation = sourceGeneration
         job = scope.launch {
             try {
                 download.cancelAndJoin()
+                if (generation != sourceGeneration) return@launch
                 artifact = null
                 handoff.reset()
                 clearPendingInstall()
@@ -1148,6 +1369,8 @@ internal class UpdateCoordinator(
     }
 
     private suspend fun UpdateApkCache.Transaction.acceptApkFromUri(uri: Uri, displayName: String?, accepted: VerifiedUpdate) {
+        val source = currentSource
+        val generation = sourceGeneration
         val release = accepted.release
         try {
             val staged = stage()
@@ -1163,24 +1386,29 @@ internal class UpdateCoordinator(
             if (gate.manifestSha256 != accepted.manifestSha256) {
                 updateFailure(UpdateCodes.VERIFICATION_STALE, "manifest changed during import")
             }
-            stateStore.write(
-                UpdateDefaults.CHANNEL,
-                accepted.payload.sequence,
-                accepted.payload.keyId,
-                accepted.manifestSha256,
-                accepted.payload.revocationSequence,
-                accepted.payload.revokedKeys.toSet(),
-                accepted.payload.revokedReleases.toSet(),
-            )
-            currentCoroutineContext().ensureActive()
+            checks.serialized {
+                requirePolicy(source, generation)
+                stateStore.write(
+                    source.channel,
+                    accepted.payload.sequence,
+                    accepted.payload.keyId,
+                    accepted.manifestSha256,
+                    accepted.payload.revocationSequence,
+                    accepted.payload.revokedKeys.toSet(),
+                    accepted.payload.revokedReleases.toSet(),
+                )
+            }
+            requirePolicy(source, generation)
             artifact = promote(staged, gate.release.sha256)
-            publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName, artifactReady = true, errorCode = null, details = null) }
+            rememberDelivery(gate.release.sha256, null)
+            publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName,
+                artifactReady = true, errorCode = null, details = null, downloadedDelivery = null) }
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: UpdateException) {
-            fail(exception.code, exception.message)
+            if (generation == sourceGeneration) fail(exception.code, exception.message)
         } catch (exception: Exception) {
-            fail(UpdateCodes.LOCAL_SOURCE, exception.message)
+            if (generation == sourceGeneration) fail(UpdateCodes.LOCAL_SOURCE, exception.message)
         }
     }
 
@@ -1213,8 +1441,11 @@ internal class UpdateCoordinator(
                 fail(exception.code, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin)
             }
             UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM -> {
-                recordCheck(UpdateLastCheckRecord.OUTCOME_UP_TO_DATE, null, mutable.value.installedVersionName, origin)
-                publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null) }
+                val outcome = if (mutable.value.partialCheck) UpdateLastCheckRecord.OUTCOME_PARTIAL
+                    else UpdateLastCheckRecord.OUTCOME_UP_TO_DATE
+                recordCheck(outcome, null, mutable.value.installedVersionName, origin)
+                publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null,
+                    checkingDelivery = null, sourceStatus = it.sourceStatus + "Выбранный сайт: обновлений нет.") }
             }
             UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
                 val revoked = revokedWarning()
@@ -1270,6 +1501,8 @@ internal class UpdateCoordinator(
         artifact = null
         acceptedOfferKey = null
         mutableOffer.value = null
+        installOffer = null
+        githubAsset = null
         manifestBytes = null
         acceptedAt = 0
         pending.clear()
@@ -1299,6 +1532,8 @@ internal class UpdateCoordinator(
             return
         }
         val release = verified ?: return
+        val source = currentSource
+        val generation = sourceGeneration
         // B3: one SingleFlight covers every entry into beginInstall (confirm/continue/resume).
         if (!installFlight.tryEnter()) {
             Log.i(TAG, "beginInstall ignored: another hand-off is in flight")
@@ -1315,17 +1550,24 @@ internal class UpdateCoordinator(
             // Android itself stops the old process when replacing the package.
             // R3.1 path 4: the same revalidation runs again inside the session, immediately
             // before PackageInstaller.commit().
-            val sessionId = installer.install(file) { sessionId ->
+            val sessionId = installer.install(file) { sessionId, commit ->
                 revalidateBeforeInstall(file, RevalidationReason.BEFORE_COMMIT)
-                if (hasDraft()) updateFailure(UpdateCodes.CANCELLED, "Есть неприменённые изменения")
                 withContext(Dispatchers.Main.immediate) {
-                    marker.writeCommitted(
-                        fromVersionCode = currentInstalled()?.versionCode ?: 0,
-                        toVersionCode = release.release.versionCode,
-                        toVersionName = release.release.versionName,
-                        vpnWasActive = tunnelOn(VpnState.status.value.phase),
-                        sessionId = sessionId,
-                    )
+                    checks.serialized {
+                        requirePolicy(source, generation)
+                        if (hasDraft()) updateFailure(UpdateCodes.CANCELLED, "Есть неприменённые изменения")
+                        marker.writeCommitted(
+                            fromVersionCode = currentInstalled()?.versionCode ?: 0,
+                            toVersionCode = release.release.versionCode,
+                            toVersionName = release.release.versionName,
+                            vpnWasActive = tunnelOn(VpnState.status.value.phase),
+                            sessionId = sessionId,
+                            foundDelivery = mutable.value.foundDelivery,
+                            downloadedDelivery = mutable.value.downloadedDelivery,
+                        )
+                        commit()
+                        activeSessionId = sessionId
+                    }
                 }
             }
             // A terminal callback can arrive before install() returns to the main thread.
@@ -1351,6 +1593,8 @@ internal class UpdateCoordinator(
      * [UpdateVerifier.MAX_VERIFICATION_AGE_SECONDS], and repeats the APK identity check.
      */
     private suspend fun revalidateBeforeInstall(file: File, reason: RevalidationReason): VerifiedUpdate {
+        val source = currentSource
+        val generation = sourceGeneration
         if (!cache.regular(file)) updateFailure(UpdateCodes.MISSING_APK, "saved APK is missing")
         val expectedKey = acceptedOfferKey
         if (expectedKey != null && mutableOffer.value?.context?.key != expectedKey) {
@@ -1366,6 +1610,7 @@ internal class UpdateCoordinator(
         val gate = verifier.verifyInstall(bytes, installed, stored, sha256, size, acceptedAt, now)
         val inspected = withContext(Dispatchers.IO) { inspector.inspect(file) }
         ApkIdentityCheck.check(inspected, installed, gate.release, UpdateDefaults.PACKAGE_NAME)
+        requirePolicy(source, generation)
         Log.i(TAG, "revalidation ok reason=$reason seq=${gate.payload.sequence} sha=$sha256")
         return gate
     }
@@ -1453,8 +1698,12 @@ internal class UpdateCoordinator(
     private fun savePendingInstall(file: File) {
         val bytes = manifestBytes ?: localManifest ?: return
         val release = verified?.release ?: return
+        val offline = localManifest != null
+        val authorization = installOffer?.context
+        if (!offline && authorization == null) updateFailure(UpdateCodes.VERIFICATION_STALE, "install authorization is missing")
         pending.save(file, bytes, acceptedAt, verified?.payload?.sequence ?: 0, release.versionCode,
-            offerKey = acceptedOfferKey ?: mutableOffer.value?.context?.key)
+            offer = authorization, discovery = mutable.value.foundDelivery,
+            downloaded = mutable.value.downloadedDelivery, offline = offline)
     }
 
     /**
@@ -1481,8 +1730,20 @@ internal class UpdateCoordinator(
         acceptedAt = record.acceptedAt
         artifact = record.artifact
         if (activeSessionId != null) return
-        val restoredSource = runCatching { effectiveSource() }.getOrNull() ?: currentSource
+        val restoredSource = try { effectiveSource() }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            resetHandoff(UpdateCodes.STATE, "saved update policy could not be read")
+            return
+        }
         currentSource = restoredSource
+        val authorization = record.authorization
+        if ((record.offline && !allowLocalSource()) || (!record.offline &&
+                (record.offerKey == null || authorization == null ||
+                    authorization == UpdateDelivery.GITHUB && (!restoredSource.preferGitHub || record.releaseId == null)))) {
+            resetHandoff(UpdateCodes.VERIFICATION_STALE, "pending source authorization could not be confirmed")
+            return
+        }
         // A pending continuation belongs to the offer context the user confirmed. Source or
         // version changes while awaiting permission must not install the old package.
         acceptedOfferKey = null
@@ -1496,22 +1757,25 @@ internal class UpdateCoordinator(
             resetHandoff((e as? UpdateException)?.code ?: UpdateCodes.STATE, e.message)
             return
         }
-        val restoredOffer = verified?.let { gate ->
+        val restoredOffer = if (record.offline) null else verified?.let { gate ->
             val apps = installed ?: currentInstalled()
-            if (apps == null) null else UpdateOffer.from(restoredSource, gate, apps, UpdateDefaults.CHANNEL)
+            if (apps == null || authorization == null) null else UpdateOffer.from(restoredSource, gate, apps,
+                restoredSource.channel, authorization, record.releaseId, record.assetId)
         }
-        if (record.offerKey != null && restoredOffer?.context?.key != record.offerKey) {
+        if (!record.offline && restoredOffer?.context?.key != record.offerKey) {
             resetHandoff(UpdateCodes.VERIFICATION_STALE, "pending offer context changed")
             return
         }
-        if (restoredOffer != null) {
-            mutableOffer.value = restoredOffer
-            if (record.offerKey != null) acceptedOfferKey = record.offerKey
-        }
+        installOffer = restoredOffer
+        mutableOffer.value = restoredOffer
+        acceptedOfferKey = restoredOffer?.context?.key
+        if (record.offline) localManifest = record.manifestBytes
         publish {
             it.copy(
                 stage = UpdateStage.NEEDS_PERMISSION, release = verified?.release,
                 busy = false,
+                foundDelivery = record.discovery, downloadedDelivery = record.downloaded,
+                localSource = record.offline,
                 artifactReady = true,
                 installedVersionName = installed?.versionName ?: it.installedVersionName,
                 installedVersionCode = installed?.versionCode ?: it.installedVersionCode,
@@ -1549,7 +1813,9 @@ internal class UpdateCoordinator(
         }
         publish {
             it.copy(stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
+                transferStatus = null,
                 failurePhase = phase ?: if (wasChecking) UpdateFailurePhase.CHECK else UpdateFailurePhase.BEFORE_INSTALL,
+                checkingDelivery = null,
                 sourceBusy = sourceBusy, checkOrigin = checkOrigin)
         }
     }
@@ -1575,6 +1841,7 @@ internal class UpdateCoordinator(
                         stage = UpdateStage.SUCCEEDED, busy = false,
                         successVersionName = installed.versionName,
                         tunnelWasActive = stored.vpnWasActive,
+                        foundDelivery = stored.foundDelivery, downloadedDelivery = stored.downloadedDelivery,
                     )
                 }
                 requestRestore(success = true)
@@ -1590,7 +1857,9 @@ internal class UpdateCoordinator(
                 pending.clear()
                 mutableOffer.value = null
                 acceptedOfferKey = null
-                publish { it.copy(stage = UpdateStage.SUCCEEDED, busy = false, successVersionName = installed.versionName, tunnelWasActive = stored.vpnWasActive) }
+                publish { it.copy(stage = UpdateStage.SUCCEEDED, busy = false, successVersionName = installed.versionName,
+                    tunnelWasActive = stored.vpnWasActive, foundDelivery = stored.foundDelivery,
+                    downloadedDelivery = stored.downloadedDelivery) }
                 requestRestore(success = true)
             } else if (stored.sessionId > 0 && installer.sessionState(stored.sessionId, stored.status) != InstallSessionState.GONE) {
                 activeSessionId = stored.sessionId
@@ -1616,16 +1885,15 @@ internal class UpdateCoordinator(
     }
 
     private fun publish(transform: (UpdateUiState) -> UpdateUiState) {
-        val next = transform(mutable.value)
-        // Derived, never persisted: the fallback needs both the authenticated envelope
-        // and a release accepted by the policy gate.
-        mutable.value = next.copy(fallbackManifestAvailable = verified != null && manifestBytes != null)
+        mutable.update { transform(it).copy(fallbackManifestAvailable = verified != null && manifestBytes != null) }
     }
 
     private companion object {
         const val TAG = "MigaUpdate"
         /** Download/transport failures keep the verified manifest for a retry. */
         val TRANSIENT_CODES = setOf(UpdateCodes.FETCH, UpdateCodes.STORAGE, UpdateCodes.CANCELLED)
+        val DOWNLOAD_TRANSPORT_CODES = setOf(UpdateCodes.FETCH, UpdateCodes.SOURCE_UNREACHABLE,
+            UpdateCodes.NO_MANIFEST, UpdateCodes.TLS, UpdateCodes.SIZE, UpdateCodes.HASH, UpdateCodes.ENVELOPE)
     }
 }
 

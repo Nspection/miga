@@ -3,13 +3,21 @@ package org.miga.android.update
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
+import java.nio.file.StandardOpenOption.WRITE
+import javax.net.ssl.SSLException
 import java.security.MessageDigest
 
 /**
@@ -45,9 +53,14 @@ internal object UpdateNetwork {
      * HTTP 404/410 means "no update data at this address" (UPD_NO_MANIFEST), a connection,
      * DNS or timeout failure is UPD_SOURCE_UNREACHABLE, and only a real TLS failure is UPD_TLS.
      */
-    fun fetchManifest(origin: String): ByteArray {
+    suspend fun fetchManifestAsync(origin: String): ByteArray =
+        withTimeoutOrNull(UpdateDefaults.MANIFEST_TIMEOUT_MS.toLong() * 2) {
+            cancellableHttp { attach, check -> fetchManifest(origin, attach, check) }
+        } ?: updateFailure(UpdateCodes.SOURCE_UNREACHABLE, "site manifest request timed out")
+
+    private fun fetchManifest(origin: String, attach: (HttpURLConnection) -> Unit, check: () -> Unit): ByteArray {
         val url = UpdateOrigin.trim(origin) + UpdateDefaults.MANIFEST_PATH
-        val connection = open(url)
+        val connection = open(url, attach = attach)
         try {
             val code = try {
                 connection.responseCode
@@ -64,9 +77,13 @@ internal object UpdateNetwork {
             if (length > UpdateDefaults.MAX_RESPONSE_BYTES) {
                 updateFailure(UpdateCodes.ENVELOPE, "manifest response is too large")
             }
-            val bytes = connection.inputStream.use { stream -> stream.readLimited(UpdateDefaults.MAX_RESPONSE_BYTES) }
+            val bytes = connection.inputStream.use { stream -> stream.readLimited(UpdateDefaults.MAX_RESPONSE_BYTES, check) }
             if (bytes.isEmpty()) updateFailure(UpdateCodes.NO_MANIFEST, "manifest response is empty")
             return bytes
+        } catch (_: SSLException) {
+            updateFailure(UpdateCodes.TLS, "TLS failure while receiving site manifest")
+        } catch (_: IOException) {
+            updateFailure(UpdateCodes.SOURCE_UNREACHABLE, "site manifest transfer failed")
         } finally {
             connection.disconnect()
         }
@@ -76,48 +93,24 @@ internal object UpdateNetwork {
         release: AndroidRelease,
         destination: File,
         onProgress: (downloaded: Long, total: Long) -> Unit,
-    ): File = withContext(Dispatchers.IO) {
+    ): File = cancellableHttp { attach, check ->
         val metrics = UpdateDownloadMetrics()
         var outcome = UpdateDownloadMetrics.Outcome.FAILED
         try {
             requireAllowedUrl(release.url)
             if (release.size > UpdateDefaults.MAX_ARTIFACT_BYTES)
                 updateFailure(UpdateCodes.SIZE, "artifact size is out of range")
-            val connection = open(release.url, UpdateDefaults.DOWNLOAD_TIMEOUT_MS, metrics::headers)
+            val connection = open(release.url, UpdateDefaults.DOWNLOAD_TIMEOUT_MS, metrics::headers, attach)
             try {
-                val announced = connection.contentLengthLong
-                if (announced > 0 && announced != release.size) {
-                    updateFailure(UpdateCodes.SIZE, "server size does not match the manifest")
-                }
-                val digest = MessageDigest.getInstance("SHA-256")
-                var total = 0L
-                connection.inputStream.use { input ->
-                    destination.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            ensureActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            total += read
-                            metrics.received(total)
-                            if (total > release.size) {
-                                throw UpdateException(UpdateCodes.SIZE, "artifact is larger than the manifest")
-                            }
-                            digest.update(buffer, 0, read)
-                            output.write(buffer, 0, read)
-                            onProgress(total, release.size)
-                            metrics.progressPublished()
-                        }
-                        output.fd.sync()
-                    }
-                }
-                if (total != release.size) updateFailure(UpdateCodes.SIZE, "downloaded size does not match the manifest")
-                val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                if (actual != release.sha256) updateFailure(UpdateCodes.HASH, "downloaded SHA-256 does not match the manifest")
+                copyArtifact(connection, release, destination, check, { downloaded, total ->
+                    metrics.received(downloaded)
+                    onProgress(downloaded, total)
+                    metrics.progressPublished()
+                }) { updateFailure(UpdateCodes.SIZE, "downloaded size does not match the manifest") }
             } finally {
                 connection.disconnect()
             }
-            ensureActive()
+            check()
             outcome = UpdateDownloadMetrics.Outcome.OK
             destination
         } catch (exception: CancellationException) {
@@ -125,12 +118,67 @@ internal object UpdateNetwork {
             throw exception
         } catch (exception: UpdateException) {
             throw exception
+        } catch (_: SSLException) {
+            updateFailure(UpdateCodes.TLS, "TLS failure while downloading site artifact")
         } catch (exception: Exception) {
             updateFailure(UpdateCodes.SOURCE_UNREACHABLE, exception.message ?: "artifact download failed")
         } finally {
             // Diagnostics must not change the download result.
             runCatching { Log.i("MigaUpdate", metrics.summary(outcome)) }
         }
+    }
+
+    /** Both transports enforce the signed size and digest while writing one fresh file. */
+    fun copyArtifact(
+        connection: HttpURLConnection,
+        release: AndroidRelease,
+        destination: File,
+        checkActive: () -> Unit,
+        onProgress: (Long, Long) -> Unit,
+        onShortRead: () -> Nothing,
+    ): File {
+        if (release.size !in 1..UpdateDefaults.MAX_ARTIFACT_BYTES) {
+            updateFailure(UpdateCodes.SIZE, "artifact size is out of range")
+        }
+        val announced = connection.contentLengthLong
+        if (announced > 0 && announced != release.size) {
+            updateFailure(UpdateCodes.SIZE, "server size does not match the manifest")
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        connection.inputStream.use { input ->
+            checkActive()
+            val channel = writeArtifact { FileChannel.open(destination.toPath(), WRITE, TRUNCATE_EXISTING) }
+            val output = Channels.newOutputStream(channel)
+            try {
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    checkActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    checkActive()
+                    total += read
+                    if (total > release.size) updateFailure(UpdateCodes.SIZE, "artifact is larger than the manifest")
+                    digest.update(buffer, 0, read)
+                    writeArtifact { output.write(buffer, 0, read) }
+                    onProgress(total, release.size)
+                }
+                if (total != release.size) onShortRead()
+                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                if (actual != release.sha256) updateFailure(UpdateCodes.HASH, "downloaded SHA-256 does not match the manifest")
+                writeArtifact { channel.force(true) }
+            } finally {
+                writeArtifact { output.close() }
+            }
+        }
+        checkActive()
+        return destination
+    }
+
+    private inline fun <T> writeArtifact(action: () -> T): T = try {
+        action()
+    } catch (_: IOException) {
+        updateFailure(UpdateCodes.STORAGE, "cannot write update file")
     }
 
     fun hashFile(file: File): String {
@@ -153,13 +201,14 @@ internal object UpdateNetwork {
     }
 
     private fun open(url: String, timeout: Int = UpdateDefaults.MANIFEST_TIMEOUT_MS,
-                     onHeaders: (() -> Unit)? = null): HttpURLConnection {
+                     onHeaders: (() -> Unit)? = null, attach: (HttpURLConnection) -> Unit): HttpURLConnection {
         requireAllowedUrl(url)
         val connection = try {
             URL(url).openConnection() as HttpURLConnection
         } catch (exception: IOException) {
             updateFailure(UpdateCodes.SOURCE_UNREACHABLE, exception.message ?: "connection failed")
         }
+        attach(connection)
         connection.instanceFollowRedirects = false
         connection.connectTimeout = timeout
         connection.readTimeout = timeout
@@ -186,10 +235,11 @@ internal object UpdateNetwork {
         return connection
     }
 
-    private fun java.io.InputStream.readLimited(limit: Int): ByteArray {
+    private fun java.io.InputStream.readLimited(limit: Int, check: () -> Unit): ByteArray {
         val buffer = ByteArray(8 * 1024)
         val output = java.io.ByteArrayOutputStream()
         while (true) {
+            check()
             val read = read(buffer)
             if (read < 0) break
             output.write(buffer, 0, read)
@@ -197,4 +247,34 @@ internal object UpdateNetwork {
         }
         return output.toByteArray()
     }
+}
+
+/** Closes an active blocking HTTPS connection when its owning operation is cancelled. */
+internal suspend fun <T> cancellableHttp(
+    request: ((HttpURLConnection) -> Unit, () -> Unit) -> T,
+): T = suspendCancellableCoroutine { result ->
+    val active = AtomicReference<HttpURLConnection?>()
+    result.invokeOnCancellation {
+        active.getAndSet(null)?.let { connection ->
+            Dispatchers.IO.dispatch(result.context, Runnable { connection.disconnect() })
+        }
+    }
+    Dispatchers.IO.dispatch(result.context, Runnable {
+        fun check() {
+            if (!result.isActive) throw CancellationException()
+        }
+        try {
+            check()
+            val value = request({ connection ->
+                active.set(connection)
+                check()
+            }, ::check)
+            check()
+            result.resume(value)
+        } catch (exception: Exception) {
+            if (result.isActive) result.resumeWithException(exception)
+        } finally {
+            active.getAndSet(null)?.disconnect()
+        }
+    })
 }

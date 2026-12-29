@@ -85,6 +85,17 @@ internal class UpdateApkCache(
             File.createTempFile("incoming-", ".tmp.apk", directory).also { temporary = it }
         }
 
+        suspend fun restart(): File {
+            withContext(Dispatchers.IO) {
+                val previous = temporary
+                if (previous != null && regular(previous) && !previous.delete()) {
+                    updateFailure(UpdateCodes.STORAGE, "cannot discard incomplete update file")
+                }
+                temporary = null
+            }
+            return stage()
+        }
+
         /** Called only after signed manifest, bytes and APK identity have passed. */
         fun promote(file: File, manifestHash: String): File {
             if (file != temporary) {

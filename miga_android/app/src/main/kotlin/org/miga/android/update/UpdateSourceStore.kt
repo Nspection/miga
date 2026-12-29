@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.net.URI
@@ -27,6 +29,8 @@ internal data class UpdateSource(
     val channel: String = UpdateDefaults.CHANNEL,
     /** An explicit saved choice exists while the package seed points somewhere else. */
     val seedSuperseded: Boolean = false,
+    val preferGitHub: Boolean = kind == UpdateSourceKind.OFFICIAL,
+    val revision: Long = 0,
 ) {
     val isOfficial: Boolean get() = kind == UpdateSourceKind.OFFICIAL
     val manifestUrl: String get() = UpdateOrigin.trim(origin) + UpdateDefaults.MANIFEST_PATH
@@ -296,6 +300,7 @@ internal class UpdateSourceStore(
 
     private object Keys {
         val KIND = stringPreferencesKey("kind")
+        val REVISION = longPreferencesKey("policy_revision")
         val ORIGIN = stringPreferencesKey("origin")
         val SET_AT = stringPreferencesKey("set_at")
         val SOURCE = stringPreferencesKey("source")
@@ -303,19 +308,22 @@ internal class UpdateSourceStore(
         val CHECK_OUTCOME = stringPreferencesKey("checked_outcome")
         val CHECK_CODE = stringPreferencesKey("checked_code")
         val CHECK_VERSION = stringPreferencesKey("checked_version")
+        val CHECK_VERSION_CODE = longPreferencesKey("checked_version_code")
         val CHECK_ORIGIN = stringPreferencesKey("checked_origin")
+        val CHECK_REVISION = longPreferencesKey("checked_policy_revision")
         val CHECK_BUSY_ORIGIN = stringPreferencesKey("checked_busy_origin")
     }
 
-    suspend fun selection(): UpdateSourceChoice? {
-        val preferences = sources.data.first()
+    suspend fun selection(): UpdateSourceChoice? = selection(sources.data.first())
+
+    private fun selection(preferences: Preferences): UpdateSourceChoice? {
         val kind = when (preferences[Keys.KIND]) {
             "site" -> UpdateSourceKind.SITE
             "official" -> UpdateSourceKind.OFFICIAL
             else -> return null
         }
-        val origin = preferences[Keys.ORIGIN]
-        if (kind == UpdateSourceKind.SITE && (origin == null || UpdateOrigin.normalizeOrNull(origin) == null)) return null
+        val origin = preferences[Keys.ORIGIN]?.let(UpdateOrigin::normalizeOrNull)
+        if (kind == UpdateSourceKind.SITE && origin == null) return null
         return UpdateSourceChoice(kind, origin, preferences[Keys.SET_AT].orEmpty(),
             preferences[Keys.SOURCE].orEmpty())
     }
@@ -326,13 +334,34 @@ internal class UpdateSourceStore(
      */
     fun seedOrigin(): String? = UpdateOrigin.normalizeOrNull(packageOrigin)
 
-    suspend fun resolve(): UpdateSource =
-        UpdateSourceResolver.resolve(selection(), seedOrigin(), UpdateDefaults.OFFICIAL_ORIGIN, UpdateDefaults.CHANNEL)
+    suspend fun resolve(): UpdateSource = resolve(sources.data.first())
+
+    private fun resolve(preferences: Preferences): UpdateSource {
+        val source = UpdateSourceResolver.resolve(selection(preferences), seedOrigin(),
+            UpdateDefaults.OFFICIAL_ORIGIN, UpdateDefaults.CHANNEL)
+        return source.copy(
+            preferGitHub = preferences[gitHubKey(source.origin)] ?: UpdateOrigin.sameOrigin(source.origin, UpdateDefaults.OFFICIAL_ORIGIN),
+            revision = preferences[Keys.REVISION] ?: 0,
+        )
+    }
+
+    private fun gitHubKey(origin: String) = booleanPreferencesKey("github_first_$origin")
+
+    suspend fun saveGitHubPreference(expectedOrigin: String, enabled: Boolean) {
+        sources.edit { preferences ->
+            val source = resolve(preferences)
+            if (!UpdateOrigin.sameOrigin(source.origin, expectedOrigin)) return@edit
+            preferences[gitHubKey(source.origin)] = enabled
+            if (source.preferGitHub != enabled) preferences[Keys.REVISION] = source.revision + 1
+        }
+    }
 
     suspend fun saveSite(origin: String) {
         val normalized = UpdateOrigin.normalizeOrNull(origin)
             ?: throw UpdateException(UpdateCodes.URL, "invalid update source origin")
         sources.edit { preferences ->
+            val before = resolve(preferences)
+            if (!UpdateOrigin.sameOrigin(before.origin, normalized)) preferences[Keys.REVISION] = before.revision + 1
             preferences[Keys.KIND] = "site"
             preferences[Keys.ORIGIN] = normalized
             preferences[Keys.SET_AT] = Instant.now().toString()
@@ -365,6 +394,10 @@ internal class UpdateSourceStore(
 
     suspend fun saveOfficial() {
         sources.edit { preferences ->
+            val before = resolve(preferences)
+            if (!UpdateOrigin.sameOrigin(before.origin, UpdateDefaults.OFFICIAL_ORIGIN)) {
+                preferences[Keys.REVISION] = before.revision + 1
+            }
             preferences[Keys.KIND] = "official"
             preferences.remove(Keys.ORIGIN)
             preferences[Keys.SET_AT] = Instant.now().toString()
@@ -375,12 +408,16 @@ internal class UpdateSourceStore(
     /** Display-only result of the last completed check; never used for trust decisions. */
     suspend fun recordLastCheck(
         checkedAt: Instant, outcome: String, code: String?, version: String?, origin: String?, sourceBusy: Boolean,
+        revision: Long = 0, versionCode: Long? = null,
     ) {
         checks.edit { preferences ->
             preferences[Keys.CHECK_AT] = checkedAt.toString()
             preferences[Keys.CHECK_OUTCOME] = outcome
+            preferences[Keys.CHECK_REVISION] = revision
             if (code == null) preferences.remove(Keys.CHECK_CODE) else preferences[Keys.CHECK_CODE] = code
             if (version == null) preferences.remove(Keys.CHECK_VERSION) else preferences[Keys.CHECK_VERSION] = version
+            if (versionCode == null) preferences.remove(Keys.CHECK_VERSION_CODE)
+            else preferences[Keys.CHECK_VERSION_CODE] = versionCode
             if (origin == null) preferences.remove(Keys.CHECK_ORIGIN)
             else preferences[Keys.CHECK_ORIGIN] = origin
             if (sourceBusy && origin != null) preferences[Keys.CHECK_BUSY_ORIGIN] = origin
@@ -394,7 +431,7 @@ internal class UpdateSourceStore(
         val instant = runCatching { Instant.parse(checkedAt) }.getOrNull() ?: return null
         return UpdateLastCheckRecord(instant, preferences[Keys.CHECK_OUTCOME].orEmpty(),
             preferences[Keys.CHECK_CODE], preferences[Keys.CHECK_VERSION], preferences[Keys.CHECK_BUSY_ORIGIN],
-            preferences[Keys.CHECK_ORIGIN])
+            preferences[Keys.CHECK_ORIGIN], preferences[Keys.CHECK_REVISION] ?: 0, preferences[Keys.CHECK_VERSION_CODE])
     }
 }
 
@@ -405,7 +442,14 @@ internal data class UpdateLastCheckRecord(
     val version: String?,
     val busyOrigin: String? = null,
     val origin: String? = null,
+    val revision: Long = 0,
+    val versionCode: Long? = null,
 ) {
+    fun isOfferAvailable(installedVersion: String, installedVersionCode: Long): Boolean =
+        outcome == OUTCOME_AVAILABLE && installedVersion.isNotBlank() && !version.isNullOrBlank() &&
+            if (versionCode != null && installedVersionCode > 0) versionCode > installedVersionCode
+            else isOfferNewer(version, installedVersion)
+
     fun forSource(currentOrigin: String, selection: UpdateSourceChoice?): UpdateLastCheckRecord? {
         val recordedOrigin = origin ?: busyOrigin
         if (recordedOrigin != null) return takeIf { UpdateOrigin.sameOrigin(recordedOrigin, currentOrigin) }
@@ -422,6 +466,7 @@ internal data class UpdateLastCheckRecord(
     companion object {
         const val OUTCOME_UP_TO_DATE = "up_to_date"
         const val OUTCOME_AVAILABLE = "available"
+        const val OUTCOME_PARTIAL = "partial"
         const val OUTCOME_FAILED = "failed"
         const val OUTCOME_CANCELLED = "cancelled"
     }

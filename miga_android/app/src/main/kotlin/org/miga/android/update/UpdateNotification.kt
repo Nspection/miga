@@ -222,15 +222,24 @@ internal data class UpdateOfferContext(
     val manifestSha256: String,
     val artifactKind: String,
     val artifactSize: Long,
+    val preferGitHub: Boolean = false,
+    val policyRevision: Long = 0,
+    val delivery: UpdateDelivery = UpdateDelivery.SITE,
+    val releaseId: Long? = null,
+    val assetId: Long? = null,
+    val artifactSha256: String = "",
 ) {
     val key: String
         get() = MessageDigest.getInstance("SHA-256")
             .digest(listOf(platform, source, channel, installedVersionCode.toString(), targetVersionCode.toString(),
-                manifestKeyId, manifestSha256, artifactKind, artifactSize.toString()).joinToString("\n").toByteArray())
+                manifestKeyId, manifestSha256, artifactKind, artifactSize.toString(), preferGitHub.toString(),
+                policyRevision.toString(), delivery.name, releaseId?.toString().orEmpty(), assetId?.toString().orEmpty(),
+                artifactSha256).joinToString("\n").toByteArray())
             .joinToString("") { "%02x".format(it) }
 
     companion object {
-        fun android(source: UpdateSource, verified: VerifiedUpdate, installed: InstalledApp, channel: String) =
+        fun android(source: UpdateSource, verified: VerifiedUpdate, installed: InstalledApp, channel: String,
+                    delivery: UpdateDelivery = UpdateDelivery.SITE, releaseId: Long? = null, assetId: Long? = null) =
             UpdateOfferContext(
                 platform = "android",
                 source = UpdateOrigin.trim(source.origin).lowercase(),
@@ -241,6 +250,8 @@ internal data class UpdateOfferContext(
                 manifestSha256 = verified.manifestSha256,
                 artifactKind = "apk",
                 artifactSize = verified.release.size,
+                preferGitHub = source.preferGitHub, policyRevision = source.revision,
+                delivery = delivery, releaseId = releaseId, assetId = assetId, artifactSha256 = verified.release.sha256,
             )
     }
 }
@@ -264,8 +275,9 @@ internal data class UpdateOffer(
     }
 
     companion object {
-        fun from(source: UpdateSource, verified: VerifiedUpdate, installed: InstalledApp, channel: String) = UpdateOffer(
-            context = UpdateOfferContext.android(source, verified, installed, channel),
+        fun from(source: UpdateSource, verified: VerifiedUpdate, installed: InstalledApp, channel: String,
+                 delivery: UpdateDelivery = UpdateDelivery.SITE, releaseId: Long? = null, assetId: Long? = null) = UpdateOffer(
+            context = UpdateOfferContext.android(source, verified, installed, channel, delivery, releaseId, assetId),
             versionName = verified.release.versionName,
             manifestSha256 = verified.manifestSha256,
             keyId = verified.payload.keyId,

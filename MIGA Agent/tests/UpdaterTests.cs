@@ -2740,11 +2740,11 @@ internal static partial class UpdaterTests
 
         // ================= MIGA-22 review 7: B-WIN-FAIL-ACCOUNTING =====================
         // A check that really started must produce exactly one non-Busy outcome that the
-        // planner observes: UPD_INTERNAL from a malformed envelope, an unexpected exception
+        // planner observes: UPD_ENVELOPE from a malformed envelope, an unexpected exception
         // escaping CheckAsync, an exception before the ordinary publication and a failing
         // subscriber must neither be lost (tight tick loop) nor be accounted twice.
 
-        // ---- R9: HTML instead of a signed envelope -> one UPD_INTERNAL outcome, then 24 h --
+        // ---- R9: HTML instead of a signed envelope -> one UPD_ENVELOPE outcome, then 24 h --
         {
             var htmlRoot = fixture.NewRoot();
             var htmlOptions = fixture.Options(htmlRoot);
@@ -2769,20 +2769,20 @@ internal static partial class UpdaterTests
                 "HTML instead of a signed envelope: one check outcome is published");
             Check(htmlHandler.Calls == 1 && htmlScheduler.CompletedOutcomes == 1,
                 "HTML: exactly one request and one accounted outcome");
-            Check(htmlLast is { Status: UpdateCheckStatus.Failed } && htmlLast.Failure?.WireCode == "UPD_INTERNAL",
-                "HTML is the generic UPD_INTERNAL failure");
-            Check(htmlCoordinator.LastCheck is { Outcome: UpdateLastCheck.OutcomeFailed, WireCode: "UPD_INTERNAL" },
-                "the display-only last-check records the UPD_INTERNAL outcome");
+            Check(htmlLast is { Status: UpdateCheckStatus.Failed } && htmlLast.Failure?.WireCode == "UPD_ENVELOPE",
+                "HTML is the signed-envelope format failure");
+            Check(htmlCoordinator.LastCheck is { Outcome: UpdateLastCheck.OutcomeFailed, WireCode: "UPD_ENVELOPE" },
+                "the display-only last-check records the UPD_ENVELOPE outcome");
             Check(!htmlScheduler.Planner.LastWasNetworkFailure &&
                   htmlScheduler.Planner.ConsecutiveNetworkFailures == 0 &&
                   htmlScheduler.Planner.LastCompletedAt == htmlNow,
-                "UPD_INTERNAL is not a network failure and completes the attempt at the current clock");
+                "UPD_ENVELOPE is not a network failure and completes the attempt at the current clock");
             Check(htmlScheduler.Planner.RetryAt == htmlNow.AddHours(24) &&
                   !htmlScheduler.Planner.IsDue(htmlNow.AddHours(24).AddMilliseconds(-1)) &&
                   htmlScheduler.Planner.IsDue(htmlNow.AddHours(24)),
                 "a non-network failure permits exactly the next daily attempt");
             Check(htmlScheduler.LastResult is { Status: UpdateCheckStatus.Failed } htmlResult &&
-                  htmlResult.Failure?.WireCode == "UPD_INTERNAL" && htmlResult.Candidate == null,
+                  htmlResult.Failure?.WireCode == "UPD_ENVELOPE" && htmlResult.Candidate == null,
                 "the scheduler exposes the single failed result");
             Thread.Sleep(400);
             Check(htmlHandler.Calls == 1 && htmlEvents == 1 && htmlScheduler.CompletedOutcomes == 1,
@@ -2792,7 +2792,7 @@ internal static partial class UpdaterTests
                 "the next daily check runs once when the admissible deadline arrives");
             Check(htmlScheduler.CompletedOutcomes == 2 &&
                   htmlScheduler.Planner.RetryAt == htmlNow.AddHours(24),
-                "the second UPD_INTERNAL anchors the following daily deadline");
+                "the second UPD_ENVELOPE anchors the following daily deadline");
             Thread.Sleep(200);
             Check(htmlHandler.Calls == 2 && htmlEvents == 2,
                 "no loop after the daily retry");

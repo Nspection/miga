@@ -92,7 +92,10 @@ internal object UpdateTexts {
         // P2: a failed source check is not an installation error — it has its own texts.
         UpdateCodes.SOURCE_UNREACHABLE -> UpdateSourceTexts.UNREACHABLE
         UpdateCodes.NO_MANIFEST -> UpdateSourceTexts.NO_MANIFEST
-        UpdateCodes.TLS, UpdateCodes.FETCH -> "Нет подключения к интернету. Проверьте сеть и повторите."
+        UpdateCodes.TLS -> "Не удалось подтвердить защищённое соединение с источником обновлений."
+        UpdateCodes.URL -> "Адрес файла обновления не прошёл проверку."
+        UpdateCodes.FETCH -> "Не удалось получить данные обновления. Проверьте сеть и повторите."
+        UpdateCodes.FALLBACK_MISMATCH -> "На выбранном сайте другой пакет. Загрузка остановлена."
         UpdateCodes.STORAGE -> "Недостаточно места. Нужно ${megabytes(release?.size ?: 0L)} на диске."
         UpdateCodes.CANCELLED -> "Установка отменена. MIGA работает в прежней версии."
         UpdateCodes.INSTALL_BUSY -> "Система заблокировала установку. Проверьте Play Protect и повторите."
@@ -215,7 +218,11 @@ internal fun UpdateSection(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text("Проверяем обновления…", style = MaterialTheme.typography.bodyMedium)
+                    Text(when (state.checkingDelivery) {
+                        UpdateDelivery.GITHUB -> "Проверяем GitHub…"
+                        UpdateDelivery.SITE -> "Проверяем выбранный сайт…"
+                        null -> "Проверяем обновления…"
+                    }, style = MaterialTheme.typography.bodyMedium)
                 }
             }
             if (coordinator.allowLocalSource()) {
@@ -233,6 +240,14 @@ internal fun UpdateSection(
                 )
             }
             HorizontalDivider()
+            for (status in state.sourceStatus) {
+                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (state.stage in setOf(UpdateStage.AVAILABLE, UpdateStage.DOWNLOADING, UpdateStage.VERIFYING,
+                    UpdateStage.NEEDS_PERMISSION, UpdateStage.INSTALLING, UpdateStage.WAITING_USER, UpdateStage.SUCCEEDED)) {
+                state.foundDelivery?.let { Text(it.found, style = MaterialTheme.typography.bodySmall) }
+                state.downloadedDelivery?.let { Text(it.downloaded, style = MaterialTheme.typography.bodySmall) }
+            }
             when (state.stage) {
                 UpdateStage.AVAILABLE -> {
                     val release = state.release ?: return@Column
@@ -258,6 +273,7 @@ internal fun UpdateSection(
                     }
                 }
                 UpdateStage.DOWNLOADING -> {
+                    state.transferStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     Text(UpdateTexts.progress(state.downloaded, state.total), style = MaterialTheme.typography.bodyMedium)
                     val fraction = if (state.total > 0) state.downloaded.toFloat() / state.total else 0f
                     LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
@@ -296,7 +312,8 @@ internal fun UpdateSection(
                 UpdateStage.NO_UPDATE -> {
                     val version = state.installedVersionName
                     Text(
-                        if (version.isEmpty()) "Обновлений нет. Установлена последняя версия."
+                        if (state.partialCheck) "Проверка завершена частично."
+                        else if (version.isEmpty()) "Обновлений нет. Установлена последняя версия."
                         else "Обновлений нет. Установлена последняя версия $version.",
                         style = MaterialTheme.typography.bodyMedium,
                     )

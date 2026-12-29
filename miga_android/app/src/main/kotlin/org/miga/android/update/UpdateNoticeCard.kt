@@ -336,6 +336,8 @@ internal fun UpdateOfferBanner(
                         )
                     }
                 }
+                Text(visibleOffer.context.delivery.found, modifier = Modifier.padding(start = 40.dp),
+                    style = MaterialTheme.typography.bodySmall)
                 Row(
                     Modifier.padding(start = 40.dp),
                     verticalAlignment = Alignment.CenterVertically,

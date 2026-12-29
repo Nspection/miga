@@ -47,6 +47,7 @@ internal object UpdateCodes {
     const val SOURCE_UNREACHABLE = "UPD_SOURCE_UNREACHABLE"
     /** MIGA-1: HTTP 404/410 or an empty body at the fixed v2 manifest path. */
     const val NO_MANIFEST = "UPD_NO_MANIFEST"
+    const val FALLBACK_MISMATCH = "UPD_FALLBACK_MISMATCH"
 }
 
 internal class UpdateException(val code: String, message: String, val httpStatus: Int? = null) : Exception(message)

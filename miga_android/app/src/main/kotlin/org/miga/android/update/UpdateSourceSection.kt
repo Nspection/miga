@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +66,7 @@ internal fun UpdateSourcePanel(
     var lastCheck by remember { mutableStateOf<UpdateLastCheckRecord?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
     var resetting by remember { mutableStateOf(false) }
+    var savingGitHub by remember { mutableStateOf(false) }
     var readFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -99,6 +103,35 @@ internal fun UpdateSourcePanel(
                 current.kindText,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val enabled = !resetting && !savingGitHub
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                    value = current.preferGitHub, enabled = enabled, role = Role.Checkbox,
+                    onValueChange = { checked ->
+                        if (savingGitHub) return@toggleable
+                        savingGitHub = true
+                        scope.launch {
+                            try {
+                                val result = coordinator.saveGitHubPreference(current.origin, checked)
+                                currentCoroutineContext().ensureActive()
+                                reload()
+                                if (!result.saved) onMessage("Не удалось сохранить настройку GitHub. Повторите попытку.")
+                            } finally {
+                                savingGitHub = false
+                            }
+                        }
+                    },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Checkbox(checked = current.preferGitHub, onCheckedChange = null, enabled = enabled)
+                Text("Сначала проверять обновления на GitHub", style = MaterialTheme.typography.bodyMedium)
+            }
+            Text("Снимите галочку, чтобы получать обновления только с выбранного сайта.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Репозиторий: ${UpdateGitHub.REPOSITORY}", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val sourceMatches = current != null &&
             (state.checkOrigin?.let { UpdateOrigin.sameOrigin(it, current.origin) } != false)
@@ -111,7 +144,7 @@ internal fun UpdateSourcePanel(
             (checkFailure && state.sourceBusy) ||
                 (current != null && displayedCheck?.isSourceBusy(current.origin) == true) -> UpdateSourceTexts.SOURCE_BUSY
             checkFailure && state.errorCode in manifestSignatureCodes -> UpdateSourceTexts.CHECK_SIGNATURE
-            else -> lastResultText(displayedCheck)
+            else -> lastResultText(displayedCheck, state.installedVersionName, state.installedVersionCode)
         }
         val failed = checkFailure || displayedCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED
         Text(resultText, style = MaterialTheme.typography.bodyMedium,
@@ -122,10 +155,10 @@ internal fun UpdateSourcePanel(
         }
         Text(UpdateSourceTexts.DAILY_HINT, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-        VariantRow("Изменить источник…", "Проверить адрес и сохранить", enabled = !resetting, onClick = onOpenChange)
+        VariantRow("Изменить источник…", "Проверить адрес и сохранить", enabled = !resetting && !savingGitHub, onClick = onOpenChange)
         if (current != null && !current.isOfficial) {
             VariantRow("Вернуть по умолчанию", "Сайт обновлений",
-                enabled = !resetting, onClick = { confirmReset = true })
+                enabled = !resetting && !savingGitHub, onClick = { confirmReset = true })
         }
     }
 
@@ -169,9 +202,16 @@ private fun lastCheckText(record: UpdateLastCheckRecord?): String {
     }
 }
 
-internal fun lastResultText(record: UpdateLastCheckRecord?): String = when (record?.outcome) {
+internal fun lastResultText(
+    record: UpdateLastCheckRecord?, installedVersion: String = "", installedVersionCode: Long = 0,
+): String = when (record?.outcome) {
     UpdateLastCheckRecord.OUTCOME_UP_TO_DATE -> "У вас последняя версия ${record.version ?: "MIGA"}."
-    UpdateLastCheckRecord.OUTCOME_AVAILABLE -> "Доступна версия ${record.version ?: ""}."
+    UpdateLastCheckRecord.OUTCOME_AVAILABLE -> when {
+        record.isOfferAvailable(installedVersion, installedVersionCode) -> "Доступна версия ${record.version}."
+        installedVersion.isNotBlank() -> "Установлена версия $installedVersion."
+        else -> ""
+    }
+    UpdateLastCheckRecord.OUTCOME_PARTIAL -> "Проверка завершена частично."
     UpdateLastCheckRecord.OUTCOME_CANCELLED -> UpdateSourceTexts.CANCELLED
     UpdateLastCheckRecord.OUTCOME_FAILED -> when (record.code) {
         UpdateCodes.SOURCE_UNREACHABLE -> UpdateSourceTexts.UNREACHABLE
@@ -397,7 +437,7 @@ private suspend fun preflight(coordinator: UpdateCoordinator, originInput: Strin
     // Step 1-2: TLS connection and the fixed v2 manifest path.
     set(0, PreflightStatus.RUNNING)
     val bytes = try {
-        withContext(Dispatchers.IO) { UpdateNetwork.fetchManifest(origin) }
+        UpdateNetwork.fetchManifestAsync(origin)
     } catch (failure: UpdateException) {
         if (failure.code == UpdateCodes.NO_MANIFEST) {
             // D13: 404/410 is «нет данных», not an HTTPS failure: the connection worked and
@@ -497,14 +537,13 @@ internal fun UpdatesSettingsRow(coordinator: UpdateCoordinator, onOpen: () -> Un
         lastCheck = runCatching { coordinator.lastCheckRecord() }.getOrNull()
     }
     val record = lastCheck
-    // W-UI-11 parity (P3): a semantic version comparison, not a string identity check, so a
-    // `1.3.40-qa` versionName after install does not leave the dot behind.
-    val available = record?.outcome == UpdateLastCheckRecord.OUTCOME_AVAILABLE &&
-        isOfferNewer(record.version, state.installedVersionName)
+    val available = record?.isOfferAvailable(state.installedVersionName, state.installedVersionCode) == true
     val detail = when {
         state.stage == UpdateStage.CHECKING -> "Проверяем обновления…"
         record == null -> "Проверка ещё не выполнялась"
-        available -> "Доступна версия ${record.version}"
+        record.outcome in setOf(UpdateLastCheckRecord.OUTCOME_AVAILABLE, UpdateLastCheckRecord.OUTCOME_PARTIAL) ->
+            lastResultText(record, state.installedVersionName, state.installedVersionCode)
+                .trimEnd('.').ifEmpty { lastCheckText(record) }
         record.outcome == UpdateLastCheckRecord.OUTCOME_FAILED -> "Проверка не удалась · источник не изменён"
         else -> lastCheckText(record).replace("Проверено", "Обновлений нет · проверено")
     }
