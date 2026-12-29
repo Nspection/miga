@@ -141,7 +141,7 @@ internal object UpdateNetwork {
             updateFailure(UpdateCodes.SIZE, "artifact size is out of range")
         }
         val announced = connection.contentLengthLong
-        if (announced > 0 && announced != release.size) {
+        if (announced >= 0 && announced != release.size) {
             updateFailure(UpdateCodes.SIZE, "server size does not match the manifest")
         }
         val digest = MessageDigest.getInstance("SHA-256")

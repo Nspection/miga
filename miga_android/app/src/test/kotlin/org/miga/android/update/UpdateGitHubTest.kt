@@ -373,6 +373,38 @@ class UpdateGitHubTest {
         assertFalse(UpdateGitHub.exactArtifact(release, release.copy(sha256 = UpdateFixture.HASH)))
     }
 
+    @Test fun zeroContentLengthRejectsDirectAndRedirectedPackagesAndPreservesCache() = runBlocking {
+        val bytes = byteArrayOf(1, 2, 3)
+        val release = AndroidRelease(1, "version", "https://updates.example.org/update/releases/a/a.apk",
+            bytes.size.toLong(), UpdateManifestParser.sha256Hex(bytes), 29, 0, UpdateFixture.SIGNER, "")
+        val asset = GitHubAsset(1, 2, "a.apk", URI("$web/download/ignored/a.apk"))
+        val cdn = URI(storage)
+
+        for (redirect in listOf(false, true)) {
+            val directory = temp.newFolder()
+            val previousBytes = byteArrayOf(4, 5, 6)
+            val previous = directory.resolve("verified.apk").apply { writeBytes(previousBytes) }
+            val cache = UpdateApkCache(directory, { true }, { fail(it) })
+            val requests = mutableListOf<URI>()
+            val github = UpdateGitHub { uri ->
+                requests += uri
+                when {
+                    redirect && uri == asset.url -> fixture(status = 302, headers = mapOf("Location" to storage))(uri)
+                    uri == (if (redirect) cdn else asset.url) -> fixture(headers = mapOf("Content-Length" to "0"))(uri)
+                    else -> error("Unexpected request $uri")
+                }
+            }
+            val error = runCatching {
+                cache.serialized({ null }) { github.download(asset, release, stage()) { _, _ -> } }
+            }.exceptionOrNull()
+
+            assertEquals("redirect=$redirect", UpdateCodes.SIZE, (error as? UpdateException)?.code)
+            assertEquals(if (redirect) listOf(asset.url, cdn) else listOf(asset.url), requests)
+            assertArrayEquals(previousBytes, previous.readBytes())
+            assertEquals(listOf(previous.name), directory.list()?.toList())
+        }
+    }
+
     @Test fun packageRequestsAllowFallbackOnlyForTemporaryTransportAndMissingFiles() = runBlocking {
         val bytes = byteArrayOf(1, 2, 3)
         val release = AndroidRelease(1, "version", "https://updates.example.org/update/releases/a/a.apk",
