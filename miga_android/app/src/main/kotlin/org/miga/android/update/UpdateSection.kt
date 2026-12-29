@@ -96,7 +96,10 @@ internal object UpdateTexts {
         UpdateCodes.URL -> "Адрес файла обновления не прошёл проверку."
         UpdateCodes.FETCH -> "Не удалось получить данные обновления. Проверьте сеть и повторите."
         UpdateCodes.FALLBACK_MISMATCH -> "На выбранном сайте другой пакет. Загрузка остановлена."
-        UpdateCodes.STORAGE -> "Недостаточно места. Нужно ${megabytes(release?.size ?: 0L)} на диске."
+        UpdateCodes.STORAGE -> "Не удалось сохранить данные обновления. Повторите обновление."
+        UpdateCodes.STORAGE_SPACE -> if (release != null) {
+            "Недостаточно места. Для обновления нужно ${megabytes(requiredUpdateDownloadSpace(release.size))} свободного места."
+        } else "Недостаточно места. Освободите место на диске и повторите обновление."
         UpdateCodes.CANCELLED -> "Установка отменена. MIGA работает в прежней версии."
         UpdateCodes.INSTALL_BUSY -> "Система заблокировала установку. Проверьте Play Protect и повторите."
         UpdateCodes.NOT_ALLOWED -> "Установка не началась: MIGA не разрешено устанавливать приложения."

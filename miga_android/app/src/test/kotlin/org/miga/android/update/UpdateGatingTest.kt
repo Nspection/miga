@@ -49,9 +49,31 @@ class UpdateGatingTest {
         assertFalse(UpdateFallback.canInstall(withoutManifest))
 
         listOf(UpdateCodes.FETCH, UpdateCodes.SOURCE_UNREACHABLE, UpdateCodes.TLS,
-            UpdateCodes.STORAGE, UpdateCodes.SIZE, UpdateCodes.HASH, UpdateCodes.APK_IDENTITY,
+            UpdateCodes.STORAGE, UpdateCodes.STORAGE_SPACE, UpdateCodes.SIZE, UpdateCodes.HASH, UpdateCodes.APK_IDENTITY,
             UpdateCodes.APK_SIGNER).forEach { code ->
             assertTrue("$code should allow fallback", UpdateFallback.visible(downloadError(code)))
+        }
+    }
+
+    @Test fun missingSiteManifestOffersImportOnlyAfterDownloadFailureWithRetainedAuthorization() {
+        val failedDownload = downloadError(UpdateCodes.NO_MANIFEST)
+        assertTrue(UpdateFallback.visible(failedDownload))
+        assertTrue(UpdateFallback.canInstall(failedDownload))
+
+        val denied = listOf(
+            failedDownload.copy(fallbackManifestAvailable = false),
+            failedDownload.copy(failurePhase = UpdateFailurePhase.CHECK),
+            failedDownload.copy(failurePhase = UpdateFailurePhase.INSTALL),
+            failedDownload.copy(stage = UpdateStage.DOWNLOADING),
+            failedDownload.copy(errorCode = UpdateCodes.ENVELOPE),
+            failedDownload.copy(errorCode = UpdateCodes.REVOKED),
+            failedDownload.copy(errorCode = UpdateCodes.KEY_REVOKED),
+            failedDownload.copy(errorCode = UpdateCodes.REVOKED_OFFERED),
+            failedDownload.copy(errorCode = UpdateCodes.FALLBACK_MISMATCH),
+        )
+        for (state in denied) {
+            assertFalse(UpdateFallback.visible(state))
+            assertFalse(UpdateFallback.canInstall(state))
         }
     }
 

@@ -13,6 +13,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** Reserve 2.2 APK sizes for the update, rounded up to a whole byte. */
+internal fun requiredUpdateDownloadSpace(apkSize: Long): Long = (apkSize * 11 + 4) / 5
+
+internal fun requireUpdateDownloadSpace(apkSize: Long, availableBytes: Long) {
+    val required = requiredUpdateDownloadSpace(apkSize)
+    if (availableBytes < required) {
+        updateFailure(UpdateCodes.STORAGE_SPACE, "needs $required bytes, available $availableBytes")
+    }
+}
+
 /** Only the app process runs the updater. Share the lock across recreated view models,
  * including revalidation and streaming to PackageInstaller (which then owns its copy). */
 internal class UpdateApkCache(

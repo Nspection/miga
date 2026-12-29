@@ -87,14 +87,14 @@ internal object UpdateStateRules {
 internal object UpdateFallback {
     private val downloadCodes = setOf(
         UpdateCodes.FETCH, UpdateCodes.SOURCE_UNREACHABLE, UpdateCodes.TLS, UpdateCodes.STORAGE,
-        UpdateCodes.SIZE, UpdateCodes.HASH, UpdateCodes.URL, UpdateCodes.LOCAL_SOURCE,
+        UpdateCodes.STORAGE_SPACE, UpdateCodes.SIZE, UpdateCodes.HASH, UpdateCodes.URL, UpdateCodes.LOCAL_SOURCE,
     )
-    private val rejectedLocalFileCodes = setOf(UpdateCodes.APK_IDENTITY, UpdateCodes.APK_SIGNER)
+    private val requiresRetainedManifest = setOf(UpdateCodes.NO_MANIFEST, UpdateCodes.APK_IDENTITY, UpdateCodes.APK_SIGNER)
 
     fun isDownloadError(state: UpdateUiState): Boolean =
         state.stage == UpdateStage.FAILED && state.failurePhase == UpdateFailurePhase.BEFORE_INSTALL &&
             (state.errorCode in downloadCodes ||
-                state.errorCode in rejectedLocalFileCodes && state.fallbackManifestAvailable)
+                state.errorCode in requiresRetainedManifest && state.fallbackManifestAvailable)
 
     fun visible(state: UpdateUiState): Boolean = isDownloadError(state)
 

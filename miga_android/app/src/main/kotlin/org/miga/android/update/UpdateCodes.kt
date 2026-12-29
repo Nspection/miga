@@ -40,6 +40,7 @@ internal object UpdateCodes {
     const val MISSING_APK = "UPD_MISSING_APK"
     const val STATE = "UPD_STATE"
     const val STORAGE = "UPD_STORAGE"
+    const val STORAGE_SPACE = "UPD_STORAGE_SPACE"
     const val CANCELLED = "UPD_CANCELLED"
     const val NOT_ALLOWED = "UPD_NOT_ALLOWED"
     const val LOCAL_SOURCE = "UPD_LOCAL_SOURCE"

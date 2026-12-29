@@ -29,6 +29,15 @@ class UpdateApkCacheTest {
         assertEquals(expected, files.single().readText())
     }
 
+    @Test fun downloadPreflightRequiresTheRoundedUpSpaceForTheApk() {
+        val size = 10L * 1024 * 1024 + 1
+        val required = 22L * 1024 * 1024 + 3
+        val failure = assertThrows(UpdateException::class.java) { requireUpdateDownloadSpace(size, required - 1) }
+        assertEquals(UpdateCodes.STORAGE_SPACE, failure.code)
+        assertEquals("needs $required bytes, available ${required - 1}", failure.message)
+        requireUpdateDownloadSpace(size, required)
+    }
+
     @Test fun migrateOnlyOwnedAndKeepPending() = runBlocking {
         val pending = file("MIGA-1.4.10.apk", "signed old")
         file("MIGA-1.4.11-qa.apk", "signed latest")

@@ -34,6 +34,22 @@ class UpdateInstallFailureTest {
         }
     }
 
+    @Test fun storageMessagesDistinguishPreflightWriteAndInstallerFailures() {
+        val release = AndroidRelease(11, "1.4.11", "", 10L * 1024 * 1024 + 1, "", 29, 1, "", "")
+        assertEquals(
+            "Недостаточно места. Для обновления нужно 23 МБ свободного места.",
+            UpdateTexts.error(UpdateCodes.STORAGE_SPACE, release),
+        )
+        assertEquals(
+            "Не удалось сохранить данные обновления. Повторите обновление.",
+            UpdateTexts.error(UpdateCodes.STORAGE, release),
+        )
+        assertEquals(
+            "Системному установщику не хватило места. Освободите место на диске.",
+            UpdateTexts.installFailureReason(failure(UpdateInstallReceiver.codeFor(PackageInstaller.STATUS_FAILURE_STORAGE))),
+        )
+    }
+
     private fun failure(code: String) = UpdateUiState(
         stage = UpdateStage.FAILED, failurePhase = UpdateFailurePhase.INSTALL, errorCode = code,
     )

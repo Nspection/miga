@@ -1070,9 +1070,7 @@ internal class UpdateCoordinator(
                         artifact = null
                         handoff.reset()
                         publish { it.copy(artifactReady = false) }
-                        if (space < release.size * 2.2) {
-                            updateFailure(UpdateCodes.STORAGE, "needs ${release.size} bytes, available $space")
-                        }
+                        requireUpdateDownloadSpace(release.size, space)
                         val fromGitHub = discovery == UpdateDelivery.GITHUB
                         publish {
                             it.copy(stage = UpdateStage.DOWNLOADING, busy = true, downloaded = 0, total = release.size,
@@ -2037,7 +2035,7 @@ internal class UpdateCoordinator(
     private companion object {
         const val TAG = "MigaUpdate"
         /** Download/transport failures keep the verified manifest for a retry. */
-        val TRANSIENT_CODES = setOf(UpdateCodes.FETCH, UpdateCodes.STORAGE, UpdateCodes.CANCELLED)
+        val TRANSIENT_CODES = setOf(UpdateCodes.FETCH, UpdateCodes.STORAGE, UpdateCodes.STORAGE_SPACE, UpdateCodes.CANCELLED)
         val ARTIFACT_STATE_CODES = setOf(UpdateCodes.STATE, UpdateCodes.SEQUENCE, UpdateCodes.SEQUENCE_CONFLICT)
         val DOWNLOAD_TRANSPORT_CODES = setOf(UpdateCodes.FETCH, UpdateCodes.SOURCE_UNREACHABLE,
             UpdateCodes.NO_MANIFEST, UpdateCodes.TLS, UpdateCodes.SIZE, UpdateCodes.HASH, UpdateCodes.ENVELOPE)
