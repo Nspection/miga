@@ -17,6 +17,7 @@ namespace MIGA_Agent.Views
         private readonly MainViewModel model;
         private CancellationTokenSource? checkCancellation;
         private CancellationTokenSource? downloadCancellation;
+        private int preferenceRevision;
         private UpdateCandidate? candidate;
         private DownloadedPackage? package;
         private bool installing;
@@ -72,12 +73,14 @@ namespace MIGA_Agent.Views
             // The 24 h scheduler runs in the background; the window must show its result and
             // never start a second check (single-flight gate, review P2).
             coordinator.CheckFinished += OnBackgroundCheckFinished;
+            coordinator.CheckReleased += OnCheckReleased;
             coordinator.OfferChanged += OnOfferChanged;
             if (coordinator.CheckGate.IsBusy) ShowChecking();
             Activated += (_, _) => RefreshLiveBlocker();
             this.Closed += (_, _) =>
             {
                 coordinator.CheckFinished -= OnBackgroundCheckFinished;
+                coordinator.CheckReleased -= OnCheckReleased;
                 coordinator.OfferChanged -= OnOfferChanged;
                 downloadCancellation?.Cancel();
             };
@@ -92,10 +95,10 @@ namespace MIGA_Agent.Views
 
         private void OnBackgroundCheckFinished(UpdateCheckResult result)
         {
-            if (revalidatingForInstall || installFlowActive || installing || downloadCancellation != null) return;
+            var revision = Volatile.Read(ref preferenceRevision);
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (windowClosed || revalidatingForInstall || installFlowActive || installing || restartRequired || downloadCancellation != null) return;
+                if (revision != preferenceRevision || !CanRefreshAfterBackgroundCheck()) return;
                 RefreshHeader();
                 switch (result.Status)
                 {
@@ -118,9 +121,20 @@ namespace MIGA_Agent.Views
                         StatusText.Text = "";
                         break;
                 }
-                if (!coordinator.CheckGate.IsBusy) SetCheckEnabled(true);
             }));
         }
+
+        private bool CanRefreshAfterBackgroundCheck() =>
+            !windowClosed && !closing && !restartRequired && !revalidatingForInstall &&
+            !installFlowActive && !installing && !coordinator.IsInstallOperationInProgress &&
+            checkCancellation == null && downloadCancellation == null;
+
+        private void OnCheckReleased() => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!CanRefreshAfterBackgroundCheck() || coordinator.CheckGate.IsBusy || CheckButton.IsEnabled) return;
+            RefreshHeader();
+            SetCheckEnabled(true);
+        }));
 
         /// <summary>
         /// Entry from the in-app update card. It uses the same single window, same verified
@@ -220,6 +234,7 @@ namespace MIGA_Agent.Views
 
         private void SetCheckEnabled(bool enabled)
         {
+            enabled = enabled && !coordinator.CheckGate.IsBusy;
             CheckButton.IsEnabled = enabled && !installing && !restartRequired;
             ChangeSourceButton.IsEnabled = ResetSourceButton.IsEnabled = enabled && !restartRequired;
         }
@@ -291,7 +306,7 @@ namespace MIGA_Agent.Views
             SourceOriginKindText.Text = source.KindText;
             ResetSourceButton.Visibility = source.IsOfficial ? Visibility.Collapsed : Visibility.Visible;
             var last = coordinator.LastCheck;
-            CheckedText.Text = UpdateTexts.CheckedAt(last?.CheckedAt);
+            CheckedText.Text = last == null ? "" : UpdateTexts.CheckedAt(last.CheckedAt);
             var sourceBusy = last?.IsSourceBusy(source) == true;
             LastResultText.Text = coordinator.LastResultText();
             var checkLabel = sourceBusy ? UpdateTexts.SourceRetryButton : UpdateTexts.CheckNowButton;
@@ -317,10 +332,12 @@ namespace MIGA_Agent.Views
             try
             {
                 coordinator.SaveGitHubPreference(GitHubPreference.IsChecked == true);
+                Interlocked.Increment(ref preferenceRevision);
                 checkCancellation?.Cancel();
                 downloadCancellation?.Cancel();
                 ClearOffer();
                 RefreshHeader();
+                if (coordinator.CheckGate.IsBusy) SetCheckEnabled(false);
                 StatusText.Text = wasActive ? "Проверка или загрузка отменена после смены источника." : "";
             }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException
@@ -366,7 +383,7 @@ namespace MIGA_Agent.Views
         private async Task RunCheckAsync(bool manual)
         {
             if (installing || restartRequired || closing || coordinator.IsInstallOperationInProgress ||
-                downloadCancellation != null) return;
+                checkCancellation != null || downloadCancellation != null) return;
             if (coordinator.CheckGate.IsBusy)
             {
                 // A background/manual check is already running: stay single-flight and show it.
@@ -380,6 +397,7 @@ namespace MIGA_Agent.Views
             HideErrorActions();
             LastResultText.Text = UpdateTexts.Checking;
             StatusText.Text = "";
+            var revision = preferenceRevision;
             try
             {
                 checkCancellation = new CancellationTokenSource();
@@ -391,11 +409,11 @@ namespace MIGA_Agent.Views
                     if (!windowClosed && !token.IsCancellationRequested && coordinator.CheckGate.IsBusy)
                         LastResultText.Text = message;
                 })));
-                if (windowClosed) return;
+                if (windowClosed || revision != preferenceRevision) return;
                 RefreshHeader();
                 if (result.Status == UpdateCheckStatus.Busy)
                 {
-                    ShowChecking();
+                    if (coordinator.CheckGate.IsBusy) ShowChecking();
                     return;
                 }
                 switch (result.Status)
@@ -420,20 +438,25 @@ namespace MIGA_Agent.Views
             }
             catch (OperationCanceledException)
             {
-                LastResultText.Text = UpdateTexts.SourceCheckCancelled;
+                if (!windowClosed && revision == preferenceRevision)
+                    LastResultText.Text = UpdateTexts.SourceCheckCancelled;
             }
             catch (Exception error)
             {
                 UpdateLog.Error("check failed", error);
-                LastResultText.Text = UpdateTexts.SourceCheckFailed;
+                if (!windowClosed && revision == preferenceRevision)
+                    LastResultText.Text = UpdateTexts.SourceCheckFailed;
             }
             finally
             {
                 checkCancellation?.Dispose();
                 checkCancellation = null;
-                CancelDownloadButton.Content = "Отменить загрузку";
-                CancelDownloadButton.Visibility = Visibility.Collapsed;
-                if (!coordinator.CheckGate.IsBusy) SetCheckEnabled(true);
+                if (!windowClosed && !closing && !installFlowActive && downloadCancellation == null)
+                {
+                    CancelDownloadButton.Content = "Отменить загрузку";
+                    CancelDownloadButton.Visibility = Visibility.Collapsed;
+                    SetCheckEnabled(true);
+                }
             }
         }
 

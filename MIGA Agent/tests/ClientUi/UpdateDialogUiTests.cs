@@ -84,6 +84,7 @@ internal static class UpdateDialogUiTests
             await CancelledCloseKeepsLifetimeAsync(workDirectory, screenshotDirectory, model, Say);
             await RetryDuringProbeRefusedAsync(workDirectory, screenshotDirectory, model, Say);
             await RetryContextChangeRefusedAsync(workDirectory, screenshotDirectory, model, Say);
+            await GitHubPreferenceCancellationAsync(workDirectory, model, Say);
         }
         finally
         {
@@ -91,6 +92,93 @@ internal static class UpdateDialogUiTests
         }
         Say("update dialog regression: PASS (" + lines.Count + " lines)");
         File.WriteAllLines(Path.Combine(logDirectory, "update-dialog.log"), lines);
+    }
+
+    private static async Task GitHubPreferenceCancellationAsync(string workDirectory, MainViewModel model,
+        Action<string> say)
+    {
+        using var authority = new DialogAuthority();
+        var options = NewOptions(Path.Combine(workDirectory, "github-preference-cancellation"), authority);
+        var lastCheckPath = Path.Combine(options.UpdatesRoot, "last-check.json");
+        var store = new FileUpdateStateStore(options, hardenAcl: false, useDpapi: false, useRegistry: false);
+        using var handler = new HeldManifestHandler(authority.Manifest);
+        using var coordinator = new UpdateCoordinator(options, store, handler,
+            new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(lastCheckPath),
+            gitHubHandler: handler);
+        var nextStarted = new TaskCompletionSource<Task<UpdateCheckResult>>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        void StartNext()
+        {
+            if (!handler.Release[1].Task.IsCompleted) return;
+            coordinator.CheckReleased -= StartNext;
+            nextStarted.TrySetResult(coordinator.CheckAsync(CancellationToken.None));
+        }
+        coordinator.CheckReleased += StartNext;
+        var timeout = TimeSpan.FromSeconds(5);
+        var first = coordinator.CheckAsync(CancellationToken.None);
+        await handler.Entered[0].Task.WaitAsync(timeout);
+        var window = await ShowUpdateWindowAsync(model, coordinator);
+        try
+        {
+            var preference = (CheckBox)window.FindName("GitHubPreference");
+            var check = (Button)window.FindName("CheckButton");
+            var change = (Button)window.FindName("ChangeSourceButton");
+            var reset = (Button)window.FindName("ResetSourceButton");
+            var checkedAt = (TextBlock)window.FindName("CheckedText");
+            var lastResult = (TextBlock)window.FindName("LastResultText");
+            var commands = new[] { check, change, reset };
+            void ToggleGitHub()
+            {
+                preference.IsChecked = preference.IsChecked != true;
+                preference.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+
+            if (lastResult.Text != UpdateTexts.Checking || commands.Any(button => button.IsEnabled))
+                throw new Exception("R8: opening the window during a background check must show the busy state");
+            ToggleGitHub();
+            if (checkedAt.Text != "" || lastResult.Text != UpdateTexts.SourceCheckNotRun)
+                throw new Exception("R7: the source block must display the never-checked status once");
+            if (commands.Any(button => button.IsEnabled))
+                throw new Exception("R8: commands must remain disabled until the cancelled check releases its gate");
+
+            handler.Release[0].TrySetResult();
+            if ((await first.WaitAsync(timeout)).Status != UpdateCheckStatus.Busy)
+                throw new Exception("R8: a check superseded by GitHub preference must not complete as a regular outcome");
+            await Drain(window.Dispatcher);
+            if (commands.Any(button => !button.IsEnabled) || lastResult.Text != UpdateTexts.SourceCheckNotRun ||
+                coordinator.CurrentOffer != null || File.Exists(lastCheckPath))
+                throw new Exception("R8: releasing the gate must restore commands and preserve the new source status");
+
+            ToggleGitHub();
+            check.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await handler.Entered[1].Task.WaitAsync(timeout);
+            ToggleGitHub();
+            ToggleGitHub();
+            // Start another check after the gate is released but before the UI processes the
+            // release notification. The next check is held until its disabled state is verified.
+            handler.Release[1].TrySetResult();
+            var next = await nextStarted.Task.WaitAsync(timeout);
+            await handler.Entered[2].Task.WaitAsync(timeout);
+            await Drain(window.Dispatcher);
+            if (commands.Any(button => button.IsEnabled) || File.Exists(lastCheckPath))
+                throw new Exception("R8: the cancelled manual check must leave a newer check in control of the commands");
+
+            handler.Release[2].TrySetResult();
+            if ((await next.WaitAsync(timeout)).Status != UpdateCheckStatus.UpdateAvailable)
+                throw new Exception("R8: the next real check must publish its offer");
+            await Drain(window.Dispatcher);
+            if (commands.Any(button => !button.IsEnabled) ||
+                lastResult.Text == UpdateTexts.SourceCheckNotRun || coordinator.CurrentOffer == null)
+                throw new Exception("R8: the same window must display the next check and restore its commands");
+            say("MIGA-57 R7/R8: статус до первой проверки показан один раз, команды восстановлены после отмены; " +
+                "повторные переключения и параллельная попытка не публикуют старый результат");
+        }
+        finally
+        {
+            coordinator.CheckReleased -= StartNext;
+            window.Close();
+            foreach (var release in handler.Release) release.TrySetResult();
+        }
     }
 
     // ------------------------------------------------------------------------------------
@@ -1643,6 +1731,26 @@ internal static class UpdateDialogUiTests
     }
 
     private sealed record DialogState(Window Dialog, Button Cancel, Button Accept, string Text);
+
+    private sealed class HeldManifestHandler(byte[] manifest) : HttpMessageHandler
+    {
+        private int count;
+        public TaskCompletionSource[] Entered { get; } = NewSignals();
+        public TaskCompletionSource[] Release { get; } = NewSignals();
+
+        private static TaskCompletionSource[] NewSignals() =>
+            Enumerable.Range(0, 3).Select(_ => new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var index = Interlocked.Increment(ref count) - 1;
+            Entered[index].TrySetResult();
+            await Release[index].Task.ConfigureAwait(false);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) };
+        }
+    }
 
     private sealed class CountingHandler(byte[] manifest, byte[]? artifactBytes = null) : HttpMessageHandler
     {

@@ -117,6 +117,9 @@ namespace MIGA_Agent.Updater
         /// <summary>Raised after every completed check (including Busy-free results).</summary>
         public event Action<UpdateCheckResult>? CheckFinished;
 
+        /// <summary>Raised after releasing the check gate, including on cancellation.</summary>
+        internal event Action? CheckReleased;
+
         /// <summary>Raised when the verified in-memory proposal appears, changes or is withdrawn.</summary>
         public event Action? OfferChanged;
 
@@ -370,6 +373,18 @@ namespace MIGA_Agent.Updater
             finally
             {
                 CheckGate.End();
+                var handlers = CheckReleased;
+                if (handlers != null)
+                {
+                    foreach (Action handler in handlers.GetInvocationList())
+                    {
+                        try { handler(); }
+                        catch (Exception error)
+                        {
+                            UpdateLog.Warn("check-released subscriber failed: " + Describe(error));
+                        }
+                    }
+                }
             }
         }
 
