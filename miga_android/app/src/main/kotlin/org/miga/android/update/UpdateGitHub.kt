@@ -5,12 +5,16 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -55,6 +59,7 @@ internal class UpdateGitHub(
         private const val REQUEST_TIMEOUT_MS = 5_000
         private const val CHECK_BUDGET_MS = 15_000L
         private const val DOWNLOAD_BUDGET_MS = 180_000L
+        private val retryablePackageStatuses = setOf(404, 408, 410, 429, 500, 502, 503, 504)
         private val segment = Regex("[A-Za-z0-9][A-Za-z0-9._+~-]{0,179}")
         private val storagePath = Regex("/github-production-release-asset(?:-[a-z0-9]+)?/[0-9]+/[a-fA-F0-9-]{36}")
         private val storageHosts = setOf("release-assets.githubusercontent.com", "objects.githubusercontent.com")
@@ -75,8 +80,20 @@ internal class UpdateGitHub(
                 release.sha256 == site.sha256
     }
 
-    suspend fun catalog(channel: String): GitHubCatalog = withTimeoutOrNull(CHECK_BUDGET_MS) {
-        val releases = mutableListOf<Pair<GitHubRelease, GitHubAsset>>()
+    suspend fun catalog(channel: String, budgetMs: Long = CHECK_BUDGET_MS): GitHubCatalog {
+        val manifests = arrayOfNulls<GitHubManifest>(MAX_MANIFESTS)
+        val catalog = withTimeoutOrNull(budgetMs) { collectCatalog(channel, manifests) }
+        currentCoroutineContext().ensureActive()
+        if (catalog != null) return catalog
+        val completed = manifests.filterNotNull()
+        if (completed.isEmpty()) throw GitHubUnavailable("Истекло время проверки GitHub.")
+        return GitHubCatalog(completed, incomplete = true)
+    }
+
+    private suspend fun collectCatalog(
+        channel: String, manifests: Array<GitHubManifest?>,
+    ): GitHubCatalog = coroutineScope {
+        val requests = mutableListOf<Job>()
         val releaseIds = mutableSetOf<Long>()
         var incomplete = false
         var windowLimited = false
@@ -89,7 +106,7 @@ internal class UpdateGitHub(
                     list to response.getHeaderField("Link").orEmpty().contains("rel=\"next\"")
                 }
             } catch (unavailable: GitHubUnavailable) {
-                if (releases.isEmpty()) throw unavailable
+                if (requests.isEmpty()) throw unavailable
                 incomplete = true
                 break
             }
@@ -108,8 +125,18 @@ internal class UpdateGitHub(
                     incomplete = true
                     continue
                 }
-                releases += release to manifest
-                if (releases.size == MAX_MANIFESTS) {
+                val slot = requests.size
+                requests += launch {
+                    try {
+                        val body = request(manifest.url, asset = true) { response, read ->
+                            readLimited(response.inputStream, UpdateManifestParser.MAX_ENVELOPE_BYTES, read)
+                        }
+                        if (body.isNotEmpty()) manifests[slot] = GitHubManifest(release, body)
+                    } catch (_: GitHubUnavailable) {
+                        // An unavailable manifest leaves this catalog entry incomplete.
+                    }
+                }
+                if (requests.size == MAX_MANIFESTS) {
                     windowLimited = index + 1 < entries.length() || hasNext
                     break@scan
                 }
@@ -117,22 +144,10 @@ internal class UpdateGitHub(
             if (!hasNext) break
             if (page == MAX_PAGES) windowLimited = true
         }
-        val results = coroutineScope {
-            releases.map { (release, manifest) ->
-                async {
-                    try {
-                        val body = request(manifest.url, asset = true) { response, read ->
-                            readLimited(response.inputStream, UpdateManifestParser.MAX_ENVELOPE_BYTES, read)
-                        }
-                        if (body.isEmpty()) null else GitHubManifest(release, body)
-                    } catch (_: GitHubUnavailable) {
-                        null
-                    }
-                }
-            }.awaitAll()
-        }
-        GitHubCatalog(results.filterNotNull(), incomplete || results.any { it == null }, windowLimited)
-    } ?: throw GitHubUnavailable("Истекло время проверки GitHub.")
+        requests.joinAll()
+        val completed = manifests.filterNotNull()
+        GitHubCatalog(completed, incomplete || completed.size != requests.size, windowLimited)
+    }
 
     private fun parseRelease(item: JSONObject): GitHubRelease {
         val id = item.optLong("id", 0)
@@ -213,7 +228,9 @@ internal class UpdateGitHub(
                             continue
                         }
                         if (code != HttpURLConnection.HTTP_OK) {
-                            if (!packageFile || code == 404 || code == 410) throw GitHubUnavailable("GitHub недоступен (HTTP $code).")
+                            if (!packageFile || code in retryablePackageStatuses) {
+                                throw GitHubUnavailable("GitHub недоступен (HTTP $code).")
+                            }
                             throw UpdateException(UpdateCodes.SOURCE_UNREACHABLE, "GitHub HTTP $code", httpStatus = code)
                         }
                         val value = consume(response, ::check)
@@ -226,10 +243,12 @@ internal class UpdateGitHub(
                 }
             } catch (error: Exception) {
                 if (result.isActive) {
-                    val failure = when (error) {
-                        is SSLException -> UpdateException(UpdateCodes.TLS, "GitHub TLS validation failed")
-                        is GitHubUnavailable, is UpdateException -> error
-                        is IOException -> GitHubUnavailable("Соединение с GitHub прервалось.")
+                    val failure = when {
+                        error is GitHubUnavailable || error is UpdateException -> error
+                        generateSequence<Throwable>(error) { it.cause }.any {
+                            it is SSLException || it is CertificateException
+                        } -> UpdateException(UpdateCodes.TLS, "GitHub TLS validation failed")
+                        error is IOException -> GitHubUnavailable("Соединение с GitHub прервалось.")
                         else -> error
                     }
                     result.resumeWithException(failure)
@@ -257,6 +276,29 @@ internal class UpdateGitHub(
 
 
 internal object GitHubSelection {
+    fun eligible(
+        candidates: List<Pair<GitHubManifest, AuthenticManifest>>, verifier: UpdateVerifier, stored: StoredUpdateState,
+    ): List<Pair<GitHubManifest, AuthenticManifest>> {
+        val eligible = candidates.filter { it.second.payload.sequence >= stored.sequence }
+        if (eligible.isEmpty()) {
+            for ((_, authentic) in candidates) {
+                verifier.verifySignerAuthority(authentic, stored)
+                val payload = authentic.payload
+                val revokesOffer = payload.android?.let { release ->
+                    UpdateStateRules.isReleaseRevoked(payload.revokedReleases.toSet(), release.versionCode, release.versionName)
+                } == true
+                // A stale offer can lead to the site check. A stale catalog carrying unresolved
+                // revocation data must still stop the check without advancing its saved sequence.
+                if (payload.revoked || revokesOffer || payload.revocationSequence > stored.revocationSequence ||
+                    !stored.revokedKeys.containsAll(payload.revokedKeys) ||
+                    !stored.revokedReleases.containsAll(payload.revokedReleases)) {
+                    updateFailure(UpdateCodes.REVOKED, "stale GitHub catalog carries a revocation")
+                }
+            }
+        }
+        return eligible
+    }
+
     /** Historical expired releases are expected in a catalog containing a current newer signed release. */
     fun authenticated(
         catalog: GitHubCatalog, verifier: UpdateVerifier, now: Long,

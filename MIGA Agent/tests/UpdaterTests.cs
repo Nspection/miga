@@ -2635,8 +2635,10 @@ internal static partial class UpdaterTests
                    tickInterval: TimeSpan.FromMilliseconds(20), recoveryDelay: TimeSpan.FromMilliseconds(100)))
         {
             busyScheduler.Start();
-            Check(SpinWait.SpinUntil(() => busyAtHandler.Calls == 1 && busyScheduler.Planner.LastWasNetworkFailure, 8000),
-                "the startup network failure is observed before the Busy coincidence test");
+            // The result is published before the coordinator releases the gate.
+            Check(SpinWait.SpinUntil(() => busyAtHandler.Calls == 1 && busyScheduler.Planner.LastWasNetworkFailure &&
+                  !busyAtCoordinator.CheckGate.IsBusy, 8000),
+                "the startup network failure is observed and the gate released before the Busy coincidence test");
             var failedAt = busyAtNow;
             Check(busyScheduler.Planner.RetryAt == failedAt.AddMinutes(1),
                 "the ordinary retry is due one minute after the first failure");
@@ -3080,9 +3082,10 @@ internal static partial class UpdaterTests
             using var mcScheduler = new UpdateCheckScheduler(mcCoordinator, () => mcNow, () => true,
                 TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100));
             mcScheduler.Start();
-            Check(SpinWait.SpinUntil(() => mcEvents == 1 && mcScheduler.CompletedOutcomes == 1, 8000) &&
+            Check(SpinWait.SpinUntil(() => mcEvents == 1 && mcScheduler.CompletedOutcomes == 1 &&
+                  !mcCoordinator.CheckGate.IsBusy, 8000) &&
                   mcHandler.Calls == 1 && mcScheduler.Planner.RetryAt == mcNow.AddHours(24),
-                "after UPD_INTERNAL the automatic retry is deferred by 24 h");
+                "after UPD_INTERNAL the automatic retry is deferred by 24 h and the check has released the gate");
             var failedAt = mcNow;
             mcNow = failedAt.AddMinutes(5);
             mcHandler.Data = fixture.Manifest();

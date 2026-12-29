@@ -357,7 +357,10 @@ namespace MIGA_Agent.Updater
                             read = await input.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
                         }
                         catch (Exception error) when (openPackage != null && received < candidate.Artifact.Size &&
-                            GitHubUpdates.IsTransferInterrupted(error) && !timeout.IsCancellationRequested)
+                            !cancellationToken.IsCancellationRequested &&
+                            (GitHubUpdates.IsTransferInterrupted(error) ||
+                             error is OperationCanceledException { InnerException: TimeoutException } ||
+                             (timeout.IsCancellationRequested && error is OperationCanceledException or ObjectDisposedException)))
                         {
                             throw GitHubUpdates.AssetUnavailable("connection interrupted during package download");
                         }

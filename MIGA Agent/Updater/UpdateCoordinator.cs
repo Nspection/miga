@@ -520,6 +520,15 @@ namespace MIGA_Agent.Updater
                 Verifier.RecordRevocation(signed);
                 UpdateCandidate verified;
                 try { verified = Verifier.VerifyPolicy(signed, installed); }
+                catch (UpdateFailure failure) when (failure.WireCode == "UPD_SEQUENCE" &&
+                    !signed.Payload.Revoked &&
+                    !signed.Payload.RevokedReleases.Contains(signed.Payload.Windows?.ProductVersion ?? "", StringComparer.Ordinal))
+                {
+                    // An already accepted site manifest can be newer than the whole GitHub window.
+                    // The site must independently pass verification against the same saved sequence.
+                    UpdateLog.Info($"GitHub offer below saved sequence: {failure.Message}");
+                    return null;
+                }
                 catch (UpdateFailure failure) when (IsNoUpdate(failure))
                 {
                     checkedCurrent = true;

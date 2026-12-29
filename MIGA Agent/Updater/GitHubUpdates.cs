@@ -176,7 +176,18 @@ internal sealed class GitHubUpdates : IDisposable
 
     internal async Task<HttpResponseMessage> OpenPackageAsync(GitHubAsset asset, CancellationToken token)
     {
-        var response = await OpenAssetAsync(asset, true, token).ConfigureAwait(false);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(options.FetchTimeout);
+        HttpResponseMessage response;
+        try
+        {
+            response = await OpenAssetAsync(asset, true, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (!token.IsCancellationRequested &&
+            (timeout.IsCancellationRequested || error.InnerException is TimeoutException))
+        {
+            throw AssetUnavailable("package response timed out");
+        }
         try
         {
             EnsureStatus(response, package: true, catalog: false);
@@ -247,7 +258,7 @@ internal sealed class GitHubUpdates : IDisposable
     {
         if (response.StatusCode == HttpStatusCode.OK) return;
         var reason = $"HTTP {(int)response.StatusCode}";
-        if (package && response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+        if (package && (int)response.StatusCode is 404 or 408 or 410 or 429 or 500 or 502 or 503 or 504)
             throw AssetUnavailable(reason);
         if ((int)response.StatusCode is >= 300 and < 400) throw Invalid("unexpected redirect");
         if (package) throw new UpdateFailure("UPD_FETCH", UpdateTexts.Network, "GitHub package " + reason);
@@ -256,7 +267,8 @@ internal sealed class GitHubUpdates : IDisposable
 
     internal static bool IsTransferInterrupted(Exception error) =>
         error is HttpIOException { HttpRequestError: HttpRequestError.ResponseEnded or HttpRequestError.ConnectionError } ||
-        error is HttpRequestException { HttpRequestError: HttpRequestError.ResponseEnded or HttpRequestError.ConnectionError } ||
+        error is HttpRequestException { HttpRequestError: HttpRequestError.ResponseEnded or HttpRequestError.ConnectionError
+            or HttpRequestError.NameResolutionError } ||
         error is IOException { InnerException: System.Net.Sockets.SocketException } ||
         error is System.Net.Sockets.SocketException;
 

@@ -840,12 +840,12 @@ internal class UpdateCoordinator(
                     val candidates = withContext(Dispatchers.Default) {
                         GitHubSelection.authenticated(catalog, checkVerifier, now)
                     }
-                    val offered = checks.serialized {
+                    val siteCheckStatus = checks.serialized {
                         requirePolicy(source, generation)
                         val stored = stateStore.readState(source.channel)
-                        val eligible = candidates.filter { it.second.payload.sequence >= stored.sequence }
+                        val eligible = GitHubSelection.eligible(candidates, checkVerifier, stored)
                         if (eligible.isEmpty() && candidates.isNotEmpty()) {
-                            updateFailure(UpdateCodes.SEQUENCE, "GitHub manifests are older than the saved sequence")
+                            return@serialized "GitHub: манифесты устарели." to true
                         }
                         for ((manifest, authentic) in eligible) {
                             val gate = try {
@@ -858,14 +858,13 @@ internal class UpdateCoordinator(
                             githubAsset = manifest.release.asset(filename)
                             acceptCheck(source, checkVerifier, manifest.bytes, installed, now, gate,
                                 UpdateDelivery.GITHUB, manifest.release.id)
-                            return@serialized true
+                            return@serialized null
                         }
-                        false
+                        if (catalog.incomplete) "GitHub: не удалось завершить проверку." to true
+                        else if (catalog.windowLimited) UpdateSourceTexts.GITHUB_WINDOW_NO_UPDATE to false
+                        else "GitHub: подходящих обновлений нет." to false
                     }
-                    if (offered) return UpdateCheckOutcome.SUCCESS
-                    if (catalog.incomplete) "GitHub: не удалось завершить проверку." to true
-                    else if (catalog.windowLimited) UpdateSourceTexts.GITHUB_WINDOW_NO_UPDATE to false
-                    else "GitHub: подходящих обновлений нет." to false
+                    siteCheckStatus ?: return UpdateCheckOutcome.SUCCESS
                 } catch (unavailable: GitHubUnavailable) {
                     Log.i(TAG, "GitHub check unavailable: ${unavailable.message}")
                     "GitHub: недоступен." to true

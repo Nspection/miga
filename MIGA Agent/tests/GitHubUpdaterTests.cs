@@ -411,8 +411,199 @@ internal static partial class UpdaterTests
                 "stable skips prerelease and draft");
         }
 
-        Console.WriteLine("MIGA-56 Windows GitHub policy, catalog, cache and network checks passed");
+        await RunGitHubPackageFailoverTestsAsync(fixture, bytes);
+        await RunSiteRetryAfterFallbackTestsAsync(fixture, bytes);
+        Console.WriteLine("Windows GitHub policy, catalog, cache, package failover and persisted sequence checks passed");
     }
+
+    private static async Task RunGitHubPackageFailoverTestsAsync(Fixture fixture, byte[] bytes)
+    {
+        var manifest = fixture.Manifest(sequence: 100, packageBytes: bytes);
+        async Task<HttpResponseMessage> DelayHeaders(CancellationToken token)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException("the package request must have a deadline");
+        }
+        Task<HttpResponseMessage> TimeoutBody(CancellationToken _)
+        {
+            var response = Body(new InterruptedStream(bytes,
+                new OperationCanceledException("read timed out", new TimeoutException())));
+            response.Content.Headers.ContentLength = bytes.Length;
+            return Task.FromResult(response);
+        }
+
+        var unavailable = new (string Name, bool Redirect, Func<CancellationToken, Task<HttpResponseMessage>> Respond)[]
+        {
+            ("GitHub 503", false, _ => Task.FromResult(Status(HttpStatusCode.ServiceUnavailable))),
+            ("CDN 503", true, _ => Task.FromResult(Status(HttpStatusCode.ServiceUnavailable))),
+            ("408", false, _ => Task.FromResult(Status(HttpStatusCode.RequestTimeout))),
+            ("429", true, _ => Task.FromResult(Status(HttpStatusCode.TooManyRequests))),
+            ("500", false, _ => Task.FromResult(Status(HttpStatusCode.InternalServerError))),
+            ("502", true, _ => Task.FromResult(Status(HttpStatusCode.BadGateway))),
+            ("504", true, _ => Task.FromResult(Status(HttpStatusCode.GatewayTimeout))),
+            ("DNS failure", false, _ => throw new HttpRequestException(HttpRequestError.NameResolutionError)),
+            ("connection failure", true, _ => throw new HttpRequestException(HttpRequestError.ConnectionError)),
+            ("header deadline", true, DelayHeaders),
+            ("body timeout", true, TimeoutBody)
+        };
+        foreach (var (name, redirect, respond) in unavailable)
+        {
+            var github = PackageProbe(manifest, redirect, respond);
+            var site = new ProbeHandler((url, _) => Ok(url.AbsolutePath.EndsWith("/manifest.json") ? manifest : bytes));
+            var options = fixture.Options(fixture.NewRoot(), fetchTimeout: TimeSpan.FromSeconds(2));
+            using var client = new UpdateCoordinator(options, fixture.Store(options), site, new InMemoryUpdateSourceStore(),
+                gitHubHandler: github);
+            var selected = (await client.CheckAsync(default)).Candidate!;
+            var result = await client.DownloadAsync(selected, null, default).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(result.DownloadedFrom == UpdateDeliverySource.Site && File.ReadAllBytes(result.Path).SequenceEqual(bytes) &&
+                  github.Requests.Count == (redirect ? 4 : 3) && site.Requests.Count == 2 &&
+                  Directory.GetFiles(options.UpdatesRoot, "*.msi", SearchOption.AllDirectories).Length == 1 &&
+                  !File.Exists(result.Path + ".partial"),
+                $"{name}: one independent site manifest, one site package and no partial file");
+        }
+
+        foreach (var (code, respond) in new (string, Func<CancellationToken, Task<HttpResponseMessage>>)[]
+                 {
+                     ("UPD_TLS", _ => throw new HttpRequestException(HttpRequestError.SecureConnectionError)),
+                     ("UPD_FETCH", _ => Task.FromResult(Status(HttpStatusCode.Forbidden)))
+                 })
+        {
+            var options = fixture.Options(fixture.NewRoot());
+            var site = new ProbeHandler((_, _) => throw new Exception("permanent or trust failure cannot contact the site"));
+            using var client = new UpdateCoordinator(options, fixture.Store(options), site, new InMemoryUpdateSourceStore(),
+                gitHubHandler: PackageProbe(manifest, redirect: true, respond));
+            var selected = (await client.CheckAsync(default)).Candidate!;
+            await ExpectFailure(code, () => client.DownloadAsync(selected, null, default));
+            Check(site.Requests.IsEmpty, $"{code}: failed closed without checking the site");
+        }
+
+        var packageStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = PackageProbe(manifest, redirect: true, token =>
+        {
+            packageStarted.TrySetResult();
+            return DelayHeaders(token);
+        });
+        var cancelledOptions = fixture.Options(fixture.NewRoot());
+        var untouched = new ProbeHandler((_, _) => throw new Exception("user cancellation cannot contact the site"));
+        using var cancelledClient = new UpdateCoordinator(cancelledOptions, fixture.Store(cancelledOptions), untouched,
+            new InMemoryUpdateSourceStore(), gitHubHandler: pending);
+        using var cancel = new CancellationTokenSource();
+        var offer = (await cancelledClient.CheckAsync(default)).Candidate!;
+        var operation = cancelledClient.DownloadAsync(offer, null, cancel.Token);
+        await packageStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancel.Cancel();
+        try
+        {
+            _ = await operation.WaitAsync(TimeSpan.FromSeconds(5));
+            throw new Exception("cancelled download returned a package");
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        Check(untouched.Requests.IsEmpty, "user cancellation remains distinct from the package deadline");
+        Console.WriteLine("MIGA-57 R1 Windows: 11 transient package failures, TLS, HTTP 403 and cancellation passed");
+    }
+
+    private static async Task RunSiteRetryAfterFallbackTestsAsync(Fixture fixture, byte[] bytes)
+    {
+        var githubManifest = fixture.Manifest(sequence: 100, packageBytes: bytes);
+        var siteManifest = fixture.Manifest(sequence: 101, packageBytes: bytes);
+        var options = fixture.Options(fixture.NewRoot());
+        var preferences = new InMemoryUpdateSourceStore();
+        using (var client = Open(siteManifest, out _, out _))
+        {
+            var initial = (await client.CheckAsync(default)).Candidate!;
+            Check(initial.Payload.Sequence == 100 && initial.FoundAt == UpdateDeliverySource.GitHub,
+                "GitHub initializes the offer before the site fallback");
+            var package = await client.DownloadAsync(initial, null, default);
+            var authorization = package.Authorization!;
+            Check(authorization.Payload.Sequence == 101 && package.DownloadedFrom == UpdateDeliverySource.Site,
+                "an identical package is authorized by the newer site manifest");
+            client.RevalidateFallback(initial, authorization, default);
+            // This test uses fixture bytes in place of an MSI. Record the sequence that
+            // VerifyDownloadedPackage persists after the MSI identity check, then omit installation.
+            client.Verifier.Record(authorization);
+            var checkedAgain = await client.CheckAsync(default);
+            Check(checkedAgain.Candidate?.Payload.Sequence == 101 && checkedAgain.Candidate.FoundAt == UpdateDeliverySource.Site,
+                "the updater can reoffer the same package after cancellation");
+        }
+
+        using (var restarted = Open(siteManifest, out var github, out var site))
+        {
+            var result = await restarted.CheckAsync(default);
+            var retry = result.Candidate!;
+            Check(restarted.CurrentSource.PreferGitHub && retry.FoundAt == UpdateDeliverySource.Site &&
+                  retry.Payload.Sequence == 101 && github.Requests.Count == 2 && site.Requests.Count == 1,
+                "a reopened coordinator checks GitHub first and retries the site at the persisted sequence");
+            var cached = await restarted.DownloadAsync(retry, null, default, allowNetworkDownload: false);
+            Check(cached.DownloadedFrom == UpdateDeliverySource.Site && site.Requests.Count == 1 &&
+                  restarted.Store.Read("qa")?.Sequence == 101, "the retry reuses one verified site MSI");
+        }
+
+        var invalidSignature = fixture.EnvelopeWithOriginalSignatureFor(
+            Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(fixture.PayloadBytes()).Replace("1.3.36", "1.3.37")));
+        foreach (var (siteResponse, wireCode) in new[]
+                 {
+                     (githubManifest, "UPD_SEQUENCE"),
+                     (fixture.Manifest(sequence: 101, packageBytes: [1, 2, 3]), "UPD_SEQUENCE_CONFLICT"),
+                     (invalidSignature, "UPD_SIG_INVALID"),
+                     (fixture.Manifest(sequence: 102, packageBytes: bytes, revoked: true), "UPD_REVOKED")
+                 })
+        {
+            using var reopened = Open(siteResponse, out var github, out var site);
+            var result = await reopened.CheckAsync(default);
+            Check(result.Failure?.WireCode == wireCode && result.Candidate == null &&
+                  github.Requests.Count == 2 && site.Requests.Count == 1 && reopened.Store.Read("qa")?.Sequence == 101,
+                $"site {wireCode} cannot authorize a package or change the saved sequence");
+        }
+
+        foreach (var (githubResponse, wireCode) in new[]
+                 {
+                     (invalidSignature, "UPD_SIG_INVALID"),
+                     (fixture.Manifest(sequence: 101, packageBytes: [1, 2, 3]), "UPD_SEQUENCE_CONFLICT"),
+                     (fixture.Manifest(sequence: 100, packageBytes: bytes, revoked: true), "UPD_SEQUENCE")
+                 })
+        {
+            using var reopened = Open(siteManifest, out _, out var site, githubResponse);
+            var result = await reopened.CheckAsync(default);
+            Check(result.Failure?.WireCode == wireCode && result.Candidate == null && site.Requests.IsEmpty,
+                $"GitHub {wireCode} stops the check before contacting the site");
+        }
+
+        var revokedRelease = fixture.Manifest(sequence: 102, packageBytes: bytes, revokedReleases: ["1.3.36"],
+            revocationSequence: 1);
+        using (var reopened = Open(revokedRelease, out _, out var site))
+        {
+            var result = await reopened.CheckAsync(default);
+            Check(result.Failure?.WireCode == "UPD_REVOKED_OFFERED" && result.Candidate == null &&
+                  site.Requests.Count == 1 && reopened.Store.Read("qa")?.Sequence == 101,
+                "the site records an authenticated revocation and refuses the withdrawn package");
+            Check(reopened.Store.Read("qa")?.RevokedReleases?.Contains("1.3.36") == true,
+                "the next check cannot forget the authenticated revocation");
+        }
+        Console.WriteLine("MIGA-57 R2 Windows: persisted site retry, cache reuse, sequence, signature and revocation passed");
+
+        UpdateCoordinator Open(byte[] siteResponse, out ProbeHandler github, out ProbeHandler site, byte[]? githubResponse = null)
+        {
+            github = PackageProbe(githubResponse ?? githubManifest, redirect: false,
+                _ => Task.FromResult(Status(HttpStatusCode.ServiceUnavailable)));
+            site = new ProbeHandler((url, _) => Ok(url.AbsolutePath.EndsWith("/manifest.json") ? siteResponse : bytes));
+            return new UpdateCoordinator(options, fixture.Store(options), site, preferences, gitHubHandler: github);
+        }
+    }
+
+    private static ProbeHandler PackageProbe(byte[] manifest, bool redirect,
+        Func<CancellationToken, Task<HttpResponseMessage>> respond) => new((url, token) =>
+    {
+        if (url.Host == "api.github.com") return Task.FromResult(Json(new[] { Release(1, "qa") }));
+        if (url.AbsolutePath.EndsWith("/manifest.json")) return Task.FromResult(Ok(manifest));
+        if (redirect && url.Host == "github.com")
+        {
+            var response = Status(HttpStatusCode.Found);
+            response.Headers.Location = new Uri(
+                "https://release-assets.githubusercontent.com/github-production-release-asset-2/file");
+            return Task.FromResult(response);
+        }
+        return respond(token);
+    }, delayed: true);
 
     public static void RunGitHubRegistryTest()
     {
@@ -534,11 +725,11 @@ internal static partial class UpdaterTests
         public override bool CanSeek => false;
     }
 
-    private sealed class InterruptedStream(byte[] bytes) : MemoryStream(bytes[..8])
+    private sealed class InterruptedStream(byte[] bytes, Exception? failure = null) : MemoryStream(bytes[..8])
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
             Position < Length ? base.ReadAsync(buffer, cancellationToken) :
-                ValueTask.FromException<int>(new HttpIOException(HttpRequestError.ResponseEnded));
+                ValueTask.FromException<int>(failure ?? new HttpIOException(HttpRequestError.ResponseEnded));
     }
 
     private sealed class ProbeHandler : HttpMessageHandler

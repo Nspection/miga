@@ -7,11 +7,16 @@ import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -148,6 +153,138 @@ class UpdateGitHubTest {
         assertFalse(catalog.windowLimited)
     }
 
+    @Test fun commonDeadlineKeepsVerifiedManifestAndDisconnectsUnfinishedRequest() = runBlocking {
+        val first = JSONArray(listOf(release(2))).toString().toByteArray()
+        val second = JSONArray(listOf(release(3))).toString().toByteArray()
+        val signed = ManifestFixture().build()
+        val disconnected = CountDownLatch(1)
+        val stalled = CountDownLatch(1)
+        val github = UpdateGitHub { uri ->
+            when {
+                uri.query?.endsWith("page=1") == true -> {
+                    Thread.sleep(75)
+                    fixture(first, headers = mapOf("Link" to "rel=\"next\""))(uri)
+                }
+                uri.query?.endsWith("page=2") == true -> {
+                    Thread.sleep(75)
+                    fixture(second)(uri)
+                }
+                uri.path.contains("unrelated-tag-3") -> fixture(signed)(uri)
+                else -> object : Response(uri, byteArrayOf(), 200, emptyMap()) {
+                    override fun getResponseCode(): Int {
+                        stalled.countDown()
+                        check(disconnected.await(5, TimeUnit.SECONDS))
+                        return 200
+                    }
+                    override fun disconnect() { disconnected.countDown() }
+                }
+            }
+        }
+        val result = github.catalog("qa", budgetMs = 1_000)
+        assertTrue(result.incomplete)
+        assertEquals(0L, stalled.count)
+        assertTrue(withContext(Dispatchers.IO) { disconnected.await(5, TimeUnit.SECONDS) })
+        val verifier = verifierForTests()
+        val (candidate, authentic) = GitHubSelection.authenticated(result, verifier, UpdateFixture.NOW).single()
+        assertEquals(3L, candidate.release.id)
+        val offer = verifier.verifyPolicy(authentic, UpdateFixture.installed(), StoredUpdateState())
+        assertNotNull(candidate.release.asset(offer.release.url.substringAfterLast('/')))
+    }
+
+    @Test fun stalledSecondPageDoesNotHoldUpManifestFromFirstPage() = runBlocking {
+        val listing = JSONArray(listOf(release(3))).toString().toByteArray()
+        val signed = ManifestFixture().build()
+        val disconnected = CountDownLatch(1)
+        val github = UpdateGitHub { uri ->
+            when {
+                uri.query?.endsWith("page=1") == true -> fixture(listing, headers = mapOf("Link" to "rel=\"next\""))(uri)
+                uri.host == "api.github.com" -> object : Response(uri, byteArrayOf(), 200, emptyMap()) {
+                    override fun getResponseCode(): Int {
+                        check(disconnected.await(5, TimeUnit.SECONDS))
+                        return 200
+                    }
+                    override fun disconnect() { disconnected.countDown() }
+                }
+                else -> fixture(signed)(uri)
+            }
+        }
+        val result = github.catalog("qa", budgetMs = 1_000)
+        assertTrue(result.incomplete)
+        assertEquals(3L, result.manifests.single().release.id)
+        assertTrue(withContext(Dispatchers.IO) { disconnected.await(5, TimeUnit.SECONDS) })
+    }
+
+    @Test fun manifestTransportTrustErrorStillAbortsPartialCatalog() = runBlocking {
+        val listing = JSONArray(listOf(release(3), release(2))).toString().toByteArray()
+        val good = ManifestFixture().build()
+        val github = UpdateGitHub { uri ->
+            when {
+                uri.host == "api.github.com" -> fixture(listing)(uri)
+                uri.path.contains("unrelated-tag-3") -> fixture(good)(uri)
+                else -> throw SSLHandshakeException("fixture TLS failure")
+            }
+        }
+        val error = runCatching { github.catalog("qa") }.exceptionOrNull()
+        assertEquals(UpdateCodes.TLS, (error as? UpdateException)?.code)
+    }
+
+    @Test fun staleGithubCatalogLeavesRetryAndFreshSiteOffersSubjectToCurrentPolicy() {
+        val verifier = verifierForTests()
+        val github100 = ManifestFixture(sequence = 100)
+        val site101 = ManifestFixture(sequence = 101).build()
+        val site102 = ManifestFixture(sequence = 102).build()
+        val accepted = verifier.verifyAuthentic(site101, UpdateFixture.NOW)
+        val stored = StoredUpdateState(sequence = 101, keyId = UpdateFixture.KEY_ID,
+            manifestSha256 = accepted.manifestSha256)
+        fun catalog(bytes: ByteArray) = GitHubCatalog(
+            listOf(GitHubManifest(GitHubRelease(1, emptyList()), bytes)), incomplete = false,
+        )
+        val candidates = GitHubSelection.authenticated(catalog(github100.build()), verifier, UpdateFixture.NOW)
+        assertTrue(GitHubSelection.eligible(candidates, verifier, stored).isEmpty())
+        val original = verifier.verifyPolicy(candidates.single().second, UpdateFixture.installed(), StoredUpdateState())
+        val retry = verifier.verify(site101, UpdateFixture.installed(), stored, UpdateFixture.NOW)
+        assertTrue(retry.retry)
+        assertTrue(UpdateGitHub.exactArtifact(original.release, retry.release))
+        assertEquals(102L, verifier.verify(site102, UpdateFixture.installed(), stored, UpdateFixture.NOW).payload.sequence)
+        fun reject(expected: String, bytes: ByteArray, state: StoredUpdateState = stored) {
+            val error = runCatching {
+                verifier.verify(bytes, UpdateFixture.installed(), state, UpdateFixture.NOW)
+            }.exceptionOrNull()
+            assertEquals(expected, (error as? UpdateException)?.code)
+        }
+        reject(UpdateCodes.SEQUENCE, github100.build())
+        reject(UpdateCodes.SEQUENCE_CONFLICT, ManifestFixture(sequence = 101, versionCode = 26).build())
+        reject(UpdateCodes.KEY_REVOKED, site101, stored.copy(revokedKeys = setOf(UpdateFixture.KEY_ID)))
+        reject(UpdateCodes.REVOKED_OFFERED, site101, stored.copy(revokedReleases = setOf("25")))
+        reject(UpdateCodes.REVOKED, site101, stored.copy(pauseSequence = 101))
+        reject(UpdateCodes.SIG_INVALID, ManifestFixture(sequence = 102).envelope(keyPair = UpdateFixture.rotationKeyPair))
+        val badGitHub = catalog(github100.envelope(keyPair = UpdateFixture.rotationKeyPair))
+        assertEquals(UpdateCodes.SIG_INVALID, (runCatching {
+            GitHubSelection.authenticated(badGitHub, verifier, UpdateFixture.NOW)
+        }.exceptionOrNull() as? UpdateException)?.code)
+        assertEquals(UpdateCodes.KEY_REVOKED, (runCatching {
+            GitHubSelection.eligible(candidates, verifier, stored.copy(revokedKeys = setOf(UpdateFixture.KEY_ID)))
+        }.exceptionOrNull() as? UpdateException)?.code)
+    }
+
+    @Test fun staleCatalogWithSignedPauseOrUnresolvedRevocationBlocksSiteCheck() {
+        val verifier = verifierForTests()
+        val stored = StoredUpdateState(sequence = 101, revocationSequence = 2, revokedReleases = setOf("25"))
+        val releases = listOf(
+            ManifestFixture(sequence = 100, revoked = true, includeAndroid = false),
+            ManifestFixture(sequence = 100, revocationSequence = 3),
+            ManifestFixture(sequence = 100, revocationSequence = 2, revokedKeys = listOf(UpdateFixture.ROTATION_KEY_ID)),
+            ManifestFixture(sequence = 100, revocationSequence = 2, revokedReleases = listOf("24")),
+            ManifestFixture(sequence = 100, revocationSequence = 2, revokedReleases = listOf("25")),
+        )
+        for (release in releases) {
+            val catalog = GitHubCatalog(listOf(GitHubManifest(GitHubRelease(1, emptyList()), release.build())), false)
+            val candidates = GitHubSelection.authenticated(catalog, verifier, UpdateFixture.NOW)
+            val error = runCatching { GitHubSelection.eligible(candidates, verifier, stored) }.exceptionOrNull()
+            assertEquals(UpdateCodes.REVOKED, (error as? UpdateException)?.code)
+        }
+    }
+
     @Test fun fallbackSignalsAreDistinctFromTrustFailures() = runBlocking {
         for (status in listOf(403, 404, 429)) {
             assertTrue(runCatching { UpdateGitHub(fixture(status = status)).catalog("qa") }
@@ -236,6 +373,39 @@ class UpdateGitHubTest {
         assertFalse(UpdateGitHub.exactArtifact(release, release.copy(sha256 = UpdateFixture.HASH)))
     }
 
+    @Test fun packageRequestsAllowFallbackOnlyForTemporaryTransportAndMissingFiles() = runBlocking {
+        val bytes = byteArrayOf(1, 2, 3)
+        val release = AndroidRelease(1, "version", "https://updates.example.org/update/releases/a/a.apk",
+            bytes.size.toLong(), UpdateManifestParser.sha256Hex(bytes), 29, 0, UpdateFixture.SIGNER, "")
+        val asset = GitHubAsset(1, 2, "a.apk", URI("$web/download/ignored/a.apk"))
+        suspend fun failure(response: (URI) -> HttpURLConnection, redirect: Boolean = false): Throwable? =
+            runCatching {
+                UpdateGitHub { uri ->
+                    if (redirect && uri == asset.url) fixture(status = 302, headers = mapOf("Location" to storage))(uri)
+                    else response(uri)
+                }.download(asset, release, temp.newFile()) { _, _ -> }
+            }.exceptionOrNull()
+
+        for (redirect in listOf(false, true)) {
+            for (status in listOf(404, 408, 410, 429, 500, 502, 503, 504)) {
+                assertTrue("HTTP $status after redirect=$redirect",
+                    failure(fixture(status = status), redirect) is GitHubUnavailable)
+            }
+            for (status in listOf(401, 403, 501)) {
+                val error = failure(fixture(status = status), redirect) as? UpdateException
+                assertEquals(status, error?.httpStatus)
+            }
+            for (error in listOf(UnknownHostException(), SocketTimeoutException(), SocketException("reset"))) {
+                assertTrue(failure({ throw error }, redirect) is GitHubUnavailable)
+            }
+            assertEquals(UpdateCodes.TLS,
+                (failure({ throw SSLHandshakeException("untrusted site") }, redirect) as? UpdateException)?.code)
+            assertEquals(UpdateCodes.TLS, (failure({
+                throw IOException("fixture wraps TLS failure", SSLHandshakeException("untrusted site"))
+            }, redirect) as? UpdateException)?.code)
+        }
+    }
+
     @Test fun cancellingAnActiveRequestClosesTheConnection() = runBlocking {
         val entered = CountDownLatch(1)
         val disconnected = CountDownLatch(1)
@@ -251,6 +421,39 @@ class UpdateGitHubTest {
         }
         val job = launch { client.catalog("qa") }
         withContext(Dispatchers.IO) { assertTrue(entered.await(5, TimeUnit.SECONDS)) }
+        job.cancelAndJoin()
+        withContext(Dispatchers.IO) { assertTrue(disconnected.await(5, TimeUnit.SECONDS)) }
+    }
+
+    @Test fun cancellingCatalogWithCompletedSiblingDoesNotReturnPartialOffer() = runBlocking {
+        val listing = JSONArray(listOf(release(3), release(2))).toString().toByteArray()
+        val completed = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val disconnected = CountDownLatch(1)
+        val client = UpdateGitHub { uri ->
+            when {
+                uri.host == "api.github.com" -> fixture(listing)(uri)
+                uri.path.contains("unrelated-tag-3") -> object : Response(uri, byteArrayOf(1), 200, emptyMap()) {
+                    override fun disconnect() { completed.countDown() }
+                }
+                else -> object : Response(uri, byteArrayOf(), 200, emptyMap()) {
+                    override fun getResponseCode(): Int {
+                        entered.countDown()
+                        check(disconnected.await(5, TimeUnit.SECONDS))
+                        return 200
+                    }
+                    override fun disconnect() { disconnected.countDown() }
+                }
+            }
+        }
+        val job = launch {
+            client.catalog("qa")
+            error("cancelled catalog returned an offer")
+        }
+        withContext(Dispatchers.IO) {
+            assertTrue(completed.await(5, TimeUnit.SECONDS))
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+        }
         job.cancelAndJoin()
         withContext(Dispatchers.IO) { assertTrue(disconnected.await(5, TimeUnit.SECONDS)) }
     }
