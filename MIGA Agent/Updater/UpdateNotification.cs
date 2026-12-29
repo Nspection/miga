@@ -74,6 +74,7 @@ namespace MIGA_Agent.Updater
         UpdateOfferContext Context)
     {
         public DateTimeOffset CheckedAt => Candidate.CheckedAt;
+        internal string? ReplacesContextKey { get; init; }
 
         public static UpdateOffer? Create(UpdateCandidate candidate, InstalledProduct installed,
             UpdateSource source, string channel) =>

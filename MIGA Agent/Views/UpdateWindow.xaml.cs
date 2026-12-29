@@ -439,24 +439,29 @@ namespace MIGA_Agent.Views
 
         private void ShowAvailable(UpdateCandidate value)
         {
-            candidate = value;
             DetailsButton.IsEnabled = true;
             HideErrorActions();
             HideBlockCallout();
             AvailableCard.Visibility = Visibility.Visible;
+            DisplayOfferDetails(value);
+            DownloadedFromText.Visibility = Visibility.Collapsed;
+            ImportantText.Visibility = Visibility.Collapsed;
+            InstallButton.Visibility = Visibility.Visible;
+            StatusText.Text = "";
+        }
+
+        private void DisplayOfferDetails(UpdateCandidate value)
+        {
+            candidate = value;
             AvailableText.Text = UpdateTexts.Available(value.Windows.ProductVersion);
             MetaText.Text = UpdateTexts.Meta(value.Artifact.Size, value.Payload.GeneratedAt);
             FoundOnText.Text = UpdateTexts.FoundAt(value.FoundAt);
-            DownloadedFromText.Visibility = Visibility.Collapsed;
             var notes = value.Windows.NotesRu ?? "";
             if (value.InstalledReleaseRevoked)
                 notes = UpdateTexts.InstalledReleaseRevokedNote + (notes.Length > 0 ? "\n" + notes : "");
             NotesText.Text = notes;
             NotesText.Visibility = string.IsNullOrWhiteSpace(notes) ? Visibility.Collapsed : Visibility.Visible;
-            ImportantText.Visibility = Visibility.Collapsed;
             InstallButton.Content = UpdateTexts.UpdateButton(value.Windows.ProductVersion);
-            InstallButton.Visibility = Visibility.Visible;
-            StatusText.Text = "";
         }
 
         private void ShowBlockCallout(UpdateBlockInfo blocker, UpdateCandidate selected, bool packageCached)
@@ -766,14 +771,22 @@ namespace MIGA_Agent.Views
                     // B5: the signed manifest / applicability / revocation state is checked
                     // again right before the verified bytes (including a cached package) may
                     // reach the installer. A changed offer, revocation or expiry aborts safely.
-                    if (!await RevalidateBeforeInstallerAsync(expected, selected, verifiedPackage, token))
+                    var authorized = await RevalidateBeforeInstallerAsync(expected, selected, verifiedPackage, token);
+                    if (authorized == null)
                     {
                         package = null;
                         if (windowClosed) return;
                         ResetDownloadUi(selected);
+                        if (!IsSameCurrentOffer(expected)) ClearOffer();
                         return;
                     }
                     if (windowClosed) { package = null; return; }
+                    if (authorized != selected)
+                    {
+                        selected = authorized;
+                        DisplayOfferDetails(selected);
+                        verifiedPackage = verifiedPackage with { Authorization = authorized };
+                    }
                     await InstallAsync(selected, verifiedPackage, token);
                 }
                 catch (OperationCanceledException)
@@ -821,6 +834,7 @@ namespace MIGA_Agent.Views
         /// treated as a result; the check is retried after the other check finishes. Only the
         /// same complete offer context (platform, source, channel, installed/target version,
         /// manifest signer and SHA-256, artifact kind and size) may continue.
+        /// A same-package site fallback has already fetched its own manifest for this attempt.
         /// </summary>
         private void ShowDownloadedFrom(DownloadedPackage downloaded)
         {
@@ -828,17 +842,12 @@ namespace MIGA_Agent.Views
             DownloadedFromText.Visibility = Visibility.Visible;
         }
 
-        private async Task<bool> RevalidateBeforeInstallerAsync(UpdateOfferContext expected, UpdateCandidate selected,
+        private async Task<UpdateCandidate?> RevalidateBeforeInstallerAsync(UpdateOfferContext expected, UpdateCandidate selected,
             DownloadedPackage downloaded, CancellationToken token)
         {
             if (selected.FoundAt == UpdateDeliverySource.GitHub &&
                 downloaded.Authorization is { FoundAt: UpdateDeliverySource.Site } authorization)
-            {
-                if (!IsSameCurrentOffer(expected))
-                    throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
-                coordinator.RevalidateFallback(selected, authorization, token);
-                return true;
-            }
+                return coordinator.PromoteVerifiedFallback(expected, selected, authorization, token);
 
             revalidatingForInstall = true;
             try
@@ -848,18 +857,18 @@ namespace MIGA_Agent.Views
                     while (coordinator.CheckGate.IsBusy)
                     {
                         await Task.Delay(100, token);
-                        if (windowClosed) return false;
+                        if (windowClosed) return null;
                     }
-                    if (windowClosed) return false;
+                    if (windowClosed) return null;
                     var result = await coordinator.CheckAsync(token);
-                    if (windowClosed) return false;
+                    if (windowClosed) return null;
                     if (result.Status == UpdateCheckStatus.Busy) continue;
                     if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } fresh)
                     {
                         UpdateLog.Warn($"pre-install revalidation stopped status={result.Status} " +
                                        $"code={result.Failure?.WireCode ?? "OK"}");
                         StatusText.Text = result.Failure?.UserText ?? UpdateTexts.Stale;
-                        return false;
+                        return null;
                     }
                     var actual = UpdateOfferContext.Windows(fresh, coordinator.Installed,
                         coordinator.CurrentSource, coordinator.Options.Channel);
@@ -867,13 +876,13 @@ namespace MIGA_Agent.Views
                     {
                         UpdateLog.Warn("pre-install revalidation: offer context changed; installation refused");
                         StatusText.Text = UpdateTexts.OfferChanged;
-                        return false;
+                        return null;
                     }
-                    return true;
+                    return selected;
                 }
-                if (windowClosed) return false;
+                if (windowClosed) return null;
                 StatusText.Text = "Не удалось подтвердить актуальность обновления. Повторите попытку.";
-                return false;
+                return null;
             }
             finally
             {
@@ -1396,9 +1405,6 @@ namespace MIGA_Agent.Views
                     ShowDownloadedFrom(verifiedPackage);
                     if (!IsSameCurrentOffer(expected))
                         throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
-                    if (selected.FoundAt == UpdateDeliverySource.GitHub &&
-                        verifiedPackage.Authorization is { FoundAt: UpdateDeliverySource.Site } authorization)
-                        coordinator.RevalidateFallback(selected, authorization, token);
                     Progress.IsIndeterminate = false;
                     Progress.Value = 100;
                     await InstallAsync(selected, verifiedPackage, token);

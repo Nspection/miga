@@ -176,6 +176,8 @@ namespace MIGA_Agent.Views
             RetryPendingUpdateRecord(now);
             var allowed = IsUpdateCardPresentationAllowed();
             var offer = CurrentValidUpdateOffer(now);
+            var offerReplaced = offer?.ReplacesContextKey is { } previousKey &&
+                _updateCardController.TryReplaceOpenOffer(previousKey, offer.Context.Key);
             var decision = _updateCardController.Evaluate(offer?.Context.Key, allowed, now);
             if (decision == UpdateNoticeDecision.Show && offer != null)
             {
@@ -186,7 +188,7 @@ namespace MIGA_Agent.Views
                 SetUpdateCardVisible(false);
             }
             else if (decision == UpdateNoticeDecision.None && _updateCardController.WantsVisible &&
-                     offer != null && UpdateNoticeCard.Visibility != Visibility.Visible)
+                     offer != null && (offerReplaced || UpdateNoticeCard.Visibility != Visibility.Visible))
             {
                 // The controller wants the card visible but the visual was hidden (e.g. a
                 // deferred frame or a slot move that raced a refresh): re-show the same offer.

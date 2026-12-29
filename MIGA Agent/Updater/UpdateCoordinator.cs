@@ -177,6 +177,8 @@ namespace MIGA_Agent.Updater
             lock (offerLock)
             {
                 changed = currentOffer?.Context.Key != offer.Context.Key;
+                if (!changed && currentOffer?.ReplacesContextKey is { } previous)
+                    offer = offer with { ReplacesContextKey = previous };
                 currentOffer = offer;
             }
             if (changed) PublishOfferChanged();
@@ -728,16 +730,40 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        internal void RevalidateFallback(UpdateCandidate selected, UpdateCandidate authorization, CancellationToken token)
+        internal UpdateCandidate PromoteVerifiedFallback(UpdateOfferContext expected, UpdateCandidate selected,
+            UpdateCandidate authorization, CancellationToken token)
         {
+            UpdateCandidate verified;
             lock (offerLock)
             {
                 var installed = Installed;
                 EnsureCandidateCurrent(selected, installed, token);
-                if (authorization.Envelope == null ||
-                    !SamePackage(selected, Verifier.Verify(authorization.Envelope, installed, authorization.SourceOrigin)))
+                var source = CurrentSource;
+                if (currentOffer?.Context != expected ||
+                    UpdateOfferContext.Windows(selected, installed, source, Options.Channel) != expected)
+                    throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
+                if (selected.FoundAt != UpdateDeliverySource.GitHub ||
+                    authorization.FoundAt != UpdateDeliverySource.Site ||
+                    authorization.SourceGeneration != selected.SourceGeneration ||
+                    authorization.Envelope is not { } envelope || !SamePackage(selected, authorization))
                     throw DifferentPackage();
+
+                verified = Verifier.Verify(envelope, installed, source.Origin);
+                if (verified.ManifestSha256 != authorization.ManifestSha256 || !SamePackage(selected, verified))
+                    throw DifferentPackage();
+                verified = verified with
+                {
+                    Envelope = envelope, SourceOrigin = source.Origin, SourceGeneration = selected.SourceGeneration
+                };
+                // The accepted site manifest may supersede the GitHub snapshot in the saved
+                // sequence/revocation state. Keep the shared offer usable for the next attempt.
+                currentOffer = UpdateOffer.Create(verified, installed, source, Options.Channel)! with
+                {
+                    ReplacesContextKey = expected.Key
+                };
             }
+            PublishOfferChanged();
+            return verified;
         }
 
         private static bool SamePackage(UpdateCandidate left, UpdateCandidate right) =>
@@ -772,6 +798,7 @@ namespace MIGA_Agent.Updater
         {
             var installed = Installed;
             var authorization = package.Authorization ?? candidate;
+            if (!SamePackage(candidate, authorization)) throw DifferentPackage();
             Verifier.VerifyDownloadedArtifact(authorization, package.Path);
             if (package.Kind == "msi")
             {

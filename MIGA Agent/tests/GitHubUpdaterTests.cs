@@ -109,7 +109,7 @@ internal static partial class UpdaterTests
             Check(loaded.DownloadedFrom == UpdateDeliverySource.Site && loaded.Authorization?.FoundAt == UpdateDeliverySource.Site &&
                   siteManifests == 1 && sitePackages == 1 && !File.Exists(loaded.Path + ".partial"),
                 "one independent signed fallback and one complete copy");
-            client.RevalidateFallback(offer, loaded.Authorization!, default);
+            client.PromoteVerifiedFallback(client.CurrentOffer!.Context, offer, loaded.Authorization!, default);
             Check(siteManifests == 1, "fallback hand-off repeats trust checks without another fetch");
         }
 
@@ -590,9 +590,11 @@ internal static partial class UpdaterTests
         var options = fixture.Options(fixture.NewRoot());
         var preferences = new InMemoryUpdateSourceStore();
         string downloadedPath;
-        using (var client = Open(siteManifest, out _, out _))
+        UpdateCandidate promoted;
+        using (var client = Open(siteManifest, out var retryGitHub, out var retrySite))
         {
             var initial = (await client.CheckAsync(default)).Candidate!;
+            var initialContext = client.CurrentOffer!.Context;
             Check(initial.Payload.Sequence == 100 && initial.FoundAt == UpdateDeliverySource.GitHub,
                 "GitHub initializes the offer before the site fallback");
             var package = await client.DownloadAsync(initial, null, default);
@@ -601,13 +603,52 @@ internal static partial class UpdaterTests
             Check(authorization.Payload.Sequence == 101 && authorization.Payload.RevocationSequence == 1 &&
                   package.DownloadedFrom == UpdateDeliverySource.Site,
                 "an identical package is authorized by the newer site manifest");
-            client.RevalidateFallback(initial, authorization, default);
             // This test uses fixture bytes in place of an MSI. Record the sequence that
             // VerifyDownloadedPackage persists after the MSI identity check, then omit installation.
+            client.Verifier.VerifyDownloadedArtifact(authorization, package.Path);
             client.Verifier.Record(authorization);
+            var different = authorization with { Artifact = authorization.Artifact with { Sha256 = new string('f', 64) } };
+            await ExpectFailure("UPD_OFFER_CHANGED", () => Task.FromResult(
+                client.PromoteVerifiedFallback(initialContext, initial, different, default)));
+            Check(client.CurrentOffer?.Context == initialContext, "a different package cannot replace the current offer");
+
+            var offerChanged = 0;
+            client.OfferChanged += () => offerChanged++;
+            promoted = client.PromoteVerifiedFallback(initialContext, initial, authorization, default);
+            var retryOffer = client.CurrentOffer!;
+            Check(retryOffer.Candidate == promoted && retryOffer.Context != initialContext &&
+                  promoted.Payload.Sequence == 101 && promoted.FoundAt == UpdateDeliverySource.Site && offerChanged == 1,
+                "the verified site offer replaces the GitHub offer for both the window and notification card");
+            var notice = new UpdateNoticeController((DateTimeOffset?)null);
+            Check(notice.Evaluate(initialContext.Key, true, Now) == UpdateNoticeDecision.Show &&
+                  notice.CommitFirstFrame(initialContext.Key, true, Now) == UpdateNoticeCommitResult.Recorded &&
+                  notice.Evaluate(initialContext.Key, false, Now) == UpdateNoticeDecision.Hide &&
+                  retryOffer.ReplacesContextKey == initialContext.Key &&
+                  notice.TryReplaceOpenOffer(retryOffer.ReplacesContextKey!, retryOffer.Context.Key) &&
+                  notice.Evaluate(retryOffer.Context.Key, true, Now) == UpdateNoticeDecision.Show &&
+                  notice.CommitFirstFrame(retryOffer.Context.Key, true, Now) == UpdateNoticeCommitResult.None &&
+                  notice.LastShownAtUtc == Now,
+                "an open card can retry the newly authorized offer without recording a new presentation");
+            notice.Dismiss();
+            Check(!notice.TryReplaceOpenOffer(initialContext.Key, retryOffer.Context.Key) &&
+                  notice.Evaluate(retryOffer.Context.Key, true, Now) == UpdateNoticeDecision.None,
+                "a dismissed card still waits for the reminder interval");
+            var requestCount = retryGitHub.Requests.Count + retrySite.Requests.Count;
+            await ExpectFailure("UPD_REVOKED", () => client.DownloadAsync(initial, null, default, allowNetworkDownload: false));
+            var cached = await client.DownloadAsync(retryOffer.Candidate, null, default, allowNetworkDownload: false);
+            Check(cached.Path == package.Path && cached.Authorization == promoted &&
+                  cached.DownloadedFrom == UpdateDeliverySource.Site &&
+                  retryGitHub.Requests.Count + retrySite.Requests.Count == requestCount,
+                "a same-window retry uses the verified site authorization and cached package without a manual check");
+
             var checkedAgain = await client.CheckAsync(default);
             Check(checkedAgain.Candidate?.Payload.Sequence == 101 && checkedAgain.Candidate.FoundAt == UpdateDeliverySource.Site,
                 "the updater can reoffer the same package after cancellation");
+
+            client.SaveSiteSource("https://mirror.example.org");
+            await ExpectFailure("UPD_OFFER_CHANGED", () => client.DownloadAsync(promoted, null, default, allowNetworkDownload: false));
+            Check(client.CurrentOffer == null, "changing source withdraws the promoted offer");
+            client.SaveOfficialSource();
         }
 
         var expiredHistory = fixture.Manifest(sequence: 99, packageBytes: bytes,
@@ -686,6 +727,7 @@ internal static partial class UpdaterTests
                 "the site records an authenticated revocation and refuses the withdrawn package");
             Check(reopened.Store.Read("qa")?.RevokedReleases?.Contains("1.3.36") == true,
                 "the next check cannot forget the authenticated revocation");
+            await ExpectFailure("UPD_KEY_REVOKED", () => reopened.DownloadAsync(promoted, null, default, allowNetworkDownload: false));
         }
         using (var reopened = Open(siteManifest, out _, out var site))
         {
@@ -781,7 +823,7 @@ internal static partial class UpdaterTests
         if (!condition) throw new Exception(scenario);
     }
 
-    private static async Task ExpectFailure(string code, Func<Task<DownloadedPackage>> operation)
+    private static async Task ExpectFailure<T>(string code, Func<Task<T>> operation)
     {
         try { _ = await operation(); }
         catch (UpdateFailure error) when (error.WireCode == code) { return; }

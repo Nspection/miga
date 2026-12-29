@@ -80,6 +80,13 @@ namespace MIGA_Agent.Updater
         /// <summary>True while the card should be visible according to the last evaluation.</summary>
         public bool WantsVisible => wantVisible;
 
+        internal bool TryReplaceOpenOffer(string previousKey, string newKey)
+        {
+            if (!open || !string.Equals(offerKey, previousKey, StringComparison.Ordinal)) return false;
+            offerKey = newKey;
+            return true;
+        }
+
         /// <summary>
         /// Applies a new observation of the persisted mark (startup read, a periodic re-read
         /// or a window-presence re-read).
