@@ -5,9 +5,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
-import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicReference
-import javax.net.ssl.SSLException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -246,9 +244,7 @@ internal class UpdateGitHub(
                 if (result.isActive) {
                     val failure = when {
                         error is GitHubUnavailable || error is UpdateException -> error
-                        generateSequence<Throwable>(error) { it.cause }.any {
-                            it is SSLException || it is CertificateException
-                        } -> UpdateException(UpdateCodes.TLS, "GitHub TLS validation failed")
+                        error.isTlsFailure() -> UpdateException(UpdateCodes.TLS, "GitHub TLS validation failed")
                         error is IOException -> GitHubUnavailable("Соединение с GitHub прервалось.")
                         else -> error
                     }

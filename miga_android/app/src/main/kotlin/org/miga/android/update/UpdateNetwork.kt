@@ -19,6 +19,7 @@ import java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
 import java.nio.file.StandardOpenOption.WRITE
 import javax.net.ssl.SSLException
 import java.security.MessageDigest
+import java.security.cert.CertificateException
 
 /**
  * HTTPS-only transport for the manifest and the artifact: host allowlist, no redirects,
@@ -145,31 +146,41 @@ internal object UpdateNetwork {
             updateFailure(UpdateCodes.SIZE, "server size does not match the manifest")
         }
         val digest = MessageDigest.getInstance("SHA-256")
+        val actual by lazy { digest.digest().joinToString("") { "%02x".format(it) } }
+        fun verifyHash() {
+            if (actual != release.sha256) updateFailure(UpdateCodes.HASH, "downloaded SHA-256 does not match the manifest")
+        }
         var total = 0L
-        connection.inputStream.use { input ->
-            checkActive()
-            val channel = writeArtifact { FileChannel.open(destination.toPath(), WRITE, TRUNCATE_EXISTING) }
-            val output = Channels.newOutputStream(channel)
-            try {
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    checkActive()
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    checkActive()
-                    total += read
-                    if (total > release.size) updateFailure(UpdateCodes.SIZE, "artifact is larger than the manifest")
-                    digest.update(buffer, 0, read)
-                    writeArtifact { output.write(buffer, 0, read) }
-                    onProgress(total, release.size)
+        try {
+            connection.inputStream.use { input ->
+                checkActive()
+                val channel = writeArtifact { FileChannel.open(destination.toPath(), WRITE, TRUNCATE_EXISTING) }
+                val output = Channels.newOutputStream(channel)
+                try {
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        checkActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        checkActive()
+                        total += read
+                        if (total > release.size) updateFailure(UpdateCodes.SIZE, "artifact is larger than the manifest")
+                        digest.update(buffer, 0, read)
+                        writeArtifact { output.write(buffer, 0, read) }
+                        onProgress(total, release.size)
+                    }
+                    if (total != release.size) onShortRead()
+                    verifyHash()
+                    writeArtifact { channel.force(true) }
+                } finally {
+                    writeArtifact { output.close() }
                 }
-                if (total != release.size) onShortRead()
-                val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                if (actual != release.sha256) updateFailure(UpdateCodes.HASH, "downloaded SHA-256 does not match the manifest")
-                writeArtifact { channel.force(true) }
-            } finally {
-                writeArtifact { output.close() }
             }
+        } catch (error: IOException) {
+            if (total != release.size || error.isTlsFailure()) throw error
+            // The signed payload is present, but the response boundary could not be verified.
+            verifyHash()
+            updateFailure(UpdateCodes.SIZE, "artifact response did not end cleanly")
         }
         checkActive()
         return destination
@@ -248,6 +259,9 @@ internal object UpdateNetwork {
         return output.toByteArray()
     }
 }
+
+internal fun Throwable.isTlsFailure(): Boolean =
+    generateSequence(this) { it.cause }.any { it is SSLException || it is CertificateException }
 
 /** Closes an active blocking HTTPS connection when its owning operation is cancelled. */
 internal suspend fun <T> cancellableHttp(

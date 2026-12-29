@@ -18,6 +18,7 @@ import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -623,6 +624,51 @@ class UpdateGitHubTest {
             assertArrayEquals(previousBytes, previous.readBytes())
             assertEquals(listOf(previous.name), directory.list()?.toList())
         }
+    }
+
+    @Test fun packageStreamFailureAfterSignedSizeDoesNotAllowSiteFallback() = runBlocking {
+        val bytes = byteArrayOf(1, 2, 3)
+        val release = AndroidRelease(1, "version", "https://updates.example.org/update/releases/a/a.apk",
+            bytes.size.toLong(), UpdateManifestParser.sha256Hex(bytes), 29, 0, UpdateFixture.SIGNER, "")
+        val asset = GitHubAsset(1, 2, "a.apk", URI("$web/download/ignored/a.apk"))
+
+        suspend fun failure(
+            body: ByteArray,
+            readFailure: Exception? = null,
+            closeFailure: IOException? = null,
+        ): Throwable? = runCatching {
+            UpdateGitHub { uri ->
+                object : Response(uri, body, 200, emptyMap()) {
+                    override fun getInputStream(): InputStream = object : ByteArrayInputStream(body) {
+                        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                            if (available() == 0 && readFailure != null) throw readFailure
+                            return super.read(buffer, offset, minOf(length, release.size.toInt()))
+                        }
+
+                        override fun close() {
+                            if (closeFailure != null) throw closeFailure
+                        }
+                    }
+                }
+            }.download(asset, release, temp.newFile()) { _, _ -> }
+        }.exceptionOrNull()
+
+        val wrongBytes = byteArrayOf(3, 2, 1)
+        assertEquals(UpdateCodes.HASH,
+            (failure(wrongBytes, readFailure = SocketException("reset")) as? UpdateException)?.code)
+        assertEquals(UpdateCodes.HASH,
+            (failure(wrongBytes, closeFailure = SocketException("reset")) as? UpdateException)?.code)
+        assertEquals(UpdateCodes.SIZE,
+            (failure(bytes, readFailure = SocketException("reset")) as? UpdateException)?.code)
+        assertEquals(UpdateCodes.SIZE,
+            (failure(bytes, closeFailure = SocketException("reset")) as? UpdateException)?.code)
+        assertTrue(failure(bytes.copyOf(2), readFailure = SocketException("reset")) is GitHubUnavailable)
+        assertEquals(UpdateCodes.SIZE, (failure(bytes + 4.toByte()) as? UpdateException)?.code)
+        assertEquals(UpdateCodes.TLS, (failure(bytes, readFailure = IOException(
+            "wrapped TLS failure", SSLHandshakeException("untrusted site"))) as? UpdateException)?.code)
+        assertEquals(UpdateCodes.TLS, (failure(bytes,
+            closeFailure = SSLHandshakeException("untrusted site")) as? UpdateException)?.code)
+        assertTrue(failure(bytes, readFailure = CancellationException()) is CancellationException)
     }
 
     @Test fun packageRequestsAllowFallbackOnlyForTemporaryTransportAndMissingFiles() = runBlocking {
