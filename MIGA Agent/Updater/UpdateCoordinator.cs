@@ -19,7 +19,8 @@ namespace MIGA_Agent.Updater
         Failed,
         /// <summary>MIGA-1: another check (manual or automatic) is already running.</summary>
         Busy,
-        Partial
+        Partial,
+        NoUpdateInWindow
     }
 
     public sealed record UpdateCheckResult(
@@ -392,6 +393,7 @@ namespace MIGA_Agent.Updater
             {
                 var token = operation.Token;
                 var summary = "";
+                var noUpdateStatus = UpdateCheckStatus.UpToDate;
                 try
                 {
                     token.ThrowIfCancellationRequested();
@@ -405,7 +407,7 @@ namespace MIGA_Agent.Updater
                             budget.CancelAfter(Options.FetchTimeout);
                             GitHubCatalog catalog;
                             try { catalog = await github.FetchCatalogAsync(budget.Token).ConfigureAwait(false); }
-                            catch (Exception error) when (!token.IsCancellationRequested &&
+                            catch (Exception error) when (error is not UpdateFailure && !token.IsCancellationRequested &&
                                 (budget.IsCancellationRequested || error is JsonException or IOException or
                                     HttpRequestException or KeyNotFoundException or InvalidOperationException or FormatException))
                             {
@@ -418,11 +420,25 @@ namespace MIGA_Agent.Updater
                                 if (candidate != null)
                                     return CompleteCheck(installed, source, UpdateCheckStatus.UpdateAvailable, candidate, null, null);
                             }
-                            summary = "GitHub: подходящих обновлений нет.";
+                            if (catalog.ManifestMissing)
+                            {
+                                summary = "GitHub: часть манифестов недоступна.";
+                                noUpdateStatus = UpdateCheckStatus.Partial;
+                            }
+                            else if (catalog.WindowLimited)
+                            {
+                                summary = UpdateTexts.GitHubWindowNoUpdate;
+                                noUpdateStatus = UpdateCheckStatus.NoUpdateInWindow;
+                            }
+                            else
+                            {
+                                summary = "GitHub: подходящих обновлений нет.";
+                            }
                         }
                         catch (UpdateFailure failure) when (failure.WireCode == "UPD_GITHUB_UNAVAILABLE")
                         {
                             summary = "GitHub: недоступен.";
+                            noUpdateStatus = UpdateCheckStatus.Partial;
                             UpdateLog.Warn($"GitHub fallback reason={failure.Message}");
                         }
                         catch (UpdateFailure)
@@ -445,8 +461,7 @@ namespace MIGA_Agent.Updater
                         }
                         catch (UpdateFailure failure) when (IsNoUpdate(failure))
                         {
-                            var status = summary == "GitHub: недоступен." ? UpdateCheckStatus.Partial : UpdateCheckStatus.UpToDate;
-                            return CompleteCheck(installed, source, status, null, null,
+                            return CompleteCheck(installed, source, noUpdateStatus, null, null,
                                 SourceLines(summary, "Выбранный сайт: обновлений нет."));
                         }
                     }
@@ -512,8 +527,6 @@ namespace MIGA_Agent.Updater
                 return verified with { Envelope = item.Envelope, SourceOrigin = source.Origin,
                     FoundAt = UpdateDeliverySource.GitHub, GitHubPackage = asset, SourceGeneration = generation };
             }
-            if (catalog.Incomplete && !checkedCurrent)
-                throw GitHubUpdates.Unavailable("manifest missing or catalog window exhausted");
             return null;
 
             bool IsHistorical(AuthenticManifest signed)
@@ -582,6 +595,8 @@ namespace MIGA_Agent.Updater
             if (last == null) return new UpdateTextsEntry(UpdateTexts.EntryNever, false);
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
                 return new UpdateTextsEntry(UpdateTexts.EntryUpToDate(last.CheckedAt), false);
+            if (last.Outcome == UpdateLastCheck.OutcomeNoUpdateInWindow)
+                return new UpdateTextsEntry(UpdateTexts.GitHubWindowNoUpdate, false);
             if (last.Outcome is UpdateLastCheck.OutcomeFailed or UpdateLastCheck.OutcomePartial)
                 return new UpdateTextsEntry(UpdateTexts.EntryFailed, false);
             return new UpdateTextsEntry(
@@ -602,6 +617,8 @@ namespace MIGA_Agent.Updater
                 return last.PreferGitHub == true
                     ? SourceLines("Обновлений нет.", last.SourceSummary ?? "")
                     : UpdateTexts.UpToDate(last.Version);
+            if (last.Outcome == UpdateLastCheck.OutcomeNoUpdateInWindow)
+                return last.SourceSummary ?? UpdateTexts.GitHubWindowNoUpdate;
             if (last.Outcome == UpdateLastCheck.OutcomePartial)
                 return SourceLines("Проверка завершена частично.", last.SourceSummary ?? "");
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeCancelled, StringComparison.Ordinal))

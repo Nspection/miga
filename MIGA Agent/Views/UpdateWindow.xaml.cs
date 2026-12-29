@@ -103,6 +103,7 @@ namespace MIGA_Agent.Views
                         if (coordinator.CurrentOffer?.Candidate == value && !BlockCallout.IsVisible && !ErrorCard.IsVisible)
                             ShowAvailable(value);
                         break;
+                    case UpdateCheckStatus.NoUpdateInWindow:
                     case UpdateCheckStatus.UpToDate:
                         candidate = null;
                         HideBlockCallout();
@@ -1333,7 +1334,7 @@ namespace MIGA_Agent.Views
                     if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } selected)
                     {
                         FinishRetry(null,
-                            result.Failure?.UserText ?? UpdateTexts.UpToDate(result.Installed.ReleaseVersion));
+                            result.Failure?.UserText ?? coordinator.LastResultText());
                         return;
                     }
                     var expected = UpdateOfferContext.Windows(selected, coordinator.Installed,

@@ -26,6 +26,7 @@ namespace MIGA_Agent.Updater
         public const string OutcomeAvailable = "available";
         public const string OutcomeFailed = "failed";
         public const string OutcomePartial = "partial";
+        public const string OutcomeNoUpdateInWindow = "no_update_in_window";
         public const string OutcomeCancelled = "cancelled";
     }
 
@@ -124,6 +125,7 @@ namespace MIGA_Agent.Updater
                     UpdateCheckStatus.UpdateAvailable => UpdateLastCheck.OutcomeAvailable,
                     UpdateCheckStatus.UpToDate => UpdateLastCheck.OutcomeUpToDate,
                     UpdateCheckStatus.Partial => UpdateLastCheck.OutcomePartial,
+                    UpdateCheckStatus.NoUpdateInWindow => UpdateLastCheck.OutcomeNoUpdateInWindow,
                     _ => UpdateLastCheck.OutcomeFailed
                 },
                 result.Failure?.WireCode,

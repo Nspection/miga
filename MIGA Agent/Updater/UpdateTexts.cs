@@ -274,6 +274,8 @@ namespace MIGA_Agent.Updater
 
         // Settings entry (DESIGNER §6.1, D5 priority).
         public static string EntryAvailable(string version) => $"Доступна версия {version}";
+        public const string GitHubWindowNoUpdate = "В проверенных выпусках GitHub обновлений нет.";
+
         public static string EntryUpToDate(DateTimeOffset? checkedAt) =>
             checkedAt is { } value ? $"Обновлений нет · проверено сегодня в {value.ToLocalTime():HH:mm}" : "Обновлений нет";
         public const string EntryFailed = "Проверка не удалась · источник не изменён";

@@ -148,6 +148,42 @@ internal static partial class UpdaterTests
                 "an interrupted body is discarded before downloading a complete site copy");
         }
 
+        ProbeHandler AssetResponse(byte[] body, long? declaredLength = null) => new((url, _) =>
+        {
+            if (url.Host == "api.github.com") return Json(new[] { Release(1, "qa") });
+            if (url.AbsolutePath.EndsWith("/manifest.json")) return Ok(signed);
+            var response = Status(HttpStatusCode.OK);
+            response.Content = new StreamContent(new NonSeekableBody(body));
+            response.Content.Headers.ContentLength = declaredLength;
+            Check(response.Content.Headers.ContentLength == declaredLength, "the asset has the intended response framing");
+            return response;
+        });
+
+        freshCopy = new ProbeHandler((url, _) => Ok(url.AbsolutePath.EndsWith("/manifest.json") ? signed : bytes));
+        using (var client = Create(AssetResponse(bytes[..8]), freshCopy))
+        {
+            var result = await client.CheckAsync(default);
+            var loaded = await client.DownloadAsync(result.Candidate!, null, default);
+            Check(loaded.DownloadedFrom == UpdateDeliverySource.Site && freshCopy.Requests.Count == 2 &&
+                  File.ReadAllBytes(loaded.Path).SequenceEqual(bytes) && !File.Exists(loaded.Path + ".partial"),
+                "short body with clean EOF and no Content-Length falls back to an identical signed package");
+        }
+        var differentSite = new ProbeHandler((_, _) => Ok(fixture.Manifest(sequence: 44, packageBytes: [1, 2, 3])));
+        using (var client = Create(AssetResponse(bytes[..8]), differentSite))
+        {
+            var result = await client.CheckAsync(default);
+            await ExpectFailure("UPD_OFFER_CHANGED", () => client.DownloadAsync(result.Candidate!, null, default));
+            Check(differentSite.Requests.Count == 1, "short body cannot cause a different site package to be downloaded");
+        }
+        foreach (var (body, declaredLength) in new (byte[], long?)[]
+                 { (bytes[..8], 8), ([.. bytes, 0], null) })
+        {
+            using var client = Create(AssetResponse(body, declaredLength),
+                new ProbeHandler((_, _) => throw new Exception("a size violation cannot fall back")));
+            var result = await client.CheckAsync(default);
+            await ExpectFailure("UPD_SIZE", () => client.DownloadAsync(result.Candidate!, null, default));
+        }
+
         var packageStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pendingPackage = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var downloading = new ProbeHandler((url, _) =>
@@ -183,8 +219,57 @@ internal static partial class UpdaterTests
         using (var client = Create(GitHub(), noNewer = new ProbeHandler((_, _) => Ok(newer)), installed: "1.3.36"))
         {
             var result = await client.CheckAsync(default);
-            Check(result.Status == UpdateCheckStatus.UpToDate && noNewer.Requests.Count == 1,
-                "current signed release survives older expired history and a bounded catalog");
+            Check(result.Status == UpdateCheckStatus.NoUpdateInWindow && noNewer.Requests.Count == 1 &&
+                  !UpdateAutoCheckPlanner.IsNetworkFailure(result) &&
+                  client.LastResultText() == UpdateTexts.GitHubWindowNoUpdate + "\nВыбранный сайт: обновлений нет." &&
+                  client.EntryStatus().Text == UpdateTexts.GitHubWindowNoUpdate,
+                "current signed release survives older expired history and reports a neutral limited result");
+        }
+
+        var otherChannel = Enumerable.Range(1, 20).Select(id => Release(id, "stable", qa: false)).ToArray();
+        var pageLimited = new ProbeHandler((url, _) => url.Host == "api.github.com"
+            ? Json(otherChannel)
+            : throw new Exception("the other channel's manifest must be skipped"));
+        using (var client = Create(pageLimited, noNewer = new ProbeHandler((_, _) => Ok(newer)), installed: "1.3.36"))
+        {
+            var result = await client.CheckAsync(default);
+            Check(result.Status == UpdateCheckStatus.NoUpdateInWindow && pageLimited.Requests.Count == 2 &&
+                  noNewer.Requests.Count == 1 && !UpdateAutoCheckPlanner.IsNetworkFailure(result),
+                "the page limit is also neutral when no current-channel manifest has been checked");
+        }
+
+        foreach (var metadataMissing in new[] { true, false })
+        {
+            var missingManifest = new ProbeHandler((url, _) =>
+            {
+                if (url.Host == "api.github.com")
+                    return Json(new[] { Release(1, "current"), Release(2, "missing", manifest: !metadataMissing) });
+                return url.AbsolutePath.EndsWith("/current/manifest.json") ? Ok(newer) : Status(HttpStatusCode.NotFound);
+            });
+            using var client = Create(missingManifest, noNewer = new ProbeHandler((_, _) => Ok(newer)), installed: "1.3.36");
+            var result = await client.CheckAsync(default);
+            Check(result.Status == UpdateCheckStatus.Partial && noNewer.Requests.Count == 1 &&
+                  missingManifest.Requests.Count == (metadataMissing ? 2 : 3) &&
+                  client.LastResultText().Contains("GitHub: часть манифестов недоступна.", StringComparison.Ordinal),
+                "a missing or 404 manifest after a current signed release yields an actual partial check");
+        }
+
+        foreach (var malformed in new[] { false, true })
+        {
+            var accompanyingRelease = new ProbeHandler((url, _) =>
+            {
+                if (url.Host == "api.github.com")
+                    return Json(new[] { Release(1, "update"), Release(2, "other") });
+                if (url.AbsolutePath.EndsWith("/update/manifest.json")) return Ok(newer);
+                return malformed ? Ok("{}"u8.ToArray()) : Status(HttpStatusCode.NotFound);
+            });
+            using var client = Create(accompanyingRelease,
+                new ProbeHandler((_, _) => throw new Exception("the site must not be contacted")));
+            var result = await client.CheckAsync(default);
+            Check(malformed
+                    ? result.Status == UpdateCheckStatus.Failed && result.Failure?.WireCode == "UPD_ENVELOPE"
+                    : result.Candidate?.FoundAt == UpdateDeliverySource.GitHub && result.Candidate.Payload.Sequence == 43,
+                "a missing manifest preserves a verified offer, while a trust failure stops the attempt");
         }
 
         var tls = new ProbeHandler((_, _) => throw new HttpRequestException(HttpRequestError.SecureConnectionError));
@@ -311,10 +396,12 @@ internal static partial class UpdaterTests
 
     private static HttpResponseMessage Json(object value) => Ok(JsonSerializer.SerializeToUtf8Bytes(value));
 
-    private static object Release(long id, string tag, bool qa = true, bool draft = false) => new
+    private static object Release(long id, string tag, bool qa = true, bool draft = false, bool manifest = true) => new
     {
         id, tag_name = tag, prerelease = qa, draft,
-        assets = new[] { Asset(id * 2, tag, "manifest.json"), Asset(id * 2 + 1, tag, QaPackage) }
+        assets = manifest
+            ? new[] { Asset(id * 2, tag, "manifest.json"), Asset(id * 2 + 1, tag, QaPackage) }
+            : new[] { Asset(id * 2 + 1, tag, QaPackage) }
     };
 
     private static object Asset(long id, string tag, string name) => new
@@ -323,6 +410,11 @@ internal static partial class UpdaterTests
         url = $"https://api.github.com/repos/Nspection/miga/releases/assets/{id}",
         browser_download_url = $"https://github.com/Nspection/miga/releases/download/{tag}/{name}"
     };
+
+    private sealed class NonSeekableBody(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override bool CanSeek => false;
+    }
 
     private sealed class InterruptedStream(byte[] bytes) : MemoryStream(bytes[..8])
     {

@@ -401,8 +401,8 @@ namespace MIGA_Agent.Updater
                 // an open FileShare.None handle would make File.Move fail on Windows.
                 var digest = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
                 progress?.Report(new UpdateDownloadProgress(received, total));
-                if (openPackage != null && received < candidate.Artifact.Size &&
-                    response.Content.Headers.ContentLength == candidate.Artifact.Size)
+                // An explicit incorrect Content-Length was already rejected above.
+                if (openPackage != null && received < candidate.Artifact.Size)
                     throw GitHubUpdates.AssetUnavailable("incomplete package response");
                 if (received != candidate.Artifact.Size)
                     throw new UpdateFailure("UPD_SIZE", UpdateTexts.Corrupt,

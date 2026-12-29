@@ -17,7 +17,7 @@ public enum UpdateDeliverySource { Unknown, Site, GitHub }
 internal sealed record GitHubRelease(long Id, string Tag, JsonElement Assets);
 internal sealed record GitHubAsset(long ReleaseId, long Id, Uri Download);
 internal sealed record GitHubManifest(GitHubRelease Release, byte[] Envelope);
-internal sealed record GitHubCatalog(List<GitHubManifest> Manifests, bool Incomplete);
+internal sealed record GitHubCatalog(List<GitHubManifest> Manifests, bool WindowLimited, bool ManifestMissing);
 
 /// <summary>Only public release manifests and their named assets in the built-in repository.</summary>
 internal sealed class GitHubUpdates : IDisposable
@@ -52,7 +52,8 @@ internal sealed class GitHubUpdates : IDisposable
     {
         var releases = new List<(GitHubRelease Release, GitHubAsset Asset)>();
         var seenReleases = new HashSet<long>();
-        var incomplete = false;
+        var windowLimited = false;
+        var manifestMissing = false;
         var candidates = 0;
         for (var page = 1; page <= MaxPages; page++)
         {
@@ -69,18 +70,18 @@ internal sealed class GitHubUpdates : IDisposable
                     item.GetProperty("prerelease").GetBoolean() != (options.Channel == "qa")) continue;
                 if (++candidates > MaxCandidates)
                 {
-                    incomplete = true;
+                    windowLimited = true;
                     break;
                 }
                 var release = new GitHubRelease(item.GetProperty("id").GetInt64(),
                     item.GetProperty("tag_name").GetString() ?? "", item.GetProperty("assets").Clone());
                 if (release.Id <= 0 || !seenReleases.Add(release.Id)) throw Invalid("invalid or repeated release ID");
                 var asset = FindAsset(release, "manifest.json");
-                if (asset == null) { incomplete = true; continue; }
+                if (asset == null) { manifestMissing = true; continue; }
                 releases.Add((release, asset));
             }
             if (candidates > MaxCandidates || document.RootElement.GetArrayLength() < PageSize) break;
-            if (page == MaxPages) incomplete = true;
+            if (page == MaxPages) windowLimited = true;
         }
 
         // These are small manifests from one source. Fetch the entire bounded
@@ -88,7 +89,7 @@ internal sealed class GitHubUpdates : IDisposable
         var downloaded = await Task.WhenAll(releases.Select(item =>
             FetchManifestAsync(item.Release, item.Asset, token))).ConfigureAwait(false);
         return new GitHubCatalog(downloaded.OfType<GitHubManifest>().ToList(),
-            incomplete || downloaded.Any(item => item == null));
+            windowLimited, manifestMissing || downloaded.Any(item => item == null));
     }
 
     private async Task<GitHubManifest?> FetchManifestAsync(GitHubRelease release, GitHubAsset asset, CancellationToken token)
