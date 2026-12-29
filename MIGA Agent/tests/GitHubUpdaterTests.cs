@@ -592,6 +592,42 @@ internal static partial class UpdaterTests
             Check(site.Requests.IsEmpty, $"{code}: failed closed without checking the site");
         }
 
+        // Expire the linked download budget as the handler returns headers, without a timer race.
+        foreach (var redirect in new[] { false, true })
+        foreach (var (status, length, expected) in new[]
+        {
+            (401, -1, "UPD_FETCH"), (403, -1, "UPD_FETCH"), (501, -1, "UPD_FETCH"),
+            (302, -1, "UPD_URL"), (200, 0, "UPD_SIZE"), (200, bytes.Length + 1, "UPD_SIZE"),
+            (503, -1, "UPD_GITHUB_ASSET_UNAVAILABLE"), (200, bytes.Length, "UPD_GITHUB_ASSET_UNAVAILABLE"),
+            (0, -1, "UPD_TLS"), (403, -1, "cancelled")
+        })
+        {
+            using var deadline = new CancellationTokenSource();
+            var handler = PackageProbe(manifest, redirect, _ =>
+            {
+                deadline.Cancel();
+                if (status == 0) throw new HttpRequestException(HttpRequestError.SecureConnectionError);
+                var response = Status((HttpStatusCode)status);
+                if (status == 302) response.Headers.Location = new Uri("https://invalid.example/file");
+                if (length >= 0) response.Content.Headers.ContentLength = length;
+                return Task.FromResult(response);
+            });
+            using var github = new GitHubUpdates(fixture.Options(fixture.NewRoot()), handler);
+            var asset = new GitHubAsset(1, 2, QaPackage,
+                new Uri("https://github.com/Nspection/miga/releases/download/qa/" + QaPackage));
+            if (expected == "cancelled")
+            {
+                try
+                {
+                    using var response = await github.OpenPackageAsync(asset, bytes.Length, deadline.Token, deadline.Token);
+                    throw new Exception("cancelled request returned headers");
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
+            }
+            else await ExpectFailure(expected, () => github.OpenPackageAsync(asset, bytes.Length, default, deadline.Token));
+            Check(handler.Requests.Count == (redirect ? 2 : 1), $"late HTTP {status} redirect={redirect}");
+        }
+
         var packageStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pending = PackageProbe(manifest, redirect: true, token =>
         {

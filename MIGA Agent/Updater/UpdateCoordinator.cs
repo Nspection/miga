@@ -730,7 +730,7 @@ namespace MIGA_Agent.Updater
                     {
                         Func<CancellationToken, Task<HttpResponseMessage>>? open = candidate.FoundAt == UpdateDeliverySource.GitHub
                             ? downloadToken => candidate.GitHubPackage is { } asset
-                                ? github.OpenPackageAsync(asset, downloadToken)
+                                ? github.OpenPackageAsync(asset, candidate.Artifact.Size, token, downloadToken)
                                 : throw GitHubUpdates.AssetUnavailable("signed package has no matching release asset")
                             : null;
                         var from = open == null ? "с выбранного сайта" : "с GitHub";

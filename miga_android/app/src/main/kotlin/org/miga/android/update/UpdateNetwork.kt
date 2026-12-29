@@ -147,6 +147,8 @@ internal object UpdateNetwork {
         if (announced >= 0 && announced != release.size) {
             updateFailure(UpdateCodes.SIZE, "server size does not match the manifest")
         }
+        checkActive()
+        checkDeadline()
         val digest = MessageDigest.getInstance("SHA-256")
         val actual by lazy { digest.digest().joinToString("") { "%02x".format(it) } }
         fun verifyHash() {

@@ -65,7 +65,7 @@ internal sealed class GitHubUpdates : IDisposable
             int releaseCount;
             try
             {
-                using var document = await FetchPageAsync(page, request.Token).ConfigureAwait(false);
+                using var document = await FetchPageAsync(page, request.Token, token).ConfigureAwait(false);
                 releaseCount = document.RootElement.GetArrayLength();
                 foreach (var item in document.RootElement.EnumerateArray())
                 {
@@ -119,10 +119,10 @@ internal sealed class GitHubUpdates : IDisposable
         return request;
     }
 
-    private async Task<JsonDocument> FetchPageAsync(int page, CancellationToken token)
+    private async Task<JsonDocument> FetchPageAsync(int page, CancellationToken token, CancellationToken caller)
     {
         using var response = await SendAsync(new Uri($"{Api}?per_page={PageSize}&page={page}"),
-            api: true, token).ConfigureAwait(false);
+            api: true, token, caller).ConfigureAwait(false);
         EnsureStatus(response, package: false, catalog: true);
         var document = JsonDocument.Parse(await ReadBoundedAsync(response, MaxPageBytes, token).ConfigureAwait(false));
         if (document.RootElement.ValueKind == JsonValueKind.Array &&
@@ -146,7 +146,7 @@ internal sealed class GitHubUpdates : IDisposable
         using var request = CreateCatalogRequest(token);
         try
         {
-            using var response = await OpenAssetAsync(asset, false, request.Token).ConfigureAwait(false);
+            using var response = await OpenAssetAsync(asset, request.Token, token).ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone) return null;
             EnsureStatus(response, package: false, catalog: false);
             byte[] bytes = await ReadBoundedAsync(response, options.MaxManifestBytes, request.Token).ConfigureAwait(false);
@@ -208,16 +208,17 @@ internal sealed class GitHubUpdates : IDisposable
         return asset;
     }
 
-    internal async Task<HttpResponseMessage> OpenPackageAsync(GitHubAsset asset, CancellationToken token)
+    internal async Task<HttpResponseMessage> OpenPackageAsync(GitHubAsset asset, long signedSize,
+        CancellationToken caller, CancellationToken download)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(download);
         timeout.CancelAfter(options.FetchTimeout);
         HttpResponseMessage response;
         try
         {
-            response = await OpenAssetAsync(asset, true, timeout.Token).ConfigureAwait(false);
+            response = await OpenAssetAsync(asset, timeout.Token, caller, package: true).ConfigureAwait(false);
         }
-        catch (OperationCanceledException error) when (!token.IsCancellationRequested &&
+        catch (OperationCanceledException error) when (!caller.IsCancellationRequested &&
             (timeout.IsCancellationRequested || error.InnerException is TimeoutException))
         {
             throw AssetUnavailable("package response timed out");
@@ -225,17 +226,22 @@ internal sealed class GitHubUpdates : IDisposable
         try
         {
             EnsureStatus(response, package: true, catalog: false);
+            if (response.Content.Headers.ContentLength is { } length && length != signedSize)
+                throw new UpdateFailure("UPD_SIZE", UpdateTexts.Corrupt, "GitHub asset length differs from signed size");
+            caller.ThrowIfCancellationRequested();
+            if (timeout.IsCancellationRequested) throw AssetUnavailable("package response timed out");
             return response;
         }
         catch { response.Dispose(); throw; }
     }
 
-    private async Task<HttpResponseMessage> OpenAssetAsync(GitHubAsset asset, bool package, CancellationToken token)
+    private async Task<HttpResponseMessage> OpenAssetAsync(GitHubAsset asset, CancellationToken token,
+        CancellationToken caller, bool package = false)
     {
         var uri = asset.Download;
         for (var step = 0; step <= 2; step++)
         {
-            var response = await SendAsync(uri, api: false, token, package).ConfigureAwait(false);
+            var response = await SendAsync(uri, api: false, token, caller, package).ConfigureAwait(false);
             if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308))
                 return response;
             using (response)
@@ -251,7 +257,8 @@ internal sealed class GitHubUpdates : IDisposable
         throw Invalid("too many release redirects");
     }
 
-    private async Task<HttpResponseMessage> SendAsync(Uri uri, bool api, CancellationToken token, bool package = false)
+    private async Task<HttpResponseMessage> SendAsync(Uri uri, bool api, CancellationToken token,
+        CancellationToken caller, bool package = false)
     {
         token.ThrowIfCancellationRequested();
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -265,13 +272,16 @@ internal sealed class GitHubUpdates : IDisposable
         try
         {
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-            if (!token.IsCancellationRequested) return response;
+            // A timeout cannot erase a received redirect, HTTP error or size mismatch.
+            if (!caller.IsCancellationRequested) return response;
             response.Dispose();
-            token.ThrowIfCancellationRequested();
-            throw new InvalidOperationException();
+            throw new OperationCanceledException(caller);
         }
-        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError ||
-                                                  error.InnerException is AuthenticationException)
+        catch (Exception) when (caller.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(caller);
+        }
+        catch (Exception error) when (IsTlsFailure(error))
         {
             throw new UpdateFailure("UPD_TLS", UpdateTexts.Tls, "GitHub TLS verification failed");
         }
@@ -297,6 +307,15 @@ internal sealed class GitHubUpdates : IDisposable
         if ((int)response.StatusCode is >= 300 and < 400) throw Invalid("unexpected redirect");
         if (package) throw new UpdateFailure("UPD_FETCH", UpdateTexts.Network, "GitHub package " + reason);
         throw Unavailable((catalog ? "releases " : "manifest ") + reason);
+    }
+
+    internal static bool IsTlsFailure(Exception error)
+    {
+        // HttpClient can wrap a transport failure in cancellation when its token expires concurrently.
+        for (Exception? cause = error; cause != null; cause = cause.InnerException)
+            if (cause is AuthenticationException or HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError })
+                return true;
+        return false;
     }
 
     internal static bool IsTransferInterrupted(Exception error) =>

@@ -762,6 +762,41 @@ class UpdateGitHubTest {
         assertTrue(failure(bytes, DownloadBoundary.EOF, CancellationException()) is CancellationException)
     }
 
+    @Test fun packageHeadersOutrankDeadlineOnGitHubAndCdn() = runBlocking {
+        val bytes = byteArrayOf(1, 2, 3)
+        val release = AndroidRelease(1, "version", "https://updates.example.org/update/releases/a/a.apk",
+            bytes.size.toLong(), UpdateManifestParser.sha256Hex(bytes), 29, 0, UpdateFixture.SIGNER, "")
+        val asset = GitHubAsset(1, 2, "a.apk", URI("$web/download/ignored/a.apk"))
+        for (redirect in listOf(false, true)) {
+            suspend fun failure(status: Int, headers: Map<String, String> = emptyMap()): Throwable? {
+                var now = 0L
+                return runCatching {
+                    UpdateGitHub(nanoTime = { now }) { uri ->
+                        if (redirect && uri == asset.url) fixture(status = 302, headers = mapOf("Location" to storage))(uri)
+                        else object : Response(uri, bytes, status, headers) {
+                            override fun getResponseCode(): Int {
+                                now = TimeUnit.SECONDS.toNanos(180)
+                                return super.getResponseCode()
+                            }
+                            override fun getInputStream(): InputStream = error("expired request opened body")
+                        }
+                    }.download(asset, release, temp.newFile()) { _, _ -> }
+                }.exceptionOrNull()
+            }
+            for (status in listOf(401, 403, 501)) {
+                assertEquals(status, (failure(status) as? UpdateException)?.httpStatus)
+            }
+            assertEquals(UpdateCodes.URL,
+                (failure(302, mapOf("Location" to "https://invalid.example/file")) as? UpdateException)?.code)
+            for (size in listOf("0", "4")) {
+                assertEquals(UpdateCodes.SIZE,
+                    (failure(200, mapOf("Content-Length" to size)) as? UpdateException)?.code)
+            }
+            assertTrue(failure(503) is GitHubUnavailable)
+            assertTrue(failure(200, mapOf("Content-Length" to "3")) is GitHubUnavailable)
+        }
+    }
+
     @Test fun packageRequestsAllowFallbackOnlyForTemporaryTransportAndMissingFiles() = runBlocking {
         val bytes = byteArrayOf(1, 2, 3)
         val release = AndroidRelease(1, "version", "https://updates.example.org/update/releases/a/a.apk",

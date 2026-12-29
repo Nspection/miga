@@ -356,6 +356,10 @@ namespace MIGA_Agent.Updater
                         {
                             read = await input.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
                         }
+                        catch (Exception error) when (openPackage != null && GitHubUpdates.IsTlsFailure(error))
+                        {
+                            throw new UpdateFailure("UPD_TLS", UpdateTexts.Tls, "GitHub package TLS failure", error);
+                        }
                         catch (Exception error) when (openPackage != null && received < candidate.Artifact.Size &&
                             !cancellationToken.IsCancellationRequested &&
                             (GitHubUpdates.IsTransferInterrupted(error) ||

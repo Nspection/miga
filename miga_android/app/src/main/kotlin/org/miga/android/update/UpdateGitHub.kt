@@ -230,7 +230,8 @@ internal class UpdateGitHub(
                         response.useCaches = false
                         response.setRequestProperty("Accept", if (asset) "application/octet-stream" else "application/vnd.github+json")
                         val code = response.responseCode
-                        check()
+                        // Only caller cancellation outranks the received status, redirect and signed size.
+                        checkActive()
                         if (code in setOf(301, 302, 303, 307, 308)) {
                             if (!asset || hop != 0) updateFailure(UpdateCodes.URL, "unexpected GitHub redirect")
                             uri = requireStorageRedirect(response.getHeaderField("Location"))
