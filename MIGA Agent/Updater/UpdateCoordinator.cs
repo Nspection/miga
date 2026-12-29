@@ -413,6 +413,7 @@ namespace MIGA_Agent.Updater
                 var token = operation.Token;
                 var summary = "";
                 var noUpdateStatus = UpdateCheckStatus.UpToDate;
+                AuthenticManifest? siteMinimum = null;
                 try
                 {
                     token.ThrowIfCancellationRequested();
@@ -435,7 +436,7 @@ namespace MIGA_Agent.Updater
                             lock (offerLock)
                             {
                                 EnsureCurrent(installed, generation, token);
-                                var candidate = SelectGitHub(catalog, source, installed, generation, token);
+                                var candidate = SelectGitHub(catalog, source, installed, generation, token, out siteMinimum);
                                 if (candidate != null)
                                     return CompleteCheck(installed, source, UpdateCheckStatus.UpdateAvailable, candidate, null, null);
                             }
@@ -477,7 +478,14 @@ namespace MIGA_Agent.Updater
                         EnsureCurrent(installed, generation, token);
                         try
                         {
-                            var candidate = VerifySite(envelope, source, installed, generation);
+                            var authentic = Verifier.VerifyAuthentic(envelope, source.Origin);
+                            Verifier.RecordRevocation(authentic);
+                            if (siteMinimum != null)
+                                UpdateVerifier.VerifySequence(authentic, siteMinimum.Payload.Sequence, siteMinimum.ManifestSha256);
+                            var candidate = Verifier.VerifyPolicy(authentic, installed) with
+                            {
+                                Envelope = envelope, SourceOrigin = source.Origin, SourceGeneration = generation
+                            };
                             return CompleteCheck(installed, source, UpdateCheckStatus.UpdateAvailable, candidate, null, summary);
                         }
                         catch (UpdateFailure failure) when (IsNoUpdate(failure))
@@ -516,8 +524,9 @@ namespace MIGA_Agent.Updater
         }
 
         private UpdateCandidate? SelectGitHub(GitHubCatalog catalog, UpdateSource source,
-            InstalledProduct installed, long generation, CancellationToken token)
+            InstalledProduct installed, long generation, CancellationToken token, out AuthenticManifest? siteMinimum)
         {
+            siteMinimum = null;
             var manifests = catalog.Manifests.Select(item => (item, signed: Verifier.VerifyAuthentic(item.Envelope,
                 source.Origin, validateTime: false))).OrderByDescending(item => item.signed.Payload.Sequence).ToList();
             foreach (var group in manifests.GroupBy(value => value.signed.Payload.Sequence))
@@ -546,7 +555,17 @@ namespace MIGA_Agent.Updater
                         continue;
                     }
                 }
-                else if (checkedNewer && saved?.Sequence != signed.Payload.Sequence && IsOlderInstalledOffer(signed))
+                else if (saved != null && Verifier.NeedsGitHubSiteReauthorization(signed, saved))
+                {
+                    // Revocations can advance before a site download verifies the package.
+                    // Keep this signed sequence as the floor for a fresh site check.
+                    siteMinimum ??= signed;
+                    checkedNewer = true;
+                    UpdateLog.Info($"GitHub manifest needs site reauthorization seq={signed.Payload.Sequence}");
+                    continue;
+                }
+                else if (siteMinimum == null && checkedNewer && saved?.Sequence != signed.Payload.Sequence &&
+                    IsOlderInstalledOffer(signed))
                     continue;
                 Verifier.RecordRevocation(signed);
                 UpdateCandidate verified;
@@ -556,6 +575,7 @@ namespace MIGA_Agent.Updater
                     checkedNewer = true;
                     continue;
                 }
+                if (siteMinimum != null) continue;
                 var asset = GitHubUpdates.FindAsset(item.Release, Path.GetFileName(new Uri(verified.Artifact.Url).AbsolutePath));
                 return verified with { Envelope = item.Envelope, SourceOrigin = source.Origin,
                     FoundAt = UpdateDeliverySource.GitHub, GitHubPackage = asset, SourceGeneration = generation };
@@ -567,12 +587,6 @@ namespace MIGA_Agent.Updater
                 Version.TryParse(installed.ReleaseVersion, out var installedVersion) &&
                 Version.Parse(windows.ProductVersion) <= installedVersion;
         }
-
-        private UpdateCandidate VerifySite(byte[] envelope, UpdateSource source, InstalledProduct installed, long generation) =>
-            Verifier.Verify(envelope, installed, source.Origin) with
-            {
-                Envelope = envelope, SourceOrigin = source.Origin, SourceGeneration = generation
-            };
 
         private static bool IsNoUpdate(UpdateFailure failure) =>
             failure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM" or "UPD_APPLICABILITY";
@@ -678,36 +692,47 @@ namespace MIGA_Agent.Updater
                 var held = IsInstallOperationInProgress;
                 using var localLease = held ? null : await PackageMaintenance.AcquireAsync(Options, token).ConfigureAwait(false);
                 if (held) packageLease ??= await PackageMaintenance.AcquireAsync(Options, token).ConfigureAwait(false);
+                var needsSite = false;
                 lock (offerLock)
                 {
                     EnsureCandidateCurrent(candidate, installed, token);
                     if (candidate.Envelope is { } envelope)
                     {
                         var signed = Verifier.VerifyAuthentic(envelope, candidate.SourceOrigin);
-                        Verifier.VerifyRevocationAuthority(signed);
+                        var saved = Verifier.Store.Read(signed.Payload.Channel);
+                        needsSite = allowNetworkDownload && candidate.FoundAt == UpdateDeliverySource.GitHub &&
+                            saved != null && signed.Payload.Sequence >= saved.Sequence &&
+                            Verifier.NeedsGitHubSiteReauthorization(signed, saved);
+                        if (!needsSite) Verifier.VerifyRevocationAuthority(signed);
                         if (!SamePackage(candidate, Verifier.VerifyPolicy(signed, installed)))
                             throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
                     }
                 }
 
-                DownloadedPackage package;
+                DownloadedPackage? package = null;
                 var authorization = candidate;
-                try
+                if (!needsSite)
                 {
-                    Func<CancellationToken, Task<HttpResponseMessage>>? open = candidate.FoundAt == UpdateDeliverySource.GitHub
-                        ? downloadToken => candidate.GitHubPackage is { } asset
-                            ? github.OpenPackageAsync(asset, downloadToken)
-                            : throw GitHubUpdates.AssetUnavailable("signed package has no matching release asset")
-                        : null;
-                    var from = open == null ? "с выбранного сайта" : "с GitHub";
-                    progress?.Report(new UpdateDownloadProgress(0, candidate.Artifact.Size, $"Скачиваем обновление {from}…"));
-                    package = await downloader.DownloadLockedAsync(candidate, progress, token, allowNetworkDownload, open)
-                        .ConfigureAwait(false);
+                    try
+                    {
+                        Func<CancellationToken, Task<HttpResponseMessage>>? open = candidate.FoundAt == UpdateDeliverySource.GitHub
+                            ? downloadToken => candidate.GitHubPackage is { } asset
+                                ? github.OpenPackageAsync(asset, downloadToken)
+                                : throw GitHubUpdates.AssetUnavailable("signed package has no matching release asset")
+                            : null;
+                        var from = open == null ? "с выбранного сайта" : "с GitHub";
+                        progress?.Report(new UpdateDownloadProgress(0, candidate.Artifact.Size, $"Скачиваем обновление {from}…"));
+                        package = await downloader.DownloadLockedAsync(candidate, progress, token, allowNetworkDownload, open)
+                            .ConfigureAwait(false);
+                    }
+                    catch (UpdateFailure failure) when (allowNetworkDownload && !token.IsCancellationRequested &&
+                        failure.WireCode == "UPD_GITHUB_ASSET_UNAVAILABLE")
+                    {
+                        UpdateLog.Warn("GitHub package fallback: " + failure.Message);
+                    }
                 }
-                catch (UpdateFailure failure) when (allowNetworkDownload && !token.IsCancellationRequested &&
-                    failure.WireCode == "UPD_GITHUB_ASSET_UNAVAILABLE")
+                if (package == null)
                 {
-                    UpdateLog.Warn("GitHub package fallback: " + failure.Message);
                     progress?.Report(new UpdateDownloadProgress(0, candidate.Artifact.Size,
                         "Файл недоступен на GitHub. Проверяем тот же пакет на выбранном сайте…"));
                     authorization = await AuthorizeSiteFallbackAsync(candidate, source, installed, token).ConfigureAwait(false);
@@ -732,11 +757,7 @@ namespace MIGA_Agent.Updater
                 EnsureCandidateCurrent(selected, installed, token);
                 var authentic = Verifier.VerifyAuthentic(envelope, source.Origin);
                 Verifier.RecordRevocation(authentic);
-                if (authentic.Payload.Sequence < selected.Payload.Sequence)
-                    throw new UpdateFailure("UPD_SEQUENCE", UpdateTexts.Stale, "fallback sequence is below the GitHub offer");
-                if (authentic.Payload.Sequence == selected.Payload.Sequence &&
-                    authentic.ManifestSha256 != selected.ManifestSha256)
-                    throw new UpdateFailure("UPD_SEQUENCE_CONFLICT", UpdateTexts.SequenceConflict, "fallback reuses the GitHub sequence");
+                UpdateVerifier.VerifySequence(authentic, selected.Payload.Sequence, selected.ManifestSha256);
                 UpdateCandidate fallback;
                 try { fallback = Verifier.VerifyPolicy(authentic, installed); }
                 catch (UpdateFailure failure) when (IsNoUpdate(failure)) { throw DifferentPackage(); }

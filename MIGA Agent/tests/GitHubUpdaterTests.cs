@@ -492,6 +492,7 @@ internal static partial class UpdaterTests
 
         await RunGitHubPackageFailoverTestsAsync(fixture, bytes);
         await RunSiteRetryAfterFallbackTestsAsync(fixture, bytes);
+        await RunInterruptedSiteFallbackTestsAsync(fixture, bytes);
         await RunSiteRetryWithIdenticalGitHubManifestAsync(fixture, bytes);
         Console.WriteLine("Windows GitHub policy, catalog, cache, package failover and persisted sequence checks passed");
     }
@@ -580,6 +581,96 @@ internal static partial class UpdaterTests
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         Check(untouched.Requests.IsEmpty, "user cancellation remains distinct from the package deadline");
         Console.WriteLine("MIGA-57 R1 Windows: 11 transient package failures, TLS, HTTP 403 and cancellation passed");
+    }
+
+    private static async Task RunInterruptedSiteFallbackTestsAsync(Fixture fixture, byte[] bytes)
+    {
+        const string revokedRelease = "1.3.20";
+        var githubManifest = fixture.Manifest(sequence: 100, packageBytes: bytes);
+        var siteManifest = fixture.Manifest(sequence: 101, packageBytes: bytes,
+            revokedReleases: [revokedRelease], revocationSequence: 1);
+
+        foreach (var cancelTransfer in new[] { false, true })
+        {
+            var options = fixture.Options(fixture.NewRoot());
+            var github = PackageProbe(githubManifest, redirect: false,
+                _ => Task.FromResult(Status(HttpStatusCode.ServiceUnavailable)));
+            var siteTransferStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var manifest = siteManifest;
+            var interrupted = true;
+            var site = new ProbeHandler(async (url, token) =>
+            {
+                if (url.AbsolutePath.EndsWith("/manifest.json")) return Ok(manifest);
+                if (!interrupted) return Ok(bytes);
+                if (!cancelTransfer) return Body(new InterruptedStream(bytes));
+                siteTransferStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                throw new InvalidOperationException("cancelled site request returned a package");
+            }, delayed: true);
+
+            using var client = new UpdateCoordinator(options, fixture.Store(options), site,
+                new InMemoryUpdateSourceStore(), gitHubHandler: github);
+            var original = (await client.CheckAsync(default)).Candidate!;
+            Check(original.FoundAt == UpdateDeliverySource.GitHub && original.Payload.Sequence == 100,
+                "the initial catalog offers GitHub sequence 100 before the interrupted fallback");
+            if (cancelTransfer) client.Verifier.Record(original);
+            using var cancellation = new CancellationTokenSource();
+            var transfer = client.DownloadAsync(original, null, cancellation.Token);
+            if (cancelTransfer)
+            {
+                await siteTransferStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                cancellation.Cancel();
+                try
+                {
+                    await transfer.WaitAsync(TimeSpan.FromSeconds(5));
+                    throw new Exception("cancelled site transfer returned a package");
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            }
+            else await ExpectFailure("UPD_FETCH", () => transfer);
+
+            var saved = client.Store.Read("qa");
+            Check(saved?.Sequence == (cancelTransfer ? 100 : 0) && saved.RevocationSequence == 1 &&
+                  saved.RevokedReleases?.SequenceEqual([revokedRelease]) == true &&
+                  !UpdatePackageCache.IsUsable(original, options),
+                "the interrupted transfer saves revocations independently from the unverified package");
+            interrupted = false;
+            var githubRequests = github.Requests.Count;
+            var siteRequests = site.Requests.Count;
+            await ExpectFailure("UPD_REVOKED",
+                () => client.DownloadAsync(original, null, default, allowNetworkDownload: false));
+            Check(site.Requests.Count == siteRequests, "installation-only consent cannot fetch the replacement authority");
+            manifest = githubManifest;
+            await ExpectFailure("UPD_REVOKED", () => client.DownloadAsync(original, null, default));
+            Check(github.Requests.Count == githubRequests && site.Requests.Count == siteRequests + 1,
+                "retry checks the site's current authority before requesting the package");
+            manifest = siteManifest;
+            var package = await client.DownloadAsync(original, null, default);
+            var authorization = package.Authorization!;
+            client.Verifier.VerifyDownloadedArtifact(authorization, package.Path);
+            Check(authorization.Payload.Sequence == 101 && authorization.Payload.RevocationSequence == 1 &&
+                  package.DownloadedFrom == UpdateDeliverySource.Site && github.Requests.Count == githubRequests,
+                "retry with the original offer downloads the same verified package from the site directly");
+
+            foreach (var (sequence, error) in new[] { (99, "UPD_SEQUENCE"), (100, "UPD_SEQUENCE_CONFLICT") })
+            {
+                manifest = fixture.Manifest(sequence: sequence, packageBytes: bytes,
+                    revokedReleases: [revokedRelease], revocationSequence: 1);
+                var refused = await client.CheckAsync(default);
+                Check(refused.Candidate == null && refused.Failure?.WireCode == error,
+                    "the site check preserves the signed GitHub sequence floor and hash binding");
+            }
+            manifest = siteManifest;
+            var fresh = (await client.CheckAsync(default)).Candidate!;
+            Check(fresh.FoundAt == UpdateDeliverySource.Site && fresh.ManifestSha256 == authorization.ManifestSha256,
+                "a fresh check reaches the verified site manifest before the package sequence advances");
+            var cached = await client.DownloadAsync(fresh, null, default, allowNetworkDownload: false);
+            Check(cached.Path == package.Path, "a fresh site check can reuse the verified bytes");
+            client.Verifier.Record(authorization);
+            Check(client.Store.Read("qa") is { Sequence: 101, RevocationSequence: 1 },
+                "successful verification advances the site package sequence");
+        }
+        Console.WriteLine("MIGA-57 R10 Windows: cancelled and broken site transfers, direct retry and fresh check passed");
     }
 
     private static async Task RunSiteRetryAfterFallbackTestsAsync(Fixture fixture, byte[] bytes)

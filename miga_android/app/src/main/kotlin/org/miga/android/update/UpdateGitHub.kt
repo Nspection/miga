@@ -277,6 +277,38 @@ internal class UpdateGitHub(
 
 
 internal object GitHubSelection {
+    fun needsSiteReauthorization(
+        authentic: AuthenticManifest, verifier: UpdateVerifier, stored: StoredUpdateState,
+    ): Boolean {
+        if (authentic.payload.revocationSequence >= stored.revocationSequence) return false
+        verifier.verifySignerAuthority(authentic, stored)
+        requireKnownRevocations(authentic, stored)
+        verifySequence(authentic, stored.sequence, stored.manifestSha256)
+        return true
+    }
+
+    fun verifySequence(authentic: AuthenticManifest, sequence: Long, manifestSha256: String?) {
+        if (authentic.payload.sequence < sequence) {
+            updateFailure(UpdateCodes.SEQUENCE, "manifest predates the previous signed manifest")
+        }
+        if (authentic.payload.sequence == sequence && authentic.manifestSha256 != manifestSha256) {
+            updateFailure(UpdateCodes.SEQUENCE_CONFLICT, "signed manifests conflict at the same sequence")
+        }
+    }
+
+    private fun requireKnownRevocations(authentic: AuthenticManifest, stored: StoredUpdateState) {
+        val payload = authentic.payload
+        val revokesOffer = payload.android?.let { release ->
+            UpdateStateRules.isReleaseRevoked(payload.revokedReleases.toSet(), release.versionCode, release.versionName)
+        } == true
+        // A stale snapshot must not hide a signed pause or unresolved revocation data.
+        if (payload.revoked || revokesOffer || payload.revocationSequence > stored.revocationSequence ||
+            !stored.revokedKeys.containsAll(payload.revokedKeys) ||
+            !stored.revokedReleases.containsAll(payload.revokedReleases)) {
+            updateFailure(UpdateCodes.REVOKED, "stale GitHub catalog carries a revocation")
+        }
+    }
+
     fun eligible(
         candidates: List<Pair<GitHubManifest, AuthenticManifest>>, verifier: UpdateVerifier, stored: StoredUpdateState,
     ): List<Pair<GitHubManifest, AuthenticManifest>> {
@@ -284,17 +316,7 @@ internal object GitHubSelection {
         if (eligible.isEmpty()) {
             for ((_, authentic) in candidates) {
                 verifier.verifySignerAuthority(authentic, stored)
-                val payload = authentic.payload
-                val revokesOffer = payload.android?.let { release ->
-                    UpdateStateRules.isReleaseRevoked(payload.revokedReleases.toSet(), release.versionCode, release.versionName)
-                } == true
-                // A stale offer can lead to the site check. A stale catalog carrying unresolved
-                // revocation data must still stop the check without advancing its saved sequence.
-                if (payload.revoked || revokesOffer || payload.revocationSequence > stored.revocationSequence ||
-                    !stored.revokedKeys.containsAll(payload.revokedKeys) ||
-                    !stored.revokedReleases.containsAll(payload.revokedReleases)) {
-                    updateFailure(UpdateCodes.REVOKED, "stale GitHub catalog carries a revocation")
-                }
+                requireKnownRevocations(authentic, stored)
             }
         }
         return eligible

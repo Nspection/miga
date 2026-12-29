@@ -183,6 +183,15 @@ namespace MIGA_Agent.Updater
                 !payload.RevokedReleases.Except(saved.RevokedReleases ?? Array.Empty<string>(), StringComparer.Ordinal).Any();
         }
 
+        internal bool NeedsGitHubSiteReauthorization(AuthenticManifest authentic, UpdateSequenceState saved)
+        {
+            if (authentic.Payload.RevocationSequence >= saved.RevocationSequence ||
+                !CanSkipHistoricalGitHubSnapshot(authentic, saved))
+                return false;
+            VerifySequence(authentic, saved.Sequence, saved.ManifestSha256);
+            return true;
+        }
+
         /// <summary>
         /// R1: persists revocation from an authenticated manifest before applicability and
         /// before <c>revoked:true</c> is answered. It never advances the artifact sequence.
@@ -223,27 +232,28 @@ namespace MIGA_Agent.Updater
             }
         }
 
+        internal static void VerifySequence(AuthenticManifest authentic, long sequence, string? manifestSha256)
+        {
+            // An equal sequence is a retry only for the same signed bytes.
+            if (authentic.Payload.Sequence < sequence)
+                throw new UpdateFailure("UPD_SEQUENCE", UpdateTexts.Stale,
+                    $"sequence {authentic.Payload.Sequence} is below {sequence}");
+            if (authentic.Payload.Sequence == sequence &&
+                !string.Equals(authentic.ManifestSha256, manifestSha256, StringComparison.Ordinal))
+            {
+                UpdateLog.Warn($"retry conflict seq={sequence} saved={manifestSha256} " +
+                               $"candidate={authentic.ManifestSha256}");
+                throw new UpdateFailure("UPD_SEQUENCE_CONFLICT", UpdateTexts.SequenceConflict,
+                    $"sequence {sequence} is reused by a different manifest");
+            }
+        }
+
         public UpdateCandidate VerifyPolicy(AuthenticManifest authentic, InstalledProduct installed)
         {
             var payload = authentic.Payload;
             var manifestSha256 = authentic.ManifestSha256;
             var state = store.Read(payload.Channel);
-            if (state != null)
-            {
-                // R2: key is (channel, sequence, manifest_sha256). Equal sequence is a
-                // retry only for the same signed bytes; a different manifest is a conflict.
-                if (payload.Sequence < state.Sequence)
-                    throw new UpdateFailure("UPD_SEQUENCE", UpdateTexts.Stale,
-                        $"sequence {payload.Sequence} is below saved {state.Sequence}");
-                if (payload.Sequence == state.Sequence &&
-                    !string.Equals(manifestSha256, state.ManifestSha256, StringComparison.Ordinal))
-                {
-                    UpdateLog.Warn($"retry conflict seq={payload.Sequence} saved={state.ManifestSha256} " +
-                                   $"candidate={manifestSha256}");
-                    throw new UpdateFailure("UPD_SEQUENCE_CONFLICT", UpdateTexts.SequenceConflict,
-                        $"sequence {payload.Sequence} is reused by a different manifest");
-                }
-            }
+            if (state != null) VerifySequence(authentic, state.Sequence, state.ManifestSha256);
 
             var installedRevoked = !string.IsNullOrEmpty(installed.ReleaseVersion) &&
                                    payload.RevokedReleases.Contains(installed.ReleaseVersion, StringComparer.Ordinal);

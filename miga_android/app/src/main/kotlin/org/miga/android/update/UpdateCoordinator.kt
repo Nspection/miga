@@ -825,6 +825,7 @@ internal class UpdateCoordinator(
             val installed = installedApp()
             val checkVerifier = UpdateVerifier(origin = source.origin)
             val local = localManifest
+            var siteMinimum: AuthenticManifest? = null
             if (local == null && source.preferGitHub) {
                 delivery = UpdateDelivery.GITHUB
                 publish { it.copy(checkingDelivery = delivery) }
@@ -848,18 +849,26 @@ internal class UpdateCoordinator(
                             return@serialized "GitHub: манифесты устарели." to true
                         }
                         for ((manifest, authentic) in eligible) {
+                            if (GitHubSelection.needsSiteReauthorization(authentic, checkVerifier,
+                                    stateStore.readState(source.channel))) {
+                                // The signed revocation state can advance before the APK is verified.
+                                if (siteMinimum == null) siteMinimum = authentic
+                                continue
+                            }
                             val gate = try {
                                 applyManifest(checkVerifier, authentic, installed)
                             } catch (error: UpdateException) {
                                 if (error.code in setOf(UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM, UpdateCodes.APPLICABILITY)) continue
                                 throw error
                             }
+                            if (siteMinimum != null) continue
                             val filename = gate.release.url.substringAfterLast('/')
                             githubAsset = manifest.release.asset(filename)
                             acceptCheck(source, checkVerifier, manifest.bytes, installed, now, gate,
                                 UpdateDelivery.GITHUB, manifest.release.id)
                             return@serialized null
                         }
+                        if (siteMinimum != null) return@serialized "GitHub: манифесты устарели." to true
                         if (catalog.incomplete) "GitHub: не удалось завершить проверку." to true
                         else if (catalog.windowLimited) UpdateSourceTexts.GITHUB_WINDOW_NO_UPDATE to false
                         else "GitHub: подходящих обновлений нет." to false
@@ -880,7 +889,7 @@ internal class UpdateCoordinator(
             checks.serialized {
                 requirePolicy(source, generation)
                 val authentic = checkVerifier.verifyAuthentic(bytes, now)
-                val gate = applyManifest(checkVerifier, authentic, installed)
+                val gate = applyManifest(checkVerifier, authentic, installed, siteMinimum)
                 githubAsset = null
                 acceptCheck(source, checkVerifier, bytes, installed, now, gate, delivery)
             }
@@ -917,12 +926,14 @@ internal class UpdateCoordinator(
 
     private suspend fun applyManifest(
         checkVerifier: UpdateVerifier, authentic: AuthenticManifest, installed: InstalledApp,
+        siteMinimum: AuthenticManifest? = null,
     ): VerifiedUpdate {
         if (verified?.manifestSha256 != authentic.manifestSha256) invalidateInstall()
         val storedBefore = stateStore.readState(UpdateDefaults.CHANNEL)
         checkVerifier.verifySignerAuthority(authentic, storedBefore)
         recordRevocation(authentic)
         recordPauseIfSigned(authentic)
+        siteMinimum?.let { GitHubSelection.verifySequence(authentic, it.payload.sequence, it.manifestSha256) }
         return checkVerifier.verifyPolicy(authentic, installed, stateStore.readState(UpdateDefaults.CHANNEL))
     }
 
@@ -1041,25 +1052,42 @@ internal class UpdateCoordinator(
                         }
                         val destination = stage()
                         requirePolicy(source, generation)
+                        suspend fun downloadFromSite(replacement: File, status: String): File {
+                            requirePolicy(source, generation)
+                            publish { it.copy(transferStatus = status, downloaded = 0) }
+                            val authorization = authorizeFallback(source, generation, proposal)
+                            siteAuthorization = authorization
+                            requirePolicy(source, generation)
+                            publish { it.copy(transferStatus = "Скачиваем тот же пакет с выбранного сайта…") }
+                            return UpdateNetwork.download(authorization.second.release, replacement, ::progress).also {
+                                downloadedFrom = UpdateDelivery.SITE
+                            }
+                        }
                         val downloadedFile = if (fromGitHub) {
-                            try {
+                            val needsSite = checks.serialized {
+                                requirePolicy(source, generation)
+                                val stored = stateStore.readState(source.channel)
+                                if (proposal.payload.revocationSequence >= stored.revocationSequence ||
+                                    proposal.payload.sequence < stored.sequence) return@serialized false
+                                val envelope = manifestBytes
+                                    ?: updateFailure(UpdateCodes.VERIFICATION_STALE, "GitHub manifest is missing")
+                                val authentic = verifier.verifyAuthentic(envelope, System.currentTimeMillis() / 1000)
+                                if (authentic.manifestSha256 != proposal.manifestSha256) {
+                                    updateFailure(UpdateCodes.VERIFICATION_STALE, "GitHub manifest changed")
+                                }
+                                GitHubSelection.needsSiteReauthorization(authentic, verifier, stored)
+                            }
+                            if (needsSite) {
+                                downloadFromSite(destination, "Проверяем тот же пакет на выбранном сайте…")
+                            } else try {
                                 github.download(asset, release, destination, ::progress).also {
                                     downloadedFrom = UpdateDelivery.GITHUB
                                 }
                             } catch (unavailable: GitHubUnavailable) {
                                 requirePolicy(source, generation)
                                 Log.i(TAG, "GitHub file unavailable: ${unavailable.message}")
-                                val replacement = restart()
-                                requirePolicy(source, generation)
-                                publish { it.copy(transferStatus =
-                                    "Файл недоступен на GitHub. Проверяем тот же пакет на выбранном сайте…", downloaded = 0) }
-                                val authorization = authorizeFallback(source, generation, proposal)
-                                siteAuthorization = authorization
-                                requirePolicy(source, generation)
-                                publish { it.copy(transferStatus = "Скачиваем тот же пакет с выбранного сайта…") }
-                                UpdateNetwork.download(authorization.second.release, replacement, ::progress).also {
-                                    downloadedFrom = UpdateDelivery.SITE
-                                }
+                                downloadFromSite(restart(),
+                                    "Файл недоступен на GitHub. Проверяем тот же пакет на выбранном сайте…")
                             }
                         } else UpdateNetwork.download(release, destination, ::progress).also {
                             downloadedFrom = UpdateDelivery.SITE
@@ -1084,12 +1112,7 @@ internal class UpdateCoordinator(
                     }
                 }
                 requirePolicy(source, generation)
-                siteAuthorization?.let { (bytes, gate) ->
-                    manifestBytes = bytes
-                    acceptedAt = gate.verifiedAt
-                    installOffer = UpdateOffer.from(source, gate, installedApp(), source.channel)
-                }
-                val gate = revalidateBeforeInstall(candidate, reason)
+                val gate = revalidateBeforeInstall(candidate, reason, siteAuthorization)
                 if (expectedOfferKey != null && mutableOffer.value?.context?.key != expectedOfferKey) {
                     resetHandoff(UpdateCodes.VERIFICATION_STALE, "offer context changed during download")
                     return@cacheJob
@@ -1112,6 +1135,11 @@ internal class UpdateCoordinator(
                 val file = promote(candidate, gate.release.sha256)
                 val fileDelivery = downloadedFrom ?: cachedDelivery(gate.release.sha256)
                 if (downloadedFrom != null) rememberDelivery(gate.release.sha256, downloadedFrom)
+                siteAuthorization?.let { (bytes, authorization) ->
+                    manifestBytes = bytes
+                    acceptedAt = authorization.verifiedAt
+                    installOffer = UpdateOffer.from(source, gate, installedApp(), source.channel)
+                }
                 verified = gate
                 artifact = file
                 handoff.arm(gate, gate.release.sha256)
@@ -1161,13 +1189,7 @@ internal class UpdateCoordinator(
             val authentic = verifier.verifyAuthentic(bytes, System.currentTimeMillis() / 1000)
             val stored = stateStore.readState(source.channel)
             verifier.verifySignerAuthority(authentic, stored)
-            if (authentic.payload.sequence < original.payload.sequence) {
-                updateFailure(UpdateCodes.SEQUENCE, "site manifest predates the GitHub manifest")
-            }
-            if (authentic.payload.sequence == original.payload.sequence &&
-                authentic.manifestSha256 != original.manifestSha256) {
-                updateFailure(UpdateCodes.SEQUENCE_CONFLICT, "site and GitHub manifests conflict at the same sequence")
-            }
+            GitHubSelection.verifySequence(authentic, original.payload.sequence, original.manifestSha256)
             recordRevocation(authentic)
             recordPauseIfSigned(authentic)
             val gate = verifier.verifyPolicy(authentic, installedApp(), stateStore.readState(source.channel))
@@ -1620,7 +1642,9 @@ internal class UpdateCoordinator(
      * APK bytes, re-runs authentication/authority/policy/artifact binding, enforces
      * [UpdateVerifier.MAX_VERIFICATION_AGE_SECONDS], and repeats the APK identity check.
      */
-    private suspend fun revalidateBeforeInstall(file: File, reason: RevalidationReason): VerifiedUpdate {
+    private suspend fun revalidateBeforeInstall(
+        file: File, reason: RevalidationReason, siteAuthorization: Pair<ByteArray, VerifiedUpdate>? = null,
+    ): VerifiedUpdate {
         val source = currentSource
         val generation = sourceGeneration
         if (!cache.regular(file)) updateFailure(UpdateCodes.MISSING_APK, "saved APK is missing")
@@ -1628,14 +1652,15 @@ internal class UpdateCoordinator(
         if (expectedKey != null && mutableOffer.value?.context?.key != expectedKey) {
             updateFailure(UpdateCodes.VERIFICATION_STALE, "offer context changed before install")
         }
-        val bytes = manifestBytes ?: localManifest
+        val bytes = siteAuthorization?.first ?: manifestBytes ?: localManifest
             ?: updateFailure(UpdateCodes.STATE, "verified manifest is unavailable")
         val installed = installedApp()
         val stored = stateStore.readState(UpdateDefaults.CHANNEL)
         val sha256 = withContext(Dispatchers.IO) { UpdateNetwork.hashFile(file) }
         val size = file.length()
         val now = System.currentTimeMillis() / 1000
-        val gate = verifier.verifyInstall(bytes, installed, stored, sha256, size, acceptedAt, now)
+        val verifiedAt = siteAuthorization?.second?.verifiedAt ?: acceptedAt
+        val gate = verifier.verifyInstall(bytes, installed, stored, sha256, size, verifiedAt, now)
         val inspected = withContext(Dispatchers.IO) { inspector.inspect(file) }
         ApkIdentityCheck.check(inspected, installed, gate.release, UpdateDefaults.PACKAGE_NAME)
         requirePolicy(source, generation)

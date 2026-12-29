@@ -14,6 +14,7 @@ import java.net.URI
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
@@ -309,6 +310,68 @@ class UpdateGitHubTest {
             val error = runCatching { GitHubSelection.eligible(candidates, verifier, stored) }.exceptionOrNull()
             assertEquals(UpdateCodes.REVOKED, (error as? UpdateException)?.code)
         }
+    }
+
+    @Test fun interruptedSiteTransferCanRetryWhenOnlyRevocationStateAdvanced() = runBlocking {
+        val verifier = verifierForTests()
+        val apk = byteArrayOf(1, 2, 3)
+        val hash = MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) }
+        val githubBytes = ManifestFixture(sequence = 100, size = apk.size.toLong(), sha256 = hash).build()
+        val siteBytes = ManifestFixture(sequence = 101, size = apk.size.toLong(), sha256 = hash,
+            revocationSequence = 1, revokedReleases = listOf("23")).build()
+        val catalog = GitHubCatalog(listOf(GitHubManifest(GitHubRelease(1, emptyList()), githubBytes)), false)
+        val github = GitHubSelection.authenticated(catalog, verifier, UpdateFixture.NOW).single().second
+        val original = verifier.verifyPolicy(github, UpdateFixture.installed(), StoredUpdateState())
+        val destination = temp.newFile()
+        val asset = GitHubAsset(1, 10, "MIGA-1.3.19-qa.apk",
+            URI("$web/download/unrelated-tag-1/MIGA-1.3.19-qa.apk"))
+        assertTrue(runCatching {
+            UpdateGitHub(fixture(status = 503)).download(asset, original.release, destination) { _, _ -> }
+        }.exceptionOrNull() is GitHubUnavailable)
+
+        val site = verifier.verifyAuthentic(siteBytes, UpdateFixture.NOW)
+        GitHubSelection.verifySequence(site, github.payload.sequence, github.manifestSha256)
+        val siteUrl = URI(site.payload.android!!.url)
+        // The authenticated site manifest advances revocations before artifact acceptance.
+        val interruptedState = StoredUpdateState(revocationSequence = site.payload.revocationSequence,
+            revokedReleases = site.payload.revokedReleases.toSet())
+        val interrupted = object : Response(siteUrl, byteArrayOf(), 200, emptyMap()) {
+            override fun getInputStream(): InputStream = object : InputStream() {
+                override fun read(): Int = throw SocketException("fixture: site transfer interrupted")
+            }
+        }
+        assertTrue(runCatching {
+            UpdateNetwork.copyArtifact(interrupted, site.payload.android!!, destination, {}, { _, _ -> }) {
+                error("transfer must fail before the complete file")
+            }
+        }.exceptionOrNull() is SocketException)
+        assertEquals(0L, interruptedState.sequence)
+        assertNull(interruptedState.manifestSha256)
+        assertTrue(GitHubSelection.needsSiteReauthorization(github, verifier, interruptedState))
+        val previouslyVerified = interruptedState.copy(sequence = 100, manifestSha256 = github.manifestSha256)
+        assertTrue(GitHubSelection.needsSiteReauthorization(github, verifier, previouslyVerified))
+
+        val retry = verifier.verify(siteBytes, UpdateFixture.installed(), interruptedState, UpdateFixture.NOW)
+        assertTrue(UpdateGitHub.exactArtifact(original.release, retry.release))
+        UpdateNetwork.copyArtifact(fixture(apk)(siteUrl), retry.release, destination, {}, { _, _ -> }) {
+            error("complete site artifact expected")
+        }
+        assertArrayEquals(apk, destination.readBytes())
+        assertEquals(101L, verifier.verifyInstall(siteBytes, UpdateFixture.installed(), interruptedState,
+            hash, apk.size.toLong(), retry.verifiedAt, UpdateFixture.NOW).payload.sequence)
+
+        for ((sequence, expected) in listOf(99L to UpdateCodes.SEQUENCE, 100L to UpdateCodes.SEQUENCE_CONFLICT)) {
+            val replacement = verifier.verifyAuthentic(ManifestFixture(sequence = sequence, revocationSequence = 1,
+                revokedReleases = listOf("23")).build(), UpdateFixture.NOW)
+            val error = runCatching {
+                GitHubSelection.verifySequence(replacement, github.payload.sequence, github.manifestSha256)
+            }.exceptionOrNull()
+            assertEquals(expected, (error as? UpdateException)?.code)
+        }
+        val direct = runCatching {
+            verifier.verify(githubBytes, UpdateFixture.installed(), interruptedState, UpdateFixture.NOW)
+        }.exceptionOrNull()
+        assertEquals(UpdateCodes.REVOKED, (direct as? UpdateException)?.code)
     }
 
     @Test fun fallbackSignalsAreDistinctFromTrustFailures() = runBlocking {
