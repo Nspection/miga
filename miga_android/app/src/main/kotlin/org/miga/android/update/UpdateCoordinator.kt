@@ -357,9 +357,12 @@ internal class UpdateCoordinator(
         }
     }
 
+    private var automaticCheckAfter = 0L
+
     private fun automaticTick() {
         autoChecks.automaticTick(
-            canStart = { !operationInFlight && canStartCheck(preserveInstallResult = true) },
+            canStart = { SystemClock.elapsedRealtime() >= automaticCheckAfter &&
+                !operationInFlight && canStartCheck(preserveInstallResult = true) },
             startAutomatic = { startCheck(manual = false) },
         )
     }
@@ -609,6 +612,7 @@ internal class UpdateCoordinator(
         val interrupted = reportCancellation && mutable.value.stage in setOf(UpdateStage.CHECKING, UpdateStage.DOWNLOADING)
         currentSource = source
         sourceGeneration++
+        automaticCheckAfter = 0L
         if (activeSessionId != null) {
             clearPendingInstall()
             mutableOffer.value = null
@@ -749,6 +753,15 @@ internal class UpdateCoordinator(
         startCheck(manual = true)
     }
 
+    fun cancelCheck(checkId: Long) {
+        val active = job ?: return
+        val cancelled = checks.cancelManual(active, mutable.value, checkId) ?: return
+        // An already due background check would otherwise restart the cancelled operation.
+        automaticCheckAfter = SystemClock.elapsedRealtime() + UpdateCheckSchedule.INTERVAL_SECONDS * 1000L
+        invalidateInstall()
+        publish { cancelled }
+    }
+
     private fun canStartCheck(preserveInstallResult: Boolean): Boolean =
         mutable.value.stage != UpdateStage.NEEDS_PERMISSION &&
             UpdateInstallCheckRules.canStart(activeSessionId, mutable.value, preserveInstallResult)
@@ -760,6 +773,7 @@ internal class UpdateCoordinator(
      */
     private fun startCheck(selected: UpdateSource? = null, manual: Boolean = false): Boolean {
         if (!canStartCheck(preserveInstallResult = selected != null)) return false
+        automaticCheckAfter = 0L
         clearFailedMarker()
         publish {
             it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
@@ -841,6 +855,7 @@ internal class UpdateCoordinator(
                     Log.i(TAG, "GitHub check unavailable: ${unavailable.message}")
                     "GitHub: недоступен." to true
                 }
+                requirePolicy(source, generation)
                 publish { it.copy(sourceStatus = listOf(githubStatus), partialCheck = partial) }
             }
             requirePolicy(source, generation)
@@ -915,8 +930,7 @@ internal class UpdateCoordinator(
         val sameManifest = verified?.manifestSha256 == result.manifestSha256
         verified = result
         if (!sameManifest) artifact = null
-        recordCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, result.release.versionName, source.origin,
-            versionCode = result.release.versionCode)
+        currentCoroutineContext().ensureActive()
         publish {
             it.copy(
                 stage = UpdateStage.AVAILABLE,
@@ -941,6 +955,8 @@ internal class UpdateCoordinator(
         mutableOffer.value = UpdateOffer.from(source, result, installed, source.channel,
             delivery ?: UpdateDelivery.SITE, releaseId, githubAsset?.id)
         installOffer = mutableOffer.value
+        recordCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, result.release.versionName, source.origin,
+            versionCode = result.release.versionCode)
     }
 
     /**
@@ -1940,6 +1956,17 @@ internal class UpdateCheckFlight {
     private var active: Job? = null
 
     fun owns(job: Job): Boolean = active === job
+
+    fun cancelManual(job: Job, state: UpdateUiState, checkId: Long): UpdateUiState? {
+        if (!owns(job) || !job.isActive || !state.manualCheck ||
+            state.stage != UpdateStage.CHECKING || state.checkId != checkId) return null
+        active = null
+        job.cancel()
+        return state.copy(stage = UpdateStage.IDLE, busy = false, manualCheck = false,
+            checkingDelivery = null, checkOrigin = null, sourceStatus = listOf(UpdateSourceTexts.CANCELLED),
+            release = null, releaseDate = 0, artifactReady = false, downloaded = 0, total = 0,
+            foundDelivery = null, downloadedDelivery = null, partialCheck = false)
+    }
 
     fun create(scope: CoroutineScope, block: suspend CoroutineScope.() -> Unit): Job {
         active?.cancel()

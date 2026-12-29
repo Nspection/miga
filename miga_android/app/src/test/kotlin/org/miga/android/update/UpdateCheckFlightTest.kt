@@ -6,10 +6,44 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateCheckFlightTest {
+    @Test fun manualCancellationDropsLateResultsAndAllowsImmediateRetry() = runBlocking {
+        for (delivery in UpdateDelivery.entries) {
+            val flight = UpdateCheckFlight()
+            val started = CompletableDeferred<Unit>()
+            val lateResponse = CompletableDeferred<Unit>()
+            val offers = mutableListOf<String>()
+            val a = flight.create(this) {
+                started.complete(Unit)
+                withContext(NonCancellable) { lateResponse.await() }
+                flight.serialized { offers += "cancelled request" }
+            }
+            a.start()
+            started.await()
+            val checking = UpdateUiState(stage = UpdateStage.CHECKING, busy = true,
+                manualCheck = true, checkId = 1, checkingDelivery = delivery)
+            assertNull(flight.cancelManual(a, checking.copy(manualCheck = false), checkId = 1))
+            assertNull(flight.cancelManual(a, checking, checkId = 2))
+            assertTrue(a.isActive)
+
+            val cancelled = requireNotNull(flight.cancelManual(a, checking, checkId = 1))
+            assertEquals(UpdateStage.IDLE, cancelled.stage)
+            assertEquals(listOf(UpdateSourceTexts.CANCELLED), cancelled.sourceStatus)
+            assertFalse(cancelled.busy)
+            assertFalse(flight.owns(a))
+            val retry = flight.create(this) { flight.serialized { offers += "retry" } }
+            retry.start()
+            retry.join()
+            lateResponse.complete(Unit)
+            a.join()
+            assertEquals(listOf("retry"), offers)
+        }
+    }
+
     @Test fun savingBStartsOneCheckBeforeACompletesAndDropsAsLate503() = runBlocking {
         val flight = UpdateCheckFlight()
         val aStarted = CompletableDeferred<Unit>()

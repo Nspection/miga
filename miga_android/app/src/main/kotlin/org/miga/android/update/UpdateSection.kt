@@ -224,6 +224,11 @@ internal fun UpdateSection(
                         null -> "Проверяем обновления…"
                     }, style = MaterialTheme.typography.bodyMedium)
                 }
+                if (state.manualCheck) {
+                    TextButton(onClick = { coordinator.cancelCheck(state.checkId) }) {
+                        Text("Отменить проверку")
+                    }
+                }
             }
             if (coordinator.allowLocalSource()) {
                 HorizontalDivider()
