@@ -135,17 +135,18 @@ internal fun UpdateSourcePanel(
         }
         val sourceMatches = current != null &&
             (state.checkOrigin?.let { UpdateOrigin.sameOrigin(it, current.origin) } != false)
-        val displayedCheck = history.completed.takeIf { sourceMatches }
+        val effective = current?.let { state.checkHistory(it, history) } ?: UpdateCheckHistory()
+        val displayedCheck = effective.completed.takeIf { sourceMatches }
         Text(lastCheckText(displayedCheck), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         val checkFailure = state.stage == UpdateStage.FAILED && state.failurePhase == UpdateFailurePhase.CHECK &&
             current != null && state.checkOrigin?.let { UpdateOrigin.sameOrigin(it, current.origin) } == true
-        val cancelled = state.manualCheckCancelled || (sourceMatches && history.cancelled && !checkFailure)
+        val cancelled = state.manualCheckCancelled || (sourceMatches && effective.cancelled && !checkFailure)
         val resultText = when {
             cancelled -> UpdateSourceTexts.CANCELLED
             checkFailure && state.errorCode == UpdateCodes.NO_MANIFEST -> UpdateSourceTexts.NO_MANIFEST
             (checkFailure && state.sourceBusy) ||
-                (current != null && displayedCheck?.isSourceBusy(current.origin) == true) -> UpdateSourceTexts.SOURCE_BUSY
+                (!checkFailure && current != null && displayedCheck?.isSourceBusy(current.origin) == true) -> UpdateSourceTexts.SOURCE_BUSY
             checkFailure && state.errorCode in manifestSignatureCodes -> UpdateSourceTexts.CHECK_SIGNATURE
             else -> lastResultText(displayedCheck, state.installedVersionName, state.installedVersionCode)
         }
@@ -535,11 +536,12 @@ private fun inlineValidationError(value: String): String? =
  */
 @Composable
 internal fun UpdatesSettingsRow(coordinator: UpdateCoordinator, onOpen: () -> Unit) {
-    var history by remember { mutableStateOf(UpdateCheckHistory()) }
+    var snapshot by remember(coordinator) { mutableStateOf<Pair<UpdateSource, UpdateCheckHistory>?>(null) }
     val state by coordinator.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.stage, state.checkId, state.checkOrigin) {
-        history = coordinator.sourceAndCheckHistory()?.second ?: UpdateCheckHistory()
+    LaunchedEffect(coordinator, state.stage, state.checkId, state.checkOrigin) {
+        snapshot = coordinator.sourceAndCheckHistory()
     }
+    val history = snapshot?.let { (source, stored) -> state.checkHistory(source, stored) } ?: UpdateCheckHistory()
     val (detail, available) = updatesSettingsStatus(state, history)
     VariantRow("Обновления", detail, symbol = if (available) "●" else null, onClick = onOpen)
 }

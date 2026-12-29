@@ -158,6 +158,22 @@ internal enum class RevalidationReason {
 
 internal enum class UpdateFailurePhase { CHECK, BEFORE_INSTALL, INSTALL }
 
+internal fun samePolicy(left: UpdateSource, right: UpdateSource): Boolean =
+    UpdateOrigin.sameOrigin(left.origin, right.origin) && left.channel == right.channel &&
+        left.preferGitHub == right.preferGitHub && left.revision == right.revision
+
+/** Process-local display history. A cancellation preserves the last completed check's time. */
+internal data class UpdateCheckSnapshot(
+    val source: UpdateSource,
+    val completed: UpdateLastCheckRecord?,
+    val cancelled: Boolean = false,
+)
+
+internal fun UpdateUiState.checkHistory(source: UpdateSource, stored: UpdateCheckHistory): UpdateCheckHistory {
+    val latest = latestCheck?.takeIf { samePolicy(it.source, source) } ?: return stored
+    return UpdateCheckHistory(latest.completed ?: stored.completed, latest.cancelled)
+}
+
 internal data class UpdateUiState(
     val stage: UpdateStage = UpdateStage.IDLE,
     val installedVersionName: String = "",
@@ -197,6 +213,7 @@ internal data class UpdateUiState(
     val transferStatus: String? = null,
     val partialCheck: Boolean = false,
     val githubWindowLimited: Boolean = false,
+    val latestCheck: UpdateCheckSnapshot? = null,
 ) {
     val noUpdateOutcome: String
         get() = when {
@@ -375,7 +392,8 @@ internal class UpdateCoordinator(
         invalidateInstall()
         retryCacheCleanup()
         localManifest = null
-        publish { UpdateUiState(installedVersionName = it.installedVersionName, installedVersionCode = it.installedVersionCode) }
+        publish { UpdateUiState(installedVersionName = it.installedVersionName,
+            installedVersionCode = it.installedVersionCode, latestCheck = it.latestCheck) }
     }
 
     private var autoJob: Job? = null
@@ -589,7 +607,8 @@ internal class UpdateCoordinator(
                 UpdateCheckHistory()
             }
         }
-        source to history
+        // A manual cancellation can arrive while DataStore is suspended.
+        source to mutable.value.checkHistory(source, history)
     }
 
     /** Explicit user choice; only a fully successful preflight may call this. */
@@ -643,13 +662,10 @@ internal class UpdateCoordinator(
         }
     }
 
-    private fun samePolicy(left: UpdateSource, right: UpdateSource): Boolean =
-        UpdateOrigin.sameOrigin(left.origin, right.origin) && left.channel == right.channel &&
-            left.preferGitHub == right.preferGitHub && left.revision == right.revision
-
     private fun changePolicy(source: UpdateSource, reportCancellation: Boolean = false) {
         val interrupted = reportCancellation && mutable.value.stage in setOf(UpdateStage.CHECKING, UpdateStage.DOWNLOADING)
         currentSource = source
+        publish { it.copy(latestCheck = null, manualCheckCancelled = false) }
         sourceGeneration++
         automaticCheckAfter = 0L
         if (activeSessionId != null) {
@@ -693,14 +709,23 @@ internal class UpdateCoordinator(
         }
     }
 
-    private suspend fun recordCheck(
+    private fun completedCheck(
         outcome: String, code: String?, version: String?, origin: String?, sourceBusy: Boolean = false,
         versionCode: Long? = null,
-    ) {
+    ): UpdateCheckSnapshot {
+        val source = currentSource
+        return UpdateCheckSnapshot(source, UpdateLastCheckRecord(Instant.now(), outcome, code, version,
+            origin.takeIf { sourceBusy }, origin, source.revision, versionCode))
+    }
+
+    // The terminal state and its history are published together before this best-effort write.
+    // A delayed write must never publish over a newer check, cancellation or source selection.
+    private suspend fun recordCheck(snapshot: UpdateCheckSnapshot) {
+        val record = requireNotNull(snapshot.completed)
         try {
             withContext(Dispatchers.IO) {
-                sourceStore.recordLastCheck(Instant.now(), outcome, code, version, origin, sourceBusy,
-                    currentSource.revision, versionCode)
+                sourceStore.recordLastCheck(record.checkedAt, record.outcome, record.code, record.version,
+                    record.origin, record.busyOrigin != null, record.revision, record.versionCode)
             }
         } catch (error: CancellationException) {
             throw error
@@ -811,7 +836,8 @@ internal class UpdateCoordinator(
                 }
             }
         }
-        publish { cancelled }
+        publish { cancelled.copy(latestCheck = UpdateCheckSnapshot(source,
+            cancelled.checkHistory(source, UpdateCheckHistory()).completed, cancelled = true)) }
     }
 
     private fun canStartCheck(preserveInstallResult: Boolean): Boolean =
@@ -997,8 +1023,11 @@ internal class UpdateCoordinator(
         verified = result
         if (!sameManifest) artifact = null
         currentCoroutineContext().ensureActive()
+        val snapshot = completedCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null,
+            result.release.versionName, source.origin, versionCode = result.release.versionCode)
         publish {
             it.copy(
+                latestCheck = snapshot,
                 stage = UpdateStage.AVAILABLE,
                 busy = false,
                 installedVersionName = installed.versionName,
@@ -1021,8 +1050,7 @@ internal class UpdateCoordinator(
         mutableOffer.value = UpdateOffer.from(source, result, installed, source.channel,
             delivery ?: UpdateDelivery.SITE, releaseId, githubAsset?.id)
         installOffer = mutableOffer.value
-        recordCheck(UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, result.release.versionName, source.origin,
-            versionCode = result.release.versionCode)
+        recordCheck(snapshot)
     }
 
     /**
@@ -1592,9 +1620,10 @@ internal class UpdateCoordinator(
                 fail(exception.code, exception.message, UpdateFailurePhase.CHECK, checkOrigin = origin)
             }
             UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM -> {
-                recordCheck(mutable.value.noUpdateOutcome, null, mutable.value.installedVersionName, origin)
-                publish { it.copy(stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null,
+                val snapshot = completedCheck(mutable.value.noUpdateOutcome, null, mutable.value.installedVersionName, origin)
+                publish { it.copy(latestCheck = snapshot, stage = UpdateStage.NO_UPDATE, busy = false, errorCode = null, details = null,
                     checkingDelivery = null, sourceStatus = it.sourceStatus + "Выбранный сайт: обновлений нет.") }
+                recordCheck(snapshot)
             }
             UpdateCodes.REVOKED, UpdateCodes.KEY_REVOKED, UpdateCodes.REVOKED_OFFERED -> {
                 val revoked = revokedWarning()
@@ -1951,25 +1980,26 @@ internal class UpdateCoordinator(
         checkOrigin: String? = null,
     ) {
         val wasChecking = phase == UpdateFailurePhase.CHECK
-        if (wasChecking) {
+        val snapshot = if (wasChecking) {
             mutableOffer.value = null
             // Display-only: the source is never changed by a failed check (D9/F-01).
             // D2: the schedule outcome is reported exactly once by the started attempt
             // (executeCheck/runAttempt), not from this UI/persistence helper and not only
             // when the source origin was already resolved.
-            recordCheck(
+            completedCheck(
                 if (code == UpdateCodes.CANCELLED) UpdateLastCheckRecord.OUTCOME_CANCELLED
                 else UpdateLastCheckRecord.OUTCOME_FAILED,
                 code, null, checkOrigin, sourceBusy,
             )
-        }
+        } else null
         publish {
-            it.copy(stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
+            it.copy(latestCheck = snapshot ?: it.latestCheck, stage = UpdateStage.FAILED, busy = false, errorCode = code, details = details,
                 transferStatus = null,
                 failurePhase = phase ?: if (wasChecking) UpdateFailurePhase.CHECK else UpdateFailurePhase.BEFORE_INSTALL,
                 checkingDelivery = null,
                 sourceBusy = sourceBusy, checkOrigin = checkOrigin)
         }
+        if (snapshot != null) recordCheck(snapshot)
     }
 
     private suspend fun refreshInstalled() {

@@ -15,6 +15,41 @@ import java.time.Instant
  * DataStore persistence itself is covered by the runtime acceptance plan (AVD, Q1).
  */
 class UpdateSourceStoreTest {
+    @Test fun currentSessionResultWinsOverStale503AndCancellationEvenAfterReopening() {
+        val source = UpdateSource(UpdateSourceKind.SITE, "https://a.example.org", UpdateSourcePriority.SELECTED,
+            revision = 7)
+        val old = UpdateLastCheckRecord(Instant.EPOCH, UpdateLastCheckRecord.OUTCOME_FAILED,
+            UpdateCodes.SOURCE_UNREACHABLE, null, source.origin, source.origin, source.revision)
+        val now = Instant.parse("2026-12-12T00:00:00Z")
+        val signature = old.copy(checkedAt = now, busyOrigin = null, code = UpdateCodes.SIG_INVALID)
+        val available = signature.copy(outcome = UpdateLastCheckRecord.OUTCOME_AVAILABLE, code = null,
+            version = "1.4.21", versionCode = 52)
+        val current = available.copy(outcome = UpdateLastCheckRecord.OUTCOME_UP_TO_DATE, version = "1.4.20")
+        for (result in listOf(signature, available, current)) {
+            val state = UpdateUiState(installedVersionName = "1.4.20", installedVersionCode = 51,
+                latestCheck = UpdateCheckSnapshot(source, result))
+            // Old data after a failed write, a failed read, then a successful read.
+            for (stored in listOf(UpdateCheckHistory(old), UpdateCheckHistory(old, cancelled = true),
+                    UpdateCheckHistory(), UpdateCheckHistory(result))) {
+                val effective = state.checkHistory(source, stored)
+                assertEquals(UpdateCheckHistory(result), effective)
+                assertEquals(now, effective.completed?.checkedAt)
+                assertFalse(requireNotNull(effective.completed).isSourceBusy(source.origin))
+                assertEquals(result == available, updatesSettingsStatus(state, effective).second)
+                if (result == signature) assertEquals(UpdateSourceTexts.CHECK_SIGNATURE, lastResultText(effective.completed))
+            }
+            val cancelled = state.copy(latestCheck = UpdateCheckSnapshot(source, result, cancelled = true))
+            val history = cancelled.checkHistory(source, UpdateCheckHistory(old))
+            assertEquals(UpdateCheckHistory(result, cancelled = true), history)
+            assertEquals(UpdateSourceTexts.CANCELLED to false, updatesSettingsStatus(cancelled, history))
+            for (other in listOf(source.copy(revision = 8), source.copy(preferGitHub = true),
+                    source.copy(channel = "other"), source.copy(origin = "https://b.example.org"))) {
+                assertEquals(UpdateCheckHistory(), cancelled.checkHistory(other, UpdateCheckHistory()))
+                assertEquals(UpdateCheckHistory(), state.checkHistory(other, UpdateCheckHistory()))
+            }
+        }
+    }
+
     @Test fun missingManifestHasOneExplanationAndKeepsGitHubFallbackStatus() {
         val missing = UpdateLastCheckRecord(Instant.EPOCH, UpdateLastCheckRecord.OUTCOME_FAILED,
             UpdateCodes.NO_MANIFEST, null)
