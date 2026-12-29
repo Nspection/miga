@@ -7,6 +7,8 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -94,6 +96,13 @@ internal class UpdateApkCache(
                 temporary = null
             }
             return stage()
+        }
+
+        /** Keep the accepted manifest even if moving the verified file into the cache fails. */
+        suspend fun acceptVerified(file: File, hash: String, authorize: suspend () -> Unit): File {
+            authorize()
+            currentCoroutineContext().ensureActive()
+            return promote(file, hash)
         }
 
         /** Called only after signed manifest, bytes and APK identity have passed. */

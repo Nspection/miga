@@ -106,6 +106,30 @@ class UpdateApkCacheTest {
         }
     }
 
+    @Test fun failedAuthorizationNeverPromotesEvenWhenItsWriteMayHaveCommitted() = runBlocking {
+        val cache = cache()
+        val previous = cache.serialized({ null }) { promote(stage().apply { writeText("signed previous") }) }
+        val previousDigest = digest
+        for (writeCommitted in listOf(false, true)) {
+            var storedSequence = 100
+            val failure = IOException("artifact authorization could not be confirmed")
+            val error = runCatching {
+                cache.serialized({ null }) {
+                    val candidate = stage().apply { writeText("signed next") }
+                    acceptVerified(candidate, UpdateNetwork.hashFile(candidate)) {
+                        if (writeCommitted) storedSequence = 101
+                        throw failure
+                    }
+                }
+            }.exceptionOrNull()
+            assertSame(failure, error)
+            assertEquals(if (writeCommitted) 101 else 100, storedSequence)
+            assertEquals(previousDigest, digest)
+            assertEquals("signed previous", previous.readText())
+            inventory("signed previous")
+        }
+    }
+
     @Test fun manualImportRejectsShortOrOversizedStreamAndKeepsOldBytes() = runBlocking {
         val previous = file("MIGA-1.4.11.apk", "signed previous")
         for (size in listOf(2, 4)) {

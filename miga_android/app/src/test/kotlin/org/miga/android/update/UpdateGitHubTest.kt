@@ -335,6 +335,72 @@ class UpdateGitHubTest {
         assertEquals(UpdateCodes.REVOKED_OFFERED, (revoked as? UpdateException)?.code)
     }
 
+    @Test fun failedCachePromotionAfterSiteAcceptanceAllowsImportWithoutAnotherCheck() = runBlocking {
+        val verifier = verifierForTests()
+        val installed = UpdateFixture.installed()
+        val now = UpdateFixture.NOW
+        val source = UpdateSource(UpdateSourceKind.SITE, UpdateDefaults.SOURCE_ORIGIN,
+            UpdateSourcePriority.SELECTED, preferGitHub = true)
+        val apk = byteArrayOf(1, 2, 3)
+        val hash = UpdateManifestParser.sha256Hex(apk)
+        val size = apk.size.toLong()
+        val githubBytes = ManifestFixture(sequence = 100, size = size, sha256 = hash).build()
+        val siteBytes = ManifestFixture(sequence = 101, size = size, sha256 = hash).build()
+        val github = verifier.verify(githubBytes, installed, StoredUpdateState(), now)
+        val oldOffer = UpdateOffer.from(source, github, installed, source.channel, UpdateDelivery.GITHUB, 1, 10)
+        val site = verifier.verifyInstall(siteBytes, installed, StoredUpdateState(), hash, size, now, now)
+        assertTrue(UpdateGitHub.exactArtifact(github.release, site.release))
+        var stored = UpdateStateRules.acceptArtifact(StoredUpdateState(), 100, github.payload.keyId, github.manifestSha256)
+        var retainedBytes = githubBytes
+        var offer = oldOffer
+        val directory = temp.newFolder()
+        val blockedSlot = File(directory, "verified.apk")
+        assertTrue(blockedSlot.mkdir())
+        val cache = UpdateApkCache(directory, { true }, { fail(it) })
+
+        val failure = runCatching {
+            cache.serialized({ null }) {
+                val downloaded = stage().apply { writeBytes(apk) }
+                acceptVerified(downloaded, hash) {
+                    stored = UpdateStateRules.acceptArtifact(stored, 101, site.payload.keyId, site.manifestSha256)
+                    retainedBytes = siteBytes
+                    offer = UpdateOffer.from(source, site, installed, source.channel)
+                }
+            }
+        }.exceptionOrNull()
+        assertEquals(UpdateCodes.STORAGE, (failure as? UpdateException)?.code)
+        assertFalse(cache.candidate(site.release).isFile)
+        assertNotEquals(oldOffer.context.key, offer.context.key)
+        val recovery = UpdateRecovery(verified = true, local = false, currentOfferKey = offer.context.key)
+        assertEquals(UpdateRecovery.Retry.IGNORE, recovery.retry(oldOffer.context.key, hasArtifact = false))
+        assertEquals(UpdateRecovery.Retry.CHECK, recovery.retry(offer.context.key, hasArtifact = false))
+        assertTrue(UpdateFallback.canInstall(UpdateUiState(stage = UpdateStage.FAILED,
+            failurePhase = UpdateFailurePhase.BEFORE_INSTALL, errorCode = UpdateCodes.STORAGE,
+            fallbackManifestAvailable = true)))
+        assertTrue(blockedSlot.delete())
+
+        val imported = cache.serialized({ null }) {
+            val picked = stage().apply { writeBytes(apk) }
+            fun verify(state: StoredUpdateState, selectedHash: String = UpdateNetwork.hashFile(picked)) =
+                verifier.verifyInstall(retainedBytes, installed, state, selectedHash, picked.length(), now, now)
+            assertEquals(UpdateCodes.REVOKED_OFFERED, assertThrows(UpdateException::class.java) {
+                verify(stored.copy(revokedReleases = setOf(site.release.versionCode.toString())))
+            }.code)
+            assertEquals(UpdateCodes.HASH, assertThrows(UpdateException::class.java) {
+                verify(stored, "f".repeat(64))
+            }.code)
+            val retry = verify(stored)
+            assertTrue(retry.retry)
+            assertEquals(offer.context.key, offer.keyForManifest(retry))
+            acceptVerified(picked, hash) {
+                stored = UpdateStateRules.acceptArtifact(stored, retry.payload.sequence, retry.payload.keyId,
+                    retry.manifestSha256)
+            }
+        }
+        assertArrayEquals(apk, imported.readBytes())
+        assertEquals(101L, stored.sequence)
+    }
+
     @Test fun staleCatalogWithSignedPauseOrUnresolvedRevocationBlocksSiteCheck() {
         val verifier = verifierForTests()
         val stored = StoredUpdateState(sequence = 101, revocationSequence = 2, revokedReleases = setOf("25"))

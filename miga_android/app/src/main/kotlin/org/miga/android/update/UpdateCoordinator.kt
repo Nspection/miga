@@ -1120,39 +1120,34 @@ internal class UpdateCoordinator(
                     resetHandoff(UpdateCodes.VERIFICATION_STALE, "offer context changed during download")
                     return@cacheJob
                 }
-                // F-04/R2.4: record the sequence only after revalidation and identity passed.
-                // A failed download or hash stays retryable with the same manifest.
-                checks.serialized {
-                    requirePolicy(source, generation)
-                    if (expectedOfferKey != null && currentKey() != expectedOfferKey) {
-                        updateFailure(UpdateCodes.VERIFICATION_STALE, "offer context changed before acceptance")
-                    }
-                    stateStore.write(
-                        UpdateDefaults.CHANNEL,
-                        gate.payload.sequence,
-                        gate.payload.keyId,
-                        gate.manifestSha256,
-                        gate.payload.revocationSequence,
-                        gate.payload.revokedKeys.toSet(),
-                        gate.payload.revokedReleases.toSet(),
+                val reauthorized = siteAuthorization
+                val siteOffer = reauthorized?.let { (_, authorization) ->
+                    UpdateOffer.from(
+                        source, gate.copy(verifiedAt = authorization.verifiedAt), installedApp(), source.channel,
                     )
                 }
-                requirePolicy(source, generation)
-                val file = promote(candidate, gate.release.sha256)
+                val siteOfferKey = siteOffer?.context?.key
+                val file = acceptVerified(candidate, gate.release.sha256) {
+                    checks.serialized {
+                        requirePolicy(source, generation)
+                        if (expectedOfferKey != null && currentKey() != expectedOfferKey) {
+                            updateFailure(UpdateCodes.VERIFICATION_STALE, "offer context changed before acceptance")
+                        }
+                        persistApkAuthorization(source.channel, gate)
+                        verified = gate
+                        if (reauthorized != null && siteOffer != null) {
+                            // Switch authority with the sequence write, even if the cache move fails.
+                            manifestBytes = reauthorized.first
+                            acceptedAt = siteOffer.acceptedAtSeconds
+                            githubAsset = null
+                            installOffer = siteOffer
+                            acceptedOfferKey = siteOfferKey
+                            mutableOffer.value = siteOffer
+                        }
+                    }
+                }
                 val fileDelivery = downloadedFrom ?: cachedDelivery(gate.release.sha256)
                 if (downloadedFrom != null) rememberDelivery(gate.release.sha256, downloadedFrom)
-                verified = gate
-                siteAuthorization?.let { (bytes, authorization) ->
-                    manifestBytes = bytes
-                    acceptedAt = authorization.verifiedAt
-                    // The verified fallback authorizes the same APK for this hand-off. New
-                    // actions must use the site offer key; discovery and download history stay in state.
-                    val siteOffer = UpdateOffer.from(source, gate, installedApp(), source.channel)
-                    githubAsset = null
-                    installOffer = siteOffer
-                    acceptedOfferKey = siteOffer.context.key
-                    mutableOffer.value = siteOffer
-                }
                 artifact = file
                 handoff.arm(gate, gate.release.sha256)
                 publish {
@@ -1450,29 +1445,43 @@ internal class UpdateCoordinator(
             if (gate.manifestSha256 != accepted.manifestSha256) {
                 updateFailure(UpdateCodes.VERIFICATION_STALE, "manifest changed during import")
             }
-            checks.serialized {
-                requirePolicy(source, generation)
-                stateStore.write(
-                    source.channel,
-                    accepted.payload.sequence,
-                    accepted.payload.keyId,
-                    accepted.manifestSha256,
-                    accepted.payload.revocationSequence,
-                    accepted.payload.revokedKeys.toSet(),
-                    accepted.payload.revokedReleases.toSet(),
-                )
+            artifact = acceptVerified(staged, gate.release.sha256) {
+                checks.serialized {
+                    requirePolicy(source, generation)
+                    persistApkAuthorization(source.channel, gate)
+                }
             }
-            requirePolicy(source, generation)
-            artifact = promote(staged, gate.release.sha256)
             rememberDelivery(gate.release.sha256, null)
             publish { it.copy(stage = UpdateStage.AVAILABLE, busy = false, localApkName = displayName,
                 artifactReady = true, errorCode = null, details = null, downloadedDelivery = null) }
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: UpdateException) {
-            if (generation == sourceGeneration) fail(exception.code, exception.message)
+            if (generation != sourceGeneration) return
+            if (exception.code in ARTIFACT_STATE_CODES) resetHandoff(exception.code, exception.message)
+            else fail(exception.code, exception.message)
         } catch (exception: Exception) {
             if (generation == sourceGeneration) fail(UpdateCodes.LOCAL_SOURCE, exception.message)
+        }
+    }
+
+    /** F-04/R2.4: write only after size, hash and identity passed, before the APK becomes ready. */
+    private suspend fun persistApkAuthorization(channel: String, gate: VerifiedUpdate) {
+        artifact = null
+        handoff.reset()
+        publish { it.copy(artifactReady = false) }
+        try {
+            stateStore.write(
+                channel, gate.payload.sequence, gate.payload.keyId, gate.manifestSha256,
+                gate.payload.revocationSequence, gate.payload.revokedKeys.toSet(), gate.payload.revokedReleases.toSet(),
+            )
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            val code = (failure as? UpdateException)?.code
+            if (code in ARTIFACT_STATE_CODES) throw failure
+            Log.w(TAG, "could not persist APK authorization", failure)
+            updateFailure(UpdateCodes.STATE, "could not persist APK authorization")
         }
     }
 
@@ -1957,6 +1966,7 @@ internal class UpdateCoordinator(
         const val TAG = "MigaUpdate"
         /** Download/transport failures keep the verified manifest for a retry. */
         val TRANSIENT_CODES = setOf(UpdateCodes.FETCH, UpdateCodes.STORAGE, UpdateCodes.CANCELLED)
+        val ARTIFACT_STATE_CODES = setOf(UpdateCodes.STATE, UpdateCodes.SEQUENCE, UpdateCodes.SEQUENCE_CONFLICT)
         val DOWNLOAD_TRANSPORT_CODES = setOf(UpdateCodes.FETCH, UpdateCodes.SOURCE_UNREACHABLE,
             UpdateCodes.NO_MANIFEST, UpdateCodes.TLS, UpdateCodes.SIZE, UpdateCodes.HASH, UpdateCodes.ENVELOPE)
     }
