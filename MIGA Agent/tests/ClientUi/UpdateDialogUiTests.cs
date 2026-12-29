@@ -87,6 +87,12 @@ internal static class UpdateDialogUiTests
             await RetryCheckCancellationAsync(workDirectory, model, Say, changePreference: false);
             await RetryCheckCancellationAsync(workDirectory, model, Say, changePreference: true);
             await RetryCheckCancellationAsync(workDirectory, model, Say, changePreference: true, expireAttempt: true);
+            await RetryCheckResultDisplayedOnceAsync(workDirectory, model, Say, HttpStatusCode.NotFound,
+                UpdateTexts.NoManifest, UpdateTexts.CheckNowButton);
+            await RetryCheckResultDisplayedOnceAsync(workDirectory, model, Say, HttpStatusCode.Gone,
+                UpdateTexts.NoManifest, UpdateTexts.CheckNowButton);
+            await RetryCheckResultDisplayedOnceAsync(workDirectory, model, Say, HttpStatusCode.ServiceUnavailable,
+                UpdateTexts.SourceBusy, UpdateTexts.SourceRetryButton);
             await GitHubPreferenceCancellationAsync(workDirectory, model, Say);
         }
         finally
@@ -1498,6 +1504,63 @@ internal static class UpdateDialogUiTests
         }
     }
 
+    private static async Task RetryCheckResultDisplayedOnceAsync(string workDirectory, MainViewModel model,
+        Action<string> say, HttpStatusCode manifestStatus, string message, string checkLabel)
+    {
+        var scenario = $"retry-manifest-{(int)manifestStatus}";
+        using var authority = new DialogAuthority();
+        var options = NewOptions(Path.Combine(workDirectory, scenario), authority);
+        UpdateMarkerStore.Write(options, new UpdateMarker
+        {
+            From = "1.4.9",
+            To = "1.4.11",
+            PackageSha256 = new string('f', 64),
+            InstallerExitCode = 1602,
+            Outcome = UpdateOutcomes.Cancelled
+        });
+        using var handler = new CountingHandler(authority.Manifest, firstManifestStatus: manifestStatus);
+        var store = new FileUpdateStateStore(options, hardenAcl: false, useDpapi: false, useRegistry: false);
+        using var coordinator = new UpdateCoordinator(options, store, handler,
+            new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
+            new UpdateLastCheckStore(Path.Combine(options.UpdatesRoot, "last-check.json")));
+        var window = await ShowUpdateWindowAsync(model, coordinator);
+        try
+        {
+            var retry = (Button)window.FindName("RetryButton");
+            var check = (Button)window.FindName("CheckButton");
+            var install = (Button)window.FindName("InstallButton");
+            var cancel = (Button)window.FindName("CancelDownloadButton");
+            var result = (TextBlock)window.FindName("LastResultText");
+            var error = (TextBlock)window.FindName("ErrorText");
+            var status = (TextBlock)window.FindName("StatusText");
+            if (!retry.IsVisible || !retry.IsEnabled)
+                throw new Exception(scenario + ": missing retained retry action");
+
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(window.Dispatcher,
+                () => !window.IsInstallFlowActive && !coordinator.IsInstallOperationInProgress, 10,
+                scenario + ": retry did not release the install operation");
+            var messageLines = result.Text.Split('\n').Count(line => line == message);
+            if (!result.IsVisible || messageLines != 1 || window.ErrorCard.IsVisible || error.Text != "" ||
+                status.Text != "" || !check.IsVisible || !check.IsEnabled || !Equals(check.Content, checkLabel) ||
+                cancel.IsVisible || install.IsVisible || coordinator.CurrentOffer != null ||
+                handler.ManifestCalls != 1 || handler.ArtifactCalls != 0)
+                throw new Exception(scenario + ": expected one result in the source block and an enabled check");
+
+            check.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(window.Dispatcher, () => check.IsEnabled && install.IsVisible, 10,
+                scenario + ": fresh check did not recover the update offer");
+            if (coordinator.CurrentOffer?.Candidate.Windows.ProductVersion != "1.4.11" ||
+                window.ErrorCard.IsVisible || !install.IsEnabled || handler.ManifestCalls != 2 || handler.ArtifactCalls != 0)
+                throw new Exception(scenario + ": fresh check did not recover the offer for explicit consent");
+            say($"MIGA-57 R16 HTTP {(int)manifestStatus}: один результат в блоке источника, повторная проверка доступна");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     /// <summary>
     /// Waits for the stale install-flow Task while pumping the dispatcher. An unexpected
     /// confirmation dialog is closed and reported as a failure; a Faulted task rethrows.
@@ -1871,7 +1934,8 @@ internal static class UpdateDialogUiTests
         }
     }
 
-    private sealed class CountingHandler(byte[] manifest, byte[]? artifactBytes = null) : HttpMessageHandler
+    private sealed class CountingHandler(byte[] manifest, byte[]? artifactBytes = null,
+        HttpStatusCode firstManifestStatus = HttpStatusCode.OK) : HttpMessageHandler
     {
         private int manifestCalls;
         private int artifactCalls;
@@ -1894,7 +1958,10 @@ internal static class UpdateDialogUiTests
                 Interlocked.Increment(ref artifactCalls);
                 lock (artifactUris) artifactUris.Add(uri.ToString());
             }
-            else Interlocked.Increment(ref manifestCalls);
+            else if (Interlocked.Increment(ref manifestCalls) == 1 && firstManifestStatus != HttpStatusCode.OK)
+            {
+                return Task.FromResult(new HttpResponseMessage(firstManifestStatus));
+            }
             // Review 9: the artifact endpoint can serve the exact bytes the signed manifest
             // describes, so the accepted second consent really reaches one completed download.
             var body = artifact && artifactBytes != null ? artifactBytes : manifest;

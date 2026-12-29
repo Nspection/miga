@@ -1377,8 +1377,8 @@ namespace MIGA_Agent.Views
                     }
                     if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Candidate is not { } selected)
                     {
-                        FinishRetry(null,
-                            result.Failure?.UserText ?? coordinator.LastResultText());
+                        // The source block already shows the check result and its next action.
+                        FinishRetry(null, message: null);
                         return;
                     }
                     var expected = UpdateOfferContext.Windows(selected, coordinator.Installed,
@@ -1531,14 +1531,17 @@ namespace MIGA_Agent.Views
             }
         }
 
-        private void FinishRetry(UpdateCandidate? selected, string message)
+        private void FinishRetry(UpdateCandidate? selected, string? message)
         {
             Progress.IsIndeterminate = false;
             Progress.Visibility = Visibility.Collapsed;
             SetCheckEnabled(true);
             InstallButton.IsEnabled = true;
             ClearOffer();
-            ShowFailure(message, retryAvailable: selected != null);
+            if (message == null)
+                StatusText.Text = "";
+            else
+                ShowFailure(message, retryAvailable: selected != null);
         }
 
         private void OpenLogButton_Click(object sender, RoutedEventArgs e)
