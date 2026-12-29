@@ -2326,6 +2326,137 @@ body:not(.focus34) #lab34 a {color:inherit}
 .focus34 .c51-dialog button[hidden] {display:none!important}
 
 </style>
+<style>
+#lab56 > a {display:inline-block;margin-bottom:10px;color:inherit}
+body.focus56 .host-header,body.focus56 .host-main > :not(#lab56) {display:none!important}
+body.focus56 .host-main {max-width:1040px;padding:16px 12px 26px}
+#lab56 [hidden] {display:none!important}
+.m56-controls {padding:14px 16px;background:#fff;color:#20252d;border:1px solid #d7e1ea;border-radius:12px;font:14px/1.35 "Segoe UI",sans-serif}
+.m56-controls header,.m56-options,.m56-options label,.m56-options [role=group] {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.m56-controls header {column-gap:12px;margin-bottom:12px}
+.m56-controls strong {font-size:19px}
+.m56-controls small {color:#536070}
+.m56-controls a {margin-left:auto;color:#075ea8}
+.m56-options {gap:8px 12px}
+.m56-options [role=group] {gap:4px}
+.m56-options button,.m56-options select {min-height:34px;padding:5px 9px;border:1px solid #bbc9d8;border-radius:6px;color:#20252d;background:#fff;font:inherit;max-width:100%}
+.m56-options button[aria-pressed=true] {background:#075ea8;border-color:#075ea8;color:#fff}
+.m56-stage {display:grid;justify-items:center;margin-top:20px}
+.m56-shell {box-sizing:border-box;position:relative;min-width:0;max-width:100%;border:1px solid var(--m-line);background:var(--m-bg);color:var(--m-text);box-shadow:0 8px 34px #0003}
+.m56-shell *, .m56-shell *::before, .m56-shell *::after {box-sizing:border-box}
+.m56-shell p,.m56-shell h1,.m56-shell h2,.m56-shell h3 {margin:0}
+.m56-window {
+  width:560px;border-radius:7px;overflow:hidden;
+  --m-bg:var(--w-bg);--m-card:var(--w-card-bg);--m-text:var(--w-text);--m-muted:var(--w-text-secondary);
+  --m-line:var(--w-card-stroke);--m-accent:var(--w-primary);--m-on-accent:#fff;--m-control:var(--w-control-bg);
+  --m-hover:var(--w-hover);--m-hover-primary:#1268ad;--m-error:var(--w-error);--m-row:var(--w-card-bg);--m-dialog:var(--w-bg)
+}
+.m56-shell[data-theme=light] {color-scheme:light}
+.m56-shell[data-theme=dark] {color-scheme:dark}
+.m56-phone {
+  width:var(--phone-width);border-radius:26px;overflow:hidden;font:14px/1.38 Roboto,"Segoe UI",sans-serif;
+  --m-bg:#f6f8fc;--m-card:#fff;--m-text:#181c20;--m-muted:#465364;--m-line:#d4dfeb;
+  --m-accent:#1674c5;--m-on-accent:#fff;--m-control:#fff;--m-hover:#e8f1fb;--m-hover-primary:#1b5387;
+  --m-error:#a51b24;--m-row:#edf4fd;--m-dialog:#edf3fa
+}
+.m56-phone[data-theme=dark] {
+  --m-bg:#10151b;--m-card:#191f26;--m-text:#e6edf5;--m-muted:#b3c0d0;--m-line:#3e4c5d;
+  --m-accent:#008cff;--m-on-accent:#000;--m-control:#222b36;--m-hover:#28394a;--m-hover-primary:#b9d7fa;
+  --m-error:#ffb5b9;--m-row:#232f3e;--m-dialog:#25313d
+}
+.m56-shell .m56-title {display:flex;flex:none;align-items:center;min-height:31px;gap:10px;padding:0 0 0 13px;font-size:12px}
+.m56-window .m56-title button {margin-left:auto;min-width:44px;padding:0;border:0;border-radius:0;background:transparent;font-size:20px;min-height:30px}
+.m56-window .m56-title button:hover {color:#fff;background:#bb1425}
+.m56-phone .m56-title {min-height:52px;padding:0 12px 0 6px;font-size:20px;font-weight:600}
+.m56-phone .m56-title button {min-width:44px;border:0;padding:0;background:transparent;font-size:27px}
+.m56-system {display:flex;justify-content:space-between;padding:10px 21px 3px;font-size:12px}
+.m56-gesture {display:grid;place-content:center;min-height:22px;background:var(--m-bg)}
+.m56-gesture::before {content:"";width:104px;height:4px;border-radius:4px;background:var(--m-muted)}
+.m56-page {display:flex;flex-direction:column;max-height:min(850px,calc(100dvh - 172px));min-height:270px}
+.m56-phone .m56-page {height:693px;max-height:min(693px,calc(100dvh - 180px));min-height:328px}
+.m56-content {padding:22px;overflow:auto;overflow-wrap:anywhere;scrollbar-gutter:stable}
+.m56-phone .m56-content {padding:0 12px 12px;scrollbar-gutter:auto}
+.m56-shell h1 {font-size:22px;font-weight:700;margin:0 0 12px}
+.m56-shell h2 {font-size:13px;font-weight:600;margin:0 0 6px}
+.m56-shell h3 {font-size:15px;font-weight:600;margin:0 0 2px}
+.m56-shell small {display:block;font-size:12px;line-height:1.36;color:var(--m-muted)}
+.m56-version {font-size:16px;font-weight:600}
+.m56-build {margin:2px 0 12px}
+.m56-card {padding:14px;border:1px solid var(--m-line);border-radius:8px;background:var(--m-card);font-size:13px}
+.m56-card + .m56-card {margin-top:14px}
+.m56-phone .m56-card {padding:10px 12px;border-radius:14px;font-size:14px}
+.m56-phone .m56-card h2 {font-size:16px}
+.m56-phone .m56-source-name {font-size:16px;font-weight:400}
+.m56-source-name {font-size:15px;font-weight:600}
+.m56-source-name + small,.m56-source-name + small + small {margin-top:2px}
+.m56-kind {margin-top:6px}
+.m56-policy {margin:10px 0 0}
+.m56-policy label {display:flex;align-items:center;gap:8px;min-height:27px;width:fit-content;cursor:pointer}
+.m56-policy input {width:16px;height:16px;margin:0;flex:none;accent-color:var(--m-accent)}
+.m56-policy small {margin:3px 0 0 24px}
+.m56-phone .m56-card + .m56-card {margin-top:10px}
+.m56-phone .m56-policy {margin-top:4px}
+.m56-phone .m56-policy label {min-height:48px;font-weight:500}
+.m56-phone .m56-policy input {width:20px;height:20px}
+.m56-phone .m56-policy small {margin:0 0 0 28px}
+.m56-lastcheck {margin-top:10px}
+.m56-status:not(:empty) {margin-top:3px}
+.m56-status p {font-weight:500}
+.m56-status small {margin-top:2px}
+.m56-daily {margin-top:6px}
+.m56-failed,.m56-failed p {color:var(--m-error)}
+.m56-actions,.m56-source-actions,.m56-source-actions>div,.m56-shell footer {display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.m56-actions,.m56-source-actions {margin-top:10px}
+.m56-source-actions {justify-content:space-between;margin-top:12px}
+.m56-window .m56-source-actions>div button:first-child {min-width:120px}
+.m56-shell .m56-check {min-width:190px;font-weight:600}
+.m56-shell button {min-height:32px;padding:4px 12px;border:1px solid var(--m-line);border-radius:5px;background:var(--m-control);color:var(--m-text);font:inherit;line-height:1.3;cursor:pointer}
+.m56-shell button:hover {background:var(--m-hover)}
+.m56-shell button:disabled {opacity:.55;cursor:default}
+.m56-shell button.m56-primary {background:var(--m-accent);border-color:var(--m-accent);color:var(--m-on-accent);font-weight:600}
+.m56-shell button.m56-primary:hover {background:var(--m-hover-primary)}
+.m56-phone button {min-height:48px;padding:6px 13px;border-radius:22px}
+.m56-shell button.m56-row {text-align:left;width:100%}
+.m56-phone button.m56-row {position:relative;padding:8px 28px 8px 12px;border:0;border-radius:8px;background:transparent;font-size:16px;font-weight:400}
+.m56-phone .m56-row:hover {background:var(--m-row)}
+.m56-phone .m56-row::after {content:"›";position:absolute;inset-inline-end:12px;top:50%;transform:translateY(-50%);font-size:20px;color:var(--m-muted)}
+.m56-phone .m56-lastcheck {margin-top:7px}
+.m56-phone .m56-daily {margin-top:4px}
+.m56-phone .m56-source-actions {margin-top:6px}
+.m56-phone .m56-source-actions,.m56-phone .m56-source-actions>div {width:100%}
+.m56-shell footer {flex:none;justify-content:flex-end;padding:10px 22px 12px;border-top:1px solid var(--m-line)}
+.m56-window footer button {min-width:90px}
+.m56-offer p {margin-top:5px}
+.m56-phone .m56-offer button.m56-primary {width:100%;border-radius:14px}
+.m56-phone .m56-offer {border-top:1px solid var(--m-line);margin-top:8px;padding-top:8px}
+.m56-progress {margin:11px 0 0;display:grid;gap:8px;justify-items:start}
+.m56-progress progress {height:6px;width:100%;accent-color:var(--m-accent)}
+.m56-overlay {position:absolute;inset:0;display:grid;place-items:center;padding:12px;background:#0007;z-index:1}
+.m56-dialog {width:100%;max-width:520px;max-height:100%;display:flex;flex-direction:column;border-radius:7px;border:1px solid var(--m-line);background:var(--m-dialog);overflow:hidden}
+.m56-dialog h2 {padding:10px 14px;border-bottom:1px solid var(--m-line);margin:0}
+.m56-dialog-body {padding:14px 22px;overflow:auto;overflow-wrap:anywhere}
+.m56-dialog-body p + p {margin-top:8px}
+.m56-phone .m56-dialog {border-radius:26px;max-width:320px}
+.m56-phone .m56-dialog h2 {padding:20px 20px 0;border:0;font-size:21px}
+.m56-phone .m56-dialog-body {padding:12px 20px}
+.m56-phone .m56-dialog footer {padding:0 12px 10px;border:0}
+.m56-field {display:grid;gap:5px;margin:14px 0 4px;font-weight:600}
+.m56-field input {min-width:0;min-height:32px;padding:5px 8px;border:1px solid var(--m-line);border-radius:4px;background:var(--m-control);color:var(--m-text);font:inherit;font-weight:400}
+.m56-phone .m56-field input {min-height:54px;font-size:16px}
+.m56-editor h3 {font-size:13px;margin:14px 0 5px}
+.m56-steps {list-style:none;margin:0;padding:0;font-size:12px;line-height:1.55}
+.m56-editor [aria-live] {margin-top:8px}
+#lab56 :focus-visible {outline:2px solid #3285db;outline-offset:2px}
+@media (max-width:520px) {
+  body.focus56 .host-main {padding:6px}
+  .m56-controls {padding:9px}
+  .m56-stage {margin-top:8px}
+  .m56-content,.m56-dialog-body {padding-inline:12px}
+  .m56-shell footer {padding-inline:12px}
+  .m56-controls a {margin-left:0}
+}
+
+</style>
 </head>
 <body>
   <header class="host-header">
@@ -2347,6 +2478,7 @@ body:not(.focus34) #lab34 a {color:inherit}
   </header>
 
   <main class="host-main">
+    <section id="lab56"><a href="#miga56">MIGA-56 · Источники обновлений</a></section>
     <section id="lab34"><a href="#miga34">MIGA-34 · Управление VPS</a></section>
     <section id="lab51"><a href="#miga51">MIGA-51 · Перехват трафика</a></section>
     <section id="r24" aria-label="Макет MIGA-24"><a href="#miga24">MIGA-24 · Пересечения маршрутов</a></section><section id="lab42" aria-label="Макет MIGA-42">
@@ -24808,6 +24940,377 @@ window.recovery39 = (() => {
     };
     $('driver').onchange();
   }
+})();
+
+</script>
+<script>
+(() => {
+  const lab = document.querySelector('#lab56');
+  const official = 'https://45.90.16.221';
+  const results = {
+    github: 'Обновление на GitHub',
+    site: 'Обновление на сайте',
+    fallback: 'Файл GitHub недоступен · тот же файл на сайте',
+    'fallback-mismatch': 'Файл GitHub недоступен · на сайте другой пакет',
+    none: 'Обновлений нет',
+    partial: 'GitHub недоступен · на сайте обновлений нет',
+    unavailable: 'Источники недоступны',
+    trust: 'Ошибка доверия к источнику'
+  };
+  const steps = ['Адрес сайта', 'Защищённое соединение HTTPS', 'Манифест обновления', 'Подпись манифеста', 'Версия и совместимость'];
+  const hint = 'Только адрес сайта: без пути, параметров и пароля. Если порт не указан, используется 443.';
+  const startState = () => ({site: official, choice: new Map(), state: 'idle', message: '', details: [], offer: '', loaded: '', timer: 0, checked: false, closed: false});
+  let platforms, platform, config, editor, previousTitle;
+  const android = () => platform === 'android';
+  const current = () => platforms[platform];
+  const enabled = () => current().choice.get(current().site) ?? current().site === official;
+  const escape = value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;', "'":'&#39;'}[char]));
+  const button = (action, label, extra = '') => '<button type="button" data-miga56-' + action + ' ' + extra + '>' + label + '</button>';
+  const now = () => new Intl.DateTimeFormat('ru', {hour:'2-digit',minute:'2-digit'}).format(new Date());
+  const select = (name, title, choices) => '<label>' + title + '<select data-miga56-' + name + '>' + Object.entries(choices).map(([value, label]) =>
+    '<option value="' + value + '">' + label + '</option>').join('') + '</select></label>';
+  function open() {
+    const match = /^#miga56(?:-android)?$/.test(location.hash);
+    if (!match) {
+      if (platforms) {
+        Object.values(platforms).forEach(model => clearTimeout(model.timer));
+        platforms = null;
+        editor = null;
+        document.body.classList.remove('focus56');
+        document.title = previousTitle;
+        lab.innerHTML = '<a href="#miga56">MIGA-56 · Источники обновлений</a>';
+      } else if (!location.hash && document.body.hasAttribute('data-demo56')) {
+        location.replace('#miga56');
+      }
+      return;
+    }
+    if (!platforms) {
+      previousTitle = document.title;
+      document.title = 'MIGA-56 · Источники обновлений';
+      platforms = {windows: startState(), android: startState()};
+      config = {outcome: 'github', theme: 'light', width: '390'};
+      document.body.classList.add('focus56');
+      lab.innerHTML = '<div class="m56-controls"><header><strong>Источники обновлений</strong><small>MIGA-56 · Интерактивный макет</small><a href="#all">Все макеты</a></header>' +
+        '<div class="m56-options"><div role="group" aria-label="Платформа">' +
+        '<button type="button" data-miga56-platform="windows">Windows</button><button type="button" data-miga56-platform="android">Android</button></div>' +
+        select('outcome', 'Сценарий', results) + select('theme', 'Тема', {light:'Светлая',dark:'Тёмная'}) +
+        select('width', 'Ширина Android', {'390':'390 пкс','360':'360 пкс','320':'320 пкс'}) +
+        button('restart', 'Перезапустить макет') + '</div></div><div class="m56-stage"></div>';
+    }
+    platform = location.hash.endsWith('-android') ? 'android' : 'windows';
+    editor = null;
+    render();
+  }
+  function render() {
+    if (!platforms) return;
+    const model = current();
+    const phone = android();
+    for (const tab of lab.querySelectorAll('[data-miga56-platform]')) tab.setAttribute('aria-pressed', tab.dataset.miga56Platform === platform);
+    for (const name of ['outcome','theme','width']) lab.querySelector('[data-miga56-' + name + ']').value = config[name];
+    lab.querySelector('[data-miga56-width]').parentElement.hidden = !phone;
+    const stage = lab.querySelector('.m56-stage');
+    const previousScroll = stage.querySelector('.m56-content')?.scrollTop;
+    const previousFocus = document.activeElement;
+    const identifier = previousFocus?.closest('.m56-stage') && [...previousFocus.attributes].find(attr => attr.name.startsWith('data-miga56-'))?.name;
+    stage.innerHTML = '<div class="m56-shell ' + (phone ? 'm56-phone' : 'w1412-app m56-window') +
+      '" data-theme="' + config.theme + '" data-miga56-screen="' + platform + '" style="--phone-width:' + config.width + 'px">' +
+      (phone ? '<div class="m56-system"><span>9:41</span><span aria-hidden="true">▴ ▰</span></div>' : '') +
+      (model.closed ? closedView() : phone && editor?.type === 'site' ? phoneEditor() : updateView(model, phone)) +
+      (editor && !(phone && editor.type === 'site') ? dialogView() : '') +
+      (phone ? '<div class="m56-gesture" aria-hidden="true"></div>' : '') + '</div>';
+    const scroll = stage.querySelector('.m56-content');
+    if (scroll && previousScroll) scroll.scrollTop = previousScroll;
+    if (identifier) stage.querySelector('[' + identifier + ']')?.focus({preventScroll:true});
+  }
+  function title(text, back, close = 'close') {
+    return '<div class="m56-title">' +
+      (back ? button(close, '‹', 'aria-label="Назад"') : '') + '<span>' + text + '</span>' +
+      (android() ? '' : button(close, '×', 'aria-label="Закрыть"')) + '</div>';
+  }
+  function closedView() {
+    return title(android() ? 'Настройки' : 'MIGA Agent', false) +
+      '<div class="m56-content">' + button('reopen', android() ? 'Обновления' : 'Версия и обновления', 'class="m56-row"') + '</div>';
+  }
+  function updateView(model, phone) {
+    const busy = ['checking','downloading'].includes(model.state);
+    const failed = ['partial','unavailable','trust','failed'].includes(model.state);
+    const isOfficial = model.site === official;
+    const version = phone ? '1.4.20-qa' : '1.4.20';
+    const action = button('check', phone ? 'Проверить сейчас<small>Установлена версия ' + version + '</small>' : 'Проверить сейчас',
+      (phone ? 'class="m56-row"' : 'class="m56-check"') + (busy ? ' disabled' : ''));
+    const edit = button('edit', phone ? 'Изменить источник…<small>Проверить адрес и сохранить</small>' : 'Изменить…', phone ? 'class="m56-row"' : '');
+    const reset = isOfficial ? '' : button('default-site', 'Вернуть по умолчанию' + (phone ? '<small>Сайт обновлений</small>' : ''), phone ? 'class="m56-row"' : '');
+    const status = '<div data-miga56-status data-state="' + model.state + '" aria-live="polite" class="m56-status' + (failed ? ' m56-failed' : '') + '">' +
+      (model.message ? '<p>' + escape(model.message) + '</p>' : '') +
+      model.details.map(detail => '<small>' + escape(detail) + '</small>').join('') + '</div>';
+    const sourceCard = '<section class="m56-card"><h2>Источник обновлений</h2><p class="m56-source-name">' +
+      (isOfficial ? 'Сайт обновлений' : 'Сайт владельца: ' + escape(new URL(model.site).host)) + '</p>' +
+      '<small>' + escape(model.site) + '/update/qa/v2/manifest.json</small><small>Канал QA (из сборки приложения)</small>' +
+      '<small class="m56-kind">' + (isOfficial ? 'Источник по умолчанию.' : 'Источник выбран вручную.') + '</small>' +
+      '<div class="m56-policy"><label><input type="checkbox" data-miga56-toggle aria-describedby="m56-policy-help m56-repository"' +
+      (enabled() ? ' checked' : '') + '>Сначала проверять обновления на GitHub</label>' +
+      '<small id="m56-policy-help">Снимите галочку, чтобы получать обновления только с выбранного сайта.</small><small id="m56-repository">Репозиторий: Nspection/miga</small></div>' +
+      '<small class="m56-lastcheck">' + (model.checked ? 'Проверено сегодня в ' + model.checked : 'Проверка ещё не выполнялась') + '</small>' +
+      status + '<small class="m56-daily">MIGA проверяет обновления при запуске и раз в сутки, пока ' +
+      (phone ? 'приложение открыто. Скачивание — только' : 'открыта. Скачивание начинается только') + ' после вашего согласия.</small>' +
+      '<div class="m56-source-actions"><div>' + edit + reset + '</div>' + (phone ? '' : action) + '</div></section>';
+    const offer = model.offer ? '<div class="m56-offer"><h3>Доступна версия 1.4.21</h3><small>' +
+      (phone ? 'APK · 28,4 МБ' : 'Полный установщик · 42,8 МБ') + '</small><p data-miga56-found>Найдено ' +
+      (model.offer === 'github' ? 'на GitHub' : 'на выбранном сайте') + '</p>' +
+      (model.loaded ? '<p data-miga56-loaded>Файл скачан ' + (model.loaded === 'github' ? 'с GitHub' : 'с выбранного сайта') + '.</p>' : '') +
+      (model.state === 'available' ? '<div class="m56-actions">' + (!phone ? button('details','Подробнее') : '') +
+       button('download', phone ? 'Обновить до 1.4.21' : 'Обновить', 'class="m56-primary"') + '</div>' : '') + '</div>' : '';
+    const progress = busy ? '<div class="m56-progress"><progress aria-label="' + (model.state === 'checking' ? 'Проверка обновлений' : 'Загрузка обновления') + '"></progress>' +
+      button('cancel-work', model.state === 'checking' ? 'Отменить проверку' : 'Отменить загрузку') + '</div>' : '';
+    const retry = failed || model.state === 'cancelled' ? '<div class="m56-actions">' + button('retry', 'Проверить снова') + '</div>' : '';
+    const content = phone ? sourceCard + '<section class="m56-card"><h2>Обновления</h2>' + action + offer + progress + retry + '</section>' :
+      '<h1>Версия и обновления</h1><p class="m56-version">Установлена версия ' + version + '</p><small class="m56-build">Сборка приложения ' + version + '.0</small>' +
+      sourceCard + (offer ? '<section class="m56-card">' + offer + '</section>' : '') + progress + retry;
+    return '<div ' + (editor ? 'inert ' : '') + 'class="m56-page">' + title(phone ? 'Обновления' : 'Версия и обновления', phone) +
+      '<div class="m56-content">' + content + '</div>' +
+      (phone ? '' : '<footer>' + button('close-footer','Закрыть') + '</footer>') + '</div>';
+  }
+  function editorBody() {
+    return '<p>Введите адрес сайта с обновлениями MIGA. MIGA проверит HTTPS, подпись и версию, прежде чем сохранить источник.</p>' +
+      '<label class="m56-field">Адрес сайта<input type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="320" ' +
+      'aria-describedby="m56-site-hint m56-site-result" data-miga56-site value="' + escape(editor.draft) + '"' + (editor.running ? ' disabled' : '') + '></label>' +
+      '<small id="m56-site-hint">' + hint + '</small><h3>Проверка источника</h3>' +
+      '<ul class="m56-steps">' + steps.map(step => '<li>' + (editor.valid ? '✓' : '○') + ' ' + step + '</li>').join('') + '</ul>' +
+      '<p data-miga56-validation id="m56-site-result" aria-live="polite" class="' + (editor.error ? 'm56-failed' : '') + '">' +
+      escape(editor.error || (editor.running ? 'Проверяем источник…' : editor.valid ? 'Источник проверен. Можно сохранить.' : 'Проверка ещё не выполнялась.')) + '</p>';
+  }
+  function editorFooter() {
+    return button('validate','Проверить',editor.running ? 'disabled' : '') +
+      button('save','Сохранить',editor.valid ? 'class="m56-primary"' : 'disabled class="m56-primary"') + button('cancel','Отмена');
+  }
+  function phoneEditor() {
+    return '<div class="m56-page">' + title('Изменить источник обновлений', true, 'cancel') +
+      '<div class="m56-content"><section class="m56-card m56-editor">' + editorBody() +
+      '<div class="m56-actions">' + editorFooter() + '</div></section></div></div>';
+  }
+  function dialogView() {
+    const isSite = editor.type === 'site';
+    let heading, content, actions;
+    if (isSite) {
+      heading = 'Изменить источник обновлений'; content = editorBody(); actions = editorFooter();
+    } else if (editor.type === 'reset') {
+      heading = 'Вернуть источник по умолчанию?';
+      content = '<p>Для проверки обновлений снова будет использоваться «Сайт обновлений». Выбор сохранится после перезапуска.</p>';
+      actions = button('cancel','Отмена') + button('confirm-default','Вернуть','class="m56-primary"');
+    } else if (editor.type === 'details') {
+      heading = 'Сведения об обновлении';
+      content = '<p>Версия 1.4.21. Канал QA.</p><p>Найдено ' + (current().offer === 'github' ? 'на GitHub' : 'на выбранном сайте') + '.</p>';
+      actions = button('cancel','Закрыть');
+    } else {
+      heading = 'Обновить MIGA до 1.4.21?';
+      content = '<p>Файл ' + (android() ? '28,4' : '42,8') + ' МБ. MIGA может закрыться на время установки.</p>' +
+        '<p>Настройки, правила и списки сохранятся.</p>';
+      actions = button('cancel','Отмена') + button('confirm-download','Скачать и установить','class="m56-primary"');
+    }
+    return '<div class="m56-overlay"><section role="dialog" aria-modal="true" aria-labelledby="m56-dialog-title" class="m56-dialog' +
+      (isSite ? ' m56-editor' : '') + '"><h2 id="m56-dialog-title">' + heading + '</h2><div class="m56-dialog-body">' +
+      content + '</div><footer>' + actions + '</footer></section></div>';
+  }
+  function showEditor(type) {
+    editor = {type, draft: '', valid: '', error: '', running: false};
+    render();
+    lab.querySelector(type === 'site' ? '[data-miga56-site]' : '[data-miga56-cancel]')?.focus();
+  }
+  function dismiss() {
+    const type = editor?.type;
+    editor = null;
+    render();
+    const action = {site:'edit',reset:'default-site',details:'details',confirm:'download'}[type];
+    if (action) lab.querySelector('[data-miga56-' + action + ']')?.focus();
+  }
+  function origin(value) {
+    const draft = value.trim();
+    if (!draft) throw new Error('Введите адрес сайта.');
+    const address = /^[a-z][a-z0-9+.-]*:\/\//i.test(draft) ? draft : 'https://' + draft;
+    const url = URL.parse(address);
+    if (!url || url.protocol !== 'https:' || !/^https:\/\/[^/?#\\\s]+\/?$/i.test(address) || url.username || url.password) throw new Error('Введите адрес HTTPS без пути, параметров и пароля.');
+    return url.origin;
+  }
+  function validate() {
+    if (editor.running) return;
+    const draft = editor;
+    let address;
+    try {
+      address = origin(draft.draft);
+      if (address === current().site) throw new Error('Этот сайт уже выбран.');
+      if (address === official) throw new Error('Чтобы выбрать штатный сайт, нажмите «Вернуть по умолчанию».');
+    } catch (error) {
+      draft.error = error.message;
+      render();
+      lab.querySelector('[data-miga56-site]')?.focus();
+      return;
+    }
+    draft.running = true;
+    draft.error = '';
+    render();
+    setTimeout(() => {
+      if (editor !== draft) return;
+      draft.running = false;
+      draft.valid = address;
+      render();
+      lab.querySelector('[data-miga56-save]')?.focus();
+    }, 450);
+  }
+  function update(model, state, message, details = []) {
+    Object.assign(model,{state,message,details});
+    if (platforms && current() === model) render();
+  }
+  function stop(model) {
+    clearTimeout(model.timer);
+    model.offer = '';
+    model.loaded = '';
+  }
+  function changeSite(site) {
+    const model = current();
+    stop(model);
+    model.site = site;
+    model.checked = false;
+    editor = null;
+    update(model, 'idle', '');
+    lab.querySelector('[data-miga56-toggle]')?.focus();
+  }
+  function check() {
+    const model = current();
+    const useGitHub = enabled();
+    const scenario = config.outcome;
+    const offerThere = ['github','fallback','fallback-mismatch'].includes(scenario);
+    stop(model);
+    function finish(state, message, details) {
+      model.checked = now();
+      update(model, state, message, details);
+    }
+    function site() {
+      const githubDetail = !useGitHub ? [] : [scenario === 'partial' || scenario === 'unavailable' ? 'GitHub: недоступен.' : 'GitHub: подходящих обновлений нет.'];
+      update(model, 'checking','Проверяем выбранный сайт…',githubDetail);
+      model.timer = setTimeout(() => {
+        if (scenario === 'unavailable') return finish('unavailable','Не удалось проверить обновления.', [...githubDetail,'Выбранный сайт: недоступен.']);
+        if (scenario === 'trust') return finish('trust','Не удалось подтвердить подпись обновления.', ['Выбранный сайт: проверка доверия не пройдена.']);
+        if (useGitHub && scenario === 'partial') return finish('partial','Проверка завершена частично.', [...githubDetail,'Выбранный сайт: обновлений нет.']);
+        if (scenario !== 'site') return finish('none','Обновлений нет.', [...githubDetail,'Выбранный сайт: обновлений нет.']);
+        model.offer = 'site';
+        finish('available','Доступна версия 1.4.21.',githubDetail);
+      },450);
+    }
+    if (!useGitHub) return site();
+    update(model,'checking','Проверяем GitHub…');
+    model.timer = setTimeout(() => {
+      if (scenario === 'trust') return finish('trust','Не удалось подтвердить подпись обновления.', ['GitHub: проверка доверия не пройдена.']);
+      if (!offerThere) return site();
+      model.offer = 'github';
+      finish('available','Доступна версия 1.4.21.');
+    },450);
+  }
+  function download() {
+    const model = current();
+    const from = model.offer;
+    const scenario = config.outcome;
+    if (!from) return;
+    const done = key => {
+      model.loaded = key;
+      update(model,'downloaded','Файл обновления скачан и проверен.');
+    };
+    editor = null;
+    update(model,'downloading','Скачиваем обновление ' + (from === 'github' ? 'с GitHub…' : 'с выбранного сайта…'));
+    model.timer = setTimeout(() => {
+      if (from !== 'github' || !scenario.startsWith('fallback')) return done(from);
+      update(model,'downloading','Файл недоступен на GitHub. Проверяем тот же пакет на выбранном сайте…');
+      model.timer = setTimeout(() => {
+        if (scenario === 'fallback-mismatch') {
+          model.offer = '';
+          return update(model,'failed','На выбранном сайте другой пакет. Загрузка остановлена.');
+        }
+        update(model,'downloading','Скачиваем тот же пакет с выбранного сайта…');
+        model.timer = setTimeout(() => done('site'),700);
+      },700);
+    },700);
+  }
+  lab.addEventListener('change', event => {
+    if (!platforms) return;
+    const input = event.target;
+    for (const key of ['outcome','theme','width']) if (input.hasAttribute('data-miga56-' + key)) {
+      config[key] = input.value;
+      if (key === 'outcome') {
+        stop(current());
+        current().checked = false;
+        update(current(),'idle','');
+      }
+      render();
+      return;
+    }
+    if (input.hasAttribute('data-miga56-toggle')) {
+      const model = current();
+      const active = ['checking','downloading'].includes(model.state);
+      model.choice.set(model.site,input.checked);
+      stop(model);
+      model.checked = false;
+      update(model, active ? 'cancelled' : 'idle', active ? 'Проверка или загрузка отменена после смены источника.' : '');
+    }
+  });
+  lab.addEventListener('input', event => {
+    if (!event.target.hasAttribute('data-miga56-site')) return;
+    editor.draft = event.target.value;
+    editor.valid = '';
+    editor.error = '';
+    lab.querySelector('[data-miga56-save]').disabled = true;
+    lab.querySelector('[data-miga56-validation]').textContent = 'Проверка ещё не выполнялась.';
+    for (const [index, item] of lab.querySelectorAll('.m56-steps li').entries()) item.textContent = '○ ' + steps[index];
+  });
+  const actions = {
+    edit: () => showEditor('site'),
+    'default-site': () => showEditor('reset'),
+    'confirm-default': () => changeSite(official),
+    details: () => showEditor('details'),
+    download: () => showEditor('confirm'),
+    'confirm-download': download,
+    validate,
+    save: () => { if (editor?.valid) changeSite(editor.valid); },
+    cancel: dismiss,
+    check,
+    retry: check,
+    'cancel-work': () => {
+      const model = current();
+      const downloading = model.state === 'downloading';
+      stop(model);
+      update(model,'cancelled',downloading ? 'Загрузка отменена.' : 'Проверка отменена.');
+    },
+    restart: () => {
+      const model = current();
+      stop(model);
+      model.closed = false;
+      model.checked = false;
+      editor = null;
+      update(model,'idle','');
+    },
+    close: () => { current().closed = true; render(); },
+    'close-footer': () => { current().closed = true; render(); },
+    reopen: () => { current().closed = false; render(); }
+  };
+  lab.addEventListener('click', event => {
+    const control = event.target.closest('button');
+    if (!control || !platforms) return;
+    if (control.dataset.miga56Platform) {
+      location.hash = control.dataset.miga56Platform === 'android' ? 'miga56-android' : 'miga56';
+      return;
+    }
+    const attribute = [...control.attributes].find(attr => attr.name.startsWith('data-miga56-'));
+    if (attribute) actions[attribute.name.slice(12)]?.();
+  });
+  lab.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && editor) {
+      event.preventDefault();
+      dismiss();
+    } else if (event.key === 'Enter' && event.target.hasAttribute('data-miga56-site')) {
+      event.preventDefault();
+      validate();
+    }
+  });
+  addEventListener('hashchange', open);
+  open();
 })();
 
 </script>

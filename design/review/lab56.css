@@ -1,0 +1,128 @@
+#lab56 > a {display:inline-block;margin-bottom:10px;color:inherit}
+body.focus56 .host-header,body.focus56 .host-main > :not(#lab56) {display:none!important}
+body.focus56 .host-main {max-width:1040px;padding:16px 12px 26px}
+#lab56 [hidden] {display:none!important}
+.m56-controls {padding:14px 16px;background:#fff;color:#20252d;border:1px solid #d7e1ea;border-radius:12px;font:14px/1.35 "Segoe UI",sans-serif}
+.m56-controls header,.m56-options,.m56-options label,.m56-options [role=group] {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.m56-controls header {column-gap:12px;margin-bottom:12px}
+.m56-controls strong {font-size:19px}
+.m56-controls small {color:#536070}
+.m56-controls a {margin-left:auto;color:#075ea8}
+.m56-options {gap:8px 12px}
+.m56-options [role=group] {gap:4px}
+.m56-options button,.m56-options select {min-height:34px;padding:5px 9px;border:1px solid #bbc9d8;border-radius:6px;color:#20252d;background:#fff;font:inherit;max-width:100%}
+.m56-options button[aria-pressed=true] {background:#075ea8;border-color:#075ea8;color:#fff}
+.m56-stage {display:grid;justify-items:center;margin-top:20px}
+.m56-shell {box-sizing:border-box;position:relative;min-width:0;max-width:100%;border:1px solid var(--m-line);background:var(--m-bg);color:var(--m-text);box-shadow:0 8px 34px #0003}
+.m56-shell *, .m56-shell *::before, .m56-shell *::after {box-sizing:border-box}
+.m56-shell p,.m56-shell h1,.m56-shell h2,.m56-shell h3 {margin:0}
+.m56-window {
+  width:560px;border-radius:7px;overflow:hidden;
+  --m-bg:var(--w-bg);--m-card:var(--w-card-bg);--m-text:var(--w-text);--m-muted:var(--w-text-secondary);
+  --m-line:var(--w-card-stroke);--m-accent:var(--w-primary);--m-on-accent:#fff;--m-control:var(--w-control-bg);
+  --m-hover:var(--w-hover);--m-hover-primary:#1268ad;--m-error:var(--w-error);--m-row:var(--w-card-bg);--m-dialog:var(--w-bg)
+}
+.m56-shell[data-theme=light] {color-scheme:light}
+.m56-shell[data-theme=dark] {color-scheme:dark}
+.m56-phone {
+  width:var(--phone-width);border-radius:26px;overflow:hidden;font:14px/1.38 Roboto,"Segoe UI",sans-serif;
+  --m-bg:#f6f8fc;--m-card:#fff;--m-text:#181c20;--m-muted:#465364;--m-line:#d4dfeb;
+  --m-accent:#1674c5;--m-on-accent:#fff;--m-control:#fff;--m-hover:#e8f1fb;--m-hover-primary:#1b5387;
+  --m-error:#a51b24;--m-row:#edf4fd;--m-dialog:#edf3fa
+}
+.m56-phone[data-theme=dark] {
+  --m-bg:#10151b;--m-card:#191f26;--m-text:#e6edf5;--m-muted:#b3c0d0;--m-line:#3e4c5d;
+  --m-accent:#008cff;--m-on-accent:#000;--m-control:#222b36;--m-hover:#28394a;--m-hover-primary:#b9d7fa;
+  --m-error:#ffb5b9;--m-row:#232f3e;--m-dialog:#25313d
+}
+.m56-shell .m56-title {display:flex;flex:none;align-items:center;min-height:31px;gap:10px;padding:0 0 0 13px;font-size:12px}
+.m56-window .m56-title button {margin-left:auto;min-width:44px;padding:0;border:0;border-radius:0;background:transparent;font-size:20px;min-height:30px}
+.m56-window .m56-title button:hover {color:#fff;background:#bb1425}
+.m56-phone .m56-title {min-height:52px;padding:0 12px 0 6px;font-size:20px;font-weight:600}
+.m56-phone .m56-title button {min-width:44px;border:0;padding:0;background:transparent;font-size:27px}
+.m56-system {display:flex;justify-content:space-between;padding:10px 21px 3px;font-size:12px}
+.m56-gesture {display:grid;place-content:center;min-height:22px;background:var(--m-bg)}
+.m56-gesture::before {content:"";width:104px;height:4px;border-radius:4px;background:var(--m-muted)}
+.m56-page {display:flex;flex-direction:column;max-height:min(850px,calc(100dvh - 172px));min-height:270px}
+.m56-phone .m56-page {height:693px;max-height:min(693px,calc(100dvh - 180px));min-height:328px}
+.m56-content {padding:22px;overflow:auto;overflow-wrap:anywhere;scrollbar-gutter:stable}
+.m56-phone .m56-content {padding:0 12px 12px;scrollbar-gutter:auto}
+.m56-shell h1 {font-size:22px;font-weight:700;margin:0 0 12px}
+.m56-shell h2 {font-size:13px;font-weight:600;margin:0 0 6px}
+.m56-shell h3 {font-size:15px;font-weight:600;margin:0 0 2px}
+.m56-shell small {display:block;font-size:12px;line-height:1.36;color:var(--m-muted)}
+.m56-version {font-size:16px;font-weight:600}
+.m56-build {margin:2px 0 12px}
+.m56-card {padding:14px;border:1px solid var(--m-line);border-radius:8px;background:var(--m-card);font-size:13px}
+.m56-card + .m56-card {margin-top:14px}
+.m56-phone .m56-card {padding:10px 12px;border-radius:14px;font-size:14px}
+.m56-phone .m56-card h2 {font-size:16px}
+.m56-phone .m56-source-name {font-size:16px;font-weight:400}
+.m56-source-name {font-size:15px;font-weight:600}
+.m56-source-name + small,.m56-source-name + small + small {margin-top:2px}
+.m56-kind {margin-top:6px}
+.m56-policy {margin:10px 0 0}
+.m56-policy label {display:flex;align-items:center;gap:8px;min-height:27px;width:fit-content;cursor:pointer}
+.m56-policy input {width:16px;height:16px;margin:0;flex:none;accent-color:var(--m-accent)}
+.m56-policy small {margin:3px 0 0 24px}
+.m56-phone .m56-card + .m56-card {margin-top:10px}
+.m56-phone .m56-policy {margin-top:4px}
+.m56-phone .m56-policy label {min-height:48px;font-weight:500}
+.m56-phone .m56-policy input {width:20px;height:20px}
+.m56-phone .m56-policy small {margin:0 0 0 28px}
+.m56-lastcheck {margin-top:10px}
+.m56-status:not(:empty) {margin-top:3px}
+.m56-status p {font-weight:500}
+.m56-status small {margin-top:2px}
+.m56-daily {margin-top:6px}
+.m56-failed,.m56-failed p {color:var(--m-error)}
+.m56-actions,.m56-source-actions,.m56-source-actions>div,.m56-shell footer {display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.m56-actions,.m56-source-actions {margin-top:10px}
+.m56-source-actions {justify-content:space-between;margin-top:12px}
+.m56-window .m56-source-actions>div button:first-child {min-width:120px}
+.m56-shell .m56-check {min-width:190px;font-weight:600}
+.m56-shell button {min-height:32px;padding:4px 12px;border:1px solid var(--m-line);border-radius:5px;background:var(--m-control);color:var(--m-text);font:inherit;line-height:1.3;cursor:pointer}
+.m56-shell button:hover {background:var(--m-hover)}
+.m56-shell button:disabled {opacity:.55;cursor:default}
+.m56-shell button.m56-primary {background:var(--m-accent);border-color:var(--m-accent);color:var(--m-on-accent);font-weight:600}
+.m56-shell button.m56-primary:hover {background:var(--m-hover-primary)}
+.m56-phone button {min-height:48px;padding:6px 13px;border-radius:22px}
+.m56-shell button.m56-row {text-align:left;width:100%}
+.m56-phone button.m56-row {position:relative;padding:8px 28px 8px 12px;border:0;border-radius:8px;background:transparent;font-size:16px;font-weight:400}
+.m56-phone .m56-row:hover {background:var(--m-row)}
+.m56-phone .m56-row::after {content:"›";position:absolute;inset-inline-end:12px;top:50%;transform:translateY(-50%);font-size:20px;color:var(--m-muted)}
+.m56-phone .m56-lastcheck {margin-top:7px}
+.m56-phone .m56-daily {margin-top:4px}
+.m56-phone .m56-source-actions {margin-top:6px}
+.m56-phone .m56-source-actions,.m56-phone .m56-source-actions>div {width:100%}
+.m56-shell footer {flex:none;justify-content:flex-end;padding:10px 22px 12px;border-top:1px solid var(--m-line)}
+.m56-window footer button {min-width:90px}
+.m56-offer p {margin-top:5px}
+.m56-phone .m56-offer button.m56-primary {width:100%;border-radius:14px}
+.m56-phone .m56-offer {border-top:1px solid var(--m-line);margin-top:8px;padding-top:8px}
+.m56-progress {margin:11px 0 0;display:grid;gap:8px;justify-items:start}
+.m56-progress progress {height:6px;width:100%;accent-color:var(--m-accent)}
+.m56-overlay {position:absolute;inset:0;display:grid;place-items:center;padding:12px;background:#0007;z-index:1}
+.m56-dialog {width:100%;max-width:520px;max-height:100%;display:flex;flex-direction:column;border-radius:7px;border:1px solid var(--m-line);background:var(--m-dialog);overflow:hidden}
+.m56-dialog h2 {padding:10px 14px;border-bottom:1px solid var(--m-line);margin:0}
+.m56-dialog-body {padding:14px 22px;overflow:auto;overflow-wrap:anywhere}
+.m56-dialog-body p + p {margin-top:8px}
+.m56-phone .m56-dialog {border-radius:26px;max-width:320px}
+.m56-phone .m56-dialog h2 {padding:20px 20px 0;border:0;font-size:21px}
+.m56-phone .m56-dialog-body {padding:12px 20px}
+.m56-phone .m56-dialog footer {padding:0 12px 10px;border:0}
+.m56-field {display:grid;gap:5px;margin:14px 0 4px;font-weight:600}
+.m56-field input {min-width:0;min-height:32px;padding:5px 8px;border:1px solid var(--m-line);border-radius:4px;background:var(--m-control);color:var(--m-text);font:inherit;font-weight:400}
+.m56-phone .m56-field input {min-height:54px;font-size:16px}
+.m56-editor h3 {font-size:13px;margin:14px 0 5px}
+.m56-steps {list-style:none;margin:0;padding:0;font-size:12px;line-height:1.55}
+.m56-editor [aria-live] {margin-top:8px}
+#lab56 :focus-visible {outline:2px solid #3285db;outline-offset:2px}
+@media (max-width:520px) {
+  body.focus56 .host-main {padding:6px}
+  .m56-controls {padding:9px}
+  .m56-stage {margin-top:8px}
+  .m56-content,.m56-dialog-body {padding-inline:12px}
+  .m56-shell footer {padding-inline:12px}
+  .m56-controls a {margin-left:0}
+}
