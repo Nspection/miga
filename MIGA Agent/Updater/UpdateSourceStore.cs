@@ -30,6 +30,8 @@ namespace MIGA_Agent.Updater
     public sealed record UpdateSource(UpdateSourceKind Kind, string Origin, UpdateSourcePriority Priority,
         string Channel, bool SeedSuperseded = false)
     {
+        public bool PreferGitHub { get; init; }
+
         public bool IsOfficial => Kind == UpdateSourceKind.Official;
 
         public string ManifestPath => $"/update/{Channel}/v2/manifest.json";
@@ -180,6 +182,11 @@ namespace MIGA_Agent.Updater
 
         void SaveSite(string origin);
 
+        bool? ReadGitHubChoice(string origin) => null;
+
+        void SaveGitHubChoice(string origin, bool enabled) =>
+            throw new InvalidOperationException("This store cannot save an update policy.");
+
         void SaveOfficial();
 
         /// <summary>
@@ -206,6 +213,8 @@ namespace MIGA_Agent.Updater
         public UpdateSourceChoice? ReadSelection() => user.ReadSelection() ?? machine.ReadSelection();
         public UpdateSourceChoice? ReadSeed() => machine.ReadSeed();
         public void SaveOfficial() => user.SaveOfficial();
+        public bool? ReadGitHubChoice(string origin) => user.ReadGitHubChoice(origin);
+        public void SaveGitHubChoice(string origin, bool enabled) => user.SaveGitHubChoice(origin, enabled);
         public void SaveSite(string origin) => user.SaveSite(origin);
         public void SaveAdoptedSeed(string origin) => user.SaveAdoptedSeed(origin);
     }
@@ -249,6 +258,32 @@ namespace MIGA_Agent.Updater
             if (!UpdateOrigin.TryNormalize(origin, out var normalized, out var error))
                 throw new ArgumentException(error, nameof(origin));
             Write(selectionKeyPath, UpdateSourceKind.Site, normalized, "installer-adopted");
+        }
+
+        public bool? ReadGitHubChoice(string origin)
+        {
+            if (hive != RegistryHive.CurrentUser) return null;
+            try
+            {
+                using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+                using var key = baseKey.OpenSubKey(selectionKeyPath + @"\GitHub");
+                return key?.GetValue(origin) switch { 1 => true, 0 => false, _ => null };
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            {
+                UpdateLog.Warn("update policy registry read failed");
+                return null;
+            }
+        }
+
+        public void SaveGitHubChoice(string origin, bool enabled)
+        {
+            if (hive != RegistryHive.CurrentUser || !UpdateOrigin.TryNormalize(origin, out var normalized, out _))
+                throw new InvalidOperationException("Invalid user update policy.");
+            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+            using var key = baseKey.CreateSubKey(selectionKeyPath + @"\GitHub", writable: true)
+                            ?? throw new InvalidOperationException("Could not save user update policy.");
+            key.SetValue(normalized, enabled ? 1 : 0, RegistryValueKind.DWord);
         }
 
         private UpdateSourceChoice? Read(string path, bool isSeed)
@@ -326,9 +361,23 @@ namespace MIGA_Agent.Updater
     {
         private UpdateSourceChoice? selection;
         private UpdateSourceChoice? seed;
+        private readonly System.Collections.Generic.Dictionary<string, bool> githubChoices = new(StringComparer.Ordinal);
 
-        public InMemoryUpdateSourceStore(string? selectionOrigin = null, string? seedOrigin = null)
+        public bool? ReadGitHubChoice(string origin) =>
+            githubChoices.TryGetValue(origin, out var enabled) ? enabled : null;
+
+        public void SaveGitHubChoice(string origin, bool enabled)
         {
+            if (!UpdateOrigin.TryNormalize(origin, out var normalized, out var error))
+                throw new ArgumentException(error, nameof(origin));
+            githubChoices[normalized] = enabled;
+        }
+
+        public InMemoryUpdateSourceStore(string? selectionOrigin = null, string? seedOrigin = null,
+            bool? preferGitHubOnOfficial = null)
+        {
+            if (preferGitHubOnOfficial.HasValue)
+                SaveGitHubChoice(UpdateOptions.DefaultOfficialOrigin, preferGitHubOnOfficial.Value);
             if (selectionOrigin != null) SaveSite(selectionOrigin);
             if (seedOrigin != null) SaveSeed(seedOrigin);
         }
@@ -363,6 +412,16 @@ namespace MIGA_Agent.Updater
     public static class UpdateSourceResolver
     {
         public static UpdateSource Resolve(IUpdateSourceStore store, UpdateOptions options)
+        {
+            var source = ResolveSite(store, options);
+            return source with
+            {
+                PreferGitHub = store.ReadGitHubChoice(source.Origin) ??
+                    UpdateOrigin.SameOrigin(source.Origin, UpdateOptions.DefaultOfficialOrigin)
+            };
+        }
+
+        private static UpdateSource ResolveSite(IUpdateSourceStore store, UpdateOptions options)
         {
             var selection = store.ReadSelection();
             var seed = store.ReadSeed();

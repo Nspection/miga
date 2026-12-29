@@ -23,11 +23,19 @@ namespace MIGA_Agent.Updater
         string SigningKeyId,
         string ManifestSha256,
         string ArtifactKind,
-        long ArtifactSize)
+        long ArtifactSize,
+        bool PreferGitHub = false,
+        long SourceGeneration = -1,
+        UpdateDeliverySource FoundAt = UpdateDeliverySource.Site,
+        string ArtifactSha256 = "",
+        long ReleaseId = 0,
+        long AssetId = 0)
     {
         public string Key => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n",
             Platform, Source, Channel, InstalledVersion, TargetVersion, SigningKeyId, ManifestSha256,
-            ArtifactKind, ArtifactSize.ToString(CultureInfo.InvariantCulture))))).ToLowerInvariant();
+            ArtifactKind, ArtifactSize.ToString(CultureInfo.InvariantCulture), PreferGitHub.ToString(),
+            SourceGeneration.ToString(CultureInfo.InvariantCulture), FoundAt.ToString(), ArtifactSha256,
+            ReleaseId.ToString(CultureInfo.InvariantCulture), AssetId.ToString(CultureInfo.InvariantCulture))))).ToLowerInvariant();
 
         public static UpdateOfferContext Windows(UpdateCandidate candidate, InstalledProduct installed,
             UpdateSource source, string channel)
@@ -44,7 +52,13 @@ namespace MIGA_Agent.Updater
                 candidate.SigningKeyId,
                 candidate.ManifestSha256,
                 candidate.Artifact.Kind,
-                candidate.Artifact.Size);
+                candidate.Artifact.Size,
+                source.PreferGitHub,
+                candidate.SourceGeneration,
+                candidate.FoundAt,
+                candidate.Artifact.Sha256,
+                candidate.GitHubPackage?.ReleaseId ?? 0,
+                candidate.GitHubPackage?.Id ?? 0);
         }
     }
 

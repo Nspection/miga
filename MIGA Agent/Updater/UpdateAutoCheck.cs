@@ -36,8 +36,9 @@ namespace MIGA_Agent.Updater
             NetworkRetryDelays[Math.Clamp(consecutiveFailures - 1, 0, NetworkRetryDelays.Length - 1)];
 
         public static bool IsNetworkFailure(UpdateCheckResult result) =>
+            result.Status == UpdateCheckStatus.Partial ||
             result.Status == UpdateCheckStatus.Failed && result.Failure is { } failure &&
-            failure.WireCode is "UPD_SOURCE_UNREACHABLE" or "UPD_TLS" or "UPD_FETCH";
+            failure.WireCode is "UPD_SOURCE_UNREACHABLE" or "UPD_TLS" or "UPD_FETCH" or "UPD_GITHUB_UNAVAILABLE";
 
         /// <summary>Busy is ignored: it is neither a success nor a failure and changes no deadline.</summary>
         public void Observe(UpdateCheckResult result, DateTimeOffset now)
@@ -45,7 +46,7 @@ namespace MIGA_Agent.Updater
             if (result.Status == UpdateCheckStatus.Busy) return;
             initialDue = false;
             LastCompletedAt = now;
-            if (result.Status == UpdateCheckStatus.Failed)
+            if (result.Status is UpdateCheckStatus.Failed or UpdateCheckStatus.Partial)
             {
                 if (IsNetworkFailure(result))
                 {

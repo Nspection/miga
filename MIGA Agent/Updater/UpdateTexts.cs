@@ -36,6 +36,16 @@ namespace MIGA_Agent.Updater
     {
         private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
 
+        public static string FoundAt(UpdateDeliverySource source) =>
+            source == UpdateDeliverySource.GitHub ? "Найдено на GitHub" : "Найдено на выбранном сайте";
+
+        public static string DownloadedFrom(UpdateDeliverySource source) => source switch
+        {
+            UpdateDeliverySource.GitHub => "Файл скачан с GitHub.",
+            UpdateDeliverySource.Site => "Файл скачан с выбранного сайта.",
+            _ => "Файл взят из кэша. Источник прежней загрузки неизвестен."
+        };
+
         public static string CardDetail(string? releaseVersion) =>
             $"{(string.IsNullOrEmpty(releaseVersion) ? "Версия неизвестна" : releaseVersion)} · проверка и установка";
 

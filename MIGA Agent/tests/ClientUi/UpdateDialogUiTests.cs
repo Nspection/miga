@@ -1355,7 +1355,7 @@ internal static class UpdateDialogUiTests
         var options = NewOptions(directory, authority);
         var handler = new CountingHandler(authority.Manifest, artifactBytes);
         var store = new FileUpdateStateStore(options, hardenAcl: false, useDpapi: false, useRegistry: false);
-        var coordinator = new UpdateCoordinator(options, store, handler, new InMemoryUpdateSourceStore(),
+        var coordinator = new UpdateCoordinator(options, store, handler, new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
             new UpdateLastCheckStore(Path.Combine(options.UpdatesRoot, "last-check.json")));
         return (options, coordinator, handler);
     }

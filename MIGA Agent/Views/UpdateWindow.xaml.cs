@@ -64,6 +64,7 @@ namespace MIGA_Agent.Views
             InitializeComponent();
             this.coordinator = coordinator;
             this.model = model;
+            RepositoryText.Text = "Репозиторий: " + GitHubUpdates.Repository;
             RefreshHeader();
             RestoreRetainedAttempt();
             if (coordinator.CurrentOffer is { } offer && offer.IsFreshAt(DateTimeOffset.UtcNow))
@@ -71,26 +72,35 @@ namespace MIGA_Agent.Views
             // The 24 h scheduler runs in the background; the window must show its result and
             // never start a second check (single-flight gate, review P2).
             coordinator.CheckFinished += OnBackgroundCheckFinished;
+            coordinator.OfferChanged += OnOfferChanged;
             if (coordinator.CheckGate.IsBusy) ShowChecking();
             Activated += (_, _) => RefreshLiveBlocker();
             this.Closed += (_, _) =>
             {
                 coordinator.CheckFinished -= OnBackgroundCheckFinished;
+                coordinator.OfferChanged -= OnOfferChanged;
                 downloadCancellation?.Cancel();
             };
         }
+
+        private void OnOfferChanged() => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (windowClosed || candidate == null || coordinator.CanUseCandidate(candidate, default)) return;
+            ClearOffer();
+            RefreshHeader();
+        }));
 
         private void OnBackgroundCheckFinished(UpdateCheckResult result)
         {
             if (revalidatingForInstall || installFlowActive || installing || downloadCancellation != null) return;
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (revalidatingForInstall || installFlowActive || installing || restartRequired || downloadCancellation != null) return;
+                if (windowClosed || revalidatingForInstall || installFlowActive || installing || restartRequired || downloadCancellation != null) return;
                 RefreshHeader();
                 switch (result.Status)
                 {
                     case UpdateCheckStatus.UpdateAvailable when result.Candidate is { } value:
-                        if (!BlockCallout.IsVisible && !ErrorCard.IsVisible)
+                        if (coordinator.CurrentOffer?.Candidate == value && !BlockCallout.IsVisible && !ErrorCard.IsVisible)
                             ShowAvailable(value);
                         break;
                     case UpdateCheckStatus.UpToDate:
@@ -99,6 +109,7 @@ namespace MIGA_Agent.Views
                         AvailableCard.Visibility = Visibility.Collapsed;
                         StatusText.Text = "";
                         break;
+                    case UpdateCheckStatus.Partial:
                     case UpdateCheckStatus.Failed:
                         candidate = null;
                         HideBlockCallout();
@@ -271,6 +282,7 @@ namespace MIGA_Agent.Views
         private void RefreshSourceBlock()
         {
             var source = coordinator.ReloadSource();
+            GitHubPreference.IsChecked = source.PreferGitHub;
             SourceNameText.Text = source.DisplayName;
             SourceUrlText.Text = source.ManifestUri.ToString();
             SourceChannelText.Text = string.Format(UpdateTexts.SourceChannelLine,
@@ -284,13 +296,38 @@ namespace MIGA_Agent.Views
             var checkLabel = sourceBusy ? UpdateTexts.SourceRetryButton : UpdateTexts.CheckNowButton;
             CheckButton.Content = checkLabel;
             AutomationProperties.SetName(CheckButton, checkLabel);
-            var failed = last is { Outcome: UpdateLastCheck.OutcomeFailed };
+            var failed = last?.Outcome is UpdateLastCheck.OutcomeFailed or UpdateLastCheck.OutcomePartial;
             LastResultText.Foreground = failed
                 ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xA1, 0x2A, 0x35))
                 : (System.Windows.Media.Brush)FindResource("TextFillColorPrimaryBrush");
             AutomationProperties.SetName(SourceCard,
                 $"Источник обновлений. {source.DisplayName}. Адрес манифеста {source.ManifestUri}. " +
                 $"Канал {coordinator.Options.Channel}.");
+        }
+
+        private void GitHubPreference_Click(object sender, RoutedEventArgs e)
+        {
+            if (installing || closing)
+            {
+                GitHubPreference.IsChecked = coordinator.CurrentSource.PreferGitHub;
+                return;
+            }
+            var wasActive = coordinator.CheckGate.IsBusy || downloadCancellation != null;
+            try
+            {
+                coordinator.SaveGitHubPreference(GitHubPreference.IsChecked == true);
+                checkCancellation?.Cancel();
+                downloadCancellation?.Cancel();
+                ClearOffer();
+                RefreshHeader();
+                StatusText.Text = wasActive ? "Проверка или загрузка отменена после смены источника." : "";
+            }
+            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException
+                or System.Security.SecurityException or InvalidOperationException)
+            {
+                GitHubPreference.IsChecked = coordinator.CurrentSource.PreferGitHub;
+                StatusText.Text = "Не удалось сохранить настройку обновлений.";
+            }
         }
 
         private async void ChangeSourceButton_Click(object sender, RoutedEventArgs e)
@@ -347,7 +384,13 @@ namespace MIGA_Agent.Views
                 checkCancellation = new CancellationTokenSource();
                 CancelDownloadButton.Content = "Отменить проверку";
                 CancelDownloadButton.Visibility = Visibility.Visible;
-                var result = await coordinator.CheckAsync(checkCancellation.Token);
+                var token = checkCancellation.Token;
+                var result = await coordinator.CheckAsync(token, message => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (!windowClosed && !token.IsCancellationRequested && coordinator.CheckGate.IsBusy)
+                        LastResultText.Text = message;
+                })));
+                if (windowClosed) return;
                 RefreshHeader();
                 if (result.Status == UpdateCheckStatus.Busy)
                 {
@@ -357,7 +400,8 @@ namespace MIGA_Agent.Views
                 switch (result.Status)
                 {
                     case UpdateCheckStatus.UpdateAvailable:
-                        ShowAvailable(result.Candidate ?? throw new InvalidOperationException("candidate missing"));
+                        if (coordinator.CurrentOffer?.Candidate != result.Candidate || result.Candidate == null) break;
+                        ShowAvailable(result.Candidate);
                         if (ShouldAutoScroll(manual, result.Status)) ScrollOfferIntoView();
                         break;
                     case UpdateCheckStatus.UpToDate:
@@ -401,6 +445,8 @@ namespace MIGA_Agent.Views
             AvailableCard.Visibility = Visibility.Visible;
             AvailableText.Text = UpdateTexts.Available(value.Windows.ProductVersion);
             MetaText.Text = UpdateTexts.Meta(value.Artifact.Size, value.Payload.GeneratedAt);
+            FoundOnText.Text = UpdateTexts.FoundAt(value.FoundAt);
+            DownloadedFromText.Visibility = Visibility.Collapsed;
             var notes = value.Windows.NotesRu ?? "";
             if (value.InstalledReleaseRevoked)
                 notes = UpdateTexts.InstalledReleaseRevokedNote + (notes.Length > 0 ? "\n" + notes : "");
@@ -506,7 +552,8 @@ namespace MIGA_Agent.Views
                        $"Размер {UpdateTexts.FormatSize(value.Artifact.Size)}\n" +
                        $"Дата {value.Payload.GeneratedAt.ToLocalTime():d MMMM yyyy}\n" +
                        $"Тип: {kind}\n" +
-                       UpdateTexts.InstalledVersion(coordinator.Installed.ReleaseVersion);
+                       UpdateTexts.InstalledVersion(coordinator.Installed.ReleaseVersion) + "\n" +
+                       UpdateTexts.FoundAt(value.FoundAt) + ".";
             if (!string.IsNullOrWhiteSpace(value.Windows.NotesRu)) text += "\n\n" + value.Windows.NotesRu;
             UpdateDialog.Info(this, $"Что нового в {value.Windows.ProductVersion}", text, "Закрыть");
         }
@@ -654,7 +701,8 @@ namespace MIGA_Agent.Views
                     var progress = new Progress<UpdateDownloadProgress>(value =>
                     {
                         if (value.Total > 0) Progress.Value = Math.Min(100, value.Received * 100.0 / value.Total);
-                        StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
+                        if (!windowClosed && !token.IsCancellationRequested)
+                            StatusText.Text = value.Message ?? UpdateTexts.Downloading(value.Received, value.Total);
                     });
                     while (true)
                     {
@@ -707,14 +755,17 @@ namespace MIGA_Agent.Views
                     CancelDownloadButton.Visibility = Visibility.Collapsed;
                     Progress.IsIndeterminate = true;
                     StatusText.Text = UpdateTexts.Verifying;
-                    await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
+                    var verifiedPackage = package;
+                    await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, verifiedPackage, token));
+                    token.ThrowIfCancellationRequested();
                     if (windowClosed) { package = null; return; }
+                    ShowDownloadedFrom(verifiedPackage);
                     Progress.IsIndeterminate = false;
                     Progress.Value = 100;
                     // B5: the signed manifest / applicability / revocation state is checked
                     // again right before the verified bytes (including a cached package) may
                     // reach the installer. A changed offer, revocation or expiry aborts safely.
-                    if (!await RevalidateBeforeInstallerAsync(expected, token))
+                    if (!await RevalidateBeforeInstallerAsync(expected, selected, verifiedPackage, token))
                     {
                         package = null;
                         if (windowClosed) return;
@@ -722,7 +773,7 @@ namespace MIGA_Agent.Views
                         return;
                     }
                     if (windowClosed) { package = null; return; }
-                    await InstallAsync(selected, package, token);
+                    await InstallAsync(selected, verifiedPackage, token);
                 }
                 catch (OperationCanceledException)
                 {
@@ -770,8 +821,24 @@ namespace MIGA_Agent.Views
         /// same complete offer context (platform, source, channel, installed/target version,
         /// manifest signer and SHA-256, artifact kind and size) may continue.
         /// </summary>
-        private async Task<bool> RevalidateBeforeInstallerAsync(UpdateOfferContext expected, CancellationToken token)
+        private void ShowDownloadedFrom(DownloadedPackage downloaded)
         {
+            DownloadedFromText.Text = UpdateTexts.DownloadedFrom(downloaded.DownloadedFrom);
+            DownloadedFromText.Visibility = Visibility.Visible;
+        }
+
+        private async Task<bool> RevalidateBeforeInstallerAsync(UpdateOfferContext expected, UpdateCandidate selected,
+            DownloadedPackage downloaded, CancellationToken token)
+        {
+            if (selected.FoundAt == UpdateDeliverySource.GitHub &&
+                downloaded.Authorization is { FoundAt: UpdateDeliverySource.Site } authorization)
+            {
+                if (!IsSameCurrentOffer(expected))
+                    throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
+                coordinator.RevalidateFallback(selected, authorization, token);
+                return true;
+            }
+
             revalidatingForInstall = true;
             try
             {
@@ -817,6 +884,12 @@ namespace MIGA_Agent.Views
         {
             Progress.Visibility = Visibility.Collapsed;
             CancelDownloadButton.Visibility = Visibility.Collapsed;
+            if (!coordinator.CanUseCandidate(selected, default))
+            {
+                ClearOffer();
+                SetCheckEnabled(true);
+                return;
+            }
             InstallButton.Visibility = Visibility.Visible;
             InstallButton.Content = UpdateTexts.UpdateButton(selected.Windows.ProductVersion);
             InstallButton.IsEnabled = true;
@@ -883,7 +956,8 @@ namespace MIGA_Agent.Views
         private async Task InstallAsync(UpdateCandidate selected, DownloadedPackage downloaded, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            if (windowClosed) return;
+            if (windowClosed || !coordinator.CanUseCandidate(selected, token)) return;
+            var authorization = downloaded.Authorization ?? selected;
             var targetVersion = selected.Windows.ProductVersion;
             if (UpdateRecovery.ServiceStartBlockReason(coordinator.Options) is { } reason)
             {
@@ -972,8 +1046,9 @@ namespace MIGA_Agent.Views
                 UpdateBlockInfo? lateBlocker = null;
                 try
                 {
-                    var startResult = await ElevatedUpdate.StartAsync(selected, downloaded, approval =>
+                    var startResult = await ElevatedUpdate.StartAsync(authorization, downloaded, approval =>
                     {
+                        if (!coordinator.CanUseCandidate(selected, token)) return false;
                         lateBlocker = DiagnosePreInstallBlocker(
                             model, ResolveAdminPanel(), coordinator.Options,
                             coordinator.Preflight, candidate: null, targetVersion, approval);
@@ -992,7 +1067,7 @@ namespace MIGA_Agent.Views
                     if (startResult.Started)
                     {
                         var elevatedApp = Application.Current as App;
-                        if (token.IsCancellationRequested || (startResult.ShutdownAcknowledgement != null && elevatedApp == null))
+                        if (!coordinator.CanUseCandidate(selected, token) || (startResult.ShutdownAcknowledgement != null && elevatedApp == null))
                         {
                             startResult.ShutdownAcknowledgement?.Dispose();
                             FinishInstallFailure(selected, UpdateTexts.Cancelled(coordinator.Installed.ReleaseVersion));
@@ -1051,8 +1126,8 @@ namespace MIGA_Agent.Views
             {
                 coordinator.BackupConfiguration(coordinator.Installed.ReleaseVersion, selected.Windows.ProductVersion);
                 result = await Task.Run(() =>
-                    coordinator.Installer.Install(downloaded, selected, coordinator.Installed,
-                        () => !token.IsCancellationRequested));
+                    coordinator.Installer.Install(downloaded, authorization, coordinator.Installed,
+                        () => coordinator.CanUseCandidate(selected, token)));
             }
             catch (UpdateFailure failure)
             {
@@ -1087,7 +1162,7 @@ namespace MIGA_Agent.Views
                     RestoreBlockedInstallUi(selected, lateBlock, packageCached: true);
                     return;
                 }
-                if (token.IsCancellationRequested || Application.Current is not App app)
+                if (!coordinator.CanUseCandidate(selected, token) || Application.Current is not App app)
                 {
                     await AbortWaitingInstallAsync(result);
                     if (!windowClosed) FinishInstallFailure(selected, UpdateTexts.Cancelled(coordinator.Installed.ReleaseVersion));
@@ -1151,6 +1226,12 @@ namespace MIGA_Agent.Views
                 ClearOffer();
                 SetCheckEnabled(false);
                 ShowRestartRequired(UpdateMarkerStore.Read(coordinator.Options));
+                return;
+            }
+            if (!coordinator.CanUseCandidate(selected, default))
+            {
+                ClearOffer();
+                SetCheckEnabled(true);
                 return;
             }
             InstallButton.Visibility = Visibility.Visible;
@@ -1289,21 +1370,37 @@ namespace MIGA_Agent.Views
                         if (value.Total > 0)
                         {
                             Progress.Value = Math.Min(100, value.Received * 100.0 / value.Total);
-                            StatusText.Text = UpdateTexts.Downloading(value.Received, value.Total);
+                            if (!windowClosed && !token.IsCancellationRequested)
+                                StatusText.Text = value.Message ?? UpdateTexts.Downloading(value.Received, value.Total);
                         }
                     });
-                    package = await coordinator.DownloadAsync(selected, progress, token);
+                    try
+                    {
+                        package = await coordinator.DownloadAsync(selected, progress, token, allowNetworkDownload: false);
+                    }
+                    catch (UpdateFailure failure) when (failure.WireCode == UpdatePackageCache.LostWireCode)
+                    {
+                        EnsureRetryActive(token);
+                        ResetDownloadUi(selected);
+                        StatusText.Text = UpdateTexts.PackageCacheLost;
+                        return;
+                    }
                     EnsureRetryActive(token);
                     CancelDownloadButton.Visibility = Visibility.Collapsed;
                     Progress.IsIndeterminate = true;
                     StatusText.Text = UpdateTexts.Verifying;
-                    await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, package));
+                    var verifiedPackage = package;
+                    await Task.Run(() => coordinator.VerifyDownloadedPackage(selected, verifiedPackage, token));
                     EnsureRetryActive(token);
+                    ShowDownloadedFrom(verifiedPackage);
                     if (!IsSameCurrentOffer(expected))
                         throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
+                    if (selected.FoundAt == UpdateDeliverySource.GitHub &&
+                        verifiedPackage.Authorization is { FoundAt: UpdateDeliverySource.Site } authorization)
+                        coordinator.RevalidateFallback(selected, authorization, token);
                     Progress.IsIndeterminate = false;
                     Progress.Value = 100;
-                    await InstallAsync(selected, package, token);
+                    await InstallAsync(selected, verifiedPackage, token);
                 }
                 catch (OperationCanceledException)
                 {

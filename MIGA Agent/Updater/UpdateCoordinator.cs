@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Net.Http;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -16,14 +18,16 @@ namespace MIGA_Agent.Updater
         UpToDate,
         Failed,
         /// <summary>MIGA-1: another check (manual or automatic) is already running.</summary>
-        Busy
+        Busy,
+        Partial
     }
 
     public sealed record UpdateCheckResult(
         UpdateCheckStatus Status,
         InstalledProduct Installed,
         UpdateCandidate? Candidate,
-        UpdateFailure? Failure);
+        UpdateFailure? Failure,
+        string? SourceSummary = null);
 
     public sealed record BackupResult(string Directory, IReadOnlyList<string> Files);
 
@@ -53,15 +57,18 @@ namespace MIGA_Agent.Updater
     {
         private readonly ManifestFetcher fetcher;
         private readonly PackageDownloader downloader;
+        private readonly GitHubUpdates github;
         private readonly IUpdateSourceStore sourceStore;
         private readonly UpdateLastCheckStore lastCheck;
         private readonly object offerLock = new();
         private UpdateOffer? currentOffer;
         private long sourceGeneration;
+        private CancellationTokenSource sourceChanged = new();
         private int installOperationBusy;
 
         public UpdateCoordinator(UpdateOptions options, IUpdateStateStore? store = null, HttpMessageHandler? handler = null,
-            IUpdateSourceStore? sourceStore = null, UpdateLastCheckStore? lastCheck = null)
+            IUpdateSourceStore? sourceStore = null, UpdateLastCheckStore? lastCheck = null,
+            HttpMessageHandler? gitHubHandler = null)
         {
             Options = options;
             this.sourceStore = sourceStore ?? (options.UserCache ? new UserUpdateSourceStore() : new RegistryUpdateSourceStore());
@@ -83,6 +90,7 @@ namespace MIGA_Agent.Updater
             Installer = new UpdateInstaller(options, Preflight);
             fetcher = new ManifestFetcher(options, UpdateHttp.CreateClient(options, handler));
             downloader = new PackageDownloader(options, UpdateHttp.CreateClient(options, handler));
+            github = new GitHubUpdates(options, gitHubHandler);
             UpdateLog.Configure(options.LogPath);
             UpdateLog.Info($"updater started channel={options.Channel} install_dir={options.InstallDirectory} " +
                            $"source={CurrentSource.Origin} priority={CurrentSource.Priority}");
@@ -115,7 +123,17 @@ namespace MIGA_Agent.Updater
         public UpdateSource CurrentSource { get; private set; }
         internal string EffectiveOrigin => UpdateSourceResolver.Resolve(sourceStore, Options).Origin;
 
-        public UpdateLastCheck? LastCheck => lastCheck.Read();
+        public UpdateLastCheck? LastCheck
+        {
+            get
+            {
+                var value = lastCheck.Read();
+                var source = CurrentSource;
+                return value != null && UpdateOrigin.SameOrigin(value.Origin, source.Origin) &&
+                    value.Channel == source.Channel && (value.PreferGitHub == null || value.PreferGitHub == source.PreferGitHub)
+                    ? value : null;
+            }
+        }
 
         /// <summary>
         /// The verified proposal available in this process. It is re-checked against the
@@ -127,8 +145,11 @@ namespace MIGA_Agent.Updater
             get
             {
                 UpdateOffer? offer;
-                lock (offerLock) offer = currentOffer;
-                return offer != null && offer.MatchesContext(CurrentSource, Installed, Options.Channel) ? offer : null;
+                lock (offerLock)
+                {
+                    offer = currentOffer;
+                    return offer != null && offer.MatchesContext(CurrentSource, Installed, Options.Channel) ? offer : null;
+                }
             }
         }
 
@@ -147,11 +168,6 @@ namespace MIGA_Agent.Updater
         {
             Interlocked.Exchange(ref packageLease, null)?.Dispose();
             Interlocked.Exchange(ref installOperationBusy, 0);
-        }
-
-        private long SourceGeneration
-        {
-            get { lock (offerLock) return sourceGeneration; }
         }
 
         private void SetOffer(UpdateOffer offer)
@@ -238,15 +254,30 @@ namespace MIGA_Agent.Updater
         /// <summary>Explicit user change (only after a successful preflight by the caller).</summary>
         public void SaveSiteSource(string origin)
         {
-            sourceStore.SaveSite(origin);
-            RefreshSource("user");
+            lock (offerLock)
+            {
+                sourceStore.SaveSite(origin);
+                RefreshSource("user");
+            }
         }
 
         /// <summary>«Вернуть по умолчанию» writes an explicit `official` choice: the seed stops applying.</summary>
         public void SaveOfficialSource()
         {
-            sourceStore.SaveOfficial();
-            RefreshSource("user");
+            lock (offerLock)
+            {
+                sourceStore.SaveOfficial();
+                RefreshSource("user");
+            }
+        }
+
+        public void SaveGitHubPreference(bool enabled)
+        {
+            lock (offerLock)
+            {
+                sourceStore.SaveGitHubChoice(CurrentSource.Origin, enabled);
+                RefreshSource("user policy");
+            }
         }
 
         /// <summary>
@@ -282,32 +313,44 @@ namespace MIGA_Agent.Updater
 
         private void RefreshSource(string why)
         {
-            var next = UpdateSourceResolver.Resolve(sourceStore, Options);
-            var changed = !UpdateOrigin.SameOrigin(next.Origin, CurrentSource.Origin) ||
-                          next.ManifestUri != CurrentSource.ManifestUri;
+            bool changed;
             lock (offerLock)
             {
+                var next = UpdateSourceResolver.Resolve(sourceStore, Options);
+                changed = !UpdateOrigin.SameOrigin(next.Origin, CurrentSource.Origin) ||
+                          next.ManifestUri != CurrentSource.ManifestUri ||
+                          next.PreferGitHub != CurrentSource.PreferGitHub;
+                CurrentSource = next;
                 if (changed)
                 {
                     sourceGeneration++;
                     currentOffer = null;
+                    var previous = sourceChanged;
+                    sourceChanged = new CancellationTokenSource();
+                    previous.Cancel();
+                    previous.Dispose();
                 }
-                CurrentSource = next;
             }
-            UpdateLog.Info($"update source changed ({why}): {CurrentSource.Origin} " +
+            UpdateLog.Info($"update policy refreshed ({why}) github={CurrentSource.PreferGitHub} " +
                            $"kind={CurrentSource.Kind} priority={CurrentSource.Priority}");
             if (changed) PublishOfferChanged();
         }
 
-        /// <summary>Re-reads the stored choice/seed, e.g. after the installer seed appeared.</summary>
+        /// <summary>Re-reads the stored choice and installer seed.</summary>
         public UpdateSource ReloadSource()
         {
-            RefreshSource("reload");
-            AdoptSeed();
-            return CurrentSource;
+            lock (offerLock)
+            {
+                RefreshSource("reload");
+                AdoptSeed();
+                return CurrentSource;
+            }
         }
 
-        public async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken)
+        public Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken) =>
+            CheckAsync(cancellationToken, null);
+
+        internal async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken, Action<string>? progress)
         {
             var installed = Installed;
             if (!CheckGate.TryBegin())
@@ -317,7 +360,7 @@ namespace MIGA_Agent.Updater
             }
             try
             {
-                return await CheckCoreAsync(installed, cancellationToken).ConfigureAwait(false);
+                return await CheckCoreAsync(installed, cancellationToken, progress).ConfigureAwait(false);
             }
             finally
             {
@@ -326,122 +369,196 @@ namespace MIGA_Agent.Updater
         }
 
         private async Task<UpdateCheckResult> CheckCoreAsync(InstalledProduct installed,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, Action<string>? progress)
         {
-            UpdateSource source = CurrentSource;
-            var generation = SourceGeneration;
-            try
+            UpdateSource source;
+            long generation;
+            CancellationTokenSource operation;
+            lock (offerLock)
             {
-                RefreshSource("check");
+                try { RefreshSource("check"); }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    UpdateLog.Error("check failed", error);
+                    return CompleteCheck(installed, CurrentSource, UpdateCheckStatus.Failed, null,
+                        new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error), null);
+                }
                 source = CurrentSource;
-                generation = SourceGeneration;
+                generation = sourceGeneration;
+                operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sourceChanged.Token);
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception error)
-            {
-                // B-WIN-FAIL-ACCOUNTING: this refresh used to live outside the guarded
-                // region, so an unexpected store failure escaped CheckAsync and the
-                // scheduler never learned a non-Busy outcome. It is an UPD_INTERNAL
-                // failure like any other and is completed/published exactly once below.
-                UpdateLog.Error("check failed", error);
-                return CompleteCheck(installed, source, UpdateCheckStatus.Failed, null,
-                    new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error), null);
-            }
-            if (StateFailure is { } stateFailure)
-                return CompleteCheck(installed, source, UpdateCheckStatus.Failed, null, stateFailure, null);
 
-            var status = UpdateCheckStatus.Busy;
-            UpdateCandidate? candidate = null;
-            UpdateFailure? failure = null;
-            UpdateOffer? offer = null;
-            try
+            using (operation)
             {
-                var manifest = await fetcher.FetchAsync(source.ManifestUri, source.Origin, cancellationToken)
-                    .ConfigureAwait(false);
-                var verified = Verifier.Verify(manifest, installed, source.Origin) with
+                var token = operation.Token;
+                var summary = "";
+                try
                 {
-                    Envelope = manifest, SourceOrigin = source.Origin
-                };
-                if (!StillCurrent(source, installed, generation))
+                    token.ThrowIfCancellationRequested();
+                    if (StateFailure is { } stateFailure) throw stateFailure;
+                    if (source.PreferGitHub)
+                    {
+                        progress?.Invoke("Проверяем GitHub…");
+                        try
+                        {
+                            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            budget.CancelAfter(Options.FetchTimeout);
+                            GitHubCatalog catalog;
+                            try { catalog = await github.FetchCatalogAsync(budget.Token).ConfigureAwait(false); }
+                            catch (Exception error) when (!token.IsCancellationRequested &&
+                                (budget.IsCancellationRequested || error is JsonException or IOException or
+                                    HttpRequestException or KeyNotFoundException or InvalidOperationException or FormatException))
+                            {
+                                throw GitHubUpdates.Unavailable(budget.IsCancellationRequested ? "timeout" : "catalog unavailable");
+                            }
+                            lock (offerLock)
+                            {
+                                EnsureCurrent(installed, generation, token);
+                                var candidate = SelectGitHub(catalog, source, installed, generation, token);
+                                if (candidate != null)
+                                    return CompleteCheck(installed, source, UpdateCheckStatus.UpdateAvailable, candidate, null, null);
+                            }
+                            summary = "GitHub: подходящих обновлений нет.";
+                        }
+                        catch (UpdateFailure failure) when (failure.WireCode == "UPD_GITHUB_UNAVAILABLE")
+                        {
+                            summary = "GitHub: недоступен.";
+                            UpdateLog.Warn($"GitHub fallback reason={failure.Message}");
+                        }
+                        catch (UpdateFailure)
+                        {
+                            summary = "GitHub: проверка доверия не пройдена.";
+                            throw;
+                        }
+                    }
+
+                    progress?.Invoke("Проверяем выбранный сайт…");
+                    token.ThrowIfCancellationRequested();
+                    var envelope = await fetcher.FetchAsync(source.ManifestUri, source.Origin, token).ConfigureAwait(false);
+                    lock (offerLock)
+                    {
+                        EnsureCurrent(installed, generation, token);
+                        try
+                        {
+                            var candidate = VerifySite(envelope, source, installed, generation);
+                            return CompleteCheck(installed, source, UpdateCheckStatus.UpdateAvailable, candidate, null, summary);
+                        }
+                        catch (UpdateFailure failure) when (IsNoUpdate(failure))
+                        {
+                            var status = summary == "GitHub: недоступен." ? UpdateCheckStatus.Partial : UpdateCheckStatus.UpToDate;
+                            return CompleteCheck(installed, source, status, null, null,
+                                SourceLines(summary, "Выбранный сайт: обновлений нет."));
+                        }
+                    }
+                }
+                catch (Exception) when (token.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
-                    UpdateLog.Info("superseded check result discarded");
                     return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
                 }
-                UpdateLog.Info($"manifest verified sequence={verified.Payload.Sequence} key={verified.SigningKeyId} " +
-                               $"target={verified.Windows.ProductVersion} kind={verified.Artifact.Kind} " +
-                               $"installed_revoked={verified.InstalledReleaseRevoked} source={source.Origin}");
-                offer = UpdateOffer.Create(verified, installed, source, Options.Channel)
-                        ?? throw new InvalidOperationException("offer context missing");
-                candidate = verified;
-                status = UpdateCheckStatus.UpdateAvailable;
+                catch (Exception) when (cancellationToken.IsCancellationRequested)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw;
+                }
+                catch (Exception error)
+                {
+                    var failure = error as UpdateFailure ??
+                        new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error);
+                    lock (offerLock)
+                    {
+                        if (!IsCurrent(installed, generation) || token.IsCancellationRequested)
+                            return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
+                        var siteUnavailable = failure.WireCode is "UPD_SOURCE_UNREACHABLE" or "UPD_NO_MANIFEST";
+                        var details = summary == "GitHub: проверка доверия не пройдена." ? summary :
+                            SourceLines(summary, siteUnavailable ? "Выбранный сайт: недоступен." :
+                                "Выбранный сайт: проверка не пройдена.");
+                        UpdateLog.Warn($"check failed {failure.WireCode}: {failure.Message}");
+                        return CompleteCheck(installed, source, UpdateCheckStatus.Failed, null, failure, details);
+                    }
+                }
             }
-            catch (UpdateFailure updateFailure) when (updateFailure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM")
-            {
-                if (!StillCurrent(source, installed, generation))
-                    return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
-                // F-05: "manifest is not newer" and "no package for this platform" are
-                // normal no-update outcomes, not errors. The UI must show UpToDate.
-                UpdateLog.Info($"no update {updateFailure.WireCode}: {updateFailure.Message}");
-                status = UpdateCheckStatus.UpToDate;
-            }
-            catch (UpdateFailure updateFailure)
-            {
-                if (!StillCurrent(source, installed, generation) &&
-                    updateFailure.WireCode is not ("UPD_SEQUENCE" or "UPD_SEQUENCE_CONFLICT" or "UPD_REVOKED_INSTALLED"))
-                    return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
-                UpdateLog.Warn($"check failed {updateFailure.WireCode}: {updateFailure.Message}");
-                failure = updateFailure;
-                status = UpdateCheckStatus.Failed;
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception error)
-            {
-                UpdateLog.Error("check failed", error);
-                // B-WIN-FAIL-ACCOUNTING: UPD_INTERNAL is a real Failed outcome like any
-                // other. The outcome is final here and is completed/published exactly once
-                // after this block (it used to return without any CheckFinished).
-                failure = new UpdateFailure("UPD_INTERNAL", UpdateTexts.Authenticity, error.Message, error);
-                status = UpdateCheckStatus.Failed;
-            }
-
-            // Outcome is final here. Offer, last-check and the event are applied exactly once
-            // outside the guarded region: a failure while notifying subscribers can neither
-            // be mistaken for a second check outcome nor prevent the published result.
-            return CompleteCheck(installed, source, status, candidate, failure, offer);
         }
 
-        /// <summary>
-        /// B-WIN-FAIL-ACCOUNTING: single completion point for one started check. It updates or
-        /// withdraws the in-memory offer, records the display-only last-check and notifies
-        /// every CheckFinished subscriber once. Each step is isolated, so none of them can
-        /// throw away the result or cause a second completion.
-        /// </summary>
-        private UpdateCheckResult CompleteCheck(InstalledProduct installed, UpdateSource source,
-            UpdateCheckStatus status, UpdateCandidate? candidate, UpdateFailure? failure, UpdateOffer? offer)
+        private UpdateCandidate? SelectGitHub(GitHubCatalog catalog, UpdateSource source,
+            InstalledProduct installed, long generation, CancellationToken token)
         {
-            if (status == UpdateCheckStatus.UpdateAvailable && offer != null) SetOffer(offer);
+            var manifests = catalog.Manifests.Select(item => (item, signed: Verifier.VerifyAuthentic(item.Envelope,
+                source.Origin, validateTime: false))).OrderByDescending(item => item.signed.Payload.Sequence).ToList();
+            foreach (var group in manifests.GroupBy(value => value.signed.Payload.Sequence))
+            {
+                if (group.Select(value => value.signed.ManifestSha256).Distinct(StringComparer.Ordinal).Skip(1).Any())
+                    throw new UpdateFailure("UPD_SEQUENCE_CONFLICT", UpdateTexts.SequenceConflict,
+                        "GitHub releases reuse the same sequence for different signed manifests");
+            }
+
+            var checkedCurrent = false;
+            foreach (var (item, signed) in manifests)
+            {
+                token.ThrowIfCancellationRequested();
+                // A valid current manifest already confirmed the installed version.
+                // Older expired history cannot supersede it.
+                try { Verifier.VerifyTime(signed); }
+                catch (UpdateFailure failure) when (checkedCurrent && failure.WireCode == "UPD_EXPIRED") { continue; }
+                if (checkedCurrent && IsHistorical(signed)) continue;
+                Verifier.RecordRevocation(signed);
+                UpdateCandidate verified;
+                try { verified = Verifier.VerifyPolicy(signed, installed); }
+                catch (UpdateFailure failure) when (IsNoUpdate(failure))
+                {
+                    checkedCurrent = true;
+                    continue;
+                }
+                var asset = GitHubUpdates.FindAsset(item.Release, Path.GetFileName(new Uri(verified.Artifact.Url).AbsolutePath));
+                return verified with { Envelope = item.Envelope, SourceOrigin = source.Origin,
+                    FoundAt = UpdateDeliverySource.GitHub, GitHubPackage = asset, SourceGeneration = generation };
+            }
+            if (catalog.Incomplete && !checkedCurrent)
+                throw GitHubUpdates.Unavailable("manifest missing or catalog window exhausted");
+            return null;
+
+            bool IsHistorical(AuthenticManifest signed)
+            {
+                var saved = Verifier.Store.Read(signed.Payload.Channel);
+                return saved != null && signed.Payload.Sequence < saved.Sequence ||
+                    signed.Payload.Windows is { } windows &&
+                    Version.TryParse(installed.ReleaseVersion, out var installedVersion) &&
+                    Version.Parse(windows.ProductVersion) <= installedVersion;
+            }
+        }
+
+        private UpdateCandidate VerifySite(byte[] envelope, UpdateSource source, InstalledProduct installed, long generation) =>
+            Verifier.Verify(envelope, installed, source.Origin) with
+            {
+                Envelope = envelope, SourceOrigin = source.Origin, SourceGeneration = generation
+            };
+
+        private static bool IsNoUpdate(UpdateFailure failure) =>
+            failure.WireCode is "UPD_DOWNGRADE" or "UPD_PLATFORM" or "UPD_APPLICABILITY";
+
+        private static string SourceLines(string first, string second) =>
+            string.IsNullOrEmpty(first) ? second : string.IsNullOrEmpty(second) ? first : first + "\n" + second;
+
+        private UpdateCheckResult CompleteCheck(InstalledProduct installed, UpdateSource source,
+            UpdateCheckStatus status, UpdateCandidate? candidate, UpdateFailure? failure, string? summary)
+        {
+            if (candidate != null) SetOffer(UpdateOffer.Create(candidate, installed, source, Options.Channel)!);
             else ClearCurrentOffer();
-            var result = new UpdateCheckResult(status, installed, candidate, failure);
+            var result = new UpdateCheckResult(status, installed, candidate, failure, summary);
             RecordLastCheck(result, source);
             PublishCheckFinished(result);
+            UpdateLog.Info($"update check completed outcome={status} found={candidate?.FoundAt}");
             return result;
         }
 
-        private bool StillCurrent(UpdateSource source, InstalledProduct installed, long generation)
-        {
-            lock (offerLock)
-            {
-                if (generation != sourceGeneration) return false;
-            }
-            if (!UpdateOrigin.SameOrigin(CurrentSource.Origin, source.Origin)) return false;
-            return string.Equals(Installed.ReleaseVersion ?? "", installed.ReleaseVersion ?? "",
+        private bool IsCurrent(InstalledProduct installed, long generation) =>
+            generation == sourceGeneration && string.Equals(Installed.ReleaseVersion, installed.ReleaseVersion,
                 StringComparison.Ordinal);
+
+        private void EnsureCurrent(InstalledProduct installed, long generation, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!IsCurrent(installed, generation))
+                throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
         }
 
         /// <summary>
@@ -465,7 +582,7 @@ namespace MIGA_Agent.Updater
             if (last == null) return new UpdateTextsEntry(UpdateTexts.EntryNever, false);
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
                 return new UpdateTextsEntry(UpdateTexts.EntryUpToDate(last.CheckedAt), false);
-            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeFailed, StringComparison.Ordinal))
+            if (last.Outcome is UpdateLastCheck.OutcomeFailed or UpdateLastCheck.OutcomePartial)
                 return new UpdateTextsEntry(UpdateTexts.EntryFailed, false);
             return new UpdateTextsEntry(
                 UpdateTexts.EntryUpToDate(last.CheckedAt), false);
@@ -478,42 +595,172 @@ namespace MIGA_Agent.Updater
             if (last == null) return UpdateTexts.SourceCheckNotRun;
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal) &&
                 UpdateLog.IsOfferNewer(last.Version, Installed.ReleaseVersion))
-                return UpdateTexts.Available(last.Version ?? "");
+                return SourceLines(UpdateTexts.Available(last.Version ?? ""), last.SourceSummary ?? "");
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeAvailable, StringComparison.Ordinal))
                 return UpdateTexts.UpToDate(Installed.ReleaseVersion);
-            if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeUpToDate, StringComparison.Ordinal))
-                return UpdateTexts.UpToDate(last.Version);
+            if (last.Outcome == UpdateLastCheck.OutcomeUpToDate)
+                return last.PreferGitHub == true
+                    ? SourceLines("Обновлений нет.", last.SourceSummary ?? "")
+                    : UpdateTexts.UpToDate(last.Version);
+            if (last.Outcome == UpdateLastCheck.OutcomePartial)
+                return SourceLines("Проверка завершена частично.", last.SourceSummary ?? "");
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeCancelled, StringComparison.Ordinal))
                 return UpdateTexts.SourceCheckCancelled;
-            var text = last.IsSourceBusy(CurrentSource) ? UpdateTexts.SourceBusy : UpdateTexts.ForWireCode(last.WireCode);
-            return text + "\n" + UpdateTexts.SourceNotChanged;
+            var text = last.IsSourceBusy(CurrentSource) ? UpdateTexts.SourceBusy : last.UserText ?? UpdateTexts.ForWireCode(last.WireCode);
+            var details = last.SourceSummary ?? UpdateTexts.SourceNotChanged;
+            if (details == "GitHub: недоступен.\nВыбранный сайт: недоступен.")
+                return SourceLines("Не удалось проверить обновления.", details);
+            return SourceLines(text, details);
         }
 
         public async Task<DownloadedPackage> DownloadAsync(UpdateCandidate candidate, IProgress<UpdateDownloadProgress>? progress,
             CancellationToken cancellationToken, bool allowNetworkDownload = true)
         {
-            if (!IsInstallOperationInProgress)
-                return await downloader.DownloadAsync(candidate, progress, cancellationToken, allowNetworkDownload);
+            var installed = Installed;
+            UpdateSource source;
+            CancellationTokenSource operation;
+            lock (offerLock)
+            {
+                source = CurrentSource;
+                EnsureCandidateCurrent(candidate, installed, cancellationToken);
+                operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sourceChanged.Token);
+            }
 
-            // Keep the cross-process lease through revalidation, UAC and the installer handshake.
-            packageLease ??= await PackageMaintenance.AcquireAsync(Options, cancellationToken);
-            return await downloader.DownloadLockedAsync(candidate, progress, cancellationToken, allowNetworkDownload);
+            using (operation)
+            {
+                var token = operation.Token;
+                var held = IsInstallOperationInProgress;
+                using var localLease = held ? null : await PackageMaintenance.AcquireAsync(Options, token).ConfigureAwait(false);
+                if (held) packageLease ??= await PackageMaintenance.AcquireAsync(Options, token).ConfigureAwait(false);
+                lock (offerLock)
+                {
+                    EnsureCandidateCurrent(candidate, installed, token);
+                    if (candidate.Envelope is { } envelope)
+                    {
+                        var signed = Verifier.VerifyAuthentic(envelope, candidate.SourceOrigin);
+                        Verifier.VerifyRevocationAuthority(signed);
+                        if (!SamePackage(candidate, Verifier.VerifyPolicy(signed, installed)))
+                            throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
+                    }
+                }
+
+                DownloadedPackage package;
+                var authorization = candidate;
+                try
+                {
+                    Func<CancellationToken, Task<HttpResponseMessage>>? open = candidate.FoundAt == UpdateDeliverySource.GitHub
+                        ? downloadToken => candidate.GitHubPackage is { } asset
+                            ? github.OpenPackageAsync(asset, downloadToken)
+                            : throw GitHubUpdates.AssetUnavailable("signed package has no matching release asset")
+                        : null;
+                    var from = open == null ? "с выбранного сайта" : "с GitHub";
+                    progress?.Report(new UpdateDownloadProgress(0, candidate.Artifact.Size, $"Скачиваем обновление {from}…"));
+                    package = await downloader.DownloadLockedAsync(candidate, progress, token, allowNetworkDownload, open)
+                        .ConfigureAwait(false);
+                }
+                catch (UpdateFailure failure) when (allowNetworkDownload && !token.IsCancellationRequested &&
+                    failure.WireCode == "UPD_GITHUB_ASSET_UNAVAILABLE")
+                {
+                    UpdateLog.Warn("GitHub package fallback: " + failure.Message);
+                    progress?.Report(new UpdateDownloadProgress(0, candidate.Artifact.Size,
+                        "Файл недоступен на GitHub. Проверяем тот же пакет на выбранном сайте…"));
+                    authorization = await AuthorizeSiteFallbackAsync(candidate, source, installed, token).ConfigureAwait(false);
+                    progress?.Report(new UpdateDownloadProgress(0, candidate.Artifact.Size,
+                        "Скачиваем тот же пакет с выбранного сайта…"));
+                    package = await downloader.DownloadLockedAsync(authorization, progress, token, true).ConfigureAwait(false);
+                }
+                lock (offerLock)
+                    EnsureCandidateCurrent(candidate, installed, token);
+                UpdateLog.Info($"update package ready found={candidate.FoundAt} loaded={package.DownloadedFrom}");
+                return package with { Authorization = authorization };
+            }
+        }
+
+        private async Task<UpdateCandidate> AuthorizeSiteFallbackAsync(UpdateCandidate selected, UpdateSource source,
+            InstalledProduct installed, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var envelope = await fetcher.FetchAsync(source.ManifestUri, source.Origin, token).ConfigureAwait(false);
+            lock (offerLock)
+            {
+                EnsureCandidateCurrent(selected, installed, token);
+                var authentic = Verifier.VerifyAuthentic(envelope, source.Origin);
+                Verifier.RecordRevocation(authentic);
+                if (authentic.Payload.Sequence < selected.Payload.Sequence)
+                    throw new UpdateFailure("UPD_SEQUENCE", UpdateTexts.Stale, "fallback sequence is below the GitHub offer");
+                if (authentic.Payload.Sequence == selected.Payload.Sequence &&
+                    authentic.ManifestSha256 != selected.ManifestSha256)
+                    throw new UpdateFailure("UPD_SEQUENCE_CONFLICT", UpdateTexts.SequenceConflict, "fallback reuses the GitHub sequence");
+                UpdateCandidate fallback;
+                try { fallback = Verifier.VerifyPolicy(authentic, installed); }
+                catch (UpdateFailure failure) when (IsNoUpdate(failure)) { throw DifferentPackage(); }
+
+                if (!SamePackage(selected, fallback)) throw DifferentPackage();
+                return fallback with { Envelope = envelope, SourceOrigin = source.Origin,
+                    SourceGeneration = selected.SourceGeneration };
+            }
+        }
+
+        internal void RevalidateFallback(UpdateCandidate selected, UpdateCandidate authorization, CancellationToken token)
+        {
+            lock (offerLock)
+            {
+                var installed = Installed;
+                EnsureCandidateCurrent(selected, installed, token);
+                if (authorization.Envelope == null ||
+                    !SamePackage(selected, Verifier.Verify(authorization.Envelope, installed, authorization.SourceOrigin)))
+                    throw DifferentPackage();
+            }
+        }
+
+        private static bool SamePackage(UpdateCandidate left, UpdateCandidate right) =>
+            left.Payload.Channel == right.Payload.Channel && left.Windows.ProductVersion == right.Windows.ProductVersion &&
+            left.Windows.AppSha256 == right.Windows.AppSha256 && left.Windows.ServiceSha256 == right.Windows.ServiceSha256 &&
+            left.Windows.WindivertSha256 == right.Windows.WindivertSha256 &&
+            left.Artifact.Kind == right.Artifact.Kind && left.Artifact.BaseVersion == right.Artifact.BaseVersion &&
+            left.Artifact.Size == right.Artifact.Size && left.Artifact.Sha256 == right.Artifact.Sha256;
+
+        private static UpdateFailure DifferentPackage() =>
+            new("UPD_OFFER_CHANGED", "На выбранном сайте другой пакет. Загрузка остановлена.");
+
+        private void EnsureCandidateCurrent(UpdateCandidate candidate, InstalledProduct installed, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (candidate.SourceGeneration >= 0) EnsureCurrent(installed, candidate.SourceGeneration, token);
+            if (candidate.FoundAt == UpdateDeliverySource.GitHub && !CurrentSource.PreferGitHub)
+                throw new UpdateFailure("UPD_OFFER_CHANGED", UpdateTexts.OfferChanged);
+        }
+
+        internal bool CanUseCandidate(UpdateCandidate candidate, CancellationToken token)
+        {
+            lock (offerLock)
+                return !token.IsCancellationRequested &&
+                    (candidate.SourceGeneration < 0 || candidate.SourceGeneration == sourceGeneration) &&
+                    (candidate.FoundAt != UpdateDeliverySource.GitHub || CurrentSource.PreferGitHub);
         }
 
         /// <summary>Final integrity and package identity check immediately before installation.</summary>
-        public void VerifyDownloadedPackage(UpdateCandidate candidate, DownloadedPackage package)
+        public void VerifyDownloadedPackage(UpdateCandidate candidate, DownloadedPackage package,
+            CancellationToken cancellationToken = default)
         {
-            Verifier.VerifyDownloadedArtifact(candidate, package.Path);
+            var installed = Installed;
+            var authorization = package.Authorization ?? candidate;
+            Verifier.VerifyDownloadedArtifact(authorization, package.Path);
             if (package.Kind == "msi")
             {
                 var identity = MsiIdentity.Read(package.Path);
-                MsiIdentity.Validate(identity, candidate, Installed, Options);
+                MsiIdentity.Validate(identity, authorization, installed, Options);
                 UpdateLog.Info($"MSI identity ok ProductVersion={identity.ProductVersion} " +
                                $"ProductCode={identity.ProductCode} UpgradeCode={identity.UpgradeCode}");
             }
-            // F-04: accept the sequence only after the artifact and its identity are verified.
-            // A failed download/hash must remain retryable with the same manifest.
-            Verifier.Record(candidate);
+            lock (offerLock)
+            {
+                EnsureCandidateCurrent(candidate, installed, cancellationToken);
+                if (authorization.Envelope is { } envelope)
+                    Verifier.Verify(envelope, installed, authorization.SourceOrigin);
+                // Accept the sequence only after the artifact and its identity are verified.
+                Verifier.Record(authorization);
+            }
         }
 
         public BackupResult BackupConfiguration(string? fromVersion, string? toVersion)
@@ -596,6 +843,9 @@ namespace MIGA_Agent.Updater
         {
             fetcher.Dispose();
             downloader.Dispose();
+            github.Dispose();
+            sourceChanged.Cancel();
+            sourceChanged.Dispose();
         }
     }
 

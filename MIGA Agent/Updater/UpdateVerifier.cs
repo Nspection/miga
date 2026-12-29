@@ -20,6 +20,9 @@ namespace MIGA_Agent.Updater
     {
         internal byte[]? Envelope { get; init; }
         internal string? SourceOrigin { get; init; }
+        public UpdateDeliverySource FoundAt { get; init; } = UpdateDeliverySource.Site;
+        internal GitHubAsset? GitHubPackage { get; init; }
+        internal long SourceGeneration { get; init; } = -1;
     }
 
     /// <summary>Manifest that passed envelope, signature, canonical, schema, channel and time.</summary>
@@ -64,9 +67,26 @@ namespace MIGA_Agent.Updater
         }
 
         public AuthenticManifest VerifyAuthentic(byte[] manifestBytes, string? sourceOrigin = null)
-        {            var origin = sourceOrigin ?? options.OfficialOrigin;
+            => VerifyAuthentic(manifestBytes, sourceOrigin, validateTime: true);
+
+        internal AuthenticManifest VerifyAuthentic(byte[] manifestBytes, string? sourceOrigin, bool validateTime)
+        {
+            var origin = sourceOrigin ?? options.OfficialOrigin;
             using var trust = TrustStore.LoadKeyring(UpdateOptions.KeyringBytes(options));
             var now = clock();
+            try
+            {
+                return VerifyAuthenticCore(manifestBytes, origin, now, trust, validateTime);
+            }
+            catch (UpdateManifestException error)
+            {
+                throw UpdateFailure.FromManifest(error.Code, error.Message);
+            }
+        }
+
+        private AuthenticManifest VerifyAuthenticCore(byte[] manifestBytes, string origin, DateTimeOffset now,
+            TrustStore trust, bool validateTime)
+        {
             var envelope = EnvelopeCodec.Parse(manifestBytes);
             var preview = CanonicalJson.ReadPreview(envelope.PayloadBytes);
             // The envelope is always schema 1; the payload must be schema 2 (MIGA-1 clients do
@@ -106,6 +126,17 @@ namespace MIGA_Agent.Updater
                 throw new UpdateFailure("UPD_CHANNEL", UpdateTexts.Stale,
                     $"manifest channel '{payload.Channel}' does not match build channel '{options.Channel}'");
 
+            var manifestSha256 = Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant();
+            var authentic = new AuthenticManifest(payload, manifestSha256, now,
+                envelope.Signatures.Select(signature => signature.KeyId).ToArray(), origin);
+            if (validateTime) VerifyTime(authentic);
+            return authentic;
+        }
+
+        internal void VerifyTime(AuthenticManifest authentic)
+        {
+            var payload = authentic.Payload;
+            var now = clock();
             var skew = TimeSpan.FromMinutes(10);
             if (now < payload.NotBefore - skew)
                 throw new UpdateFailure("UPD_NOT_YET", UpdateTexts.Stale, "manifest is not valid yet");
@@ -113,10 +144,6 @@ namespace MIGA_Agent.Updater
                 throw new UpdateFailure("UPD_EXPIRED", UpdateTexts.Stale, "manifest has expired");
             if (payload.GeneratedAt > now + TimeSpan.FromHours(1))
                 throw new UpdateFailure("UPD_NOT_YET", UpdateTexts.Stale, "generated_at is in the future");
-
-            var manifestSha256 = Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant();
-            return new AuthenticManifest(payload, manifestSha256, now,
-                envelope.Signatures.Select(signature => signature.KeyId).ToArray(), origin);
         }
 
         /// <summary>
@@ -152,6 +179,16 @@ namespace MIGA_Agent.Updater
         /// </summary>
         public void RecordRevocation(AuthenticManifest authentic)
         {
+            VerifyRevocationAuthority(authentic);
+            var payload = authentic.Payload;
+            store.RecordRevocation(payload.Channel, payload.RevocationSequence, payload.RevokedKeys,
+                payload.RevokedReleases);
+            UpdateLog.Info($"revocation saved channel={payload.Channel} seq={payload.RevocationSequence} " +
+                           $"keys={payload.RevokedKeys.Count} releases={payload.RevokedReleases.Count}");
+        }
+
+        internal void VerifyRevocationAuthority(AuthenticManifest authentic)
+        {
             var payload = authentic.Payload;
             var state = store.Read(payload.Channel);
             AuthorityGate(authentic, state);
@@ -173,10 +210,6 @@ namespace MIGA_Agent.Updater
                             $"manifest drops previously revoked release '{release}'");
                 }
             }
-            store.RecordRevocation(payload.Channel, payload.RevocationSequence, payload.RevokedKeys,
-                payload.RevokedReleases);
-            UpdateLog.Info($"revocation saved channel={payload.Channel} seq={payload.RevocationSequence} " +
-                           $"keys={payload.RevokedKeys.Count} releases={payload.RevokedReleases.Count}");
         }
 
         public UpdateCandidate VerifyPolicy(AuthenticManifest authentic, InstalledProduct installed)

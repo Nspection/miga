@@ -13,9 +13,13 @@ using Miga.UpdateManifest;
 
 namespace MIGA_Agent.Updater
 {
-    public sealed record UpdateDownloadProgress(long Received, long Total);
+    public sealed record UpdateDownloadProgress(long Received, long Total, string? Message = null);
 
-    public sealed record DownloadedPackage(string Path, string Kind, string Version, long Size, string Sha256);
+    public sealed record DownloadedPackage(string Path, string Kind, string Version, long Size, string Sha256)
+    {
+        public UpdateDeliverySource DownloadedFrom { get; init; }
+        internal UpdateCandidate? Authorization { get; init; }
+    }
 
     /// <summary>
     /// Resolves and validates a package that a previous attempt already downloaded. This is
@@ -190,6 +194,8 @@ namespace MIGA_Agent.Updater
             {
                 using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                     .ConfigureAwait(false);
+                timeout.Token.ThrowIfCancellationRequested();
+                using var closeOnCancel = timeout.Token.Register(response.Dispose);
                 if ((int)response.StatusCode is >= 300 and < 400)
                     throw new UpdateFailure("UPD_URL", UpdateTexts.SourceRedirect,
                         $"redirect {(int)response.StatusCode} is not followed");
@@ -220,7 +226,12 @@ namespace MIGA_Agent.Updater
                     throw new UpdateFailure("UPD_NO_MANIFEST", UpdateTexts.NoManifest, "manifest is empty");
                 return buffer.ToArray();
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw;
+            }
+            catch (Exception) when (timeout.IsCancellationRequested)
             {
                 throw new UpdateFailure("UPD_SOURCE_UNREACHABLE", UpdateTexts.SourceUnreachable,
                     "manifest request timed out");
@@ -258,8 +269,10 @@ namespace MIGA_Agent.Updater
         }
 
         internal async Task<DownloadedPackage> DownloadLockedAsync(UpdateCandidate candidate,
-            IProgress<UpdateDownloadProgress>? progress, CancellationToken cancellationToken, bool allowNetworkDownload)
+            IProgress<UpdateDownloadProgress>? progress, CancellationToken cancellationToken, bool allowNetworkDownload,
+            Func<CancellationToken, Task<HttpResponseMessage>>? openPackage = null)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var uri = new Uri(candidate.Artifact.Url);
             // The same-origin rule was already enforced by the verifier against the manifest
             // origin; here only the transport shape (https/443/no userinfo/fragment) is checked.
@@ -290,7 +303,10 @@ namespace MIGA_Agent.Updater
                 UpdateLog.Info($"package cache hit: {target} size={candidate.Artifact.Size} " +
                                $"sha256={candidate.Artifact.Sha256} (no download)");
                 return new DownloadedPackage(target, candidate.Artifact.Kind, candidate.Windows.ProductVersion,
-                    candidate.Artifact.Size, candidate.Artifact.Sha256);
+                    candidate.Artifact.Size, candidate.Artifact.Sha256)
+                {
+                    DownloadedFrom = PackageOrigin.Read(target, candidate.Artifact.Sha256)
+                };
             }
             if (!allowNetworkDownload)
             {
@@ -306,8 +322,11 @@ namespace MIGA_Agent.Updater
                 PackageMaintenance.RemovePartial(partial);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromMinutes(30));
-                using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
-                    .ConfigureAwait(false);
+                using var response = openPackage == null
+                    ? await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false)
+                    : await openPackage(timeout.Token).ConfigureAwait(false);
+                timeout.Token.ThrowIfCancellationRequested();
+                using var closeOnCancel = timeout.Token.Register(response.Dispose);
                 if ((int)response.StatusCode is >= 300 and < 400)
                     throw new UpdateFailure("UPD_TLS", UpdateTexts.Tls,
                         $"redirect {(int)response.StatusCode} is not followed");
@@ -315,6 +334,9 @@ namespace MIGA_Agent.Updater
                     throw new UpdateFailure("UPD_FETCH", UpdateTexts.Network,
                         $"package HTTP {(int)response.StatusCode}");
                 var total = response.Content.Headers.ContentLength ?? candidate.Artifact.Size;
+                if (openPackage != null && response.Content.Headers.ContentLength is { } length &&
+                    length != candidate.Artifact.Size)
+                    throw new UpdateFailure("UPD_SIZE", UpdateTexts.Corrupt, "GitHub asset length differs from signed size");
                 if (total > options.MaxPackageBytes)
                     throw new UpdateFailure("UPD_SIZE", UpdateTexts.Corrupt,
                         $"package content-length {total} exceeds {options.MaxPackageBytes}");
@@ -334,8 +356,14 @@ namespace MIGA_Agent.Updater
                         {
                             read = await input.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
                         }
+                        catch (Exception error) when (openPackage != null && received < candidate.Artifact.Size &&
+                            GitHubUpdates.IsTransferInterrupted(error) && !timeout.IsCancellationRequested)
+                        {
+                            throw GitHubUpdates.AssetUnavailable("connection interrupted during package download");
+                        }
                         catch (Exception error) when (error is IOException or HttpRequestException or SocketException)
                         {
+                            timeout.Token.ThrowIfCancellationRequested();
                             throw UpdateHttp.Map(error, "UPD_FETCH", UpdateTexts.Network);
                         }
                         if (read == 0) break;
@@ -373,6 +401,9 @@ namespace MIGA_Agent.Updater
                 // an open FileShare.None handle would make File.Move fail on Windows.
                 var digest = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
                 progress?.Report(new UpdateDownloadProgress(received, total));
+                if (openPackage != null && received < candidate.Artifact.Size &&
+                    response.Content.Headers.ContentLength == candidate.Artifact.Size)
+                    throw GitHubUpdates.AssetUnavailable("incomplete package response");
                 if (received != candidate.Artifact.Size)
                     throw new UpdateFailure("UPD_SIZE", UpdateTexts.Corrupt,
                         $"downloaded {received} bytes, manifest expects {candidate.Artifact.Size}");
@@ -381,8 +412,11 @@ namespace MIGA_Agent.Updater
                         $"downloaded sha256 {digest} differs from manifest");
                 try
                 {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    PackageOrigin.Clear(target);
                     await PackageMaintenance.PublishAsync(options, target, candidate, true, timeout.Token).ConfigureAwait(false);
                     created = false;
+                    PackageOrigin.Record(target, digest, openPackage == null ? UpdateDeliverySource.Site : UpdateDeliverySource.GitHub);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
@@ -392,7 +426,16 @@ namespace MIGA_Agent.Updater
                 if (!File.Exists(target))
                     throw new UpdateFailure("UPD_HASH", UpdateTexts.DefenderRemoved, "the package disappeared after verification");
                 return new DownloadedPackage(target, candidate.Artifact.Kind, candidate.Windows.ProductVersion,
-                    received, digest);
+                    received, digest)
+                {
+                    DownloadedFrom = openPackage == null ? UpdateDeliverySource.Site : UpdateDeliverySource.GitHub
+                };
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                if (created) Delete(partial);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -402,7 +445,12 @@ namespace MIGA_Agent.Updater
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
-                if (created) Delete(partial);
+                if (created)
+                {
+                    if (error is UpdateFailure { WireCode: "UPD_GITHUB_ASSET_UNAVAILABLE" })
+                        File.Delete(partial);
+                    else Delete(partial);
+                }
                 var mapped = UpdateHttp.Map(error, "UPD_FETCH", UpdateTexts.Network);
                 if (mapped.WireCode == "UPD_HASH") throw new UpdateFailure("UPD_HASH", UpdateTexts.DefenderRemoved,
                     mapped.Message, mapped);
@@ -411,7 +459,7 @@ namespace MIGA_Agent.Updater
             catch (OperationCanceledException)
             {
                 if (created) Delete(partial);
-                throw;
+                throw new UpdateFailure("UPD_FETCH", UpdateTexts.Network, "package download timed out");
             }
         }
 

@@ -271,6 +271,9 @@ namespace MIGA_Agent.Views
         {
             EnsureUpdateCardHosted();
             UpdateNoticeText.Text = $"Доступна MIGA {offer.Candidate.Windows.ProductVersion}";
+            UpdateNoticeText.ToolTip = UpdateTexts.FoundAt(offer.Candidate.FoundAt);
+            System.Windows.Automation.AutomationProperties.SetHelpText(UpdateNoticeText,
+                UpdateTexts.FoundAt(offer.Candidate.FoundAt));
             UpdateNoticeInstallButton.Content = "Установить";
             UpdateNoticeInstallButton.IsEnabled = true;
             UpdateNoticeLaterButton.IsEnabled = true;

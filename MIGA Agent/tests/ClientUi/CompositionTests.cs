@@ -360,7 +360,7 @@ internal static class CompositionTests
         var options = new UpdateOptions { InstalledVersionOverride = "1.4.5", UpdatesRoot = root,
             BackupRoot = root, RecoveryRoot = root, InstallDirectory = root,
             OfficialOrigin = UpdateOptions.DefaultOfficialOrigin };
-        var store = new InMemoryUpdateSourceStore();
+        var store = new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false);
         using var coordinator = new UpdateCoordinator(options, new FileUpdateStateStore(options, false, false, false),
             sourceStore: store, lastCheck: new UpdateLastCheckStore(Path.Combine(root, "last")));
         int calls = 0;

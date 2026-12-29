@@ -1,0 +1,238 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Authentication;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace MIGA_Agent.Updater;
+
+public enum UpdateDeliverySource { Unknown, Site, GitHub }
+
+internal sealed record GitHubRelease(long Id, string Tag, JsonElement Assets);
+internal sealed record GitHubAsset(long ReleaseId, long Id, Uri Download);
+internal sealed record GitHubManifest(GitHubRelease Release, byte[] Envelope);
+internal sealed record GitHubCatalog(List<GitHubManifest> Manifests, bool Incomplete);
+
+/// <summary>Only public release manifests and their named assets in the built-in repository.</summary>
+internal sealed class GitHubUpdates : IDisposable
+{
+    internal const string Repository = "Nspection/miga";
+    private const string Api = "https://api.github.com/repos/" + Repository + "/releases";
+    private const string ReleasePath = "/" + Repository + "/releases/download/";
+    private const int PageSize = 20;
+    private const int MaxPages = 2;
+    private const int MaxCandidates = 3;
+    private const int MaxPageBytes = 2 * 1024 * 1024;
+    private readonly HttpClient client;
+    private readonly UpdateOptions options;
+
+    internal GitHubUpdates(UpdateOptions options, HttpMessageHandler? handler)
+    {
+        this.options = options;
+        client = handler == null
+            ? new HttpClient(new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                UseProxy = false,
+                ConnectTimeout = options.FetchTimeout,
+                SslOptions = { EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 }
+            })
+            : new HttpClient(handler);
+        client.Timeout = Timeout.InfiniteTimeSpan;
+    }
+
+    internal async Task<GitHubCatalog> FetchCatalogAsync(CancellationToken token)
+    {
+        var releases = new List<(GitHubRelease Release, GitHubAsset Asset)>();
+        var seenReleases = new HashSet<long>();
+        var incomplete = false;
+        var candidates = 0;
+        for (var page = 1; page <= MaxPages; page++)
+        {
+            using var response = await SendAsync(new Uri($"{Api}?per_page={PageSize}&page={page}"),
+                api: true, token).ConfigureAwait(false);
+            EnsureStatus(response, package: false, catalog: true);
+            using var document = JsonDocument.Parse(await ReadBoundedAsync(response, MaxPageBytes, token).ConfigureAwait(false));
+            if (document.RootElement.ValueKind != JsonValueKind.Array ||
+                document.RootElement.GetArrayLength() > PageSize)
+                throw Unavailable("invalid or oversized release list");
+            foreach (var item in document.RootElement.EnumerateArray())
+            {
+                if (item.GetProperty("draft").GetBoolean() ||
+                    item.GetProperty("prerelease").GetBoolean() != (options.Channel == "qa")) continue;
+                if (++candidates > MaxCandidates)
+                {
+                    incomplete = true;
+                    break;
+                }
+                var release = new GitHubRelease(item.GetProperty("id").GetInt64(),
+                    item.GetProperty("tag_name").GetString() ?? "", item.GetProperty("assets").Clone());
+                if (release.Id <= 0 || !seenReleases.Add(release.Id)) throw Invalid("invalid or repeated release ID");
+                var asset = FindAsset(release, "manifest.json");
+                if (asset == null) { incomplete = true; continue; }
+                releases.Add((release, asset));
+            }
+            if (candidates > MaxCandidates || document.RootElement.GetArrayLength() < PageSize) break;
+            if (page == MaxPages) incomplete = true;
+        }
+
+        // These are small manifests from one source. Fetch the entire bounded
+        // window under one deadline without serial network round trips.
+        var downloaded = await Task.WhenAll(releases.Select(item =>
+            FetchManifestAsync(item.Release, item.Asset, token))).ConfigureAwait(false);
+        return new GitHubCatalog(downloaded.OfType<GitHubManifest>().ToList(),
+            incomplete || downloaded.Any(item => item == null));
+    }
+
+    private async Task<GitHubManifest?> FetchManifestAsync(GitHubRelease release, GitHubAsset asset, CancellationToken token)
+    {
+        using var response = await OpenAssetAsync(asset, false, token).ConfigureAwait(false);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone) return null;
+        EnsureStatus(response, package: false, catalog: false);
+        byte[] bytes = await ReadBoundedAsync(response, options.MaxManifestBytes, token).ConfigureAwait(false);
+        return bytes.Length == 0 ? null : new GitHubManifest(release, bytes);
+    }
+
+    internal static GitHubAsset? FindAsset(GitHubRelease release, string name)
+    {
+        GitHubAsset? found = null;
+        foreach (var item in release.Assets.EnumerateArray())
+        {
+            var assetName = item.GetProperty("name").GetString();
+            if (!string.Equals(name, assetName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (found != null || assetName != name) throw Invalid("ambiguous release asset name");
+            var id = item.GetProperty("id").GetInt64();
+            var raw = item.GetProperty("browser_download_url").GetString();
+            var assetApi = item.GetProperty("url").GetString();
+            var expected = "https://github.com" + ReleasePath + Uri.EscapeDataString(release.Tag) +
+                           "/" + Uri.EscapeDataString(name);
+            if (id <= 0 || assetApi != Api + "/assets/" + id || raw != expected ||
+                !Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
+                !CleanHttps(uri) || uri.Host != "github.com" ||
+                uri.AbsolutePath != expected["https://github.com".Length..] || uri.Query.Length != 0)
+                throw Invalid("asset URL does not match the release and repository");
+            found = new GitHubAsset(release.Id, id, uri);
+        }
+        return found;
+    }
+
+    internal async Task<HttpResponseMessage> OpenPackageAsync(GitHubAsset asset, CancellationToken token)
+    {
+        var response = await OpenAssetAsync(asset, true, token).ConfigureAwait(false);
+        try
+        {
+            EnsureStatus(response, package: true, catalog: false);
+            return response;
+        }
+        catch { response.Dispose(); throw; }
+    }
+
+    private async Task<HttpResponseMessage> OpenAssetAsync(GitHubAsset asset, bool package, CancellationToken token)
+    {
+        var uri = asset.Download;
+        for (var step = 0; step <= 2; step++)
+        {
+            var response = await SendAsync(uri, api: false, token, package).ConfigureAwait(false);
+            if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308))
+                return response;
+            using (response)
+            {
+                if (step == 2 || response.Headers.Location is not { IsAbsoluteUri: true } next ||
+                    !CleanHttps(next) || next.Host is not ("release-assets.githubusercontent.com" or
+                        "objects.githubusercontent.com") ||
+                    !next.AbsolutePath.StartsWith("/github-production-release-asset-", StringComparison.Ordinal))
+                    throw Invalid("unapproved release asset redirect");
+                uri = next;
+            }
+        }
+        throw Invalid("too many release redirects");
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(Uri uri, bool api, CancellationToken token, bool package = false)
+    {
+        token.ThrowIfCancellationRequested();
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        if (api)
+        {
+            request.Headers.UserAgent.ParseAdd("MIGA-Update");
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+            request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+        }
+        UpdateLog.Info($"GitHub update request destination={uri.Host} kind={(api ? "releases" : package ? "package" : "manifest")}");
+        try
+        {
+            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            if (!token.IsCancellationRequested) return response;
+            response.Dispose();
+            token.ThrowIfCancellationRequested();
+            throw new InvalidOperationException();
+        }
+        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError ||
+                                                  error.InnerException is AuthenticationException)
+        {
+            throw new UpdateFailure("UPD_TLS", UpdateTexts.Tls, "GitHub TLS verification failed");
+        }
+        catch (HttpRequestException error) when (package && IsTransferInterrupted(error))
+        {
+            throw AssetUnavailable("connection interrupted");
+        }
+        catch (HttpRequestException error)
+        {
+            throw Unavailable(error.HttpRequestError.ToString());
+        }
+    }
+
+    private static bool CleanHttps(Uri uri) => uri.Scheme == Uri.UriSchemeHttps && uri.Port == 443 &&
+        uri.UserInfo.Length == 0 && uri.Fragment.Length == 0;
+
+    private static void EnsureStatus(HttpResponseMessage response, bool package, bool catalog)
+    {
+        if (response.StatusCode == HttpStatusCode.OK) return;
+        var reason = $"HTTP {(int)response.StatusCode}";
+        if (package && response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            throw AssetUnavailable(reason);
+        if ((int)response.StatusCode is >= 300 and < 400) throw Invalid("unexpected redirect");
+        if (package) throw new UpdateFailure("UPD_FETCH", UpdateTexts.Network, "GitHub package " + reason);
+        throw Unavailable((catalog ? "releases " : "manifest ") + reason);
+    }
+
+    internal static bool IsTransferInterrupted(Exception error) =>
+        error is HttpIOException { HttpRequestError: HttpRequestError.ResponseEnded or HttpRequestError.ConnectionError } ||
+        error is HttpRequestException { HttpRequestError: HttpRequestError.ResponseEnded or HttpRequestError.ConnectionError } ||
+        error is IOException { InnerException: System.Net.Sockets.SocketException } ||
+        error is System.Net.Sockets.SocketException;
+
+    private static async Task<byte[]> ReadBoundedAsync(HttpResponseMessage response, long limit, CancellationToken token)
+    {
+        if (response.Content.Headers.ContentLength > limit) throw Invalid("response exceeds size limit");
+        using var closeOnCancel = token.Register(response.Dispose);
+        await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        using var data = new MemoryStream();
+        var buffer = new byte[8192];
+        while (true)
+        {
+            var count = await stream.ReadAsync(buffer, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (count == 0) return data.ToArray();
+            if (data.Length + count > limit) throw Invalid("response exceeds size limit");
+            data.Write(buffer, 0, count);
+        }
+    }
+
+    internal static UpdateFailure Unavailable(string reason) =>
+        new("UPD_GITHUB_UNAVAILABLE", "GitHub недоступен.", reason);
+
+    internal static UpdateFailure AssetUnavailable(string reason) =>
+        new("UPD_GITHUB_ASSET_UNAVAILABLE", "Файл недоступен на GitHub.", reason);
+
+    private static UpdateFailure Invalid(string reason) => new("UPD_URL", UpdateTexts.Authenticity, "GitHub: " + reason);
+
+    public void Dispose() => client.Dispose();
+}

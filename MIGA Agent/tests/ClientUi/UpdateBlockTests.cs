@@ -351,7 +351,7 @@ internal static class UpdateBlockTests
 
         var handler = new CountingHandler(authority.Manifest, msiBytes);
         var stateStore = new FileUpdateStateStore(options, hardenAcl: false, useDpapi: false, useRegistry: false);
-        using var coordinator = new UpdateCoordinator(options, stateStore, handler, new InMemoryUpdateSourceStore(),
+        using var coordinator = new UpdateCoordinator(options, stateStore, handler, new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
             new UpdateLastCheckStore(Path.Combine(updatesRoot, "last-check.json")));
 
         var adminConfig = new AdminConfigService(Path.Combine(dir, "admin.json"));

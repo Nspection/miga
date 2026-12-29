@@ -18,7 +18,7 @@ namespace MIGA_Agent.Tests;
 /// Standalone checks for the Windows updater core (no test framework, like the other
 /// Agent test programs). Every case throws on failure; Program.cs prints the summary.
 /// </summary>
-internal static class UpdaterTests
+internal static partial class UpdaterTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
     private const string KeyId = "stage1-client-test-2026a";
@@ -1493,7 +1493,7 @@ internal static class UpdaterTests
         foreach (var channel in new[] { "stable", "qa" })
         {
             var configured = fixture.Options(fixture.NewRoot(), channel: channel);
-            var official = UpdateSourceResolver.Resolve(new InMemoryUpdateSourceStore(), configured);
+            var official = UpdateSourceResolver.Resolve(new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), configured);
             var mirror = UpdateSourceResolver.Resolve(seedOnly, configured);
             var path = $"/update/{channel}/v2/manifest.json";
             Check(official.ManifestUri.ToString() == configured.OfficialOrigin + path &&
@@ -1515,7 +1515,7 @@ internal static class UpdaterTests
         cases++;
 
         // An invalid seed is ignored (never blocks or redirects silently to a bad origin).
-        var invalidSeed = new InMemoryUpdateSourceStore();
+        var invalidSeed = new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false);
         // Saving through the store validates input, so the invalid value is injected directly.
         var seedProperty = typeof(InMemoryUpdateSourceStore).GetField("seed",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
@@ -1794,7 +1794,7 @@ internal static class UpdaterTests
                 File.WriteAllText(file, "");
                 Check(RuleCatalog.ReadSource(file, store) == registryResolved.Origin,
                     "reset uses the portal for the catalog and updates");
-                Check(RuleCatalog.ReadSource(file, new InMemoryUpdateSourceStore()) == registryResolved.Origin,
+                Check(RuleCatalog.ReadSource(file, new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false)) == registryResolved.Origin,
                     "shared MSI upgrade retains the adopted portal");
                 seedKey.DeleteValue("FullPortal");
                 cases += 6;
@@ -1870,7 +1870,7 @@ internal static class UpdaterTests
         indicatorLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeAvailable, null, "1.3.36",
             "https://vps.example.com", "qa"));
         var indicator = new UpdateCoordinator(indicatorOptions, fixture.Store(indicatorOptions),
-            sourceStore: new InMemoryUpdateSourceStore(), lastCheck: indicatorLastCheck);
+            sourceStore: new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), lastCheck: indicatorLastCheck);
         {
             var entry = indicator.EntryStatus();
             Check(!entry.UpdateAvailable, "after install the available dot disappears (W-UI-11)");
@@ -1885,7 +1885,7 @@ internal static class UpdaterTests
         var gateRoot = fixture.NewRoot();
         var gateOptions = fixture.Options(gateRoot);
         var gated = new UpdateCoordinator(gateOptions, fixture.Store(gateOptions),
-            new ThrowingHandler(), new InMemoryUpdateSourceStore(),
+            new ThrowingHandler(), new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
             new UpdateLastCheckStore(Path.Combine(gateRoot, "last-check.json")));
         {
             Check(gated.CheckGate.TryBegin(), "first check takes the single-flight gate");
@@ -1930,7 +1930,7 @@ internal static class UpdaterTests
         priorityLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeFailed, "UPD_FETCH",
             null, "https://vps.example.com", "qa"));
         var priority = new UpdateCoordinator(priorityOptions, fixture.Store(priorityOptions),
-            sourceStore: new InMemoryUpdateSourceStore(), lastCheck: priorityLastCheck);
+            sourceStore: new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), lastCheck: priorityLastCheck);
         {
             var failedEntry = priority.EntryStatus();
             Check(failedEntry.Text == UpdateTexts.EntryFailed,
@@ -2141,7 +2141,7 @@ internal static class UpdaterTests
         // ---- verified offer in memory: no disk status can recreate it ---------------------
         var liveOptions = fixture.Options(fixture.NewRoot());
         using var live = new UpdateCoordinator(liveOptions, fixture.Store(liveOptions),
-            new BytesHandler(manifest), new InMemoryUpdateSourceStore(),
+            new BytesHandler(manifest), new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
             new UpdateLastCheckStore(Path.Combine(liveOptions.UpdatesRoot, "last-check.json")));
         Check(live.CurrentOffer == null, "no offer before a verified fetch even with empty last-check");
         var first = await live.CheckAsync(CancellationToken.None);
@@ -2165,7 +2165,7 @@ internal static class UpdaterTests
 
         var upOptions = fixture.Options(fixture.NewRoot());
         using var upToDateCoordinator = new UpdateCoordinator(upOptions, fixture.Store(upOptions),
-            new BytesHandler(fixture.Manifest(productVersion: "1.3.35")), new InMemoryUpdateSourceStore(),
+            new BytesHandler(fixture.Manifest(productVersion: "1.3.35")), new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
             new UpdateLastCheckStore(Path.Combine(upOptions.UpdatesRoot, "last-check.json")));
         var none = await upToDateCoordinator.CheckAsync(CancellationToken.None);
         Check(none.Status == UpdateCheckStatus.UpToDate && upToDateCoordinator.CurrentOffer == null,
@@ -2176,7 +2176,7 @@ internal static class UpdaterTests
         var lateOptions = fixture.Options(fixture.NewRoot());
         var gate = new GatedHandler(manifest);
         using var late = new UpdateCoordinator(lateOptions, fixture.Store(lateOptions), gate,
-            new InMemoryUpdateSourceStore(),
+            new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
             new UpdateLastCheckStore(Path.Combine(lateOptions.UpdatesRoot, "last-check.json")));
         var pending = late.CheckAsync(CancellationToken.None);
         await gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -2359,7 +2359,7 @@ internal static class UpdaterTests
         var wakeOptions = fixture.Options(wakeRoot);
         var wakeHandler = new CountingUnreachableHandler();
         using (var wakeCoordinator = new UpdateCoordinator(wakeOptions, fixture.Store(wakeOptions),
-                   wakeHandler, new InMemoryUpdateSourceStore(),
+                   wakeHandler, new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
                    new UpdateLastCheckStore(Path.Combine(wakeRoot, "last-check.json"))))
         using (var notStarted = new UpdateCheckScheduler(wakeCoordinator,
                    clock: () => Now, networkAvailable: () => true,
@@ -2387,7 +2387,7 @@ internal static class UpdaterTests
         var fakeNow = new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero);
         var linkAvailable = true;
         using (var recoverCoordinator = new UpdateCoordinator(recoverOptions, fixture.Store(recoverOptions),
-                   recoverHandler, new InMemoryUpdateSourceStore(),
+                   recoverHandler, new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
                    new UpdateLastCheckStore(Path.Combine(recoverRoot, "last-check.json"))))
         using (var recovering = new UpdateCheckScheduler(recoverCoordinator,
                    clock: () => fakeNow, networkAvailable: () => linkAvailable,
@@ -2480,7 +2480,7 @@ internal static class UpdaterTests
         var steadyNow = new DateTimeOffset(2026, 12, 18, 11, 0, 0, TimeSpan.Zero);
         var steadyLink = true;
         using (var steadyCoordinator = new UpdateCoordinator(steadyOptions, fixture.Store(steadyOptions),
-                   steadyHandler, new InMemoryUpdateSourceStore(),
+                   steadyHandler, new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
                    new UpdateLastCheckStore(Path.Combine(steadyRoot, "last-check.json"))))
         using (var steady = new UpdateCheckScheduler(steadyCoordinator,
                    clock: () => steadyNow, networkAvailable: () => steadyLink,
@@ -2628,7 +2628,7 @@ internal static class UpdaterTests
         var busyAtNow = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero);
         var busyAtLink = true;
         using (var busyAtCoordinator = new UpdateCoordinator(busyAtOptions, fixture.Store(busyAtOptions),
-                   busyAtHandler, new InMemoryUpdateSourceStore(),
+                   busyAtHandler, new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
                    new UpdateLastCheckStore(Path.Combine(busyAtRoot, "last-check.json"))))
         using (var busyScheduler = new UpdateCheckScheduler(busyAtCoordinator,
                    clock: () => busyAtNow, networkAvailable: () => busyAtLink,
@@ -2687,7 +2687,7 @@ internal static class UpdaterTests
         var flightNow = new DateTimeOffset(2026, 12, 18, 13, 0, 0, TimeSpan.Zero);
         var flightLink = false;
         using (var flightCoordinator = new UpdateCoordinator(flightOptions, fixture.Store(flightOptions),
-                   flightHandler, new InMemoryUpdateSourceStore(),
+                   flightHandler, new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
                    new UpdateLastCheckStore(Path.Combine(flightRoot, "last-check.json"))))
         using (var flight = new UpdateCheckScheduler(flightCoordinator,
                    clock: () => flightNow, networkAvailable: () => flightLink,
@@ -2754,7 +2754,7 @@ internal static class UpdaterTests
             var htmlEvents = 0;
             UpdateCheckResult? htmlLast = null;
             using var htmlCoordinator = new UpdateCoordinator(htmlOptions, fixture.Store(htmlOptions), htmlHandler,
-                new InMemoryUpdateSourceStore(),
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
                 new UpdateLastCheckStore(Path.Combine(htmlRoot, "last-check.json")));
             htmlCoordinator.CheckFinished += result =>
             {
@@ -2807,7 +2807,7 @@ internal static class UpdaterTests
             var ladderNow = new DateTimeOffset(2026, 12, 19, 10, 0, 0, TimeSpan.Zero);
             var ladderEvents = 0;
             using var ladderCoordinator = new UpdateCoordinator(ladderOptions, fixture.Store(ladderOptions), ladderHandler,
-                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(ladderRoot, "last-check.json")));
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(Path.Combine(ladderRoot, "last-check.json")));
             ladderCoordinator.CheckFinished += result =>
             {
                 if (result.Status != UpdateCheckStatus.Busy) Interlocked.Increment(ref ladderEvents);
@@ -2855,7 +2855,7 @@ internal static class UpdaterTests
             var lcEvents = 0;
             UpdateCheckResult? lcLast = null;
             using var lcCoordinator = new UpdateCoordinator(lcOptions, fixture.Store(lcOptions), lcHandler,
-                new InMemoryUpdateSourceStore(),
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
                 new UpdateLastCheckStore(Path.Combine(lcRoot, "last-check.json"),
                     () => throw new InvalidOperationException("last-check clock failed")));
             lcCoordinator.CheckFinished += result =>
@@ -2895,7 +2895,7 @@ internal static class UpdaterTests
             var laterCalls = 0;
             UpdateCheckResult? laterLast = null;
             using var subCoordinator = new UpdateCoordinator(subOptions, fixture.Store(subOptions), subHandler,
-                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(subRoot, "last-check.json")));
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(Path.Combine(subRoot, "last-check.json")));
             subCoordinator.CheckFinished += _ =>
             {
                 Interlocked.Increment(ref throwingCalls);
@@ -2935,7 +2935,7 @@ internal static class UpdaterTests
             var ofEvents = 0;
             UpdateCheckResult? ofLast = null;
             using var ofCoordinator = new UpdateCoordinator(ofOptions, fixture.Store(ofOptions), ofHandler,
-                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(ofRoot, "last-check.json")));
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(Path.Combine(ofRoot, "last-check.json")));
             ofCoordinator.OfferChanged += () =>
             {
                 Interlocked.Increment(ref offerSubscriberCalls);
@@ -3009,7 +3009,7 @@ internal static class UpdaterTests
             var rcThrown = 0;
             var throwOnRecovery = false;
             using var rcCoordinator = new UpdateCoordinator(rcOptions, fixture.Store(rcOptions), rcHandler,
-                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(rcRoot, "last-check.json")));
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(Path.Combine(rcRoot, "last-check.json")));
             rcCoordinator.CheckFinished += result =>
             {
                 if (result.Status != UpdateCheckStatus.Busy) Interlocked.Increment(ref rcEvents);
@@ -3070,7 +3070,7 @@ internal static class UpdaterTests
             var mcEvents = 0;
             UpdateCheckResult? mcLast = null;
             using var mcCoordinator = new UpdateCoordinator(mcOptions, fixture.Store(mcOptions), mcHandler,
-                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(mcRoot, "last-check.json")));
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(Path.Combine(mcRoot, "last-check.json")));
             mcCoordinator.CheckFinished += result =>
             {
                 if (result.Status == UpdateCheckStatus.Busy) return;
@@ -3114,7 +3114,7 @@ internal static class UpdaterTests
             var busyNow = new DateTimeOffset(2026, 12, 19, 16, 0, 0, TimeSpan.Zero);
             var busyEvents = 0;
             using var busyCoord = new UpdateCoordinator(busyOptions, fixture.Store(busyOptions), busyHandler,
-                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(busyRoot, "last-check.json")));
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(Path.Combine(busyRoot, "last-check.json")));
             busyCoord.CheckFinished += result =>
             {
                 if (result.Status != UpdateCheckStatus.Busy) Interlocked.Increment(ref busyEvents);
@@ -3144,7 +3144,7 @@ internal static class UpdaterTests
             var staleEvents = 0;
             UpdateCheckResult? staleLast = null;
             using var staleCoord = new UpdateCoordinator(staleOptions, fixture.Store(staleOptions), staleHandler,
-                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(staleRoot, "last-check.json")));
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(Path.Combine(staleRoot, "last-check.json")));
             staleCoord.CheckFinished += result =>
             {
                 if (result.Status == UpdateCheckStatus.Busy) return;
@@ -3176,7 +3176,7 @@ internal static class UpdaterTests
             var cancelNow = new DateTimeOffset(2026, 12, 19, 18, 0, 0, TimeSpan.Zero);
             var cancelEvents = 0;
             using var cancelCoord = new UpdateCoordinator(cancelOptions, fixture.Store(cancelOptions), cancelHandler,
-                new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(cancelRoot, "last-check.json")));
+                new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(Path.Combine(cancelRoot, "last-check.json")));
             cancelCoord.CheckFinished += result =>
             {
                 if (result.Status != UpdateCheckStatus.Busy) Interlocked.Increment(ref cancelEvents);
@@ -3934,11 +3934,17 @@ internal static class UpdaterTests
             string packagePath = "/update/releases/1.3.36/MIGA-1.3.36-x64.msi",
             string signingKey = "a", long sequence = 42, bool revoked = false,
             string[]? revokedKeys = null, string[]? revokedReleases = null, long revocationSequence = 0,
-            string channel = "qa")
+            string channel = "qa", byte[]? packageBytes = null)
         {
             var signerKeyId = signingKey == "b" ? KeyIdB : KeyIdA;
             var payload = Payload(productVersion, notBefore, notAfter, windowsBlock, packagePath,
                 signerKeyId, sequence, revoked, revokedKeys ?? [], revokedReleases ?? [], revocationSequence) with { Channel = channel };
+            if (packageBytes != null && payload.Windows is { } windows)
+                payload = payload with { Windows = windows with
+                {
+                    Size = packageBytes.Length,
+                    Sha256 = Convert.ToHexString(SHA256.HashData(packageBytes)).ToLowerInvariant()
+                } };
             var bytes = PayloadV2Codec.Write(payload);
             return EnvelopeCodec.Create(bytes,
                 [ManifestSigner.Sign(bytes, signerKeyId, signingKey == "b" ? keyB : keyA)]);

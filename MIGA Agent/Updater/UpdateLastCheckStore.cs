@@ -15,7 +15,7 @@ namespace MIGA_Agent.Updater
         string? Version,
         string Origin,
         string Channel,
-        int? HttpStatus = null)
+        int? HttpStatus = null, bool? PreferGitHub = null, string? SourceSummary = null, string? UserText = null)
     {
         public bool IsSourceBusy(UpdateSource source) =>
             Outcome == OutcomeFailed && WireCode == "UPD_SOURCE_UNREACHABLE" &&
@@ -25,6 +25,7 @@ namespace MIGA_Agent.Updater
         public const string OutcomeUpToDate = "up_to_date";
         public const string OutcomeAvailable = "available";
         public const string OutcomeFailed = "failed";
+        public const string OutcomePartial = "partial";
         public const string OutcomeCancelled = "cancelled";
     }
 
@@ -72,7 +73,11 @@ namespace MIGA_Agent.Updater
                     Text(root, "origin") ?? string.Empty,
                     Text(root, "channel") ?? string.Empty,
                     root.TryGetProperty("http_status", out var http) && http.ValueKind == JsonValueKind.Number &&
-                        http.TryGetInt32(out var status) ? status : null);
+                        http.TryGetInt32(out var status) ? status : null,
+                    root.TryGetProperty("prefer_github", out var policy) &&
+                        policy.ValueKind is JsonValueKind.True or JsonValueKind.False ? policy.GetBoolean() : null,
+                    Text(root, "source_summary"),
+                    Text(root, "user_text"));
             }
             catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
             {
@@ -95,7 +100,10 @@ namespace MIGA_Agent.Updater
                     version = value.Version,
                     origin = value.Origin,
                     channel = value.Channel,
-                    http_status = value.HttpStatus
+                    http_status = value.HttpStatus,
+                    prefer_github = value.PreferGitHub,
+                    source_summary = value.SourceSummary,
+                    user_text = value.UserText
                 };
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(document, Options);
                 var temporary = path + ".tmp";
@@ -115,13 +123,14 @@ namespace MIGA_Agent.Updater
                 {
                     UpdateCheckStatus.UpdateAvailable => UpdateLastCheck.OutcomeAvailable,
                     UpdateCheckStatus.UpToDate => UpdateLastCheck.OutcomeUpToDate,
+                    UpdateCheckStatus.Partial => UpdateLastCheck.OutcomePartial,
                     _ => UpdateLastCheck.OutcomeFailed
                 },
                 result.Failure?.WireCode,
                 result.Candidate?.Windows.ProductVersion ?? result.Installed.ReleaseVersion,
                 source.Origin,
                 source.Channel,
-                result.Failure?.HttpStatus);
+                result.Failure?.HttpStatus, source.PreferGitHub, result.SourceSummary, result.Failure?.UserText);
             Record(value);
             return value;
         }

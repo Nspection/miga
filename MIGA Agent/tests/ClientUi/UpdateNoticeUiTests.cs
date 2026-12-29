@@ -842,7 +842,7 @@ internal static class UpdateNoticeUiTests
         };
         var store = new FileUpdateStateStore(options, hardenAcl: false, useDpapi: false, useRegistry: false);
         var coordinator = new UpdateCoordinator(options, store, new BytesHandler(authority.Manifest),
-            new InMemoryUpdateSourceStore(), new UpdateLastCheckStore(Path.Combine(options.UpdatesRoot, "last-check.json")));
+            new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), new UpdateLastCheckStore(Path.Combine(options.UpdatesRoot, "last-check.json")));
         return (options, coordinator);
     }
 

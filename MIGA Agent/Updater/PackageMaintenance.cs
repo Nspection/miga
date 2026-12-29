@@ -223,6 +223,7 @@ internal static class PackageMaintenance
                     if (InstalledRelease.HashFile(package.FullName) != hash)
                         throw new IOException("Cached package changed during cleanup.");
                     package.Delete();
+                    PackageOrigin.Clear(package.FullName);
                     var stamp = package.FullName + Receipt + hash;
                     RejectLink(stamp);
                     if (File.Exists(stamp) && new FileInfo(stamp).Length == 0) File.Delete(stamp);

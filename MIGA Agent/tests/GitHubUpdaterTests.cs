@@ -1,0 +1,323 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using MIGA_Agent.Updater;
+using Microsoft.Win32;
+
+namespace MIGA_Agent.Tests;
+
+internal static partial class UpdaterTests
+{
+    private const string QaPackage = "MIGA-1.3.36-x64.msi";
+
+    public static async Task RunGitHubTestsAsync()
+    {
+        using var fixture = new Fixture();
+        var bytes = Encoding.UTF8.GetBytes("independent update transport test bytes");
+        var signed = fixture.Manifest(packageBytes: bytes);
+        var newer = fixture.Manifest(sequence: 43, packageBytes: bytes);
+        var legacy = fixture.Manifest(productVersion: "1.3.34", sequence: 41, notBefore: Now.AddDays(-3), notAfter: Now.AddDays(-2));
+        var catalog = new[] { Release(10, "misleading"), Release(11, "1.99"), Release(12, "old"),
+            Release(13, "more-history"), Release(14, "draft", draft: true), Release(15, "stable", qa: false) };
+
+        ProbeHandler GitHub(bool missingPackage = false, bool badHash = false) => new((url, _) =>
+        {
+            if (url.Host == "api.github.com") return Json(catalog);
+            if (url.AbsolutePath.EndsWith("/misleading/manifest.json")) return Ok(signed);
+            if (url.AbsolutePath.EndsWith("/1.99/manifest.json")) return Ok(newer);
+            if (url.AbsolutePath.EndsWith("/old/manifest.json")) return Ok(legacy);
+            if (url.AbsolutePath.EndsWith("/1.99/" + QaPackage))
+            {
+                if (missingPackage) return Status(HttpStatusCode.Gone);
+                var redirect = Status(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("https://release-assets.githubusercontent.com/github-production-release-asset-2/file?sig=test");
+                return redirect;
+            }
+            if (url.Host == "release-assets.githubusercontent.com")
+                return Ok(badHash ? new byte[bytes.Length] : bytes);
+            throw new InvalidOperationException("unexpected GitHub request " + url.AbsolutePath);
+        });
+
+        UpdateCoordinator Create(ProbeHandler github, ProbeHandler site, IUpdateSourceStore? preferences = null,
+            string installed = "1.3.35", string channel = "qa")
+        {
+            var options = fixture.Options(fixture.NewRoot(), channel: channel, installedVersion: installed);
+            return new UpdateCoordinator(options, fixture.Store(options), site, preferences ?? new InMemoryUpdateSourceStore(),
+                gitHubHandler: github);
+        }
+
+        var disabled = new InMemoryUpdateSourceStore(seedOrigin: "https://owner.example.org");
+        var networkOff = GitHub();
+        var owner = new ProbeHandler((_, _) => Ok(signed));
+        using (var client = Create(networkOff, owner, disabled))
+        {
+            Check(!client.CurrentSource.PreferGitHub, "a legacy installer seed defaults to site-only");
+            var answer = await client.CheckAsync(default);
+            Check(answer.Candidate?.FoundAt == UpdateDeliverySource.Site && networkOff.Requests.IsEmpty,
+                "site-only check does not contact GitHub");
+            client.SaveGitHubPreference(true);
+            client.SaveSiteSource("https://second.example.org");
+            Check(!client.CurrentSource.PreferGitHub, "permission does not migrate to a second site");
+            client.SaveSiteSource("https://OWNER.example.org/");
+            Check(client.CurrentSource.PreferGitHub, "original normalized origin recovers its permission");
+            client.SaveOfficialSource();
+            Check(client.CurrentSource.PreferGitHub, "the official origin defaults to GitHub");
+        }
+
+        var firstGitHub = GitHub();
+        var unusedSite = new ProbeHandler((_, _) => Ok(signed));
+        using (var client = Create(firstGitHub, unusedSite))
+        {
+            var result = await client.CheckAsync(default);
+            var offer = result.Candidate ?? throw new Exception("expected GitHub offer");
+            Check(offer.Payload.Sequence == 43 && offer.FoundAt == UpdateDeliverySource.GitHub &&
+                  offer.GitHubPackage?.ReleaseId == 11 && unusedSite.Requests.IsEmpty, "signed sequence wins, package is matched within release");
+            Check(firstGitHub.Requests.Count == 4, "one catalog and only three channel manifests");
+            var a = await client.DownloadAsync(offer, null, default);
+            Check(a.DownloadedFrom == UpdateDeliverySource.GitHub && File.Exists(a.Path) && unusedSite.Requests.IsEmpty,
+                "GitHub download uses approved redirect without contacting site");
+            var before = firstGitHub.Requests.Count;
+            client.SaveGitHubPreference(false);
+            await ExpectFailure("UPD_OFFER_CHANGED", () => client.DownloadAsync(offer, null, default));
+            var siteAnswer = await client.CheckAsync(default);
+            var b = await client.DownloadAsync(siteAnswer.Candidate!, null, default, allowNetworkDownload: false);
+            Check(firstGitHub.Requests.Count == before && b.Path == a.Path &&
+                  b.DownloadedFrom == UpdateDeliverySource.GitHub, "site reauthorizes the same cache file and preserves provenance");
+            Check(Directory.GetFiles(client.Options.UpdatesRoot, "*.msi", SearchOption.AllDirectories).Length == 1,
+                "same bytes leave one MSI");
+        }
+
+        var fallback = GitHub(missingPackage: true);
+        int siteManifests = 0, sitePackages = 0;
+        var sameSite = new ProbeHandler((url, _) =>
+        {
+            if (url.AbsolutePath.EndsWith("/manifest.json")) { siteManifests++; return Ok(newer); }
+            sitePackages++;
+            return Ok(bytes);
+        });
+        using (var client = Create(fallback, sameSite))
+        {
+            var result = await client.CheckAsync(default);
+            var offer = result.Candidate!;
+            await ExpectFailure(UpdatePackageCache.LostWireCode,
+                () => client.DownloadAsync(offer, null, default, allowNetworkDownload: false));
+            Check(sameSite.Requests.IsEmpty, "cached consent cannot initiate fallback or download");
+            var loaded = await client.DownloadAsync(offer, null, default);
+            Check(loaded.DownloadedFrom == UpdateDeliverySource.Site && loaded.Authorization?.FoundAt == UpdateDeliverySource.Site &&
+                  siteManifests == 1 && sitePackages == 1 && !File.Exists(loaded.Path + ".partial"),
+                "one independent signed fallback and one complete copy");
+            client.RevalidateFallback(offer, loaded.Authorization!, default);
+            Check(siteManifests == 1, "fallback hand-off repeats trust checks without another fetch");
+        }
+
+        using (var client = Create(GitHub(missingPackage: true),
+            new ProbeHandler((_, _) => Ok(fixture.Manifest(sequence: 44, packageBytes: [1, 2, 3])))))
+        {
+            var result = await client.CheckAsync(default);
+            await ExpectFailure("UPD_OFFER_CHANGED", () => client.DownloadAsync(result.Candidate!, null, default));
+        }
+        using (var client = Create(GitHub(badHash: true), new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"))))
+        {
+            var result = await client.CheckAsync(default);
+            await ExpectFailure("UPD_HASH", () => client.DownloadAsync(result.Candidate!, null, default));
+        }
+        using (var client = Create(GitHub(missingPackage: true), new ProbeHandler((_, _) => Ok(signed))))
+        {
+            var result = await client.CheckAsync(default);
+            await ExpectFailure("UPD_SEQUENCE", () => client.DownloadAsync(result.Candidate!, null, default));
+        }
+
+        var interrupted = new ProbeHandler((url, _) =>
+        {
+            if (url.Host == "api.github.com") return Json(new[] { Release(1, "qa") });
+            if (url.AbsolutePath.EndsWith("/manifest.json")) return Ok(signed);
+            var response = Status(HttpStatusCode.OK);
+            response.Content = new StreamContent(new InterruptedStream(bytes));
+            response.Content.Headers.ContentLength = bytes.Length;
+            return response;
+        });
+        var freshCopy = new ProbeHandler((url, _) => Ok(url.AbsolutePath.EndsWith("/manifest.json") ? signed : bytes));
+        using (var client = Create(interrupted, freshCopy))
+        {
+            var result = await client.CheckAsync(default);
+            var loaded = await client.DownloadAsync(result.Candidate!, null, default);
+            Check(loaded.DownloadedFrom == UpdateDeliverySource.Site && File.ReadAllBytes(loaded.Path).SequenceEqual(bytes) &&
+                  freshCopy.Requests.Count == 2 && !File.Exists(loaded.Path + ".partial"),
+                "an interrupted body is discarded before downloading a complete site copy");
+        }
+
+        var packageStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pendingPackage = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var downloading = new ProbeHandler((url, _) =>
+        {
+            if (url.Host == "api.github.com") return Task.FromResult(Json(new[] { Release(1, "qa") }));
+            if (url.AbsolutePath.EndsWith("/manifest.json")) return Task.FromResult(Ok(signed));
+            packageStarted.TrySetResult();
+            return pendingPackage.Task;
+        }, delayed: true);
+        var untouched = new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"));
+        using (var client = Create(downloading, untouched))
+        {
+            var result = await client.CheckAsync(default);
+            var transfer = client.DownloadAsync(result.Candidate!, null, default);
+            await packageStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            client.SaveGitHubPreference(false);
+            pendingPackage.TrySetResult(Status(HttpStatusCode.NotFound));
+            try { await transfer; throw new Exception("canceled download returned a file"); }
+            catch (OperationCanceledException) { }
+            Check(untouched.Requests.IsEmpty && client.CurrentOffer == null &&
+                  Directory.GetFiles(client.Options.UpdatesRoot, "*.msi*", SearchOption.AllDirectories).Length == 0,
+                "disabling GitHub during asset fetch prevents fallback and publishing the package");
+        }
+
+        var denied = new ProbeHandler((_, _) => Status(HttpStatusCode.Forbidden));
+        var noNewer = new ProbeHandler((_, _) => Ok(fixture.Manifest(productVersion: "1.3.35")));
+        using (var client = Create(denied, noNewer))
+        {
+            var result = await client.CheckAsync(default);
+            Check(result.Status == UpdateCheckStatus.Partial && denied.Requests.Count == 1 && noNewer.Requests.Count == 1,
+                "rate-limited GitHub and current site have a partial result");
+        }
+        using (var client = Create(GitHub(), noNewer = new ProbeHandler((_, _) => Ok(newer)), installed: "1.3.36"))
+        {
+            var result = await client.CheckAsync(default);
+            Check(result.Status == UpdateCheckStatus.UpToDate && noNewer.Requests.Count == 1,
+                "current signed release survives older expired history and a bounded catalog");
+        }
+
+        var tls = new ProbeHandler((_, _) => throw new HttpRequestException(HttpRequestError.SecureConnectionError));
+        using (var client = Create(tls, new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"))))
+        {
+            var result = await client.CheckAsync(default);
+            Check(result.Failure?.WireCode == "UPD_TLS", "GitHub TLS trust failure is explicit");
+        }
+
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayed = new ProbeHandler((_, _) => { entered.TrySetResult(); return pending.Task; }, delayed: true);
+        using (var client = Create(delayed, new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"))))
+        {
+            var operation = client.CheckAsync(default);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            client.SaveGitHubPreference(false);
+            pending.SetResult(Json(catalog));
+            var result = await operation.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(result.Status == UpdateCheckStatus.Busy && delayed.Requests.Count == 1 &&
+                  client.LastCheck == null && client.CurrentOffer == null && client.Store.Read(client.Options.Channel) == null,
+                "late result is discarded without requests, settings status or trusted state");
+        }
+
+        var unsafeRedirect = new ProbeHandler((url, _) =>
+        {
+            if (url.Host == "api.github.com") return Json(new[] { Release(1, "qa") });
+            if (url.AbsolutePath.EndsWith("/manifest.json")) return Ok(signed);
+            var response = Status(HttpStatusCode.Found);
+            response.Headers.Location = new Uri("https://objects.githubusercontent.com.evil.example/github-production-release-asset-2/file");
+            return response;
+        });
+        using (var client = Create(unsafeRedirect, new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"))))
+        {
+            var result = await client.CheckAsync(default);
+            await ExpectFailure("UPD_URL", () => client.DownloadAsync(result.Candidate!, null, default));
+            Check(unsafeRedirect.Requests.All(url => url.Host is "api.github.com" or "github.com"),
+                "unapproved redirect receives no request");
+        }
+
+        var stable = new ProbeHandler((url, _) => url.Host == "api.github.com"
+            ? Json(new[] { Release(1, "qa"), Release(2, "stable", qa: false), Release(3, "draft", draft: true, qa: false) })
+            : url.AbsolutePath.EndsWith("/stable/manifest.json")
+                ? Ok(fixture.Manifest(channel: "stable"))
+                : throw new Exception("incorrect release channel requested"));
+        using (var client = Create(stable, new ProbeHandler((_, _) => throw new Exception("unexpected site fallback")), channel: "stable"))
+        {
+            var result = await client.CheckAsync(default);
+            Check(result.Status == UpdateCheckStatus.UpdateAvailable && stable.Requests.Count == 2,
+                "stable skips prerelease and draft");
+        }
+
+        Console.WriteLine("MIGA-56 Windows GitHub policy, catalog, cache and network checks passed");
+    }
+
+    public static void RunGitHubRegistryTest()
+    {
+        var root = @"SOFTWARE\MIGA\Tests\" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var first = new RegistryUpdateSourceStore(root, root + @"\Seed", RegistryHive.CurrentUser);
+            first.SaveGitHubChoice(UpdateOptions.DefaultOfficialOrigin, false);
+            first.SaveSite("https://owner.example.org");
+            first.SaveGitHubChoice("https://OWNER.example.org/", true);
+            var restarted = new RegistryUpdateSourceStore(root, root + @"\Seed", RegistryHive.CurrentUser);
+            Check(restarted.ReadGitHubChoice("https://owner.example.org") == true, "explicit owner choice persists");
+            Check(restarted.ReadGitHubChoice(UpdateOptions.DefaultOfficialOrigin) == false, "explicit official opt-out persists");
+            Check(restarted.ReadGitHubChoice("https://another.example.org") == null, "other origin has no stored choice");
+        }
+        finally { Registry.CurrentUser.DeleteSubKeyTree(root, throwOnMissingSubKey: false); }
+
+        Console.WriteLine("MIGA-56 Windows per-origin registry settings passed");
+    }
+
+    private static void Check(bool condition, string scenario)
+    {
+        if (!condition) throw new Exception(scenario);
+    }
+
+    private static async Task ExpectFailure(string code, Func<Task<DownloadedPackage>> operation)
+    {
+        try { _ = await operation(); }
+        catch (UpdateFailure error) when (error.WireCode == code) { return; }
+        throw new Exception("expected " + code);
+    }
+
+    private static HttpResponseMessage Status(HttpStatusCode status) => new(status);
+
+    private static HttpResponseMessage Ok(byte[] bytes) => new(HttpStatusCode.OK)
+    {
+        Content = new ByteArrayContent(bytes)
+    };
+
+    private static HttpResponseMessage Json(object value) => Ok(JsonSerializer.SerializeToUtf8Bytes(value));
+
+    private static object Release(long id, string tag, bool qa = true, bool draft = false) => new
+    {
+        id, tag_name = tag, prerelease = qa, draft,
+        assets = new[] { Asset(id * 2, tag, "manifest.json"), Asset(id * 2 + 1, tag, QaPackage) }
+    };
+
+    private static object Asset(long id, string tag, string name) => new
+    {
+        id, name,
+        url = $"https://api.github.com/repos/Nspection/miga/releases/assets/{id}",
+        browser_download_url = $"https://github.com/Nspection/miga/releases/download/{tag}/{name}"
+    };
+
+    private sealed class InterruptedStream(byte[] bytes) : MemoryStream(bytes[..8])
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Position < Length ? base.ReadAsync(buffer, cancellationToken) :
+                ValueTask.FromException<int>(new HttpIOException(HttpRequestError.ResponseEnded));
+    }
+
+    private sealed class ProbeHandler : HttpMessageHandler
+    {
+        public ConcurrentQueue<Uri> Requests { get; } = new();
+        private readonly Func<Uri, CancellationToken, Task<HttpResponseMessage>> send;
+
+        public ProbeHandler(Func<Uri, CancellationToken, Task<HttpResponseMessage>> send, bool delayed) => this.send = send;
+        public ProbeHandler(Func<Uri, CancellationToken, HttpResponseMessage> send) :
+            this((url, token) => Task.FromResult(send(url, token)), false) { }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri!;
+            Requests.Enqueue(url);
+            Check(request.Headers.Authorization == null, "no updater authorization sent");
+            if (url.Host == "release-assets.githubusercontent.com")
+                Check(request.Headers.UserAgent.Count == 0 && !request.Headers.Contains("X-GitHub-Api-Version"),
+                    "API headers are not forwarded to GitHub asset storage");
+            return send(url, cancellationToken);
+        }
+    }
+}
