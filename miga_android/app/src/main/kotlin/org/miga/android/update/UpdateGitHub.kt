@@ -43,6 +43,7 @@ internal data class GitHubCatalog(
 )
 
 internal class UpdateGitHub(
+    private val nanoTime: () -> Long = System::nanoTime,
     private val connect: (URI) -> HttpURLConnection = { it.toURL().openConnection() as HttpURLConnection },
 ) {
     companion object {
@@ -98,7 +99,7 @@ internal class UpdateGitHub(
         var windowLimited = false
         scan@ for (page in 1..MAX_PAGES) {
             try {
-                val (bytes, hasNext) = request(URI("$API/releases?per_page=$PAGE_SIZE&page=$page"), asset = false) { response, read ->
+                val (bytes, hasNext) = request(URI("$API/releases?per_page=$PAGE_SIZE&page=$page"), asset = false) { response, read, _ ->
                     val list = readLimited(response.inputStream, MAX_PAGE_BYTES, read) {
                         throw GitHubUnavailable("Ответ GitHub API превышает допустимый размер.")
                     }
@@ -122,7 +123,7 @@ internal class UpdateGitHub(
                     val slot = requests.size
                     requests += launch {
                         try {
-                            val body = request(manifest.url, asset = true) { response, read ->
+                            val body = request(manifest.url, asset = true) { response, read, _ ->
                                 readLimited(response.inputStream, UpdateManifestParser.MAX_ENVELOPE_BYTES, read)
                             }
                             if (body.isNotEmpty()) manifests[slot] = GitHubManifest(release, body)
@@ -181,9 +182,9 @@ internal class UpdateGitHub(
         onProgress: (Long, Long) -> Unit,
     ): File {
         val chosen = asset ?: throw GitHubUnavailable("Файл обновления отсутствует на GitHub.")
-        val deadline = System.nanoTime() + DOWNLOAD_BUDGET_MS * 1_000_000
-        return request(chosen.url, asset = true, packageFile = true, deadline = deadline) { response, check ->
-            UpdateNetwork.copyArtifact(response, release, destination, check, onProgress) {
+        val deadline = nanoTime() + DOWNLOAD_BUDGET_MS * 1_000_000
+        return request(chosen.url, asset = true, packageFile = true, deadline = deadline) { response, checkActive, checkDeadline ->
+            UpdateNetwork.copyArtifact(response, release, destination, checkActive, onProgress, checkDeadline) {
                 throw GitHubUnavailable("Загрузка файла с GitHub прервалась.")
             }
         }
@@ -191,7 +192,7 @@ internal class UpdateGitHub(
 
     private suspend fun <T> request(
         startingUri: URI, asset: Boolean, packageFile: Boolean = false, deadline: Long? = null,
-        consume: (HttpURLConnection, () -> Unit) -> T,
+        consume: (HttpURLConnection, () -> Unit, () -> Unit) -> T,
     ): T = suspendCancellableCoroutine { result ->
         val active = AtomicReference<HttpURLConnection?>()
         result.invokeOnCancellation {
@@ -200,11 +201,19 @@ internal class UpdateGitHub(
             }
         }
         Dispatchers.IO.dispatch(result.context, Runnable {
-            fun check() {
+            fun checkActive() {
                 if (!result.isActive) throw kotlinx.coroutines.CancellationException()
-                if (deadline != null && System.nanoTime() - deadline >= 0) {
-                    throw GitHubUnavailable("Истекло время скачивания с GitHub.")
+            }
+            fun checkDeadline(packageComplete: Boolean = false) {
+                if (deadline != null && nanoTime() - deadline >= 0) {
+                    val message = "Истекло время скачивания с GitHub."
+                    if (packageComplete) updateFailure(UpdateCodes.SOURCE_UNREACHABLE, message)
+                    throw GitHubUnavailable(message)
                 }
+            }
+            fun check() {
+                checkActive()
+                checkDeadline()
             }
             try {
                 var uri = startingUri
@@ -212,7 +221,7 @@ internal class UpdateGitHub(
                     check()
                     val response = connect(uri)
                     active.set(response)
-                    try {
+                    val value = try {
                         check()
                         response.instanceFollowRedirects = false
                         response.connectTimeout = REQUEST_TIMEOUT_MS
@@ -232,13 +241,17 @@ internal class UpdateGitHub(
                             }
                             throw UpdateException(UpdateCodes.SOURCE_UNREACHABLE, "GitHub HTTP $code", httpStatus = code)
                         }
-                        val value = consume(response, ::check)
-                        check()
-                        result.resume(value)
-                        break
+                        consume(response, ::checkActive) { checkDeadline() }
                     } finally {
-                        if (active.compareAndSet(response, null)) response.disconnect()
+                        if (active.compareAndSet(response, null)) {
+                            // Cleanup must not replace a failure that already classified the response.
+                            runCatching { response.disconnect() }
+                        }
                     }
+                    checkActive()
+                    checkDeadline(packageComplete = packageFile)
+                    result.resume(value)
+                    break
                 }
             } catch (error: Exception) {
                 if (result.isActive) {

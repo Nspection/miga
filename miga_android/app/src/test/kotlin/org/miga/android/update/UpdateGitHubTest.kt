@@ -434,7 +434,7 @@ class UpdateGitHubTest {
         val asset = GitHubAsset(1, 10, "MIGA-1.3.19-qa.apk",
             URI("$web/download/unrelated-tag-1/MIGA-1.3.19-qa.apk"))
         assertTrue(runCatching {
-            UpdateGitHub(fixture(status = 503)).download(asset, original.release, destination) { _, _ -> }
+            UpdateGitHub(connect = fixture(status = 503)).download(asset, original.release, destination) { _, _ -> }
         }.exceptionOrNull() is GitHubUnavailable)
 
         val site = verifier.verifyAuthentic(siteBytes, UpdateFixture.NOW)
@@ -508,11 +508,11 @@ class UpdateGitHubTest {
 
     @Test fun fallbackSignalsAreDistinctFromTrustFailures() = runBlocking {
         for (status in listOf(403, 404, 429)) {
-            assertTrue(runCatching { UpdateGitHub(fixture(status = status)).catalog("qa") }
+            assertTrue(runCatching { UpdateGitHub(connect = fixture(status = status)).catalog("qa") }
                 .exceptionOrNull() is GitHubUnavailable)
         }
         val missing = JSONArray(listOf(release(1, names = listOf("MIGA-1.3.19-qa.apk"))))
-        val catalog = UpdateGitHub(fixture(missing.toString().toByteArray())).catalog("qa")
+        val catalog = UpdateGitHub(connect = fixture(missing.toString().toByteArray())).catalog("qa")
         assertTrue(catalog.incomplete)
         assertTrue(catalog.manifests.isEmpty())
         val withManifest = JSONArray(listOf(release(1))).toString().toByteArray()
@@ -528,7 +528,7 @@ class UpdateGitHubTest {
         val duplicate = release(1, names = listOf("manifest.json", "MANIFEST.JSON"))
         for (release in listOf(foreign, duplicate)) {
             val apiBody = JSONArray(listOf(release)).toString().toByteArray()
-            val error = runCatching { UpdateGitHub(fixture(apiBody)).catalog("qa") }.exceptionOrNull()
+            val error = runCatching { UpdateGitHub(connect = fixture(apiBody)).catalog("qa") }.exceptionOrNull()
             assertEquals(UpdateCodes.URL, (error as? UpdateException)?.code)
         }
     }
@@ -669,6 +669,79 @@ class UpdateGitHubTest {
         assertEquals(UpdateCodes.TLS, (failure(bytes,
             closeFailure = SSLHandshakeException("untrusted site")) as? UpdateException)?.code)
         assertTrue(failure(bytes, readFailure = CancellationException()) is CancellationException)
+    }
+
+    private enum class DownloadBoundary { BODY_READ, PROGRESS, EOF, STREAM_CLOSE, DISCONNECT }
+
+    @Test fun packageDeadlineAllowsFallbackOnlyBeforeReceivingTheSignedSize() = runBlocking {
+        val bytes = byteArrayOf(1, 2, 3)
+        val wrongBytes = byteArrayOf(3, 2, 1)
+        val release = AndroidRelease(1, "version", "https://updates.example.org/update/releases/a/a.apk",
+            bytes.size.toLong(), UpdateManifestParser.sha256Hex(bytes), 29, 0, UpdateFixture.SIGNER, "")
+        val asset = GitHubAsset(1, 2, "a.apk", URI("$web/download/ignored/a.apk"))
+        val progress = mutableListOf<Pair<Long, Long>>()
+
+        suspend fun failure(
+            body: ByteArray,
+            boundary: DownloadBoundary,
+            eofFailure: Exception? = null,
+            blockSize: Int = body.size,
+        ): Throwable? {
+            var now = 0L
+            fun expire(at: DownloadBoundary) {
+                if (at == boundary) now = TimeUnit.SECONDS.toNanos(180)
+            }
+            progress.clear()
+            return runCatching {
+                UpdateGitHub(nanoTime = { now }) { uri ->
+                    object : Response(uri, body, 200, emptyMap()) {
+                        override fun getInputStream(): InputStream = object : ByteArrayInputStream(body) {
+                            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                                val count = super.read(buffer, offset, minOf(length, blockSize))
+                                if (count < 0) {
+                                    expire(DownloadBoundary.EOF)
+                                    if (eofFailure != null) throw eofFailure
+                                } else if (available() == 0) {
+                                    expire(DownloadBoundary.BODY_READ)
+                                }
+                                return count
+                            }
+
+                            override fun close() = expire(DownloadBoundary.STREAM_CLOSE)
+                        }
+
+                        override fun disconnect() = expire(DownloadBoundary.DISCONNECT)
+                    }
+                }.download(asset, release, temp.newFile()) { downloaded, total ->
+                    progress += downloaded to total
+                    expire(DownloadBoundary.PROGRESS)
+                }
+            }.exceptionOrNull()
+        }
+
+        assertTrue(failure(bytes.copyOf(2), DownloadBoundary.BODY_READ) is GitHubUnavailable)
+        assertTrue(progress.isEmpty())
+        assertTrue(failure(bytes.copyOf(2), DownloadBoundary.PROGRESS) is GitHubUnavailable)
+        assertEquals(listOf(2L to 3L), progress)
+        assertEquals(UpdateCodes.SIZE,
+            (failure(bytes + 4.toByte(), DownloadBoundary.BODY_READ) as? UpdateException)?.code)
+        assertTrue(progress.isEmpty())
+        assertEquals(UpdateCodes.SIZE,
+            (failure(bytes + 4.toByte(), DownloadBoundary.BODY_READ, blockSize = bytes.size) as? UpdateException)?.code)
+        assertEquals(listOf(3L to 3L), progress)
+        for (boundary in listOf(DownloadBoundary.BODY_READ, DownloadBoundary.PROGRESS, DownloadBoundary.EOF,
+            DownloadBoundary.STREAM_CLOSE)) {
+            assertEquals(boundary.name, UpdateCodes.SIZE, (failure(bytes, boundary) as? UpdateException)?.code)
+            assertEquals(boundary.name, UpdateCodes.HASH, (failure(wrongBytes, boundary) as? UpdateException)?.code)
+            val expectedProgress = if (boundary == DownloadBoundary.BODY_READ) emptyList() else listOf(3L to 3L)
+            assertEquals(boundary.name, expectedProgress, progress)
+        }
+        assertEquals(UpdateCodes.SOURCE_UNREACHABLE,
+            (failure(bytes, DownloadBoundary.DISCONNECT) as? UpdateException)?.code)
+        assertEquals(listOf(3L to 3L), progress)
+        assertEquals(UpdateCodes.TLS, (failure(bytes, DownloadBoundary.EOF,
+            SSLHandshakeException("untrusted site")) as? UpdateException)?.code)
+        assertTrue(failure(bytes, DownloadBoundary.EOF, CancellationException()) is CancellationException)
     }
 
     @Test fun packageRequestsAllowFallbackOnlyForTemporaryTransportAndMissingFiles() = runBlocking {

@@ -136,6 +136,7 @@ internal object UpdateNetwork {
         destination: File,
         checkActive: () -> Unit,
         onProgress: (Long, Long) -> Unit,
+        checkDeadline: () -> Unit = {},
         onShortRead: () -> Nothing,
     ): File {
         if (release.size !in 1..UpdateDefaults.MAX_ARTIFACT_BYTES) {
@@ -154,35 +155,43 @@ internal object UpdateNetwork {
         try {
             connection.inputStream.use { input ->
                 checkActive()
+                checkDeadline()
                 val channel = writeArtifact { FileChannel.open(destination.toPath(), WRITE, TRUNCATE_EXISTING) }
                 val output = Channels.newOutputStream(channel)
                 try {
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         checkActive()
+                        checkDeadline()
                         val read = input.read(buffer)
-                        if (read < 0) break
                         checkActive()
+                        if (read < 0) break
                         total += read
                         if (total > release.size) updateFailure(UpdateCodes.SIZE, "artifact is larger than the manifest")
+                        // Include bytes received at the deadline in the integrity check before reporting a timeout.
                         digest.update(buffer, 0, read)
+                        checkDeadline()
                         writeArtifact { output.write(buffer, 0, read) }
                         onProgress(total, release.size)
                     }
                     if (total != release.size) onShortRead()
                     verifyHash()
+                    checkDeadline()
                     writeArtifact { channel.force(true) }
+                    checkActive()
+                    checkDeadline()
                 } finally {
                     writeArtifact { output.close() }
                 }
             }
+            checkActive()
+            checkDeadline()
         } catch (error: IOException) {
             if (total != release.size || error.isTlsFailure()) throw error
-            // The signed payload is present, but the response boundary could not be verified.
+            // A full body must pass the signed hash even when its transfer could not finish cleanly.
             verifyHash()
             updateFailure(UpdateCodes.SIZE, "artifact response did not end cleanly")
         }
-        checkActive()
         return destination
     }
 
