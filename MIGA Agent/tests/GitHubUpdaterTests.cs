@@ -245,14 +245,45 @@ internal static partial class UpdaterTests
         var root = @"SOFTWARE\MIGA\Tests\" + Guid.NewGuid().ToString("N");
         try
         {
-            var first = new RegistryUpdateSourceStore(root, root + @"\Seed", RegistryHive.CurrentUser);
-            first.SaveGitHubChoice(UpdateOptions.DefaultOfficialOrigin, false);
-            first.SaveSite("https://owner.example.org");
-            first.SaveGitHubChoice("https://OWNER.example.org/", true);
-            var restarted = new RegistryUpdateSourceStore(root, root + @"\Seed", RegistryHive.CurrentUser);
-            Check(restarted.ReadGitHubChoice("https://owner.example.org") == true, "explicit owner choice persists");
-            Check(restarted.ReadGitHubChoice(UpdateOptions.DefaultOfficialOrigin) == false, "explicit official opt-out persists");
+            var seedPath = root + @"\Machine\Seed";
+            const string ownerOrigin = "https://owner.example.org";
+            var options = new UpdateOptions { OfficialOrigin = UpdateOptions.DefaultOfficialOrigin };
+
+            UserUpdateSourceStore OpenStore() => new(
+                new RegistryUpdateSourceStore(root + @"\Machine\Selection", seedPath, RegistryHive.CurrentUser),
+                new RegistryUpdateSourceStore(root + @"\User\Selection", root + @"\User\UnusedSeed", RegistryHive.CurrentUser));
+
+            var first = OpenStore();
+            first.SaveGitHubChoice(options.OfficialOrigin, false);
+            Check(first.ReadSelection() == null &&
+                  UpdateSourceResolver.Resolve(first, options) is { Priority: UpdateSourcePriority.Default, PreferGitHub: false },
+                "the first GitHub preference does not create a site selection");
+
+            var restarted = OpenStore();
+            Check(restarted.ReadSelection() == null &&
+                  UpdateSourceResolver.Resolve(restarted, options) is { Priority: UpdateSourcePriority.Default, PreferGitHub: false },
+                "relaunch preserves the default site and its explicit opt-out");
+
+            using (var seed = Registry.CurrentUser.CreateSubKey(seedPath))
+                seed.SetValue("Origin", ownerOrigin);
+
+            restarted = OpenStore();
+            Check(restarted.ReadSeed() is { Kind: UpdateSourceKind.Site, Origin: ownerOrigin } &&
+                  UpdateSourceResolver.Resolve(restarted, options) is
+                      { Origin: ownerOrigin, Priority: UpdateSourcePriority.Seed, PreferGitHub: false },
+                "a newer legacy installer seed without Kind still supplies the owner site");
+
+            restarted.SaveSite(ownerOrigin);
+            restarted.SaveGitHubChoice("https://OWNER.example.org/", true);
+            restarted = OpenStore();
+            Check(restarted.ReadGitHubChoice(ownerOrigin) == true, "explicit owner choice persists");
+            Check(restarted.ReadGitHubChoice(options.OfficialOrigin) == false, "explicit official opt-out persists");
             Check(restarted.ReadGitHubChoice("https://another.example.org") == null, "other origin has no stored choice");
+
+            restarted.SaveOfficial();
+            Check(UpdateSourceResolver.Resolve(OpenStore(), options) is
+                      { IsOfficial: true, Priority: UpdateSourcePriority.Selected, PreferGitHub: false },
+                "an explicit choice of the official site still overrides the installer seed");
         }
         finally { Registry.CurrentUser.DeleteSubKeyTree(root, throwOnMissingSubKey: false); }
 

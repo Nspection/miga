@@ -311,6 +311,11 @@ namespace MIGA_Agent.Updater
                     if (kind == UpdateSourceKind.Site)
                         UpdateLog.Warn("update source seed has no Kind; treating a valid Origin as a site seed");
                 }
+                else if (kindText == null)
+                {
+                    // Saving a GitHub preference can create the parent key before a site is selected.
+                    return null;
+                }
                 else
                 {
                     kind = UpdateSourceKind.Official;
