@@ -373,7 +373,7 @@ internal static class UpdateDialogUiTests
                 throw new Exception("card-cached: cached install issued an artifact HTTP request: " + handler.ArtifactUris);
             if (card.IsVisible) throw new Exception("card-cached: card stayed visible after consent");
             var errorText = ((TextBlock)updateWindow.FindName("ErrorText")).Text;
-            if (!string.Equals(errorText, UpdateTexts.WrongPackage, StringComparison.Ordinal))
+            if (!string.Equals(errorText, UpdateTexts.WrongPackage + "\n" + UpdateTexts.VpnUpdateWarning, StringComparison.Ordinal))
                 throw new Exception("card-cached: unexpected stop after cached install: " + errorText);
             if (updateWindow.OwnedWindows.OfType<Window>().Count(w => w.IsVisible && w.Title == title) != 0)
                 throw new Exception("card-cached: a second confirmation dialog is open");
@@ -727,7 +727,7 @@ internal static class UpdateDialogUiTests
             if (handler.ArtifactCalls != 0)
                 throw new Exception("manual-cached: cached install issued an artifact HTTP request: " + handler.ArtifactUris);
             var errorText = ((TextBlock)uw.FindName("ErrorText")).Text;
-            if (!string.Equals(errorText, UpdateTexts.WrongPackage, StringComparison.Ordinal))
+            if (!string.Equals(errorText, UpdateTexts.WrongPackage + "\n" + UpdateTexts.VpnUpdateWarning, StringComparison.Ordinal))
                 throw new Exception("manual-cached: unexpected stop: " + errorText);
             if (!uw.IsVisible) throw new Exception("manual-cached: update window disappeared");
             if (uw.OwnedWindows.OfType<Window>().Count(w => w.IsVisible && w.Title == title) != 0)
@@ -853,7 +853,7 @@ internal static class UpdateDialogUiTests
             if (uw.OwnedWindows.OfType<Window>().Any(w => w.IsVisible && w.Title == title))
                 throw new Exception("cache-lost-accept: a further confirmation dialog is open after the download");
             var errorText = ((TextBlock)uw.FindName("ErrorText")).Text;
-            if (!string.Equals(errorText, UpdateTexts.WrongPackage, StringComparison.Ordinal))
+            if (!string.Equals(errorText, UpdateTexts.WrongPackage + "\n" + UpdateTexts.VpnUpdateWarning, StringComparison.Ordinal))
                 throw new Exception("cache-lost-accept: unexpected stop after the download: " + errorText);
             if (!uw.InstallButton.IsVisible) throw new Exception("cache-lost-accept: install action not restored");
             if (!UpdatePackageCache.IsUsable(candidate, options))
@@ -1239,7 +1239,7 @@ internal static class UpdateDialogUiTests
             if (!retry.IsVisible) throw new Exception("retry-during-probe: RetryButton is not visible after the failure");
             if (!install.IsVisible) throw new Exception("retry-during-probe: InstallButton is not visible after the failure");
             var errorBefore = ((TextBlock)uw.FindName("ErrorText")).Text;
-            if (errorBefore != UpdateTexts.WrongPackage)
+            if (errorBefore != UpdateTexts.WrongPackage + "\n" + UpdateTexts.VpnUpdateWarning)
                 throw new Exception("retry-during-probe: unexpected failure state: " + errorBefore);
             var manifestCalls = handler.ManifestCalls;
 
