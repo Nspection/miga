@@ -25,6 +25,7 @@ namespace MIGA_Agent.Views
         private bool closing;
         private bool restartRequired;
         private bool offersServiceRestart;
+        private string? transientRetryMessage;
         private bool operationHeld;
         private bool installFlowActive;
         private bool revalidatingForInstall;
@@ -253,7 +254,7 @@ namespace MIGA_Agent.Views
             {
                 UpdateLog.Info($"retained attempt offered for retry: exit={marker!.InstallerExitCode} " +
                                $"outcome={marker.Outcome} package_sha256={marker.PackageSha256}");
-                ShowFailure(UpdateMarkerStore.RetryText(marker), retryAvailable: true);
+                ShowFailure(UpdateMarkerStore.RetryText(marker), retainedAttempt: true);
                 return;
             }
             // A completed 3010 install is not retryable, but the pending reboot must stay
@@ -1228,7 +1229,9 @@ namespace MIGA_Agent.Views
             restartRequired = rebootRequired;
             FinishInstallFailure(selected,
                 result.Failure?.UserText ?? UpdateTexts.InstallFailed(coordinator.Installed.ReleaseVersion),
-                retryAvailable: !rebootRequired);
+                retryAvailable: !rebootRequired,
+                retainedAttempt: UpdateMarkerStore.OffersRetry(UpdateMarkerStore.Read(coordinator.Options),
+                    coordinator.Installed.ReleaseVersion));
         }
 
         private Task AbortWaitingInstallAsync(InstallLaunchResult result) =>
@@ -1250,7 +1253,8 @@ namespace MIGA_Agent.Views
         /// verified manifest/package, no repeated download) and «Открыть журнал». It is used
         /// for every early installer exit (1602/1618/1603/1625/…) and for pre-install failures.
         /// </summary>
-        private void FinishInstallFailure(UpdateCandidate selected, string? message, bool retryAvailable = true)
+        private void FinishInstallFailure(UpdateCandidate selected, string? message, bool retryAvailable = true,
+            bool retainedAttempt = false)
         {
             installing = false;
             Progress.IsIndeterminate = false;
@@ -1275,13 +1279,15 @@ namespace MIGA_Agent.Views
             InstallButton.IsEnabled = true;
             DetailsButton.IsEnabled = true;
             SetCheckEnabled(true);
-            if (!string.IsNullOrEmpty(message)) ShowFailure(message, retryAvailable);
+            if (!string.IsNullOrEmpty(message)) ShowFailure(message, retryAvailable, retainedAttempt: retainedAttempt);
         }
 
-        private void ShowFailure(string message, bool retryAvailable = true, bool serviceRestartAvailable = false)
+        private void ShowFailure(string message, bool retryAvailable = true, bool serviceRestartAvailable = false,
+            bool retainedAttempt = false)
         {
             StatusText.Text = "";
             ErrorText.Text = retryAvailable ? message + "\n" + UpdateTexts.VpnUpdateWarning : message;
+            transientRetryMessage = retryAvailable && !retainedAttempt ? message : null;
             offersServiceRestart = serviceRestartAvailable;
             var actionText = serviceRestartAvailable ? UpdateTexts.RestartServiceButton : "Повторить обновление";
             RetryButton.Content = actionText;
@@ -1297,6 +1303,7 @@ namespace MIGA_Agent.Views
         {
             ErrorCard.Visibility = Visibility.Collapsed;
             ErrorText.Text = "";
+            transientRetryMessage = null;
             offersServiceRestart = false;
         }
 
@@ -1322,6 +1329,7 @@ namespace MIGA_Agent.Views
         /// </summary>
         private async void RetryButton_Click(object sender, RoutedEventArgs e)
         {
+            if (!RetryButton.IsVisible || !RetryButton.IsEnabled) return;
             if (offersServiceRestart)
             {
                 await RestartUpdateServiceAsync();
@@ -1343,6 +1351,7 @@ namespace MIGA_Agent.Views
             {
                 ClearOffer();
                 var retained = UpdateMarkerStore.Read(coordinator.Options);
+                var retryMessage = transientRetryMessage;
                 RetryButton.IsEnabled = false;
                 OpenLogButton.IsEnabled = false;
                 SetCheckEnabled(false);
@@ -1382,9 +1391,14 @@ namespace MIGA_Agent.Views
                         FinishRetry(null, UpdateTexts.OfferChanged);
                         return;
                     }
-                    var cached = retained?.PackageSha256 is { Length: 64 } hash &&
+                    var latestAttempt = UpdateMarkerStore.Read(coordinator.Options);
+                    var cached = UpdateMarkerStore.OffersRetry(retained, coordinator.Installed.ReleaseVersion) &&
+                                 UpdateMarkerStore.OffersRetry(latestAttempt, coordinator.Installed.ReleaseVersion) &&
+                                 retained!.StartedAt == latestAttempt!.StartedAt &&
+                                 retained.PackageSha256 is { Length: 64 } hash &&
+                                 string.Equals(hash, latestAttempt.PackageSha256, StringComparison.OrdinalIgnoreCase) &&
                                  string.Equals(hash, selected.Artifact.Sha256, StringComparison.OrdinalIgnoreCase) &&
-                                 retained.To == selected.Windows.ProductVersion;
+                                 retained.To == selected.Windows.ProductVersion && retained.To == latestAttempt.To;
                     if (!cached)
                     {
                         // A different offer requires the normal explicit confirmation.
@@ -1439,15 +1453,17 @@ namespace MIGA_Agent.Views
                 catch (OperationCanceledException)
                 {
                     package = null;
-                    if (windowClosed) return;
-                    RetryButton.IsEnabled = true;
-                    OpenLogButton.IsEnabled = true;
-                    SetCheckEnabled(true);
+                    if (windowClosed || closing) return;
                     InstallButton.IsEnabled = true;
                     Progress.IsIndeterminate = false;
                     Progress.Visibility = Visibility.Collapsed;
-                    StatusText.Text = UpdateTexts.RetryCancelled;
                     ClearOffer();
+                    if (retryMessage != null)
+                        ShowFailure(retryMessage);
+                    else
+                        RestoreRetainedAttempt();
+                    SetCheckEnabled(true);
+                    StatusText.Text = UpdateTexts.RetryCancelled;
                 }
                 catch (UpdateFailure failure)
                 {
@@ -1465,7 +1481,7 @@ namespace MIGA_Agent.Views
                 }
                 finally
                 {
-                    CancelDownloadButton.Visibility = Visibility.Collapsed;
+                    if (!windowClosed && !closing) CancelDownloadButton.Visibility = Visibility.Collapsed;
                     downloadCancellation?.Dispose();
                     downloadCancellation = null;
                     if (operationHeld)

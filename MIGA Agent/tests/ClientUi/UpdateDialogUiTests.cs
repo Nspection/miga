@@ -84,6 +84,9 @@ internal static class UpdateDialogUiTests
             await CancelledCloseKeepsLifetimeAsync(workDirectory, screenshotDirectory, model, Say);
             await RetryDuringProbeRefusedAsync(workDirectory, screenshotDirectory, model, Say);
             await RetryContextChangeRefusedAsync(workDirectory, screenshotDirectory, model, Say);
+            await RetryCheckCancellationAsync(workDirectory, model, Say, changePreference: false);
+            await RetryCheckCancellationAsync(workDirectory, model, Say, changePreference: true);
+            await RetryCheckCancellationAsync(workDirectory, model, Say, changePreference: true, expireAttempt: true);
             await GitHubPreferenceCancellationAsync(workDirectory, model, Say);
         }
         finally
@@ -1389,6 +1392,112 @@ internal static class UpdateDialogUiTests
         Application.Current.Windows.OfType<Window>()
             .Any(w => w.IsVisible && string.Equals(w.Title, title, StringComparison.Ordinal));
 
+    private static async Task RetryCheckCancellationAsync(string workDirectory, MainViewModel model,
+        Action<string> say, bool changePreference, bool expireAttempt = false)
+    {
+        var scenario = expireAttempt ? "expired-marker" : changePreference ? "github" : "button";
+        using var authority = new DialogAuthority();
+        var options = NewOptions(Path.Combine(workDirectory, "retry-check-cancel-" + scenario), authority);
+        var marker = new UpdateMarker
+        {
+            From = "1.4.9",
+            To = "1.4.11",
+            // The newly checked offer carries a different package and needs explicit consent.
+            PackageSha256 = new string('f', 64),
+            InstallerExitCode = 1602,
+            Outcome = UpdateOutcomes.Cancelled
+        };
+        UpdateMarkerStore.Write(options, marker);
+        using var site = new HeldManifestHandler(authority.Manifest);
+        using var github = new HeldManifestHandler(authority.Manifest, serveGitHubCatalog: true);
+        var store = new FileUpdateStateStore(options, hardenAcl: false, useDpapi: false, useRegistry: false);
+        using var coordinator = new UpdateCoordinator(options, store, site,
+            new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false),
+            new UpdateLastCheckStore(Path.Combine(options.UpdatesRoot, "last-check.json")), gitHubHandler: github);
+        var window = await ShowUpdateWindowAsync(model, coordinator);
+        try
+        {
+            var retry = (Button)window.FindName("RetryButton");
+            var openLog = (Button)window.FindName("OpenLogButton");
+            var cancel = (Button)window.FindName("CancelDownloadButton");
+            var install = (Button)window.FindName("InstallButton");
+            var check = (Button)window.FindName("CheckButton");
+            var preference = (CheckBox)window.FindName("GitHubPreference");
+            var error = (TextBlock)window.FindName("ErrorText");
+            var status = (TextBlock)window.FindName("StatusText");
+            var originalError = error.Text;
+            if (!window.ErrorCard.IsVisible || !retry.IsVisible || !openLog.IsVisible)
+                throw new Exception(scenario + ": missing retained attempt before retry");
+
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var timeout = TimeSpan.FromSeconds(5);
+            await site.Entered[0].Task.WaitAsync(timeout);
+            if (!cancel.IsVisible || retry.IsVisible || openLog.IsVisible || install.IsVisible || check.IsEnabled)
+                throw new Exception(scenario + ": retry check did not own the commands");
+
+            if (expireAttempt)
+            {
+                marker.StartedAt = DateTimeOffset.UtcNow.AddDays(-8);
+                UpdateMarkerStore.Write(options, marker);
+            }
+            if (changePreference)
+            {
+                preference.IsChecked = true;
+                preference.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            else
+            {
+                cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            site.Release[0].TrySetResult();
+            await WaitUntilAsync(window.Dispatcher,
+                () => !window.IsInstallFlowActive && !coordinator.IsInstallOperationInProgress, 10,
+                scenario + ": cancelled retry did not release the install operation");
+            await Drain(window.Dispatcher);
+            if (!window.IsVisible || coordinator.CheckGate.IsBusy || !check.IsEnabled || install.IsVisible ||
+                cancel.IsVisible || coordinator.CurrentOffer != null || status.Text != UpdateTexts.RetryCancelled)
+                throw new Exception(scenario + ": cancel left stale offer or operation state");
+
+            if (expireAttempt)
+            {
+                if (window.ErrorCard.IsVisible || retry.IsVisible || openLog.IsVisible)
+                    throw new Exception(scenario + ": expired attempt was restored");
+                say("MIGA-57 R15: просроченная попытка после смены GitHub не восстановлена");
+                return;
+            }
+
+            if (!window.ErrorCard.IsVisible || !retry.IsVisible || !retry.IsEnabled || !openLog.IsVisible ||
+                !openLog.IsEnabled || error.Text != originalError)
+                throw new Exception(scenario + ": cancel did not restore retry and journal in the same window");
+
+            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var manifestHandler = changePreference ? github : site;
+            if (changePreference)
+            {
+                await github.Entered[0].Task.WaitAsync(timeout);
+                github.Release[0].TrySetResult();
+            }
+            await manifestHandler.Entered[1].Task.WaitAsync(timeout);
+            if (install.IsVisible || coordinator.CurrentOffer != null)
+                throw new Exception(scenario + ": retry restored an offer before the new manifest was verified");
+            manifestHandler.Release[1].TrySetResult();
+            await WaitUntilAsync(window.Dispatcher,
+                () => !window.IsInstallFlowActive && !coordinator.IsInstallOperationInProgress, 10,
+                scenario + ": fresh retry did not release the install operation");
+            var source = changePreference ? UpdateDeliverySource.GitHub : UpdateDeliverySource.Site;
+            if (coordinator.CurrentOffer?.Candidate.FoundAt != source || !install.IsVisible || !install.IsEnabled ||
+                window.ErrorCard.IsVisible || HasVisibleDialog(UpdateTexts.ConfirmTitle("1.4.11")) ||
+                manifestHandler.Entered[2].Task.IsCompleted || (changePreference && site.Entered[1].Task.IsCompleted))
+                throw new Exception(scenario + ": fresh retry did not leave the checked offer for explicit consent");
+            say("MIGA-57 R15 " + scenario + ": отмена вернула повтор и журнал, свежая проверка показала новое предложение");
+        }
+        finally
+        {
+            window.Close();
+            foreach (var release in site.Release.Concat(github.Release)) release.TrySetResult();
+        }
+    }
+
     /// <summary>
     /// Waits for the stale install-flow Task while pumping the dispatcher. An unexpected
     /// confirmation dialog is closed and reported as a failure; a Faulted task rethrows.
@@ -1732,7 +1841,7 @@ internal static class UpdateDialogUiTests
 
     private sealed record DialogState(Window Dialog, Button Cancel, Button Accept, string Text);
 
-    private sealed class HeldManifestHandler(byte[] manifest) : HttpMessageHandler
+    private sealed class HeldManifestHandler(byte[] manifest, bool serveGitHubCatalog = false) : HttpMessageHandler
     {
         private int count;
         public TaskCompletionSource[] Entered { get; } = NewSignals();
@@ -1748,7 +1857,17 @@ internal static class UpdateDialogUiTests
             var index = Interlocked.Increment(ref count) - 1;
             Entered[index].TrySetResult();
             await Release[index].Task.ConfigureAwait(false);
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) };
+            HttpContent content = serveGitHubCatalog && request.RequestUri?.Host == "api.github.com"
+                ? new StringContent($$"""
+                    [{"id":1,"tag_name":"v1.4.11","draft":false,"prerelease":true,
+                      "url":"https://api.github.com/repos/{{GitHubUpdates.Repository}}/releases/1",
+                      "html_url":"https://github.com/{{GitHubUpdates.Repository}}/releases/tag/v1.4.11",
+                      "assets":[{"id":2,"name":"manifest.json",
+                        "url":"https://api.github.com/repos/{{GitHubUpdates.Repository}}/releases/assets/2",
+                        "browser_download_url":"https://github.com/{{GitHubUpdates.Repository}}/releases/download/v1.4.11/manifest.json"}]}]
+                    """)
+                : new ByteArrayContent(manifest);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
         }
     }
 
