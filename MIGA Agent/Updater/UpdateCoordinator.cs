@@ -512,10 +512,13 @@ namespace MIGA_Agent.Updater
                     {
                         if (!IsCurrent(installed, generation) || token.IsCancellationRequested)
                             return new UpdateCheckResult(UpdateCheckStatus.Busy, installed, null, null);
-                        var siteUnavailable = failure.WireCode is "UPD_SOURCE_UNREACHABLE" or "UPD_NO_MANIFEST";
                         var details = summary == "GitHub: проверка доверия не пройдена." ? summary :
-                            SourceLines(summary, siteUnavailable ? "Выбранный сайт: недоступен." :
-                                "Выбранный сайт: проверка не пройдена.");
+                            SourceLines(summary, failure.WireCode switch
+                            {
+                                "UPD_NO_MANIFEST" => "",
+                                "UPD_SOURCE_UNREACHABLE" => "Выбранный сайт: недоступен.",
+                                _ => "Выбранный сайт: проверка не пройдена."
+                            });
                         UpdateLog.Warn($"check failed {failure.WireCode}: {failure.Message}");
                         return CompleteCheck(installed, source, UpdateCheckStatus.Failed, null, failure, details);
                     }
@@ -667,6 +670,16 @@ namespace MIGA_Agent.Updater
             if (string.Equals(last.Outcome, UpdateLastCheck.OutcomeCancelled, StringComparison.Ordinal))
                 return UpdateTexts.SourceCheckCancelled;
             var text = last.IsSourceBusy(CurrentSource) ? UpdateTexts.SourceBusy : last.UserText ?? UpdateTexts.ForWireCode(last.WireCode);
+            if (last.WireCode == "UPD_NO_MANIFEST")
+            {
+                // Older records appended the same misleading line to every missing-manifest result.
+                const string unavailable = "Выбранный сайт: недоступен.";
+                var summary = last.SourceSummary ?? "";
+                if (summary == unavailable) summary = "";
+                else if (summary.EndsWith("\n" + unavailable, StringComparison.Ordinal))
+                    summary = summary[..^(unavailable.Length + 1)];
+                return SourceLines(text, summary);
+            }
             var details = last.SourceSummary ?? UpdateTexts.SourceNotChanged;
             if (details == "GitHub: недоступен.\nВыбранный сайт: недоступен.")
                 return SourceLines("Не удалось проверить обновления.", details);

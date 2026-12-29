@@ -357,7 +357,7 @@ internal fun UpdateSection(
                             } else if (state.errorCode == UpdateCodes.CANCELLED) {
                                 Text("Установка отменена. MIGA работает в прежней версии ${state.installedVersionName}.",
                                     style = MaterialTheme.typography.bodyMedium)
-                            } else {
+                            } else if (state.failurePhase != UpdateFailurePhase.CHECK || state.errorCode != UpdateCodes.NO_MANIFEST) {
                                 Text(UpdateTexts.error(state.errorCode.orEmpty(), state.release), style = MaterialTheme.typography.bodyMedium)
                             }
                             if (state.failurePhase == UpdateFailurePhase.CHECK) {

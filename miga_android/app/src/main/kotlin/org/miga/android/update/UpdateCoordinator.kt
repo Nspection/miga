@@ -182,6 +182,7 @@ internal data class UpdateUiState(
     val checkId: Long = 0,
     /** True when the current check was started by the user ("Проверить сейчас"). */
     val manualCheck: Boolean = false,
+    val manualCheckCancelled: Boolean = false,
     /** A verified signed manifest is still in memory for the local-APK fallback. */
     val fallbackManifestAvailable: Boolean = false,
     val busy: Boolean = false,
@@ -569,7 +570,7 @@ internal class UpdateCoordinator(
     suspend fun readStoredState(): StoredUpdateState =
         withContext(Dispatchers.IO) { stateStore.readState(UpdateDefaults.CHANNEL) }
 
-    suspend fun sourceAndLastCheck(): Pair<UpdateSource, UpdateLastCheckRecord?>? = checks.serialized {
+    suspend fun sourceAndCheckHistory(): Pair<UpdateSource, UpdateCheckHistory>? = checks.serialized {
         val source = try {
             effectiveSource().also { currentSource = it }
         } catch (error: CancellationException) {
@@ -578,21 +579,18 @@ internal class UpdateCoordinator(
             Log.w(TAG, "update source could not be read", error)
             return@serialized null
         }
-        val record = withContext(Dispatchers.IO) {
+        val history = withContext(Dispatchers.IO) {
             try {
-                sourceStore.lastCheck()?.takeIf { it.revision == source.revision }
-                    ?.forSource(source.origin, sourceStore.selection())
+                sourceStore.checkHistory(source)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 Log.w(TAG, "last update check could not be read", error)
-                null
+                UpdateCheckHistory()
             }
         }
-        source to record
+        source to history
     }
-
-    suspend fun lastCheckRecord(): UpdateLastCheckRecord? = sourceAndLastCheck()?.second
 
     /** Explicit user choice; only a fully successful preflight may call this. */
     suspend fun saveSiteSource(origin: String): SourceSaveResult =
@@ -670,7 +668,7 @@ internal class UpdateCoordinator(
             it.copy(stage = UpdateStage.IDLE, busy = false, release = null, releaseDate = 0,
                 artifactReady = false, downloaded = 0, total = 0, errorCode = null, details = null,
                 checkOrigin = null, checkedAt = 0, sourceBusy = false, failurePhase = null,
-                foundDelivery = null, downloadedDelivery = null, checkingDelivery = null,
+                foundDelivery = null, downloadedDelivery = null, checkingDelivery = null, manualCheckCancelled = false,
                 sourceStatus = if (interrupted) listOf("Проверка или загрузка отменена после смены источника.")
                     else emptyList(),
                 transferStatus = null, partialCheck = false, githubWindowLimited = false,
@@ -712,8 +710,9 @@ internal class UpdateCoordinator(
     }
 
     suspend fun lastCheckWasBusy(): Boolean {
-        val (source, record) = sourceAndLastCheck() ?: return false
-        return record?.isSourceBusy(source.origin) == true
+        if (mutable.value.manualCheckCancelled) return false
+        val (source, history) = sourceAndCheckHistory() ?: return false
+        return !history.cancelled && history.completed?.isSourceBusy(source.origin) == true
     }
 
     private val initialization: Job = scope.launch {
@@ -797,9 +796,21 @@ internal class UpdateCoordinator(
     fun cancelCheck(checkId: Long) {
         val active = job ?: return
         val cancelled = checks.cancelManual(active, mutable.value, checkId) ?: return
+        val source = currentSource
         // An already due background check would otherwise restart the cancelled operation.
         automaticCheckAfter = SystemClock.elapsedRealtime() + UpdateCheckSchedule.INTERVAL_SECONDS * 1000L
         invalidateInstall()
+        scope.launch {
+            checks.serialized {
+                try {
+                    sourceStore.recordManualCancellation(source)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w(TAG, "manual check cancellation could not be saved", error)
+                }
+            }
+        }
         publish { cancelled }
     }
 
@@ -819,7 +830,7 @@ internal class UpdateCoordinator(
         publish {
             it.copy(stage = UpdateStage.CHECKING, busy = true, errorCode = null, details = null,
                 sourceBusy = false, checkOrigin = selected?.origin, failurePhase = null, successVersionName = null,
-                checkId = it.checkId + 1, manualCheck = manual, checkingDelivery = null,
+                checkId = it.checkId + 1, manualCheck = manual, manualCheckCancelled = false, checkingDelivery = null,
                 sourceStatus = emptyList(), transferStatus = null, partialCheck = false, githubWindowLimited = false)
         }
         job = checks.create(scope) {
@@ -932,11 +943,8 @@ internal class UpdateCoordinator(
         } catch (exception: UpdateException) {
             return checks.serialized {
                 if (generation != sourceGeneration) return@serialized UpdateCheckOutcome.CANCELLED
-                if (exception.code !in setOf(UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM)) {
-                    val label = if (delivery == UpdateDelivery.GITHUB) "GitHub" else "Выбранный сайт"
-                    val outcome = if (exception.code in setOf(UpdateCodes.SOURCE_UNREACHABLE, UpdateCodes.NO_MANIFEST))
-                        "недоступен" else "проверка доверия не пройдена"
-                    publish { it.copy(sourceStatus = it.sourceStatus + "$label: $outcome.") }
+                checkFailureSourceStatus(delivery, exception.code)?.let { status ->
+                    publish { it.copy(sourceStatus = it.sourceStatus + status) }
                 }
                 handleCheckFailure(exception, origin)
                 if (mutable.value.stage == UpdateStage.NO_UPDATE && mutable.value.partialCheck)
@@ -2079,6 +2087,18 @@ internal suspend fun persistSource(
     return SourceSaveResult(actual, saved = matches(actual), attempted = true)
 }
 
+internal fun checkFailureSourceStatus(delivery: UpdateDelivery?, code: String): String? =
+    when (code) {
+        // A missing site manifest is explained once by the source panel.
+        UpdateCodes.DOWNGRADE, UpdateCodes.PLATFORM, UpdateCodes.NO_MANIFEST -> null
+        else -> {
+            val label = if (delivery == UpdateDelivery.GITHUB) "GitHub" else "Выбранный сайт"
+            val outcome = if (code == UpdateCodes.SOURCE_UNREACHABLE)
+                "недоступен" else "проверка доверия не пройдена"
+            "$label: $outcome."
+        }
+    }
+
 /** Serializes source selection with check results while allowing a superseded fetch to drain. */
 internal class UpdateCheckFlight {
     private val lock = Mutex()
@@ -2092,7 +2112,7 @@ internal class UpdateCheckFlight {
         active = null
         job.cancel()
         return state.copy(stage = UpdateStage.IDLE, busy = false, manualCheck = false,
-            checkingDelivery = null, checkOrigin = null, sourceStatus = listOf(UpdateSourceTexts.CANCELLED),
+            manualCheckCancelled = true, checkingDelivery = null, checkOrigin = null, sourceStatus = emptyList(),
             release = null, releaseDate = 0, artifactReady = false, downloaded = 0, total = 0,
             foundDelivery = null, downloadedDelivery = null, partialCheck = false, githubWindowLimited = false)
     }

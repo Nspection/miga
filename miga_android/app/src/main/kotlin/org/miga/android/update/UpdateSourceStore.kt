@@ -313,6 +313,8 @@ internal class UpdateSourceStore(
         val CHECK_ORIGIN = stringPreferencesKey("checked_origin")
         val CHECK_REVISION = longPreferencesKey("checked_policy_revision")
         val CHECK_BUSY_ORIGIN = stringPreferencesKey("checked_busy_origin")
+        val CANCELLED_ORIGIN = stringPreferencesKey("cancelled_origin")
+        val CANCELLED_REVISION = longPreferencesKey("cancelled_policy_revision")
     }
 
     suspend fun selection(): UpdateSourceChoice? = selection(sources.data.first())
@@ -412,6 +414,8 @@ internal class UpdateSourceStore(
         revision: Long = 0, versionCode: Long? = null,
     ) {
         checks.edit { preferences ->
+            preferences.remove(Keys.CANCELLED_ORIGIN)
+            preferences.remove(Keys.CANCELLED_REVISION)
             preferences[Keys.CHECK_AT] = checkedAt.toString()
             preferences[Keys.CHECK_OUTCOME] = outcome
             preferences[Keys.CHECK_REVISION] = revision
@@ -426,8 +430,23 @@ internal class UpdateSourceStore(
         }
     }
 
-    suspend fun lastCheck(): UpdateLastCheckRecord? {
+    suspend fun recordManualCancellation(source: UpdateSource) {
+        checks.edit { preferences ->
+            preferences[Keys.CANCELLED_ORIGIN] = source.origin
+            preferences[Keys.CANCELLED_REVISION] = source.revision
+        }
+    }
+
+    suspend fun checkHistory(source: UpdateSource): UpdateCheckHistory {
         val preferences = checks.data.first()
+        val completed = completedCheck(preferences)?.takeIf { it.revision == source.revision }
+            ?.forSource(source.origin, selection())
+        val cancelled = preferences[Keys.CANCELLED_REVISION] == source.revision &&
+            preferences[Keys.CANCELLED_ORIGIN]?.let { UpdateOrigin.sameOrigin(it, source.origin) } == true
+        return UpdateCheckHistory(completed, cancelled)
+    }
+
+    private fun completedCheck(preferences: Preferences): UpdateLastCheckRecord? {
         val checkedAt = preferences[Keys.CHECK_AT] ?: return null
         val instant = runCatching { Instant.parse(checkedAt) }.getOrNull() ?: return null
         return UpdateLastCheckRecord(instant, preferences[Keys.CHECK_OUTCOME].orEmpty(),
@@ -435,6 +454,11 @@ internal class UpdateSourceStore(
             preferences[Keys.CHECK_ORIGIN], preferences[Keys.CHECK_REVISION] ?: 0, preferences[Keys.CHECK_VERSION_CODE])
     }
 }
+
+internal data class UpdateCheckHistory(
+    val completed: UpdateLastCheckRecord? = null,
+    val cancelled: Boolean = false,
+)
 
 internal data class UpdateLastCheckRecord(
     val checkedAt: Instant,

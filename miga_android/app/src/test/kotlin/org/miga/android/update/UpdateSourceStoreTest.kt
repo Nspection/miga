@@ -15,6 +15,20 @@ import java.time.Instant
  * DataStore persistence itself is covered by the runtime acceptance plan (AVD, Q1).
  */
 class UpdateSourceStoreTest {
+    @Test fun missingManifestHasOneExplanationAndKeepsGitHubFallbackStatus() {
+        val missing = UpdateLastCheckRecord(Instant.EPOCH, UpdateLastCheckRecord.OUTCOME_FAILED,
+            UpdateCodes.NO_MANIFEST, null)
+        for (summary in listOf(emptyList(), listOf("GitHub: недоступен."))) {
+            val details = summary + listOfNotNull(checkFailureSourceStatus(UpdateDelivery.SITE, UpdateCodes.NO_MANIFEST)) +
+                lastResultText(missing)
+            assertEquals(summary + UpdateSourceTexts.NO_MANIFEST, details)
+        }
+        assertEquals("Выбранный сайт: недоступен.",
+            checkFailureSourceStatus(UpdateDelivery.SITE, UpdateCodes.SOURCE_UNREACHABLE))
+        assertEquals("Выбранный сайт: проверка доверия не пройдена.",
+            checkFailureSourceStatus(UpdateDelivery.SITE, UpdateCodes.TLS))
+    }
+
     @Test fun acceptedOfferIsRenderedAsInstalledWithoutChangingCheckHistory() {
         val checkedAt = Instant.parse("2026-12-12T00:00:00Z")
         val history = UpdateLastCheckRecord(checkedAt, UpdateLastCheckRecord.OUTCOME_AVAILABLE,

@@ -63,7 +63,7 @@ internal fun UpdateSourcePanel(
     onOpenChange: () -> Unit,
 ) {
     var source by remember { mutableStateOf<UpdateSource?>(null) }
-    var lastCheck by remember { mutableStateOf<UpdateLastCheckRecord?>(null) }
+    var history by remember { mutableStateOf(UpdateCheckHistory()) }
     var confirmReset by remember { mutableStateOf(false) }
     var resetting by remember { mutableStateOf(false) }
     var savingGitHub by remember { mutableStateOf(false) }
@@ -71,14 +71,14 @@ internal fun UpdateSourcePanel(
     val scope = rememberCoroutineScope()
 
     suspend fun reload() {
-        val snapshot = coordinator.sourceAndLastCheck()
+        val snapshot = coordinator.sourceAndCheckHistory()
         source = snapshot?.first
-        lastCheck = snapshot?.second
+        history = snapshot?.second ?: UpdateCheckHistory()
         readFailed = snapshot == null
     }
     // Re-read the source and the last result when entering and after each check.
     val state by coordinator.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.stage, state.checkOrigin) { reload() }
+    LaunchedEffect(state.stage, state.checkId, state.checkOrigin) { reload() }
 
     val current = source
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -135,18 +135,21 @@ internal fun UpdateSourcePanel(
         }
         val sourceMatches = current != null &&
             (state.checkOrigin?.let { UpdateOrigin.sameOrigin(it, current.origin) } != false)
-        val displayedCheck = lastCheck.takeIf { sourceMatches }
+        val displayedCheck = history.completed.takeIf { sourceMatches }
         Text(lastCheckText(displayedCheck), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         val checkFailure = state.stage == UpdateStage.FAILED && state.failurePhase == UpdateFailurePhase.CHECK &&
             current != null && state.checkOrigin?.let { UpdateOrigin.sameOrigin(it, current.origin) } == true
+        val cancelled = state.manualCheckCancelled || (sourceMatches && history.cancelled && !checkFailure)
         val resultText = when {
+            cancelled -> UpdateSourceTexts.CANCELLED
+            checkFailure && state.errorCode == UpdateCodes.NO_MANIFEST -> UpdateSourceTexts.NO_MANIFEST
             (checkFailure && state.sourceBusy) ||
                 (current != null && displayedCheck?.isSourceBusy(current.origin) == true) -> UpdateSourceTexts.SOURCE_BUSY
             checkFailure && state.errorCode in manifestSignatureCodes -> UpdateSourceTexts.CHECK_SIGNATURE
             else -> lastResultText(displayedCheck, state.installedVersionName, state.installedVersionCode)
         }
-        val failed = checkFailure || displayedCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED
+        val failed = !cancelled && (checkFailure || displayedCheck?.outcome == UpdateLastCheckRecord.OUTCOME_FAILED)
         Text(resultText, style = MaterialTheme.typography.bodyMedium,
             color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
         if (failed) {
@@ -532,15 +535,24 @@ private fun inlineValidationError(value: String): String? =
  */
 @Composable
 internal fun UpdatesSettingsRow(coordinator: UpdateCoordinator, onOpen: () -> Unit) {
-    var lastCheck by remember { mutableStateOf<UpdateLastCheckRecord?>(null) }
+    var history by remember { mutableStateOf(UpdateCheckHistory()) }
     val state by coordinator.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.stage) {
-        lastCheck = runCatching { coordinator.lastCheckRecord() }.getOrNull()
+    LaunchedEffect(state.stage, state.checkId, state.checkOrigin) {
+        history = coordinator.sourceAndCheckHistory()?.second ?: UpdateCheckHistory()
     }
-    val record = lastCheck
-    val available = record?.isOfferAvailable(state.installedVersionName, state.installedVersionCode) == true
+    val (detail, available) = updatesSettingsStatus(state, history)
+    VariantRow("Обновления", detail, symbol = if (available) "●" else null, onClick = onOpen)
+}
+
+internal fun updatesSettingsStatus(state: UpdateUiState, history: UpdateCheckHistory): Pair<String, Boolean> {
+    val record = history.completed
+    val cancelled = state.manualCheckCancelled || history.cancelled ||
+        record?.outcome == UpdateLastCheckRecord.OUTCOME_CANCELLED
+    val available = state.stage != UpdateStage.CHECKING && !cancelled &&
+        record?.isOfferAvailable(state.installedVersionName, state.installedVersionCode) == true
     val detail = when {
         state.stage == UpdateStage.CHECKING -> "Проверяем обновления…"
+        cancelled -> UpdateSourceTexts.CANCELLED
         record == null -> "Проверка ещё не выполнялась"
         record.outcome in setOf(UpdateLastCheckRecord.OUTCOME_AVAILABLE, UpdateLastCheckRecord.OUTCOME_PARTIAL,
             UpdateLastCheckRecord.OUTCOME_GITHUB_WINDOW) ->
@@ -549,5 +561,5 @@ internal fun UpdatesSettingsRow(coordinator: UpdateCoordinator, onOpen: () -> Un
         record.outcome == UpdateLastCheckRecord.OUTCOME_FAILED -> "Проверка не удалась · источник не изменён"
         else -> lastCheckText(record).replace("Проверено", "Обновлений нет · проверено")
     }
-    VariantRow("Обновления", detail, symbol = if (available) "●" else null, onClick = onOpen)
+    return detail to available
 }

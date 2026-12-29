@@ -217,6 +217,40 @@ internal static partial class UpdaterTests
             Check(result.Status == UpdateCheckStatus.Partial && denied.Requests.Count == 1 && noNewer.Requests.Count == 1,
                 "rate-limited GitHub and current site have a partial result");
         }
+
+        const string websiteUnavailable = "Выбранный сайт: недоступен.";
+        foreach (var preferGitHub in new[] { false, true })
+        {
+            foreach (var status in new[] { HttpStatusCode.NotFound, HttpStatusCode.Gone, HttpStatusCode.OK,
+                         HttpStatusCode.ServiceUnavailable })
+            {
+                var preferences = new InMemoryUpdateSourceStore(seedOrigin: "https://owner.example.org");
+                var github = new ProbeHandler((_, _) => Status(HttpStatusCode.Forbidden));
+                var site = new ProbeHandler((_, _) => status == HttpStatusCode.OK ? Ok([]) : Status(status));
+                using var client = Create(github, site, preferences);
+                if (preferGitHub) client.SaveGitHubPreference(true);
+                var result = await client.CheckAsync(default);
+                Check(result.Status == UpdateCheckStatus.Failed && github.Requests.Count == (preferGitHub ? 1 : 0),
+                    "the selected site failure keeps the requested GitHub policy");
+                var expected = UpdateTexts.NoManifest + (preferGitHub ? "\nGitHub: недоступен." : "");
+                if (status == HttpStatusCode.ServiceUnavailable)
+                {
+                    Check(result.Failure?.WireCode == "UPD_SOURCE_UNREACHABLE" &&
+                          client.LastCheck?.IsSourceBusy(client.CurrentSource) == true &&
+                          client.LastResultText().Contains(websiteUnavailable, StringComparison.Ordinal),
+                        "an actual HTTP 503 retains the unavailable source and busy status");
+                    continue;
+                }
+                Check(result.Failure?.WireCode == "UPD_NO_MANIFEST" && client.LastResultText() == expected,
+                    "404, 410 and empty responses explain the missing site data exactly once");
+                var last = client.LastCheck!;
+                UpdateLastCheckStore.Create(client.Options).Record(last with
+                {
+                    SourceSummary = preferGitHub ? "GitHub: недоступен.\n" + websiteUnavailable : websiteUnavailable
+                });
+                Check(client.LastResultText() == expected, "old check records keep the corrected presentation");
+            }
+        }
         using (var client = Create(GitHub(), noNewer = new ProbeHandler((_, _) => Ok(newer)), installed: "1.3.36"))
         {
             var result = await client.CheckAsync(default);

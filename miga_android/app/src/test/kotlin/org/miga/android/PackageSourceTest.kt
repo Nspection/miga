@@ -25,6 +25,38 @@ class PackageSourceTest {
         }
     }
 
+    @Test fun manualCancellationSurvivesReopeningAndPreservesCompletedCheckHistory() = runBlocking {
+        val directory = folder.newFolder()
+        val checkedAt = java.time.Instant.parse("2026-12-12T00:00:00Z")
+        val installed = UpdateUiState(installedVersionName = "1.4.20", installedVersionCode = 51)
+        val available = UpdateLastCheckRecord(checkedAt, UpdateLastCheckRecord.OUTCOME_AVAILABLE,
+            null, "1.4.21", origin = owner, versionCode = 52)
+
+        withPackage(directory, owner) { store ->
+            val source = store.resolve()
+            store.recordManualCancellation(source)
+            assertEquals(UpdateCheckHistory(cancelled = true), store.checkHistory(source))
+            store.recordLastCheck(checkedAt, available.outcome, null, available.version,
+                source.origin, false, source.revision, available.versionCode)
+            assertEquals(UpdateCheckHistory(available), store.checkHistory(source))
+            store.recordManualCancellation(source)
+        }
+        withPackage(directory, owner) { store ->
+            val source = store.resolve()
+            val reopened = store.checkHistory(source)
+            assertEquals(UpdateCheckHistory(available, cancelled = true), reopened)
+            assertEquals(UpdateSourceTexts.CANCELLED to false, updatesSettingsStatus(installed, reopened))
+            assertFalse(store.checkHistory(source.copy(origin = manual)).cancelled)
+            assertFalse(store.checkHistory(source.copy(revision = source.revision + 1)).cancelled)
+            store.recordLastCheck(checkedAt.plusSeconds(60), available.outcome, null, "1.4.22",
+                source.origin, false, source.revision, 53)
+        }
+        withPackage(directory, owner) { store ->
+            val retried = store.checkHistory(store.resolve())
+            assertEquals("Доступна версия 1.4.22" to true, updatesSettingsStatus(installed, retried))
+        }
+    }
+
     @Test fun fullAndLightKeepTheirDefaultsAfterSharedUpgrade() = runBlocking {
         for (full in listOf(true, false)) {
             val directory = folder.newFolder()

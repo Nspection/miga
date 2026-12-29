@@ -25,14 +25,21 @@ class UpdateCheckFlightTest {
             a.start()
             started.await()
             val checking = UpdateUiState(stage = UpdateStage.CHECKING, busy = true,
-                manualCheck = true, checkId = 1, checkingDelivery = delivery)
+                manualCheck = true, checkId = 1, checkingDelivery = delivery,
+                installedVersionName = "1.4.20", installedVersionCode = 51)
+            val previous = UpdateCheckHistory(UpdateLastCheckRecord(java.time.Instant.EPOCH,
+                UpdateLastCheckRecord.OUTCOME_AVAILABLE, null, "1.4.21", versionCode = 52))
+            assertEquals("Доступна версия 1.4.21" to true,
+                updatesSettingsStatus(checking.copy(stage = UpdateStage.AVAILABLE), previous))
+            assertEquals("Проверяем обновления…" to false, updatesSettingsStatus(checking, previous))
             assertNull(flight.cancelManual(a, checking.copy(manualCheck = false), checkId = 1))
             assertNull(flight.cancelManual(a, checking, checkId = 2))
             assertTrue(a.isActive)
 
             val cancelled = requireNotNull(flight.cancelManual(a, checking, checkId = 1))
             assertEquals(UpdateStage.IDLE, cancelled.stage)
-            assertEquals(listOf(UpdateSourceTexts.CANCELLED), cancelled.sourceStatus)
+            assertTrue(cancelled.manualCheckCancelled)
+            assertEquals(UpdateSourceTexts.CANCELLED to false, updatesSettingsStatus(cancelled, previous))
             assertFalse(cancelled.busy)
             assertFalse(flight.owns(a))
             val retry = flight.create(this) { flight.serialized { offers += "retry" } }
