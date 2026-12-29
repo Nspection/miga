@@ -1868,7 +1868,7 @@ internal static partial class UpdaterTests
         var indicatorOptions = fixture.Options(indicatorRoot, installedVersion: "1.3.36");
         var indicatorLastCheck = new UpdateLastCheckStore(Path.Combine(indicatorRoot, "last-check.json"));
         indicatorLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeAvailable, null, "1.3.36",
-            "https://vps.example.com", "qa"));
+            indicatorOptions.OfficialOrigin, indicatorOptions.Channel));
         var indicator = new UpdateCoordinator(indicatorOptions, fixture.Store(indicatorOptions),
             sourceStore: new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), lastCheck: indicatorLastCheck);
         {
@@ -1928,7 +1928,7 @@ internal static partial class UpdaterTests
         var priorityOptions = fixture.Options(priorityRoot, installedVersion: "1.3.36");
         var priorityLastCheck = new UpdateLastCheckStore(Path.Combine(priorityRoot, "last-check.json"));
         priorityLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeFailed, "UPD_FETCH",
-            null, "https://vps.example.com", "qa"));
+            null, priorityOptions.OfficialOrigin, priorityOptions.Channel));
         var priority = new UpdateCoordinator(priorityOptions, fixture.Store(priorityOptions),
             sourceStore: new InMemoryUpdateSourceStore(preferGitHubOnOfficial: false), lastCheck: priorityLastCheck);
         {
@@ -1947,7 +1947,7 @@ internal static partial class UpdaterTests
                 "D5: a completed install with a pending reboot is reachable and outranks the failed check");
             Check(!rebootEntry.UpdateAvailable, "D5: the reboot state has no «update available» dot");
             priorityLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeAvailable, null,
-                "1.3.37", "https://vps.example.com", "qa"));
+                "1.3.37", priorityOptions.OfficialOrigin, priorityOptions.Channel));
             var availableEntry = priority.EntryStatus();
             Check(availableEntry.Text == UpdateTexts.EntryAvailable("1.3.37") && availableEntry.UpdateAvailable,
                 "D5: an available version outranks the reboot state");
@@ -1956,7 +1956,7 @@ internal static partial class UpdaterTests
             cleared.RebootRequired = false;
             UpdateMarkerStore.Write(priorityOptions, cleared);
             priorityLastCheck.Record(new UpdateLastCheck(Now, UpdateLastCheck.OutcomeUpToDate, null,
-                "1.3.36", "https://vps.example.com", "qa"));
+                "1.3.36", priorityOptions.OfficialOrigin, priorityOptions.Channel));
             Check(priority.EntryStatus().Text.StartsWith("Обновлений нет", StringComparison.Ordinal),
                 "D5: after the reboot flag clears the entry falls back to the last check");
         }
