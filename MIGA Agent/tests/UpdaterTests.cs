@@ -425,6 +425,8 @@ internal static partial class UpdaterTests
             if (string.IsNullOrWhiteSpace(text))
                 throw new InvalidOperationException("Missing Russian description for " + reason);
         }
+        fixture.Equal("Windows занята другой установкой. Установка не начата. Дождитесь завершения другой установки и повторите обновление.",
+            ElevatedUpdate.DescribeFailure(ElevatedFailureReason.InstallerBusy), "elevated MSI 1618 retry instruction");
         var uacBlock = UpdateBlockInfo.UacCancelled("1.4.15", "1.4.16");
         if (uacBlock.WireCode != "uac-cancel" || !uacBlock.LogSummary.Contains("code=uac-cancel", StringComparison.Ordinal))
             throw new InvalidOperationException("UpdateBlockInfo summary formatting mismatch");

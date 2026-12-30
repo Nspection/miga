@@ -247,7 +247,7 @@ while ([DateTime]::UtcNow -lt $limit) {
         ElevatedFailureReason.RestartRequired => UpdateTexts.RebootRequired,
         ElevatedFailureReason.TunnelStateUnavailable => UpdateTexts.WaitForTunnelBeforeInstall,
         ElevatedFailureReason.TunnelStateChanged => UpdateTexts.TunnelChangedBeforeInstall,
-        ElevatedFailureReason.InstallerBusy => UpdateTexts.Busy,
+        ElevatedFailureReason.InstallerBusy => "Windows занята другой установкой. Установка не начата. Дождитесь завершения другой установки и повторите обновление.",
         ElevatedFailureReason.InstallerHandshakeTimedOut => UpdateTexts.InstallerHandshakeTimeout,
         ElevatedFailureReason.PreviousInstallerRunning => UpdateTexts.PreviousInstallerRunning,
         _ => string.IsNullOrWhiteSpace(detail)
