@@ -768,13 +768,11 @@ bool NetworkRuntime::Impl::SendDirectWithSyntheticProof(const uint8_t* bytes, si
     const SocketTuple& tuple, uint32_t translated, const AsyncTunnelSender::Timing* timing) {
     auto original = tuple;
     if (!address.Outbound) original.remoteIp = translated;
-    if (!translated || !syntheticUdp.Tracks(original, address.Outbound ? translated : tuple.remoteIp))
-        return packetIo.SendDirect(bytes, size, address, timing);
+    const auto proof = translated ? syntheticUdp.Proof(original, address.Outbound ? translated : tuple.remoteIp) : 0;
+    if (!proof) return packetIo.SendDirect(bytes, size, address, timing);
     return packetIo.ReinjectObserved(bytes, size, &address, 1,
-        [this, tuple, translated, outbound = address.Outbound](bool success) {
-            if (!success) return;
-            if (outbound) syntheticUdp.Sent(tuple, translated);
-            else syntheticUdp.Replied(tuple, translated);
+        [this, original, proof, outbound = address.Outbound](bool success) {
+            if (success) syntheticUdp.Confirm(original, proof, outbound);
         }, timing, true);
 }
 

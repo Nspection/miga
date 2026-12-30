@@ -2957,7 +2957,69 @@ struct NetworkRuntimeTests {
 #include "WinpkIoTests.inl"
 #include "WinpkPppTests.inl"
 
+namespace miga::runtime {
+struct SyntheticUdpContinuationTestAccess {
+    static void CapacityAndProof() {
+        Logger logger;
+        SyntheticDnsResolver resolver(&logger);
+        WinDivertApi api;
+        SyntheticUdpContinuation continuation(api, resolver, &logger);
+        continuation.healthy_.store(true);
+        using Candidate = SyntheticUdpContinuation::Candidate;
+        constexpr auto capacity = SyntheticUdpContinuation::CandidateCapacity;
+        static_assert(capacity > SyntheticUdpContinuation::ActiveBridgeCapacity);
+        static_assert(SyntheticUdpContinuation::BridgeCapacity > SyntheticUdpContinuation::ActiveBridgeCapacity);
+        const auto now = Clock::now();
+        const auto make = [&](size_t i, bool proven) {
+            Candidate candidate{};
+            candidate.tuple = {17, 0xc000023f, static_cast<uint16_t>(31000 + i), 0xc612ea2e, 51820};
+            candidate.peer = 0xc000023e;
+            candidate.proof = i + 1;
+            candidate.created = now - std::chrono::seconds(capacity - i);
+            auto owner = std::make_shared<SocketRecord>();
+            owner->activity = std::make_shared<SocketActivity>();
+            candidate.owner = std::move(owner);
+            if (proven) candidate.sent = candidate.replied = candidate.created;
+            return candidate;
+        };
+        for (size_t i = 0; i < capacity; ++i) continuation.KeepCandidate(make(i, i != capacity - 1));
+        assert(continuation.candidates_.size() == capacity);
+        const auto evicted = make(capacity - 1, false);
+        const auto selected = make(capacity, true);
+        continuation.KeepCandidate(selected);
+        assert(continuation.candidates_.size() == capacity);
+        assert(!continuation.Proof(evicted.tuple, evicted.peer));
+        assert(continuation.Proof(make(0, true).tuple, selected.peer) == 1);
+        assert(continuation.HandoffCandidates(now).front()->proof == selected.proof);
+
+        auto& closed = continuation.candidates_.at(FlowKey::From(make(1, true).tuple));
+        closed.owner->activity->closed.store(7);
+        auto& cutoff = continuation.candidates_.at(FlowKey::From(make(2, true).tuple));
+        cutoff.owner->activity->cutoff.store(8);
+        auto& idle = continuation.candidates_.at(FlowKey::From(make(3, true).tuple));
+        idle.created = idle.sent = idle.replied = now - std::chrono::minutes(21);
+        continuation.PruneCandidates(now);
+        assert(continuation.candidates_.size() == capacity - 3);
+
+        auto reused = evicted;
+        reused.proof = 700;
+        continuation.KeepCandidate(reused);
+        assert(continuation.Proof(reused.tuple, reused.peer) == reused.proof);
+        continuation.Confirm(reused.tuple, evicted.proof, true);
+        continuation.Confirm(reused.tuple, reused.proof, false);
+        assert(continuation.HandoffCandidates(Clock::now()).front()->proof == selected.proof);
+        continuation.Confirm(reused.tuple, reused.proof, true);
+        assert(continuation.HandoffCandidates(Clock::now()).front()->proof == reused.proof);
+        auto& ambiguous = continuation.candidates_.at(FlowKey::From(reused.tuple));
+        ambiguous.ambiguous = true;
+        assert(!continuation.Proof(reused.tuple, reused.peer));
+        assert(continuation.HandoffCandidates(Clock::now()).front()->proof == selected.proof);
+    }
+};
+}
+
 static void SyntheticUdpContinuationTests() {
+    miga::runtime::SyntheticUdpContinuationTestAccess::CapacityAndProof();
     using Continuation = miga::runtime::SyntheticUdpContinuation;
     assert(WinDivertHelperCompileFilter(Continuation::PoolFilter, WINDIVERT_LAYER_NETWORK, nullptr, 0, nullptr, nullptr));
     std::array<uint8_t, 28> fragment{};

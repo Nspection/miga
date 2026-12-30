@@ -17,9 +17,8 @@ public:
     bool Open() const { return enabled_.load(); }
     bool Ready() const { return healthy_.load(); }
     void Track(const Packet& packet, const RouteDecision& decision, const Configuration& config);
-    bool Tracks(const SocketTuple& tuple, uint32_t peer);
-    void Sent(const SocketTuple& tuple, uint32_t peer);
-    void Replied(const SocketTuple& wire, uint32_t fake);
+    uint64_t Proof(const SocketTuple& tuple, uint32_t peer);
+    void Confirm(const SocketTuple& tuple, uint64_t proof, bool outbound);
     void Handoff(const std::string& revision);
     void CheckRevision(const std::string& revision, bool eligible);
     void Revoke();
@@ -33,9 +32,32 @@ public:
         uint32_t peer, uint32_t pid, uint64_t endpoint, int64_t observed);
 
 private:
-    struct Candidate;
+    friend struct SyntheticUdpContinuationTestAccess;
+    static constexpr size_t CandidateCapacity = 64;
+    static constexpr size_t ActiveBridgeCapacity = 8;
+    static constexpr size_t BridgeCapacity = ActiveBridgeCapacity * 2; // Includes closing wire tuples in quarantine.
+    struct Candidate {
+        SocketTuple tuple;
+        uint32_t peer, index, subIndex;
+        Bind bind;
+        OwnerRecord owner;
+        TunnelRouteCache::SyntheticUdpPaths paths;
+        uint64_t dnsVersion, proof;
+        Clock::time_point created, sent{}, replied{};
+        bool ambiguous = false;
+
+        Clock::time_point LastActivity() const { return (std::max)({created, sent, replied}); }
+        Clock::time_point LastExchange() const { return (std::min)(sent, replied); }
+        bool Closed() const {
+            const auto& activity = *owner->activity;
+            return !activity.present.load() || activity.closed.load() || activity.cutoff.load();
+        }
+    };
     struct Bridge;
     void Protect();
+    void PruneCandidates(Clock::time_point now);
+    void KeepCandidate(Candidate candidate);
+    std::vector<const Candidate*> HandoffCandidates(Clock::time_point now) const;
 
     const WinDivertApi& api_;
     SyntheticDnsResolver& dns_;
@@ -45,7 +67,10 @@ private:
     HANDLE stop_ = nullptr, poolReady_ = nullptr, pool_ = INVALID_HANDLE_VALUE;
     std::thread poolThread_;
     std::mutex mutex_;
-    std::vector<Candidate> candidates_;
+    std::unordered_map<FlowKey, Candidate, FlowKeyHash> candidates_;
+    std::vector<uint64_t> ownerTable_;
+    Clock::time_point nextPrune_{};
+    uint64_t nextProof_ = 0;
     std::vector<std::unique_ptr<Bridge>> bridges_;
     std::string revision_;
 };

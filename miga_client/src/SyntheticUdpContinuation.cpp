@@ -1,41 +1,36 @@
 #include "SyntheticUdpContinuation.h"
+#include <tuple>
 
 namespace miga::runtime {
 namespace {
-constexpr size_t Capacity = 8;
 constexpr auto IdleTime = std::chrono::minutes(20);
 constexpr auto ReplyQuarantine = std::chrono::seconds(30);
 
-class UdpTable {
-public:
-    std::optional<SyntheticUdpContinuation::Bind> Find(const SocketTuple& tuple) {
-        constexpr ULONG MaximumBytes = 4 * 1024 * 1024;
-        for (int attempt = 0; attempt < 3; ++attempt) {
-            ULONG bytes = static_cast<ULONG>(buffer_.size() * sizeof(buffer_.front()));
-            const auto error = GetExtendedUdpTable(buffer_.data(), &bytes, FALSE, AF_INET, UDP_TABLE_OWNER_MODULE, 0);
-            if (error == ERROR_INSUFFICIENT_BUFFER && bytes <= MaximumBytes) {
-                buffer_.resize((bytes + sizeof(buffer_.front()) - 1) / sizeof(buffer_.front()));
-                continue;
-            }
-            if (error != NO_ERROR || bytes < offsetof(MIB_UDPTABLE_OWNER_MODULE, table)) return {};
-            const auto* table = reinterpret_cast<const MIB_UDPTABLE_OWNER_MODULE*>(buffer_.data());
-            if (table->dwNumEntries > (bytes - offsetof(MIB_UDPTABLE_OWNER_MODULE, table)) / sizeof(table->table[0])) return {};
-            std::optional<SyntheticUdpContinuation::Bind> match;
-            for (DWORD i = 0; i < table->dwNumEntries; ++i) {
-                const auto& row = table->table[i];
-                const auto local = ntohl(row.dwLocalAddr);
-                if (ntohs(static_cast<uint16_t>(row.dwLocalPort)) != tuple.localPort || (local && local != tuple.localIp)) continue;
-                if (match || !row.dwOwningPid || !row.liCreateTimestamp.QuadPart) return {};
-                match = SyntheticUdpContinuation::Bind{local, row.dwOwningPid, row.liCreateTimestamp.QuadPart};
-            }
-            return match;
+std::optional<SyntheticUdpContinuation::Bind> FindBind(const SocketTuple& tuple, std::vector<uint64_t>& buffer) {
+    constexpr ULONG MaximumBytes = 4 * 1024 * 1024;
+    if (buffer.empty()) buffer.resize(512);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        ULONG bytes = static_cast<ULONG>(buffer.size() * sizeof(buffer.front()));
+        const auto error = GetExtendedUdpTable(buffer.data(), &bytes, FALSE, AF_INET, UDP_TABLE_OWNER_MODULE, 0);
+        if (error == ERROR_INSUFFICIENT_BUFFER && bytes <= MaximumBytes) {
+            buffer.resize((bytes + sizeof(buffer.front()) - 1) / sizeof(buffer.front()));
+            continue;
         }
-        return {};
+        if (error != NO_ERROR || bytes < offsetof(MIB_UDPTABLE_OWNER_MODULE, table)) return {};
+        const auto* table = reinterpret_cast<const MIB_UDPTABLE_OWNER_MODULE*>(buffer.data());
+        if (table->dwNumEntries > (bytes - offsetof(MIB_UDPTABLE_OWNER_MODULE, table)) / sizeof(table->table[0])) return {};
+        std::optional<SyntheticUdpContinuation::Bind> match;
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const auto& row = table->table[i];
+            const auto local = ntohl(row.dwLocalAddr);
+            if (ntohs(static_cast<uint16_t>(row.dwLocalPort)) != tuple.localPort || (local && local != tuple.localIp)) continue;
+            if (match || !row.dwOwningPid || !row.liCreateTimestamp.QuadPart) return {};
+            match = SyntheticUdpContinuation::Bind{local, row.dwOwningPid, row.liCreateTimestamp.QuadPart};
+        }
+        return match;
     }
-
-private:
-    std::vector<uint64_t> buffer_ = std::vector<uint64_t>(512);
-};
+    return {};
+}
 
 std::string AddressText(uint32_t ip) {
     return std::to_string(ip >> 24) + "." + std::to_string((ip >> 16) & 255) + "." +
@@ -95,9 +90,9 @@ bool NativePath(uint32_t remote, uint32_t local, uint32_t index) {
 bool BoundBeforePacket(int64_t created, int64_t captured) {
     LARGE_INTEGER frequency{}, now{};
     FILETIME timestamp{};
+    GetSystemTimePreciseAsFileTime(&timestamp);
     if (captured <= 0 || !QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&now) || now.QuadPart < captured)
         return false;
-    GetSystemTimePreciseAsFileTime(&timestamp);
     const auto age = now.QuadPart - captured;
     const auto wall = (uint64_t{timestamp.dwHighDateTime} << 32) | timestamp.dwLowDateTime;
     constexpr uint64_t TicksPerSecond = 10'000'000;
@@ -106,17 +101,6 @@ bool BoundBeforePacket(int64_t created, int64_t captured) {
     return created > 0 && maxAge < wall && static_cast<uint64_t>(created) <= wall - maxAge;
 }
 }
-
-struct SyntheticUdpContinuation::Candidate {
-    SocketTuple tuple;
-    uint32_t peer, index, subIndex;
-    Bind bind;
-    OwnerRecord owner;
-    TunnelRouteCache::SyntheticUdpPaths paths;
-    uint64_t dnsVersion;
-    Clock::time_point last = Clock::now();
-    bool sent = false, replied = false, ambiguous = false;
-};
 
 struct SyntheticUdpContinuation::Bridge {
     SyntheticUdpContinuation& parent;
@@ -128,10 +112,12 @@ struct SyntheticUdpContinuation::Bridge {
     std::atomic<bool> finished{false};
     bool revoked = false;
     Clock::time_point retired{};
-    UdpTable table;
+    Clock::time_point lastActivity;
+    std::vector<uint64_t> ownerTable;
     TunnelRouteCache::Route fakeRoute, peerRoute;
 
-    Bridge(SyntheticUdpContinuation& parent, const Candidate& candidate) : parent(parent), candidate(candidate) {}
+    Bridge(SyntheticUdpContinuation& parent, const Candidate& candidate)
+        : parent(parent), candidate(candidate), lastActivity(candidate.LastActivity()) {}
     ~Bridge() {
         if (stop) SetEvent(stop);
         if (worker.joinable()) worker.join();
@@ -148,10 +134,15 @@ struct SyntheticUdpContinuation::Bridge {
             " local_port=" + std::to_string(candidate.tuple.localPort));
     }
 
+    bool Active() {
+        std::lock_guard lock(submission);
+        return !revoked;
+    }
+
     bool Validate() {
         const auto& tuple = candidate.tuple;
-        if (!parent.Ready() || Clock::now() - candidate.last >= IdleTime ||
-            !candidate.owner->owner->process->isAlive() || table.Find(tuple) != candidate.bind) return false;
+        if (!parent.Ready() || Clock::now() - lastActivity >= IdleTime ||
+            !candidate.owner->owner->process->isAlive() || FindBind(tuple, ownerTable) != candidate.bind) return false;
         const auto paths = parent.routes_.SyntheticUdpRoute(tuple.remoteIp, candidate.peer);
         if (!paths || paths->fake != candidate.paths.fake || paths->peer != candidate.paths.peer) return false;
         const auto changes = parent.routes_.ChangesSince(candidate.paths.revision);
@@ -215,7 +206,7 @@ struct SyntheticUdpContinuation::Bridge {
         Write32(bytes + (address.Outbound ? 16 : 12), address.Outbound ? candidate.peer : candidate.tuple.remoteIp);
         // Inject below both the narrow reader and the ordinary runtime, including after 129.
         if (WinDivertHelperCalcChecksums(bytes, size, &address, 0) && Send(parent.pool_, bytes, size, address))
-            candidate.last = Clock::now();
+            lastActivity = Clock::now();
         else Revoke("send");
     }
 
@@ -243,7 +234,7 @@ struct SyntheticUdpContinuation::Bridge {
                     }
                     progress = true;
                 }
-                if (Clock::now() - candidate.last >= IdleTime) Revoke("idle");
+                if (Clock::now() - lastActivity >= IdleTime) Revoke("idle");
             }
             if (revoked && Clock::now() - retired >= ReplyQuarantine) break;
             lock.unlock();
@@ -327,11 +318,10 @@ void SyntheticUdpContinuation::Protect() {
                 (bytes[0] & 15) < 5 || size_t(bytes[0] & 15) * 4 > read.size || Read16(bytes.data() + 2) != read.size) continue;
             const auto& address = read.addresses[0];
             const auto remote = Read32(bytes.data() + 16);
-            if (!address.Outbound || !SyntheticDnsStore::CanIssue(remote) || dns_.HistoryUnknown() || dns_.Issued(remote) ||
-                routes_.FakeIpRoute(remote) != true) continue;
+            if (!address.Outbound || !SyntheticDnsStore::CanIssue(remote) || dns_.HistoryUnknown() || dns_.Issued(remote)) continue;
             const auto revision = routes_.Revision();
             if (NativePath(remote, Read32(bytes.data() + 12), address.Network.IfIdx) && routes_.Revision() == revision &&
-                routes_.FakeIpRoute(remote) == true && !dns_.Issued(remote)) Send(pool_, bytes.data(), read.size, address);
+                !dns_.Issued(remote)) Send(pool_, bytes.data(), read.size, address);
         }
     } catch (...) {}
     healthy_.store(false);
@@ -371,19 +361,23 @@ void SyntheticUdpContinuation::Track(const Packet& packet, const RouteDecision& 
         (decision.route.policyAddress && (config.BlocksStatic(decision.route.policyAddress) || config.Static(decision.route.policyAddress)))) return;
     const auto now = Clock::now();
     std::lock_guard lock(mutex_);
-    std::erase_if(candidates_, [&](const Candidate& candidate) { return now - candidate.last >= IdleTime; });
-    for (auto& candidate : candidates_) {
+    if (now >= nextPrune_ || candidates_.size() >= CandidateCapacity) PruneCandidates(now);
+    const auto key = FlowKey::From(tuple);
+    if (auto existing = candidates_.find(key); existing != candidates_.end()) {
+        auto& candidate = existing->second;
+        if (candidate.peer != peer || candidate.owner->owner->endpointId != owner->owner->endpointId ||
+            candidate.owner->activity != owner->activity) candidate.ambiguous = true;
+        return;
+    }
+    for (auto& [original, candidate] : candidates_) {
         if (candidate.tuple.localIp != tuple.localIp || candidate.tuple.localPort != tuple.localPort ||
             candidate.tuple.remotePort != tuple.remotePort) continue;
-        if ((candidate.peer == peer || Exact(candidate.tuple, tuple)) &&
-            (!Exact(candidate.tuple, tuple) || candidate.peer != peer ||
-                candidate.owner->owner->endpointId != owner->owner->endpointId || candidate.owner->activity != owner->activity))
+        if (candidate.peer == peer) {
             candidate.ambiguous = true;
-        if (candidate.peer == peer || Exact(candidate.tuple, tuple)) return;
+            return;
+        }
     }
-    if (candidates_.size() >= Capacity) return;
-    UdpTable table;
-    const auto bind = table.Find(tuple);
+    const auto bind = FindBind(tuple, ownerTable_);
     const auto paths = routes_.SyntheticUdpRoute(tuple.remoteIp, peer);
     if (!bind || bind->pid != owner->owner->process->pid || !BoundBeforePacket(bind->created, packet.address.Timestamp) ||
         !paths || paths->fake.interfaceIndex != packet.address.Network.IfIdx) {
@@ -394,53 +388,82 @@ void SyntheticUdpContinuation::Track(const Packet& packet, const RouteDecision& 
         });
         return;
     }
-    candidates_.push_back({tuple, peer, packet.address.Network.IfIdx, packet.address.Network.SubIfIdx,
-        *bind, owner, *paths, routes_.RefreshDnsPolicyVersion()});
+    KeepCandidate({tuple, peer, packet.address.Network.IfIdx, packet.address.Network.SubIfIdx,
+        *bind, owner, *paths, routes_.RefreshDnsPolicyVersion(), ++nextProof_, now});
 }
 
-bool SyntheticUdpContinuation::Tracks(const SocketTuple& tuple, uint32_t peer) {
-    if (!Ready() || tuple.ipv6 || tuple.protocol != 17) return false;
-    std::lock_guard lock(mutex_);
-    return std::ranges::any_of(candidates_, [&](const Candidate& candidate) {
-        return !candidate.ambiguous && candidate.peer == peer && Exact(candidate.tuple, tuple);
+void SyntheticUdpContinuation::PruneCandidates(Clock::time_point now) {
+    std::erase_if(candidates_, [&](const auto& entry) {
+        const auto& candidate = entry.second;
+        return candidate.Closed() || now - candidate.LastActivity() >= IdleTime;
     });
+    nextPrune_ = now + std::chrono::seconds(1);
 }
 
-void SyntheticUdpContinuation::Sent(const SocketTuple& tuple, uint32_t peer) {
-    if (!Ready() || tuple.ipv6 || tuple.protocol != 17) return;
-    std::lock_guard lock(mutex_);
-    for (auto& candidate : candidates_) if (candidate.peer == peer && Exact(candidate.tuple, tuple)) {
-        candidate.sent = true;
-        candidate.last = Clock::now();
+void SyntheticUdpContinuation::KeepCandidate(Candidate candidate) {
+    if (candidates_.size() >= CandidateCapacity) {
+        const auto score = [](const auto& entry) {
+            const auto& pending = entry.second;
+            const auto exchange = pending.LastExchange();
+            const bool established = !pending.ambiguous && exchange != Clock::time_point{};
+            return std::tuple(established, established ? exchange : pending.LastActivity(), pending.proof);
+        };
+        const auto oldest = std::ranges::min_element(candidates_, {}, score);
+        candidates_.erase(oldest);
     }
+    const auto key = FlowKey::From(candidate.tuple);
+    candidates_.emplace(key, std::move(candidate));
 }
 
-void SyntheticUdpContinuation::Replied(const SocketTuple& wire, uint32_t fake) {
-    if (!Ready() || wire.ipv6 || wire.protocol != 17) return;
-    auto tuple = wire;
-    tuple.remoteIp = fake;
+uint64_t SyntheticUdpContinuation::Proof(const SocketTuple& tuple, uint32_t peer) {
+    if (!Ready() || tuple.ipv6 || tuple.protocol != 17) return 0;
     std::lock_guard lock(mutex_);
-    for (auto& candidate : candidates_) if (candidate.peer == wire.remoteIp && Exact(candidate.tuple, tuple)) {
-        candidate.replied = true;
-        candidate.last = Clock::now();
+    const auto found = candidates_.find(FlowKey::From(tuple));
+    if (found == candidates_.end()) return 0;
+    const auto& candidate = found->second;
+    return !candidate.ambiguous && candidate.peer == peer && !candidate.Closed() ? candidate.proof : 0;
+}
+
+void SyntheticUdpContinuation::Confirm(const SocketTuple& tuple, uint64_t proof, bool outbound) {
+    if (!Ready() || !proof) return;
+    std::lock_guard lock(mutex_);
+    const auto found = candidates_.find(FlowKey::From(tuple));
+    if (found == candidates_.end() || found->second.proof != proof || found->second.ambiguous || found->second.Closed()) return;
+    auto& candidate = found->second;
+    (outbound ? candidate.sent : candidate.replied) = Clock::now();
+}
+
+std::vector<const SyntheticUdpContinuation::Candidate*> SyntheticUdpContinuation::HandoffCandidates(Clock::time_point now) const {
+    std::vector<const Candidate*> eligible;
+    eligible.reserve(candidates_.size());
+    for (const auto& [original, candidate] : candidates_) {
+        const auto exchange = candidate.LastExchange();
+        if (!candidate.ambiguous && !candidate.Closed() && exchange != Clock::time_point{} && now - exchange < IdleTime)
+            eligible.push_back(&candidate);
     }
+    std::ranges::sort(eligible, std::greater{}, [](const Candidate* candidate) {
+        return std::tuple(candidate->LastExchange(), candidate->proof);
+    });
+    return eligible;
 }
 
 void SyntheticUdpContinuation::Handoff(const std::string& revision) {
     std::lock_guard lock(mutex_);
     std::erase_if(bridges_, [](const auto& bridge) { return bridge->finished.load(); });
-    if (Ready() && !revision.empty()) for (const auto& candidate : candidates_) {
-        if (bridges_.size() >= Capacity) break;
-        if (candidate.ambiguous || !candidate.sent || !candidate.replied || !candidate.owner->activity->present.load() ||
-            candidate.owner->activity->closed.load() || candidate.owner->activity->cutoff.load()) continue;
-        if (std::ranges::any_of(bridges_, [&](const auto& bridge) {
-            return bridge->candidate.tuple.localPort == candidate.tuple.localPort;
-        })) continue;
-        auto bridge = std::make_unique<Bridge>(*this, candidate);
-        if (bridge->Start()) {
-            logger_->log(LOGGER_LEVEL_DEBUG, "synthetic_udp_continuation_started local_port=" + std::to_string(candidate.tuple.localPort));
-            bridges_.push_back(std::move(bridge));
-        } else logger_->log(LOGGER_LEVEL_DEBUG, "synthetic_udp_continuation_unavailable local_port=" + std::to_string(candidate.tuple.localPort));
+    if (Ready() && !revision.empty()) {
+        auto active = static_cast<size_t>(std::ranges::count_if(bridges_, [](const auto& bridge) { return bridge->Active(); }));
+        for (const auto* candidate : HandoffCandidates(Clock::now())) {
+            if (active >= ActiveBridgeCapacity || bridges_.size() >= BridgeCapacity) break;
+            if (std::ranges::any_of(bridges_, [&](const auto& bridge) {
+                return bridge->candidate.tuple.localPort == candidate->tuple.localPort;
+            })) continue;
+            auto bridge = std::make_unique<Bridge>(*this, *candidate);
+            if (bridge->Start()) {
+                logger_->log(LOGGER_LEVEL_DEBUG, "synthetic_udp_continuation_started local_port=" + std::to_string(candidate->tuple.localPort));
+                bridges_.push_back(std::move(bridge));
+                ++active;
+            } else logger_->log(LOGGER_LEVEL_DEBUG, "synthetic_udp_continuation_unavailable local_port=" + std::to_string(candidate->tuple.localPort));
+        }
     }
     candidates_.clear();
     revision_ = revision;
