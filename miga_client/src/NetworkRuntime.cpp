@@ -766,10 +766,12 @@ void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
 }
 
 bool NetworkRuntime::Impl::SendDirectWithSyntheticProof(const uint8_t* bytes, size_t size, const PacketContext& address,
-    const SocketTuple& tuple, uint32_t translated, const AsyncTunnelSender::Timing* timing) {
+    const SocketTuple& tuple, uint32_t translated, const AsyncTunnelSender::Timing* timing,
+    uint64_t generation, const OwnerRecord& owner) {
     auto original = tuple;
     if (!address.Outbound) original.remoteIp = translated;
-    const auto proof = translated ? syntheticUdp.Proof(original, address.Outbound ? translated : tuple.remoteIp) : 0;
+    const auto proof = translated ? syntheticUdp.Proof(original, address.Outbound ? translated : tuple.remoteIp,
+        address.Timestamp, generation, owner) : 0;
     if (!proof) return packetIo.SendDirect(bytes, size, address, timing);
     return packetIo.ReinjectObserved(bytes, size, &address, 1,
         [this, original, proof, outbound = address.Outbound](bool success) {
@@ -1261,7 +1263,7 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
             Drop("older_flow_generation", "superseded_by_syn");
         }
         group.readyGeneration = flows.Lookup(first.view, first.address.Timestamp, Clock::now()).generation;
-        if (group.readyGeneration && !packetIo.UsingWinpk()) syntheticUdp.Track(first, decision, *config);
+        if (group.readyGeneration && !packetIo.UsingWinpk()) syntheticUdp.Track(first, decision, *config, group.readyGeneration);
         const auto& tuple = first.view.tuple;
         if (packetIo.ReaderCount() != 0 && !prepared && !config->fullRoutingServerId && group.readyGeneration &&
             tuple.protocol == 6 && !tuple.ipv6 && first.view.syn && first.view.tcp.flags == 2 &&
@@ -1304,7 +1306,7 @@ void NetworkRuntime::Impl::DrainReady() {
             if (result.action != FlowTable::Action::Send) {group.readyGeneration = 0; Request(key); break;}
             auto ready = Take(group);
             if (logger->isEnabled(LOGGER_LEVEL_WARNING)) ready.stages.Switch(PacketStages::Count, Clock::now());
-            Send(ready, result.route, false);
+            Send(ready, result.route, false, false, result.generation, result.owner);
         }
         if (group.packets.empty()) RemoveWaiting(key);
         else {
@@ -1419,7 +1421,8 @@ void NetworkRuntime::Impl::ResumeRoutes() {
     routeResumeAt = routeWaiting.empty() ? (Clock::time_point::max)() : routeWaiting.front().expires;
 }
 
-void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bool dirty, bool resumed) {
+void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bool dirty, bool resumed,
+    uint64_t generation, const OwnerRecord& owner) {
     if (packetIo.UsingWinpk() && !packetIo.winpk.ContextCurrent(packet.address)) {
         Drop("winpk_stale_packet_context");
         return;
@@ -1437,7 +1440,8 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
         const bool measure = packet.fromTunnel && logger->isEnabled(LOGGER_LEVEL_WARNING);
         if (measure) timing.stages.Switch(PacketStages::Sender, Clock::now());
         if (SendDirectWithSyntheticProof(bytes, packet.view.length, address, packet.view.tuple,
-            address.Outbound ? route.translatedIp : 0, measure ? &timing : nullptr) && address.Outbound && route.translatedIp)
+            address.Outbound ? route.translatedIp : 0, measure ? &timing : nullptr, generation, owner) &&
+            address.Outbound && route.translatedIp)
             flows.ConfirmSyntheticDirectPacket(packet.view, address, packet.view.tuple.remoteIp,
                 DirectFinPayload(bytes, packet.view));
         return;
@@ -2113,7 +2117,8 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, PacketContext address, const
                 auto sample = ackSamples.find(TcpIdentity(view.tuple));
                 if (sample != ackSamples.end() && sample->second.generation == result.generation) ++sample->second.hits;
             }
-            if (SendDirectWithSyntheticProof(bytes, view.length, address, view.tuple, result.route.translatedIp) && result.route.translatedIp)
+            if (SendDirectWithSyntheticProof(bytes, view.length, address, view.tuple, result.route.translatedIp, nullptr,
+                result.generation, result.owner) && result.route.translatedIp)
                 flows.ConfirmSyntheticDirectPacket(view, address, view.tuple.remoteIp, DirectFinPayload(bytes, view));
         } else SendCaptured(bytes, view, address, result.route, {capturedAt, waitedForRoute});
         return;

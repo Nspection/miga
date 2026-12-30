@@ -88,19 +88,6 @@ bool NativePath(uint32_t remote, uint32_t local, uint32_t index) {
         best.InterfaceIndex == index && bestSource.Ipv4.sin_addr.s_addr == source.Ipv4.sin_addr.s_addr;
 }
 
-bool BoundBeforePacket(int64_t created, int64_t captured) {
-    LARGE_INTEGER frequency{}, now{};
-    FILETIME timestamp{};
-    GetSystemTimePreciseAsFileTime(&timestamp);
-    if (captured <= 0 || !QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&now) || now.QuadPart < captured)
-        return false;
-    const auto age = now.QuadPart - captured;
-    const auto wall = (uint64_t{timestamp.dwHighDateTime} << 32) | timestamp.dwLowDateTime;
-    constexpr uint64_t TicksPerSecond = 10'000'000;
-    const auto maxAge = static_cast<uint64_t>(age / frequency.QuadPart) * TicksPerSecond +
-        static_cast<uint64_t>(age % frequency.QuadPart) * TicksPerSecond / frequency.QuadPart;
-    return created > 0 && maxAge < wall && static_cast<uint64_t>(created) <= wall - maxAge;
-}
 }
 
 struct SyntheticUdpContinuation::Bridge {
@@ -417,7 +404,7 @@ bool SyntheticUdpContinuation::Revokes(const WINDIVERT_ADDRESS& event, const Soc
         (socket.RemoteAddr[0] == peer && socket.RemotePort == tuple.remotePort);
 }
 
-void SyntheticUdpContinuation::Track(const Packet& packet, const RouteDecision& decision, const Configuration& config) {
+void SyntheticUdpContinuation::Track(const Packet& packet, const RouteDecision& decision, const Configuration& config, uint64_t generation) {
     const auto& tuple = packet.view.tuple;
     const auto peer = decision.route.translatedIp;
     const auto& name = decision.evidence.domain;
@@ -438,8 +425,7 @@ void SyntheticUdpContinuation::Track(const Packet& packet, const RouteDecision& 
     const auto key = FlowKey::From(tuple);
     if (auto existing = candidates_.find(key); existing != candidates_.end()) {
         auto& candidate = existing->second;
-        if (candidate.peer != peer || candidate.owner->owner->endpointId != owner->owner->endpointId ||
-            candidate.owner->activity != owner->activity) candidate.ambiguous = true;
+        if (candidate.peer != peer || !candidate.SameFlow(generation, owner)) candidate.ambiguous = true;
         return;
     }
     for (auto& [original, candidate] : candidates_) {
@@ -451,18 +437,21 @@ void SyntheticUdpContinuation::Track(const Packet& packet, const RouteDecision& 
         }
     }
     const auto bind = FindBind(tuple, ownerTable_);
+    LARGE_INTEGER observed{};
+    const bool timed = QueryPerformanceCounter(&observed) && packet.address.Timestamp > 0 && observed.QuadPart >= packet.address.Timestamp;
     const auto paths = routes_.SyntheticUdpRoute(tuple.remoteIp, peer);
-    if (!bind || bind->pid != owner->owner->process->pid || !BoundBeforePacket(bind->created, packet.address.Timestamp) ||
+    if (!bind || bind->pid != owner->owner->process->pid || !timed ||
         !paths || paths->fake.interfaceIndex != packet.address.Network.IfIdx) {
         logger_->logLazy(LOGGER_LEVEL_DEBUG, [&] {
             return "synthetic_udp_candidate_unavailable local_port=" + std::to_string(tuple.localPort) +
                 " bind=" + std::to_string(bind && bind->pid == owner->owner->process->pid) +
-                " path=" + std::to_string(paths && paths->fake.interfaceIndex == packet.address.Network.IfIdx);
+                " path=" + std::to_string(paths && paths->fake.interfaceIndex == packet.address.Network.IfIdx) +
+                " qpc=" + std::to_string(timed);
         });
         return;
     }
     KeepCandidate({tuple, peer, packet.address.Network.IfIdx, packet.address.Network.SubIfIdx,
-        *bind, owner, *paths, routes_.RefreshDnsPolicyVersion(), ++nextProof_, now});
+        *bind, owner, *paths, routes_.RefreshDnsPolicyVersion(), ++nextProof_, generation, observed.QuadPart, 0, now});
 }
 
 void SyntheticUdpContinuation::PruneCandidates(Clock::time_point now) {
@@ -488,20 +477,38 @@ void SyntheticUdpContinuation::KeepCandidate(Candidate candidate) {
     candidates_.emplace(key, std::move(candidate));
 }
 
-uint64_t SyntheticUdpContinuation::Proof(const SocketTuple& tuple, uint32_t peer) {
+uint64_t SyntheticUdpContinuation::Proof(const SocketTuple& tuple, uint32_t peer, int64_t packetQpc,
+    uint64_t generation, const OwnerRecord& owner) {
     if (!Ready() || tuple.ipv6 || tuple.protocol != 17) return 0;
     std::lock_guard lock(mutex_);
     const auto found = candidates_.find(FlowKey::From(tuple));
     if (found == candidates_.end()) return 0;
-    const auto& candidate = found->second;
-    return !candidate.ambiguous && candidate.peer == peer && !candidate.Closed() ? candidate.proof : 0;
+    auto& candidate = found->second;
+    if (candidate.ambiguous || candidate.peer != peer || candidate.Closed()) return 0;
+    if (generation && !candidate.SameFlow(generation, owner)) {
+        candidate.ambiguous = true;
+        return 0;
+    }
+    if (!candidate.verifiedOutboundQpc) {
+        // The FILETIME identifies the bind, but only QPC orders a packet against
+        // our observation of that bind. The first packet may already be queued.
+        if (!generation || packetQpc <= candidate.bindObservedQpc ||
+            !candidate.ConfirmWitness(packetQpc, FindBind(tuple, ownerTable_)) || candidate.Closed()) return 0;
+        logger_->logLazy(LOGGER_LEVEL_DEBUG, [&] {
+            return "synthetic_udp_candidate_confirmed local_port=" + std::to_string(tuple.localPort) +
+                " generation=" + std::to_string(generation) + " observed_qpc=" + std::to_string(candidate.bindObservedQpc) +
+                " packet_qpc=" + std::to_string(packetQpc);
+        });
+    }
+    return packetQpc >= candidate.verifiedOutboundQpc ? candidate.proof : 0;
 }
 
 void SyntheticUdpContinuation::Confirm(const SocketTuple& tuple, uint64_t proof, bool outbound) {
     if (!Ready() || !proof) return;
     std::lock_guard lock(mutex_);
     const auto found = candidates_.find(FlowKey::From(tuple));
-    if (found == candidates_.end() || found->second.proof != proof || found->second.ambiguous || found->second.Closed()) return;
+    if (found == candidates_.end() || found->second.proof != proof || !found->second.verifiedOutboundQpc ||
+        found->second.ambiguous || found->second.Closed()) return;
     auto& candidate = found->second;
     (outbound ? candidate.sent : candidate.replied) = Clock::now();
 }
@@ -511,7 +518,8 @@ std::vector<const SyntheticUdpContinuation::Candidate*> SyntheticUdpContinuation
     eligible.reserve(candidates_.size());
     for (const auto& [original, candidate] : candidates_) {
         const auto exchange = candidate.LastExchange();
-        if (!candidate.ambiguous && !candidate.Closed() && exchange != Clock::time_point{} && now - exchange < IdleTime)
+        if (!candidate.ambiguous && !candidate.Closed() && candidate.verifiedOutboundQpc &&
+            exchange != Clock::time_point{} && now - exchange < IdleTime)
             eligible.push_back(&candidate);
     }
     std::ranges::sort(eligible, std::greater{}, [](const Candidate* candidate) {

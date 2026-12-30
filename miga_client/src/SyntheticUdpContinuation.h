@@ -16,8 +16,9 @@ public:
     DWORD Stop();
     bool Open() const { return enabled_.load(); }
     bool Ready() const { return healthy_.load(); }
-    void Track(const Packet& packet, const RouteDecision& decision, const Configuration& config);
-    uint64_t Proof(const SocketTuple& tuple, uint32_t peer);
+    void Track(const Packet& packet, const RouteDecision& decision, const Configuration& config, uint64_t generation);
+    uint64_t Proof(const SocketTuple& tuple, uint32_t peer, int64_t packetQpc = 0,
+        uint64_t generation = 0, const OwnerRecord& owner = {});
     void Confirm(const SocketTuple& tuple, uint64_t proof, bool outbound);
     void Handoff(const std::string& revision);
     void CheckRevision(const std::string& revision, bool eligible);
@@ -42,7 +43,8 @@ private:
         Bind bind;
         OwnerRecord owner;
         TunnelRouteCache::SyntheticUdpPaths paths;
-        uint64_t dnsVersion, proof;
+        uint64_t dnsVersion, proof, generation;
+        int64_t bindObservedQpc = 0, verifiedOutboundQpc = 0;
         Clock::time_point created, sent{}, replied{};
         bool ambiguous = false;
 
@@ -51,6 +53,19 @@ private:
         bool Closed() const {
             const auto& activity = *owner->activity;
             return !activity.present.load() || activity.closed.load() || activity.cutoff.load();
+        }
+        bool SameFlow(uint64_t activeGeneration, const OwnerRecord& activeOwner) const {
+            return activeGeneration == generation && activeOwner && activeOwner->owner == owner->owner &&
+                activeOwner->activity == owner->activity;
+        }
+        bool ConfirmWitness(int64_t packetQpc, const std::optional<Bind>& current) {
+            if (!bindObservedQpc || packetQpc <= bindObservedQpc) return false;
+            if (current != bind) {
+                ambiguous = true;
+                return false;
+            }
+            verifiedOutboundQpc = packetQpc;
+            return true;
         }
     };
     struct Bridge;

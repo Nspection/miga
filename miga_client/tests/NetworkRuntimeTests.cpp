@@ -3060,8 +3060,13 @@ struct SyntheticUdpContinuationTestAccess {
             candidate.tuple = {17, 0xc000023f, static_cast<uint16_t>(31000 + i), 0xc612ea2e, 51820};
             candidate.peer = 0xc000023e;
             candidate.proof = i + 1;
-            candidate.created = now - std::chrono::seconds(capacity - i);
+            candidate.generation = 17;
+            candidate.bind = {0, 5356, 134431473144017393};
+            candidate.bindObservedQpc = 100;
+            candidate.verifiedOutboundQpc = 200;
+            candidate.created = now - std::chrono::seconds(static_cast<int64_t>(capacity) - static_cast<int64_t>(i));
             auto owner = std::make_shared<SocketRecord>();
+            owner->owner = std::make_shared<SocketOwner>();
             owner->activity = std::make_shared<SocketActivity>();
             candidate.owner = std::move(owner);
             if (proven) candidate.sent = candidate.replied = candidate.created;
@@ -3073,8 +3078,8 @@ struct SyntheticUdpContinuationTestAccess {
         const auto selected = make(capacity, true);
         continuation.KeepCandidate(selected);
         assert(continuation.candidates_.size() == capacity);
-        assert(!continuation.Proof(evicted.tuple, evicted.peer));
-        assert(continuation.Proof(make(0, true).tuple, selected.peer) == 1);
+        assert(!continuation.Proof(evicted.tuple, evicted.peer, 300));
+        assert(continuation.Proof(make(0, true).tuple, selected.peer, 300) == 1);
         assert(continuation.HandoffCandidates(now).front()->proof == selected.proof);
 
         auto& closed = continuation.candidates_.at(FlowKey::From(make(1, true).tuple));
@@ -3089,7 +3094,7 @@ struct SyntheticUdpContinuationTestAccess {
         auto reused = evicted;
         reused.proof = 700;
         continuation.KeepCandidate(reused);
-        assert(continuation.Proof(reused.tuple, reused.peer) == reused.proof);
+        assert(continuation.Proof(reused.tuple, reused.peer, 300) == reused.proof);
         continuation.Confirm(reused.tuple, evicted.proof, true);
         continuation.Confirm(reused.tuple, reused.proof, false);
         assert(continuation.HandoffCandidates(Clock::now()).front()->proof == selected.proof);
@@ -3097,14 +3102,49 @@ struct SyntheticUdpContinuationTestAccess {
         assert(continuation.HandoffCandidates(Clock::now()).front()->proof == reused.proof);
         auto& ambiguous = continuation.candidates_.at(FlowKey::From(reused.tuple));
         ambiguous.ambiguous = true;
-        assert(!continuation.Proof(reused.tuple, reused.peer));
+        assert(!continuation.Proof(reused.tuple, reused.peer, 300));
         assert(continuation.HandoffCandidates(Clock::now()).front()->proof == selected.proof);
         continuation.revision_ = "previous";
         continuation.CheckRevision("previous", true);
-        assert(continuation.Proof(selected.tuple, selected.peer) == selected.proof);
+        assert(continuation.Proof(selected.tuple, selected.peer, 300) == selected.proof);
         continuation.CheckRevision("updated", true);
-        assert(!continuation.Proof(selected.tuple, selected.peer));
+        assert(!continuation.Proof(selected.tuple, selected.peer, 300));
         assert(continuation.HandoffCandidates(Clock::now()).empty());
+
+        // Initial classification populated the bind, but its packet was captured
+        // before the observation. Disconnection here has nothing to transfer.
+        auto early = make(capacity + 1, false);
+        early.verifiedOutboundQpc = 0;
+        continuation.KeepCandidate(early);
+        assert(!continuation.Proof(early.tuple, early.peer, 99, early.generation, early.owner));
+        assert(!continuation.Proof(early.tuple, early.peer, 100, early.generation, early.owner));
+        assert(!continuation.Proof(early.tuple, early.peer, 101));
+        continuation.Confirm(early.tuple, early.proof, true);
+        assert(continuation.HandoffCandidates(Clock::now()).empty());
+        continuation.Handoff("before-proof");
+        assert(continuation.candidates_.empty());
+        assert(!continuation.Proof(early.tuple, early.peer, 120, early.generation, early.owner));
+
+        continuation.KeepCandidate(early);
+        auto& staged = continuation.candidates_.at(FlowKey::From(early.tuple));
+        assert(!staged.SameFlow(early.generation + 1, early.owner));
+        assert(!staged.SameFlow(early.generation, make(1, true).owner));
+
+        // A later packet lets both directions start contributing proof, even
+        // when the FILETIME epoch cannot be mapped onto packet timestamps.
+        assert(staged.ConfirmWitness(120, early.bind));
+        assert(!continuation.Proof(early.tuple, early.peer, 119));
+        assert(continuation.Proof(early.tuple, early.peer, 120, early.generation, early.owner) == early.proof);
+        continuation.Confirm(early.tuple, early.proof, true);
+        assert(continuation.HandoffCandidates(Clock::now()).empty());
+        continuation.Confirm(early.tuple, early.proof, false);
+        assert(continuation.HandoffCandidates(Clock::now()).front()->proof == early.proof);
+
+        auto closedAndReused = early;
+        auto replacementBind = early.bind;
+        ++replacementBind.created;
+        assert(!closedAndReused.ConfirmWitness(120, replacementBind));
+        assert(closedAndReused.ambiguous && !closedAndReused.verifiedOutboundQpc);
     }
 };
 }

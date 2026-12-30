@@ -145,7 +145,8 @@ struct NetworkRuntime::Impl {
     Clock::time_point nextDnsPoll{};
     void SendDns(const DnsClassifier::Output& item);
     bool SendDirectWithSyntheticProof(const uint8_t* bytes, size_t size, const PacketContext& address,
-        const SocketTuple& tuple, uint32_t translated, const AsyncTunnelSender::Timing* timing = nullptr);
+        const SocketTuple& tuple, uint32_t translated, const AsyncTunnelSender::Timing* timing = nullptr,
+        uint64_t generation = 0, const OwnerRecord& owner = {});
     void FlushDns(const std::shared_ptr<const Configuration>& current, SyntheticDnsResolver::Outputs output);
     void Worker(auto& mailbox, DWORD (Impl::*nextWait)() = nullptr) {
         HANDLE events[]{stop, mailbox.Event()};
@@ -184,7 +185,8 @@ struct NetworkRuntime::Impl {
         AsyncTunnelSender::Timing timing);
     void ExpireWaiting();
     void ResumeRoutes();
-    void Send(const Packet& packet, const FlowRoute& route, bool dirty, bool resumed = false);
+    void Send(const Packet& packet, const FlowRoute& route, bool dirty, bool resumed = false,
+        uint64_t generation = 0, const OwnerRecord& owner = {});
     bool Transmit(uint8_t* work, const PacketView& view, const PacketContext& address, const FlowRoute& route,
         bool dirty, const Server& server, const TunnelRouteCache::Route& ready, AsyncTunnelSender::Timing timing, bool registeredDns = false, bool* retryPending = nullptr);
     void SendCaptured(uint8_t* bytes, const PacketView& view, const PacketContext& address, const FlowRoute& route,
