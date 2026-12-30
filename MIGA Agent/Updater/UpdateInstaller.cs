@@ -630,9 +630,11 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        internal static bool PreviousInstallerStillRunning(UpdateOptions options)
+        internal static bool PreviousInstallerStillRunning(UpdateOptions options) =>
+            PreviousInstallerStillRunning(UpdateMarkerStore.Read(options));
+
+        internal static bool PreviousInstallerStillRunning(UpdateMarker? marker)
         {
-            var marker = UpdateMarkerStore.Read(options);
             if (marker?.PendingInstallerPid is not > 0) return false;
             try
             {

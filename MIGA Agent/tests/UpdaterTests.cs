@@ -1224,55 +1224,7 @@ internal static partial class UpdaterTests
         _ = rollbackProbe.Install(dummyPackage, probeCandidate, fixture.Installed(probeOptions));
         fixture.Equal(0, rollbackProbe.RestoreCount, "1603 before the handshake leaves the service untouched");
 
-        // P1: a live msiexec without the CA handshake means another installation holds the
-        // installer mutex. It must be reported as busy (not as a GUI timeout), the marker must
-        // survive with outcome=busy and the retry must be offered from it.
-        var busyRoot = fixture.NewRoot();
-        var busyOptions = fixture.Options(busyRoot, busyTimeout: TimeSpan.FromMilliseconds(600),
-            tunnelReadiness: expected => expected == true);
-        Directory.CreateDirectory(busyOptions.UpdatesRoot);
-        var busyPackagePath = Path.Combine(busyOptions.UpdatesRoot, "MIGA-1.3.36-x64.msi");
-        File.WriteAllText(busyPackagePath, "busy-package");
-        var busySize = new FileInfo(busyPackagePath).Length;
-        var busySha = InstalledRelease.HashFile(busyPackagePath)!;
-        var busyCandidate = fixture.Verify(fixture.Manifest(), busyOptions) with
-        {
-            Artifact = new UpdateArtifact("msi", "https://45.90.16.221/MIGA-1.3.36-x64.msi", busySize, busySha, null)
-        };
-        var busyPackage = new DownloadedPackage(busyPackagePath, "msi", "1.3.36", busySize, busySha);
-        using (var sleeper = Process.Start(new ProcessStartInfo
-               {
-                   FileName = "cmd.exe",
-                   Arguments = "/c ping -n 20 127.0.0.1 >nul",
-                   UseShellExecute = false,
-                   CreateNoWindow = true
-               }) ?? throw new Exception("busy helper did not start"))
-        {
-            UpdateInstaller.ProcessStartOverride = _ => sleeper;
-            try
-            {
-                var busyInstaller = new UpdateInstaller(busyOptions, new UpdatePreflight(busyOptions));
-                var busyResult = busyInstaller.Launch(busyPackage, busyCandidate,
-                    fixture.Installed(busyOptions), true, true);
-                fixture.Equal(InstallLaunchOutcome.Busy, busyResult.Outcome, "busy outcome");
-                fixture.Equal("UPD_INSTALL_BUSY", busyResult.Failure!.WireCode, "busy wire code");
-                var busyMarker = UpdateMarkerStore.Read(busyOptions);
-                if (busyMarker == null) throw new Exception("busy marker was deleted");
-                fixture.Equal(UpdateOutcomes.Busy, busyMarker.Outcome, "busy marker outcome");
-                if (!UpdateMarkerStore.OffersRetry(busyMarker, "1.3.35"))
-                    throw new Exception("busy marker must offer a retry");
-                if (!UpdateMarkerStore.RetryText(busyMarker).Contains("занята", StringComparison.Ordinal))
-                    throw new Exception("busy retry text must tell that Windows is busy");
-                var busyReport = UpdateRecovery.EvaluateAndApply(busyOptions);
-                fixture.Equal(PostLaunchOutcome.Busy, busyReport!.Outcome, "busy recovery outcome");
-                fixture.Equal("Windows занята другой установкой", busyReport.Title, "busy recovery title");
-            }
-            finally
-            {
-                UpdateInstaller.ProcessStartOverride = null;
-                try { if (!sleeper.HasExited) sleeper.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-            }
-        }
+        CheckInstallerHandshake(fixture);
         cases++;
 
         // R1.3: a manifest signed by a key from the saved revocation state is refused
@@ -3741,6 +3693,140 @@ internal static partial class UpdaterTests
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    private static void CheckInstallerHandshake(Fixture fixture)
+    {
+        var deadline = new UpdateOptions().HandshakeTimeout;
+        fixture.Equal(TimeSpan.FromSeconds(120), deadline, "production handshake budget");
+
+        InstallLaunchOutcome Simulate(TimeSpan? signalAt, TimeSpan? exitAt = null)
+        {
+            var elapsed = TimeSpan.Zero;
+            return UpdateInstaller.WaitForHandshake(deadline, wait =>
+            {
+                if (wait > deadline - elapsed)
+                    throw new Exception("handshake polling must not extend the deadline");
+                var signaled = signalAt != null && elapsed >= signalAt;
+                elapsed += wait;
+                return signaled;
+            }, () => exitAt != null && elapsed >= exitAt, () => elapsed);
+        }
+
+        fixture.Equal(InstallLaunchOutcome.Handshake, Simulate(TimeSpan.FromSeconds(60)),
+            "a slow owned installer can signal after the former 45-second cutoff");
+        fixture.Equal(InstallLaunchOutcome.Handshake, Simulate(deadline),
+            "a signal racing the final poll is observed at the deadline");
+        fixture.Equal(InstallLaunchOutcome.ExitedEarly, Simulate(deadline, deadline),
+            "an early exit at the deadline takes precedence over a signal");
+        fixture.Equal(InstallLaunchOutcome.TimedOut, Simulate(null), "a live process without a signal times out");
+
+        var options = fixture.Options(fixture.NewRoot(), handshakeTimeout: TimeSpan.FromSeconds(3));
+        Directory.CreateDirectory(options.InstallDirectory);
+        var configPath = Path.Combine(options.InstallDirectory, "config.json");
+        const string config = """{"test":"keep these settings"}""";
+        File.WriteAllText(configPath, config);
+        var candidate = fixture.Verify(fixture.Manifest(), options);
+        var path = UpdatePackageCache.TargetPath(candidate, options);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "fixture package");
+        var artifact = candidate.Artifact with { Size = new FileInfo(path).Length, Sha256 = InstalledRelease.HashFile(path)! };
+        candidate = candidate with { Artifact = artifact };
+        var package = new DownloadedPackage(path, artifact.Kind, candidate.Windows.ProductVersion, artifact.Size, artifact.Sha256);
+        var installed = fixture.Installed(options);
+        using var coordinator = new UpdateCoordinator(options, fixture.Store(options));
+        var backup = coordinator.BackupConfiguration(installed.ReleaseVersion, candidate.Windows.ProductVersion);
+        var installer = new HandshakeProbeInstaller(options);
+        Process Start(string executable, string arguments) => Process.Start(new ProcessStartInfo
+        {
+            FileName = executable, Arguments = arguments, UseShellExecute = false, CreateNoWindow = true
+        }) ?? throw new Exception("installer test process did not start");
+
+        using var unrelated = Start("powershell.exe", "-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60");
+        try
+        {
+            int? timedOutPid = null;
+            UpdateInstaller.ProcessStartOverride = _ =>
+            {
+                var process = Start("powershell.exe", "-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60");
+                timedOutPid = process.Id;
+                return process;
+            };
+            var timeout = installer.Install(package, candidate, installed);
+            fixture.Equal(InstallLaunchOutcome.TimedOut, timeout.Outcome, "missing handshake outcome");
+            fixture.Equal<int?>(null, timeout.ExitCode, "timeout does not synthesize an MSI exit code");
+            fixture.Equal("UPD_INSTALL_HANDSHAKE_TIMEOUT", timeout.Failure!.WireCode, "missing handshake wire code");
+            fixture.Equal(timedOutPid!.Value, timeout.InstallerProcessId, "timeout only targets the spawned process");
+            fixture.Equal(false, unrelated.HasExited, "timeout leaves other processes alone");
+
+            var timeoutMarker = UpdateMarkerStore.Read(options)!;
+            fixture.Equal(UpdateOutcomes.HandshakeTimeout, timeoutMarker.Outcome, "timeout marker outcome");
+            fixture.Equal(true, UpdateMarkerStore.OffersRetry(timeoutMarker, installed.ReleaseVersion), "timeout retry");
+            fixture.Equal(artifact.Sha256, timeoutMarker.PackageSha256, "timeout pins the verified hash");
+            fixture.Equal(UpdateTexts.InstallerHandshakeTimeout, UpdateMarkerStore.RetryText(timeoutMarker), "timeout retry text");
+
+            // Emulate a failed termination across a GUI restart. The marker is the
+            // only part reused by the replacement installer instance in this scenario.
+            timeoutMarker.PendingInstallerPid = unrelated.Id;
+            timeoutMarker.PendingInstallerStartedAt = unrelated.StartTime.ToUniversalTime();
+            UpdateMarkerStore.Write(options, timeoutMarker);
+            fixture.Equal<PostLaunchReport?>(null, UpdateRecovery.EvaluateAndApply(options), "restart preserves pending installer");
+            UpdateInstaller.ProcessStartOverride = _ => throw new Exception("retry spawned a duplicate installer");
+            var blocked = new HandshakeProbeInstaller(options).Install(package, candidate, installed);
+            fixture.Equal("UPD_INSTALL_PREVIOUS_RUNNING", blocked.Failure!.WireCode, "live installer blocks a repeat");
+            fixture.Equal(false, unrelated.HasExited, "blocked retry does not terminate a process");
+            timeoutMarker.PendingInstallerStartedAt = timeoutMarker.PendingInstallerStartedAt.Value.AddSeconds(-1);
+            UpdateMarkerStore.Write(options, timeoutMarker);
+            fixture.Equal(false, UpdateInstaller.PreviousInstallerStillRunning(options), "recycled PID does not block retry");
+            fixture.Equal(UpdateTexts.InstallerHandshakeTimeout, UpdateRecovery.EvaluateAndApply(options)!.Message,
+                "restart reports handshake timeout after the installer exits");
+            fixture.Equal(true, UpdateMarkerStore.OffersRetry(UpdateMarkerStore.Read(options), installed.ReleaseVersion),
+                "the report preserves the retained timeout retry");
+
+            foreach (var (code, outcome, markerOutcome, wireCode) in new[]
+            {
+                (1618, InstallLaunchOutcome.Busy, UpdateOutcomes.Busy, "UPD_INSTALL_BUSY"),
+                (1602, InstallLaunchOutcome.ExitedEarly, UpdateOutcomes.Cancelled, "UPD_INSTALL_CANCELLED"),
+                (1603, InstallLaunchOutcome.ExitedEarly, UpdateOutcomes.Failed, "UPD_INSTALL_FAILED")
+            })
+            {
+                fixture.Equal(true, UpdatePackageCache.IsUsable(candidate, options), $"verified cache before attempt {code}");
+                UpdateInstaller.ProcessStartOverride = _ => Start("cmd.exe", $"/d /c exit /b {code}");
+                var result = installer.Install(package, candidate, installed);
+                fixture.Equal(outcome, result.Outcome, $"launch outcome for {code}");
+                fixture.Equal<int?>(code, result.ExitCode, $"real MSI code {code}");
+                fixture.Equal(wireCode, result.Failure!.WireCode, $"wire code for {code}");
+                var marker = UpdateMarkerStore.Read(options)!;
+                fixture.Equal(markerOutcome, marker.Outcome, $"marker outcome for {code}");
+                fixture.Equal<int?>(code, marker.InstallerExitCode, $"marker MSI code {code}");
+                fixture.Equal(true, UpdateMarkerStore.OffersRetry(marker, installed.ReleaseVersion), $"retry after {code}");
+            }
+
+            fixture.Equal(0, installer.StopCount, "the service stays running on all pre-handshake failures");
+            fixture.Equal(0, installer.RestoreCount, "no service recovery is needed before the handshake");
+            fixture.Equal(true, UpdatePackageCache.IsUsable(candidate, options), "the final retry still has verified bytes");
+            fixture.Equal(config, File.ReadAllText(configPath), "config is unchanged through timeout and repeated failures");
+            fixture.Equal(config, File.ReadAllText(Path.Combine(backup.Directory, "config.json")), "config backup is intact");
+        }
+        finally
+        {
+            UpdateInstaller.ProcessStartOverride = null;
+            if (!unrelated.HasExited)
+            {
+                unrelated.Kill();
+                unrelated.WaitForExit();
+            }
+        }
+    }
+
+    private sealed class HandshakeProbeInstaller(UpdateOptions options) : UpdateInstaller(options, new UpdatePreflight(options))
+    {
+        public int StopCount { get; private set; }
+        public int RestoreCount { get; private set; }
+
+        protected override TunnelServices ReadTunnelServices() => new(true, false, "Running", "Stopped");
+        protected override void StopTunnel(TunnelServices previous) => StopCount++;
+        public override void RestoreTunnel(TunnelServices previous) => RestoreCount++;
+    }
+
     private sealed class RecoveryProbeInstaller : UpdateInstaller
     {
         private readonly UpdateOptions options;
@@ -3896,7 +3982,7 @@ internal static partial class UpdaterTests
         public UpdateOptions Options(string baseRoot, string channel = "qa", string installedVersion = "1.3.35",
             string? installDirectory = null, string? keyring = null, string? recoveryRoot = null,
             string? recoveryHostPath = null, long? currentTick = null, DateTimeOffset? currentBoot = null,
-            TimeSpan? recoveryReadyTimeout = null, bool? pendingReboot = null, TimeSpan? busyTimeout = null,
+            TimeSpan? recoveryReadyTimeout = null, bool? pendingReboot = null, TimeSpan? handshakeTimeout = null,
             string? lastShownPath = null, Func<bool?, bool>? tunnelReadiness = null, TimeSpan? fetchTimeout = null) => new()
         {
             Channel = channel,
@@ -3909,7 +3995,7 @@ internal static partial class UpdaterTests
                 Environment.GetFolderPath(Environment.SpecialFolder.System),
                 "WindowsPowerShell", "v1.0", "powershell.exe"),
             RecoveryReadyTimeout = recoveryReadyTimeout ?? new UpdateOptions().RecoveryReadyTimeout,
-            BusyTimeout = busyTimeout ?? new UpdateOptions().BusyTimeout,
+            HandshakeTimeout = handshakeTimeout ?? new UpdateOptions().HandshakeTimeout,
             CurrentTickOverride = currentTick,
             CurrentBootTimeOverride = currentBoot,
             InstallDirectory = installDirectory ?? Path.Combine(baseRoot, "install"),
