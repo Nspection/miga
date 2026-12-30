@@ -8,6 +8,7 @@ class FlowTable {
 public:
     enum class Action { Send, Classify, Wait, Drop };
     enum class ReplyConflict { None, Generation, Policy };
+    enum class Observation { Observe, Defer };
     struct Decision {
         Action action = Action::Classify;
         FlowRoute route;
@@ -23,7 +24,8 @@ public:
     using ProbeHandler = std::function<bool(std::vector<Probe>)>;
     void SetProbeHandler(ProbeHandler handler);
     void Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_point now, bool verifyIpv4 = false);
-    Decision Lookup(const PacketView& packet, int64_t timestamp, Clock::time_point now);
+    Decision Lookup(const PacketView& packet, int64_t timestamp, Clock::time_point now,
+        Observation observation = Observation::Observe);
     struct PinnedDirect {
         uint64_t generation = 0;
         uint64_t revision = 0;
@@ -32,8 +34,8 @@ public:
     };
     void TrackSyntheticDirectSyn(const PacketView& packet, const PacketContext& address,
         const TunnelRouteCache::SyntheticDirectPath& path, uint64_t policyEpoch);
-    void ObserveSyntheticDirectSynAck(const PacketView& packet, const PacketContext& address, uint32_t fake);
-    void ObserveSyntheticDirectAck(const PacketView& packet, const PacketContext& address);
+    void ConfirmSyntheticDirectPacket(const PacketView& packet, const PacketContext& address, uint32_t fake,
+        uint64_t deferredGeneration = 0);
     void RejectEarlierSyntheticHandshake(const PacketView& packet);
     std::optional<PinnedDirect> SyntheticDirectPin(const PacketView& packet, const PacketContext& address,
         uint32_t fake, uint64_t policyEpoch, Clock::time_point now);
@@ -41,7 +43,8 @@ public:
     bool Commit(const PacketView& packet, int64_t timestamp, const RouteDecision& decision, Clock::time_point now, const char** failure = nullptr);
     Decision Expire(const PacketView& packet, int64_t timestamp, Clock::time_point now);
     std::optional<uint32_t> Inbound(const PacketView& packet, int64_t timestamp, size_t server,
-        Clock::time_point now, bool reverse = false, ReplyConflict* conflict = nullptr);
+        Clock::time_point now, bool reverse = false, ReplyConflict* conflict = nullptr,
+        uint64_t* deferredSyntheticGeneration = nullptr);
     using KeepRoute = std::function<bool(const FlowKey&, const FlowRoute&, const OwnerRecord&, const RouteEvidence&)>;
     void RecheckRoutes(const KeepRoute& keep = {});
     bool StillRouted(const Packet& packet, const FlowRoute& route, Clock::time_point now);
@@ -70,6 +73,7 @@ private:
         uint64_t policyEpoch;
         uint32_t subInterface;
         std::optional<uint32_t> peerSyn;
+        std::optional<uint32_t> clientFinEnd, peerFinEnd;
         bool established = false;
         bool SameInterface(const PacketContext& address) const;
     };

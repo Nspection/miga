@@ -12,9 +12,11 @@ bool ReadSocketPacket(const uint8_t* packet, size_t length, SocketTuple& tuple, 
     const auto protocol = packet[v6 ? 6 : 9];
     if (protocol != 6 && protocol != 17) return false;
     if (total - ihl < (protocol == 6 ? 20u : 8u)) return false;
+    uint16_t tcpPayloadLength = 0;
     if (protocol == 6) {
         const size_t tcpLength = (packet[ihl + 12] >> 4) * 4;
         if (tcpLength < 20 || tcpLength > total - ihl) return false;
+        tcpPayloadLength = static_cast<uint16_t>(total - ihl - tcpLength);
     }
     if (protocol == 17) {
         const size_t udpLength = (size_t(packet[ihl + 4]) << 8) | packet[ihl + 5];
@@ -35,7 +37,7 @@ bool ReadSocketPacket(const uint8_t* packet, size_t length, SocketTuple& tuple, 
     syn = protocol == 6 && (packet[ihl + 13] & 2) != 0;
     if (tcp) {
         *tcp = {};
-        if (protocol == 6) *tcp = { ip(ihl + 4), ip(ihl + 8), packet[ihl + 13] };
+        if (protocol == 6) *tcp = { ip(ihl + 4), ip(ihl + 8), packet[ihl + 13], tcpPayloadLength };
     }
     return true;
 }

@@ -1385,7 +1385,7 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
         if (measure) timing.stages.Switch(PacketStages::Sender, Clock::now());
         if (packetIo.SendDirect(bytes, packet.view.length, address, measure ? &timing : nullptr) &&
             address.Outbound && route.translatedIp)
-            flows.ObserveSyntheticDirectAck(packet.view, address);
+            flows.ConfirmSyntheticDirectPacket(packet.view, address, packet.view.tuple.remoteIp);
         return;
     }
     const auto* server = config->ById(route.serverId);
@@ -1588,7 +1588,8 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, PacketContext ad
         }
         FlowTable::ReplyConflict conflict;
         const auto now = Clock::now();
-        const auto original = flows.Inbound(view, address.Timestamp, 0, now, true, &conflict);
+        uint64_t deferredGeneration = 0;
+        const auto original = flows.Inbound(view, address.Timestamp, 0, now, true, &conflict, &deferredGeneration);
         if (original) {
             if (RejectUnknownFakeIp(*original)) return;
             const auto coverage = windowsRoutes.FakeIpRoute(*original);
@@ -1622,7 +1623,7 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, PacketContext ad
             if (guarded) return;
         }
         if (packetIo.SendDirect(bytes, size, address) && original)
-            flows.ObserveSyntheticDirectSynAck(view, address, *original);
+            flows.ConfirmSyntheticDirectPacket(view, address, *original, deferredGeneration);
         return;
     }
     const auto serverId = remote->transport->id;
@@ -1915,13 +1916,14 @@ bool NetworkRuntime::Impl::HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, Pac
         if (route == true && captured && address.Outbound) {
             const auto now = Clock::now();
             if (auto pin = ValidateSyntheticDirectPin(*captured, address, ip, now)) {
-                const auto result = flows.Lookup(*captured, address.Timestamp, now);
+                const auto result = flows.Lookup(*captured, address.Timestamp, now, FlowTable::Observation::Defer);
                 if (result.action == FlowTable::Action::Send && result.generation == pin->generation &&
                     result.route.kind == FlowRoute::Kind::Direct && result.route.translatedIp == pin->peer &&
                     !(diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.TracksPort(captured->tuple) &&
                       diagnostics.RejectFallback(captured->tuple, result.route)) && pin->revision == windowsRoutes.Revision()) {
                     TranslateDirect(bytes, *captured, address, pin->peer, false);
-                    if (packetIo.SendDirect(bytes, length, address)) flows.ObserveSyntheticDirectAck(*captured, address);
+                    if (packetIo.SendDirect(bytes, length, address))
+                        flows.ConfirmSyntheticDirectPacket(*captured, address, ip, pin->generation);
                     return true;
                 }
             }
@@ -2055,7 +2057,7 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, PacketContext address, const
                 if (sample != ackSamples.end() && sample->second.generation == result.generation) ++sample->second.hits;
             }
             if (packetIo.SendDirect(bytes, view.length, address) && result.route.translatedIp)
-                flows.ObserveSyntheticDirectAck(view, address);
+                flows.ConfirmSyntheticDirectPacket(view, address, view.tuple.remoteIp);
         } else SendCaptured(bytes, view, address, result.route, {capturedAt, waitedForRoute});
         return;
     }

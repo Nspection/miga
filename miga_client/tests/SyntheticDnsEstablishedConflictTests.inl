@@ -90,6 +90,12 @@
         capture("half-open-syn-translated-before-conflict", halfOpen, peer);
         capture("late-ack-syn-translated-before-conflict", start(54504, fake, 54704), peer);
         capture("late-ack-syn-ack-translated-before-conflict", tcp(false, 54504, peer, 0x12, 210, 4000, 124), fake);
+        constexpr uint16_t inboundReset = 54510, outboundReset = 54511, clientFirst = 54512, peerFirst = 54513;
+        for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst}) {
+            capture("teardown-control-syn", start(port, fake, port + 200), peer);
+            capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
+            capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
+        }
 
         TunnelRouteCacheTestAccess::NotifyIpv4HostRoute(routes, index, fake);
         TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes, {{fake, fake}});
@@ -108,6 +114,30 @@
         capture("fake-source-on-inbound-wire-still-blocked", tcp(false, establishedPort, fake, 0x18, 270, 3017, 156, 16), 0);
         capture("other-owner-to-real-peer-remains-blocked", start(54503, peer, 54703, "blocked.exe"), 0);
         capture("other-interface-wire-reply-rejected", tcp(false, establishedPort, peer, 0x18, 278, 3017, 156, 16, 8), 0);
+
+        capture("wrong-interface-rst-ack-rejected", tcp(false, inboundReset, peer, 0x14, 230, 3001, 124, 0, 8), 0);
+        capture("peer-rst-ack-translated", tcp(false, inboundReset, peer, 0x14, 240, 3001, 124), fake);
+        capture("client-data-after-peer-reset-rejected", tcp(true, inboundReset, fake, 0x18, 250, 124, 3001, 8), 0);
+        capture("client-rst-ack-translated", tcp(true, outboundReset, fake, 0x14, 230, 124, 3001), peer);
+        capture("peer-data-after-client-reset-rejected", tcp(false, outboundReset, peer, 0x18, 240, 3001, 124, 8), 0);
+
+        capture("client-first-fin-ack-translated", tcp(true, clientFirst, fake, 0x11, 230, 124, 3001), peer);
+        capture("peer-acks-client-first-fin", tcp(false, clientFirst, peer, 0x10, 240, 3001, 125), fake);
+        capture("wrong-interface-second-fin-rejected", tcp(false, clientFirst, peer, 0x11, 245, 3001, 125, 5, 8), 0);
+        capture("peer-second-fin-ack-translated", tcp(false, clientFirst, peer, 0x11, 250, 3001, 125, 5), fake);
+        capture("client-wrong-final-ack-rejected", tcp(true, clientFirst, fake, 0x10, 255, 125, 3006), 0);
+        capture("client-final-ack-translated", tcp(true, clientFirst, fake, 0x10, 260, 125, 3007), peer);
+        capture("client-data-after-two-fins-rejected", tcp(true, clientFirst, fake, 0x18, 270, 125, 3007, 8), 0);
+        auto reopened = tcp(true, clientFirst, fake, 0x10, 290, 125, 3007);
+        owner(reopened, "blocked.exe", 54712, 280);
+        capture("other-owner-exact-final-ack-rejected", reopened, 0);
+
+        capture("peer-first-fin-ack-translated", tcp(false, peerFirst, peer, 0x11, 230, 3001, 124), fake);
+        capture("client-acks-peer-first-fin", tcp(true, peerFirst, fake, 0x10, 240, 124, 3002), peer);
+        capture("client-second-fin-ack-translated", tcp(true, peerFirst, fake, 0x11, 250, 124, 3002, 7), peer);
+        capture("peer-wrong-final-ack-rejected", tcp(false, peerFirst, peer, 0x10, 255, 3002, 131), 0);
+        capture("peer-final-ack-translated", tcp(false, peerFirst, peer, 0x10, 260, 3002, 132), fake);
+        capture("peer-data-after-two-fins-rejected", tcp(false, peerFirst, peer, 0x18, 270, 3002, 132, 8), 0);
 
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
         capture("different-host-route-gateway-still-blocked", tcp(true, establishedPort, fake, 0x18, 279, 156, 3017, 32), 0);

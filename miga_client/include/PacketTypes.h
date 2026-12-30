@@ -22,6 +22,7 @@ struct TcpPacketState {
     uint32_t sequence = 0;
     uint32_t acknowledgment = 0;
     uint8_t flags = 0;
+    uint16_t payloadLength = 0;
 };
 
 bool ReadSocketPacket(const uint8_t* packet, size_t length, SocketTuple& tuple, bool& syn,
