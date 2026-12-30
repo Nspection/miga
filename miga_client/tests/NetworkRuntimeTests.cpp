@@ -619,6 +619,33 @@ struct SyntheticDnsResolverTestAccess {
 }
 
 struct TunnelRouteCacheTestAccess {
+#ifdef MIGA_ROUTE_POLICY_FIXTURE
+    static void ForceDnsPolicyRefresh(TunnelRouteCache& routes) { routes.dnsPolicyChecked_ = {}; }
+    static void NotifyVirtualAdapter(TunnelRouteCache& routes, uint32_t index) {
+        MIB_IPINTERFACE_ROW interfaceRow{};
+        interfaceRow.Family = AF_INET;
+        interfaceRow.InterfaceIndex = index;
+        interfaceRow.InterfaceLuid.Value = 55;
+        TunnelRouteCache::InterfaceChanged(&routes, &interfaceRow, MibAddInstance);
+        TunnelRouteCache::InterfaceChanged(&routes, &interfaceRow, MibParameterNotification);
+        MIB_UNICASTIPADDRESS_ROW address{};
+        address.InterfaceIndex = index;
+        address.InterfaceLuid.Value = 55;
+        address.Address.Ipv4.sin_family = AF_INET;
+        address.Address.Ipv4.sin_addr.s_addr = htonl(0x0aa13d02);
+        address.OnLinkPrefixLength = 32;
+        TunnelRouteCache::AddressChanged(&routes, &address, MibAddInstance);
+        NotifyIpv4HostRoute(routes, index, 0x0aa13d01);
+    }
+    static void NotifySourceLoss(TunnelRouteCache& routes, uint32_t index, uint32_t source) {
+        MIB_UNICASTIPADDRESS_ROW address{};
+        address.InterfaceIndex = index;
+        address.InterfaceLuid.Value = 37;
+        address.Address.Ipv4.sin_family = AF_INET;
+        address.Address.Ipv4.sin_addr.s_addr = htonl(source);
+        TunnelRouteCache::AddressChanged(&routes, &address, MibDeleteInstance);
+    }
+#endif
     static void SetFakeIpRoutes(TunnelRouteCache& routes, std::vector<std::pair<uint32_t, uint32_t>> entries = {},
         bool known = true) {
         routes.fakeIpRoutesKnown_ = known;
@@ -660,7 +687,7 @@ struct TunnelRouteCacheTestAccess {
     }
     static void ChangeConfiguredDns(TunnelRouteCache& routes, uint32_t index, uint32_t upstream) {
         routes.configuredDnsServers_ = {{index, upstream}};
-        ++routes.dnsPolicyVersion_;
+        routes.dnsAllChangedAt_ = ++routes.dnsPolicyVersion_;
     }
     static bool SameRouter(const MIB_IPNET_ROW2& neighbor4, const MIB_IPNET_ROW2* neighbor6, const Ip6& server) {
         return TunnelRouteCache::SameRouter(neighbor4, neighbor6, server);
@@ -672,6 +699,10 @@ struct TunnelRouteCacheTestAccess {
         routes.routerDnsChecked_ = Clock::now();
     }
 };
+
+#ifdef MIGA_ROUTE_POLICY_FIXTURE
+#include "SyntheticDnsVirtualAdapterFixture.inl"
+#endif
 
 struct NetworkRuntimeTests {
 #include "SyntheticDnsNetworkTests.inl"
@@ -1943,6 +1974,9 @@ struct NetworkRuntimeTests {
 #include "NetworkRuntimeRouteChangeTests.inl"
 #include "SyntheticDnsRouteNotificationTests.inl"
 #include "SyntheticDnsEstablishedConflictTests.inl"
+#ifdef MIGA_ROUTE_POLICY_FIXTURE
+#include "SyntheticDnsVirtualAdapterTests.inl"
+#endif
     static void NoActiveServersTests(Logger& logger, ConfigManager& source) {
         auto runtime = Fixture(logger, source);
         runtime->config->dnsResolverEnabled = true;
@@ -2919,6 +2953,12 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories("Build/tests/runtime");
     assert(SetCurrentDirectoryW(L"Build/tests/runtime"));
     const std::string_view option = argc == 2 ? argv[1] : "";
+#ifdef MIGA_ROUTE_POLICY_FIXTURE
+    if (option == "--synthetic-dns-virtual-adapter") {
+        Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+        return NetworkRuntimeTests::SyntheticDnsVirtualAdapterTests(logger, source) ? 0 : 1;
+    }
+#endif
     if (option == "--synthetic-dns-established-conflict") {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
         return NetworkRuntimeTests::SyntheticDnsEstablishedConflictTests(logger, source) ? 0 : 1;
@@ -3014,5 +3054,10 @@ int main(int argc, char** argv) {
     Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
     const bool routeNotifications = NetworkRuntimeTests::SyntheticDnsRouteNotificationTests(logger, source);
     const bool establishedConflict = NetworkRuntimeTests::SyntheticDnsEstablishedConflictTests(logger, source);
-    return routeNotifications && establishedConflict ? 0 : 1;
+#ifdef MIGA_ROUTE_POLICY_FIXTURE
+    const bool virtualAdapter = NetworkRuntimeTests::SyntheticDnsVirtualAdapterTests(logger, source);
+#else
+    constexpr bool virtualAdapter = true;
+#endif
+    return routeNotifications && establishedConflict && virtualAdapter ? 0 : 1;
 }

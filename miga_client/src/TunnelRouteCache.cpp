@@ -117,15 +117,58 @@ uint64_t TunnelRouteCache::RefreshDnsPolicyVersion() {
     return DnsPolicyVersion();
 }
 
+bool TunnelRouteCache::DnsPolicyChanges::Affects(uint32_t index) const {
+    return all || (count && !index) ||
+        std::find(interfaces.begin(), interfaces.begin() + count, index) != interfaces.begin() + count;
+}
+
+TunnelRouteCache::DnsPolicyChanges TunnelRouteCache::DnsPolicyChangesSince(uint64_t version) const {
+    std::lock_guard lock(dnsPolicyMutex_);
+    DnsPolicyChanges result;
+    result.version = DnsPolicyVersion();
+    result.all = version < dnsAllChangedAt_ || version < dnsLostChangesAt_;
+    if (!result.all) for (const auto& [changedAt, index] : dnsInterfaceChanges_) {
+        if (changedAt > version) result.interfaces[result.count++] = index;
+    }
+    return result;
+}
+
 void TunnelRouteCache::CheckDnsPolicy() {
     const auto revision = Revision();
     if (dnsPolicyRevision_ == revision &&
         std::chrono::steady_clock::now() - dnsPolicyChecked_ < std::chrono::seconds(2)) return;
     const auto previous = std::tuple{hasDnsPolicy_, std::move(dnsSuffixes_), std::move(dnsServers_),
-        std::move(configuredDnsServers_), std::move(dnsVirtualInterfaces_), std::move(dnsGateways_)};
+        std::move(configuredDnsServers_), std::move(dnsGateways_)};
+    auto previousVirtual = std::move(dnsVirtualInterfaces_);
     RefreshDnsPolicy(revision);
-    if (previous != std::tie(hasDnsPolicy_, dnsSuffixes_, dnsServers_, configuredDnsServers_,
-        dnsVirtualInterfaces_, dnsGateways_)) ++dnsPolicyVersion_;
+    const auto normalize = [](auto& interfaces) {
+        std::sort(interfaces.begin(), interfaces.end());
+        interfaces.erase(std::unique(interfaces.begin(), interfaces.end()), interfaces.end());
+    };
+    normalize(previousVirtual);
+    normalize(dnsVirtualInterfaces_);
+    const bool globalChange = previous != std::tie(hasDnsPolicy_, dnsSuffixes_, dnsServers_,
+        configuredDnsServers_, dnsGateways_);
+    if (!globalChange && previousVirtual == dnsVirtualInterfaces_) return;
+
+    // Virtual membership changes the DNS decision only on that interface. Any
+    // other snapshot change can alter the Windows DNS policy for every zone.
+    const auto version = DnsPolicyVersion() + 1;
+    if (globalChange) dnsAllChangedAt_ = version;
+    else {
+        const auto recordRemoved = [&](const auto& oldList, const auto& newList) {
+            for (const auto index : oldList) {
+                if (std::binary_search(newList.begin(), newList.end(), index)) continue;
+                auto& entry = dnsInterfaceChanges_[nextDnsInterfaceChange_];
+                dnsLostChangesAt_ = (std::max)(dnsLostChangesAt_, entry.first);
+                entry = {version, index};
+                nextDnsInterfaceChange_ = (nextDnsInterfaceChange_ + 1) % dnsInterfaceChanges_.size();
+            }
+        };
+        recordRemoved(previousVirtual, dnsVirtualInterfaces_);
+        recordRemoved(dnsVirtualInterfaces_, previousVirtual);
+    }
+    dnsPolicyVersion_.store(version);
 }
 
 void TunnelRouteCache::RefreshDnsPolicy(uint64_t revision) {

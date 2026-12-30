@@ -152,11 +152,12 @@ void SyntheticDnsResolver::SetNetworkRevision(TunnelRouteCache& routes) {
     }
     const auto changes = routes.ChangesSince(newSource ? 0 : revision_);
     const auto currentPolicy = changes.revision != revision_ ? routes.RefreshDnsPolicyVersion() : policy;
-    const bool policyChanged = dnsPolicyVersion_ != currentPolicy;
+    const auto dnsChanges = dnsPolicyVersion_ != currentPolicy ? routes.DnsPolicyChangesSince(dnsPolicyVersion_)
+        : TunnelRouteCache::DnsPolicyChanges{};
     revision_ = changes.revision;
-    dnsPolicyVersion_ = currentPolicy;
+    dnsPolicyVersion_ = dnsChanges.version ? dnsChanges.version : currentPolicy;
     const auto affected = [&](const auto& scope) {
-        return policyChanged || changes.NetworkChanged(scope.interfaceIndex) ||
+        return dnsChanges.Affects(scope.interfaceIndex) || changes.NetworkChanged(scope.interfaceIndex) ||
             changes.RouteChanged(scope.source) || changes.RouteChanged(scope.upstream);
     };
     const auto invalidatePending = [&](const Key& key) {

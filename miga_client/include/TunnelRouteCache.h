@@ -71,6 +71,16 @@ public:
     Changes ChangesSince(uint64_t revision) const;
     uint64_t DnsPolicyVersion() const { return dnsPolicyVersion_.load(); }
     uint64_t RefreshDnsPolicyVersion();
+    struct DnsPolicyChanges {
+        uint64_t version = 0;
+        bool Affects(uint32_t interfaceIndex) const;
+    private:
+        friend class TunnelRouteCache;
+        bool all = false;
+        std::array<uint32_t, 64> interfaces{};
+        size_t count = 0;
+    };
+    DnsPolicyChanges DnsPolicyChangesSince(uint64_t version) const;
     ~TunnelRouteCache();
     DWORD Start();
     DWORD Stop();
@@ -92,8 +102,12 @@ private:
     void RefreshRouterDns();
     void RefreshDnsPolicy(uint64_t revision);
     void CheckDnsPolicy();
-    std::mutex dnsPolicyMutex_;
+    mutable std::mutex dnsPolicyMutex_;
     std::atomic<uint64_t> dnsPolicyVersion_{1};
+    uint64_t dnsAllChangedAt_ = 1;
+    uint64_t dnsLostChangesAt_ = 0;
+    std::array<std::pair<uint64_t, uint32_t>, 64> dnsInterfaceChanges_{};
+    size_t nextDnsInterfaceChange_ = 0;
     uint64_t dnsPolicyRevision_ = 0;
     std::chrono::steady_clock::time_point dnsPolicyChecked_{};
     bool hasDnsPolicy_ = false;
