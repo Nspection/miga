@@ -54,7 +54,7 @@ void FlowTable::TrackSyntheticDirectSyn(const PacketView& packet, const PacketCo
 }
 
 void FlowTable::ConfirmSyntheticDirectPacket(const PacketView& packet, const PacketContext& address,
-    uint32_t fake, uint64_t deferredGeneration) {
+    uint32_t fake, const FinPayload& payload, uint64_t deferredGeneration) {
     if (packet.tuple.ipv6 || packet.tuple.protocol != 6) return;
     const auto flags = packet.tcp.flags;
     const bool incoming = !address.Outbound;
@@ -74,7 +74,19 @@ void FlowTable::ConfirmSyntheticDirectPacket(const PacketView& packet, const Pac
     if (!proof.SameInterface(address) || flow.reset) return;
     if (proof.established) {
         auto& finEnd = incoming ? proof.peerFinEnd : proof.clientFinEnd;
-        if ((flags & 1) && !finEnd) finEnd = packet.tcp.sequence + packet.tcp.payloadLength + 1u;
+        const auto& otherEnd = incoming ? proof.clientFinEnd : proof.peerFinEnd;
+        if ((flags & 1) && !finEnd) {
+            finEnd = packet.tcp.sequence + packet.tcp.payloadLength + 1u;
+            if (otherEnd) {
+                SecondFin fin{packet.tcp, {}, incoming};
+                if (!packet.tcp.payloadLength || (payload.bytes.size() == packet.tcp.payloadLength &&
+                    payload.hash && payload.hash(payload.bytes, fin.digest))) secondFins_.emplace(flow.id, std::move(fin));
+            }
+        } else if (finEnd && otherEnd && (flags & 0x3f) == 0x10 && !packet.tcp.payloadLength &&
+            packet.tcp.sequence == *finEnd && packet.tcp.acknowledgment == *otherEnd) {
+            const auto fin = secondFins_.find(flow.id);
+            if (fin != secondFins_.end() && fin->second.incoming != incoming) fin->second.payloadAcknowledged = true;
+        }
     } else if (handshake && incoming && packet.tcp.acknowledgment == *flow.syn + 1) {
         if (proof.peerSyn && *proof.peerSyn != packet.tcp.sequence) flow.syntheticDirect.reset();
         else proof.peerSyn = packet.tcp.sequence;
@@ -86,11 +98,32 @@ void FlowTable::ConfirmSyntheticDirectPacket(const PacketView& packet, const Pac
 
 void FlowTable::RejectEarlierSyntheticHandshake(const PacketView& packet) {
     const auto found = flows_.find(FlowKey::From(packet.tuple));
-    if (found != flows_.end() && found->second.syn != packet.tcp.sequence) found->second.syntheticDirect.reset();
+    if (found != flows_.end() && found->second.syntheticDirect && found->second.syn != packet.tcp.sequence) {
+        secondFins_.erase(found->second.id);
+        found->second.syntheticDirect.reset();
+    }
+}
+
+bool FlowTable::MatchesSecondFin(uint64_t generation, bool incoming, const TcpPacketState& tcp,
+    const FinPayload& payload) const {
+    const auto found = secondFins_.find(generation);
+    if (found == secondFins_.end()) return false;
+    const auto& fin = found->second;
+    if (incoming != fin.incoming || tcp.flags != fin.packet.flags || tcp.acknowledgment != fin.packet.acknowledgment)
+        return false;
+    if (!tcp.payloadLength && fin.packet.payloadLength) {
+        // The ACK proved the data was received. The FIN can be retried at
+        // its original sequence position without repeating acknowledged data.
+        return fin.payloadAcknowledged && tcp.sequence == fin.packet.sequence + fin.packet.payloadLength;
+    }
+    if (tcp.sequence != fin.packet.sequence || tcp.payloadLength != fin.packet.payloadLength) return false;
+    if (!tcp.payloadLength) return true;
+    FinDigest digest;
+    return payload.bytes.size() == tcp.payloadLength && payload.hash && payload.hash(payload.bytes, digest) && digest == fin.digest;
 }
 
 std::optional<FlowTable::PinnedDirect> FlowTable::SyntheticDirectPin(const PacketView& packet,
-    const PacketContext& address, uint32_t fake, uint64_t policyEpoch, Clock::time_point now) {
+    const PacketContext& address, uint32_t fake, uint64_t policyEpoch, Clock::time_point now, const FinPayload& payload) {
     if (packet.tuple.ipv6 || packet.tuple.protocol != 6 || (packet.tcp.flags & 0x12) != 0x10) return std::nullopt;
     if ((packet.tcp.flags & 4) && ((packet.tcp.flags & 1) || packet.tcp.payloadLength)) return std::nullopt;
     auto tuple = address.Outbound ? packet.tuple : packet.IncomingTuple();
@@ -116,9 +149,12 @@ std::optional<FlowTable::PinnedDirect> FlowTable::SyntheticDirectPin(const Packe
         return std::nullopt;
     if (flow.finIn && flow.finOut) {
         const auto& received = address.Outbound ? proof.peerFinEnd : proof.clientFinEnd;
-        // Both directions have closed. Only an empty ACK at the end of both
-        // validated FINs may still cross the overlapping host route.
-        if (!sent || !received || (packet.tcp.flags & 0x3f) != 0x10 || packet.tcp.payloadLength ||
+        // Both directions have closed. Only the final ACK and the validated
+        // second FIN (whose ACK may have been lost) can still use this path.
+        if (!sent || !received) return std::nullopt;
+        if (packet.tcp.flags & 1) {
+            if (!MatchesSecondFin(flow.id, !address.Outbound, packet.tcp, payload)) return std::nullopt;
+        } else if ((packet.tcp.flags & 0x3f) != 0x10 || packet.tcp.payloadLength ||
             packet.tcp.sequence != *sent || packet.tcp.acknowledgment != *received) return std::nullopt;
     }
     return PinnedDirect{flow.id, flow.syntheticDirect->revision, flow.route.translatedIp, flow.syntheticDirect->path};
@@ -368,6 +404,7 @@ size_t FlowTable::Size() const { return flows_.size(); }
 
 void FlowTable::Clear() {
     flows_.clear(); deadlines_.Clear(); reverse_.clear();
+    secondFins_.clear();
     retiredTunnelUdpWires_.clear(); retiredDirectUdpWires_.clear(); retiredUdpDeadlines_.Clear();
 }
 
@@ -405,6 +442,7 @@ bool FlowTable::ReverseKey::operator==(const ReverseKey& other) const {return se
 size_t FlowTable::ReverseHash::operator()(const ReverseKey& key) const {return FlowKeyHash{}(key.flow) ^ (key.server * 0x9e3779b9);}
 
 void FlowTable::RemoveReverse(const FlowKey& key, const Flow& flow) {
+    if (flow.syntheticDirect && flow.finIn && flow.finOut) secondFins_.erase(flow.id);
     if (!flow.route.translatedIp) return;
     auto wire = key; wire.dstIp = flow.route.translatedIp;
     auto found = reverse_.find({wire, flow.route.serverId});

@@ -2,6 +2,7 @@
 
 #include "SocketDirectory.h"
 #include "../TunnelRouteCache.h"
+#include <span>
 
 namespace miga::runtime {
 class FlowTable {
@@ -32,13 +33,18 @@ public:
         uint32_t peer = 0;
         TunnelRouteCache::Ipv4Path path;
     };
+    using FinDigest = std::array<uint8_t, 32>;
+    struct FinPayload {
+        std::span<const uint8_t> bytes;
+        bool (*hash)(std::span<const uint8_t>, FinDigest&) = nullptr;
+    };
     void TrackSyntheticDirectSyn(const PacketView& packet, const PacketContext& address,
         const TunnelRouteCache::SyntheticDirectPath& path, uint64_t policyEpoch);
     void ConfirmSyntheticDirectPacket(const PacketView& packet, const PacketContext& address, uint32_t fake,
-        uint64_t deferredGeneration = 0);
+        const FinPayload& payload, uint64_t deferredGeneration = 0);
     void RejectEarlierSyntheticHandshake(const PacketView& packet);
     std::optional<PinnedDirect> SyntheticDirectPin(const PacketView& packet, const PacketContext& address,
-        uint32_t fake, uint64_t policyEpoch, Clock::time_point now);
+        uint32_t fake, uint64_t policyEpoch, Clock::time_point now, const FinPayload& payload);
     void ConfirmSyntheticDirectPath(const SocketTuple& tuple, uint64_t generation, uint64_t revision);
     bool Commit(const PacketView& packet, int64_t timestamp, const RouteDecision& decision, Clock::time_point now, const char** failure = nullptr);
     Decision Expire(const PacketView& packet, int64_t timestamp, Clock::time_point now);
@@ -67,6 +73,12 @@ public:
     }
     void Clear();
 private:
+    struct SecondFin {
+        TcpPacketState packet;
+        FinDigest digest{};
+        bool incoming = false;
+        bool payloadAcknowledged = false;
+    };
     struct SyntheticDirectHandshake {
         TunnelRouteCache::Ipv4Path path;
         uint64_t revision;
@@ -110,8 +122,10 @@ private:
     void ExpireRetiredUdpWires(Clock::time_point now, size_t budget);
     void Touch(Flow& flow, const SocketTuple& tuple, int64_t timestamp, Clock::time_point now,
         const TcpPacketState* tcp, bool incoming);
+    bool MatchesSecondFin(uint64_t generation, bool incoming, const TcpPacketState& tcp, const FinPayload& payload) const;
     SocketDirectory& sockets_;
     std::unordered_map<FlowKey, Flow, FlowKeyHash> flows_;
+    std::unordered_map<uint64_t, SecondFin> secondFins_;
     DeadlineIndex<FlowKey, FlowKeyHash> deadlines_;
     uint64_t nextId_ = 0;
     std::unordered_map<ReverseKey, FlowKey, ReverseHash> reverse_;

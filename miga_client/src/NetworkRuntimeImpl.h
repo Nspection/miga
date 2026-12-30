@@ -191,7 +191,7 @@ struct NetworkRuntime::Impl {
     bool HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, PacketContext address, size_t length,
         const PacketView* captured = nullptr);
     std::optional<FlowTable::PinnedDirect> ValidateSyntheticDirectPin(const PacketView& view, const PacketContext& address,
-        uint32_t fake, Clock::time_point now);
+        uint32_t fake, Clock::time_point now, const FlowTable::FinPayload& payload);
     void Outbound(uint8_t* bytes, PacketContext address, const PacketView& view, bool allowSyntheticDns,
         Clock::time_point capturedAt, bool waitedForRoute = false);
     void SyntheticResponse(uint8_t* bytes, const PacketContext& address, const PacketView& view,

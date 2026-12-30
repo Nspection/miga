@@ -90,8 +90,8 @@
         capture("half-open-syn-translated-before-conflict", halfOpen, peer);
         capture("late-ack-syn-translated-before-conflict", start(54504, fake, 54704), peer);
         capture("late-ack-syn-ack-translated-before-conflict", tcp(false, 54504, peer, 0x12, 210, 4000, 124), fake);
-        constexpr uint16_t inboundReset = 54510, outboundReset = 54511, clientFirst = 54512, peerFirst = 54513;
-        for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst}) {
+        constexpr uint16_t inboundReset = 54510, outboundReset = 54511, clientFirst = 54512, peerFirst = 54513, plainSecond = 54514;
+        for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -124,9 +124,25 @@
         capture("client-first-fin-ack-translated", tcp(true, clientFirst, fake, 0x11, 230, 124, 3001), peer);
         capture("peer-acks-client-first-fin", tcp(false, clientFirst, peer, 0x10, 240, 3001, 125), fake);
         capture("wrong-interface-second-fin-rejected", tcp(false, clientFirst, peer, 0x11, 245, 3001, 125, 5, 8), 0);
-        capture("peer-second-fin-ack-translated", tcp(false, clientFirst, peer, 0x11, 250, 3001, 125, 5), fake);
+        const auto peerFin = tcp(false, clientFirst, peer, 0x11, 250, 3001, 125, 5);
+        capture("peer-second-fin-ack-translated", peerFin, fake);
+        capture("peer-short-fin-before-data-ack-rejected", tcp(false, clientFirst, peer, 0x11, 253, 3006, 125), 0);
         capture("client-wrong-final-ack-rejected", tcp(true, clientFirst, fake, 0x10, 255, 125, 3006), 0);
-        capture("client-final-ack-translated", tcp(true, clientFirst, fake, 0x10, 260, 125, 3007), peer);
+        const auto clientAck = tcp(true, clientFirst, fake, 0x10, 260, 125, 3007);
+        capture("client-final-ack-translated", clientAck, peer);
+        auto peerRetry = peerFin;
+        peerRetry.address.Timestamp = 261;
+        capture("peer-second-fin-retransmission-translated", peerRetry, fake);
+        auto repeatedClientAck = clientAck;
+        repeatedClientAck.address.Timestamp = 262;
+        capture("client-repeated-final-ack-translated", repeatedClientAck, peer);
+        capture("peer-fin-retry-shifted-sequence-rejected", tcp(false, clientFirst, peer, 0x11, 263, 3002, 125, 4), 0);
+        capture("peer-fin-retry-changed-ack-rejected", tcp(false, clientFirst, peer, 0x11, 264, 3001, 126, 5), 0);
+        auto changedPeerPayload = tcp(false, clientFirst, peer, 0x11, 265, 3001, 125, 5);
+        (*changedPeerPayload.bytes)[40] ^= 1;
+        capture("peer-fin-retry-changed-payload-rejected", changedPeerPayload, 0);
+        capture("peer-short-fin-after-data-ack-translated", tcp(false, clientFirst, peer, 0x11, 266, 3006, 125), fake);
+        capture("client-first-fin-not-replayed-after-close", tcp(true, clientFirst, fake, 0x11, 267, 124, 3001), 0);
         capture("client-data-after-two-fins-rejected", tcp(true, clientFirst, fake, 0x18, 270, 125, 3007, 8), 0);
         auto reopened = tcp(true, clientFirst, fake, 0x10, 290, 125, 3007);
         constexpr uint64_t reopenedEndpoint = 54812;
@@ -137,10 +153,34 @@
 
         capture("peer-first-fin-ack-translated", tcp(false, peerFirst, peer, 0x11, 230, 3001, 124), fake);
         capture("client-acks-peer-first-fin", tcp(true, peerFirst, fake, 0x10, 240, 124, 3002), peer);
-        capture("client-second-fin-ack-translated", tcp(true, peerFirst, fake, 0x11, 250, 124, 3002, 7), peer);
+        const auto clientFin = tcp(true, peerFirst, fake, 0x11, 250, 124, 3002, 7);
+        capture("client-second-fin-ack-translated", clientFin, peer);
+        capture("client-short-fin-before-data-ack-rejected", tcp(true, peerFirst, fake, 0x11, 253, 131, 3002), 0);
         capture("peer-wrong-final-ack-rejected", tcp(false, peerFirst, peer, 0x10, 255, 3002, 131), 0);
-        capture("peer-final-ack-translated", tcp(false, peerFirst, peer, 0x10, 260, 3002, 132), fake);
+        const auto peerAck = tcp(false, peerFirst, peer, 0x10, 260, 3002, 132);
+        capture("peer-final-ack-translated", peerAck, fake);
+        auto clientRetry = clientFin;
+        clientRetry.address.Timestamp = 261;
+        capture("client-second-fin-retransmission-translated", clientRetry, peer);
+        auto repeatedPeerAck = peerAck;
+        repeatedPeerAck.address.Timestamp = 262;
+        capture("peer-repeated-final-ack-translated", repeatedPeerAck, fake);
+        capture("client-fin-retry-wrong-interface-rejected", tcp(true, peerFirst, fake, 0x11, 263, 124, 3002, 7, 8), 0);
+        auto changedClientPayload = tcp(true, peerFirst, fake, 0x11, 264, 124, 3002, 7);
+        (*changedClientPayload.bytes)[46] ^= 1;
+        capture("client-fin-retry-changed-payload-rejected", changedClientPayload, 0);
+        capture("client-fin-retry-wrong-flags-rejected", tcp(true, peerFirst, fake, 0x19, 265, 124, 3002, 7), 0);
+        capture("client-short-fin-after-data-ack-translated", tcp(true, peerFirst, fake, 0x11, 266, 131, 3002), peer);
         capture("peer-data-after-two-fins-rejected", tcp(false, peerFirst, peer, 0x18, 270, 3002, 132, 8), 0);
+        auto foreignFin = clientRetry;
+        foreignFin.address.Timestamp = 290;
+        owner(foreignFin, "blocked.exe", 54813, 280);
+        capture("other-owner-exact-second-fin-rejected", foreignFin, 0);
+
+        capture("plain-first-fin-translated", tcp(true, plainSecond, fake, 0x11, 230, 124, 3001), peer);
+        capture("plain-second-fin-translated", tcp(false, plainSecond, peer, 0x11, 240, 3001, 125), fake);
+        capture("plain-second-fin-retry-translated", tcp(false, plainSecond, peer, 0x11, 250, 3001, 125), fake);
+        capture("plain-final-ack-translated", tcp(true, plainSecond, fake, 0x10, 260, 125, 3002), peer);
 
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
         capture("different-host-route-gateway-still-blocked", tcp(true, establishedPort, fake, 0x18, 279, 156, 3017, 32), 0);
