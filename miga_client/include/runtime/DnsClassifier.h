@@ -26,6 +26,8 @@ public:
         bool synthetic;
         Clock::time_point expires;
         uint64_t networkRevision = 0;
+        uint64_t syntheticPolicyVersion = 0;
+        bool syntheticInternal = false;
     };
     struct Output {
         Packet packet;

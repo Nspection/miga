@@ -697,13 +697,16 @@ void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
     // Registered DNS has its own deadline and retry. Never enqueue it in the
     // longer interface/session queues, even if readiness changed since Query.
     const bool systemDns = PreserveSystemDns(packet.bytes->data(), packet.view, packet.address.Network.IfIdx);
-    if (route.kind == FlowRoute::Kind::Direct) {
+    const bool currentDns = (!item.ticket->syntheticPolicyVersion ||
+        item.ticket->syntheticPolicyVersion == windowsRoutes.DnsPolicyVersion()) &&
+        (!item.ticket->networkRevision || item.ticket->networkRevision == windowsRoutes.Revision()) &&
+        (!item.ticket->syntheticInternal || !systemDns);
+    if (currentDns && route.kind == FlowRoute::Kind::Direct) {
         auto address = packet.address;
         auto bytes = packet.bytes->data();
         CalculateChecksums(bytes, packet.view.length, &address);
-        if ((!item.ticket->networkRevision || item.ticket->networkRevision == windowsRoutes.Revision()) &&
-            packetIo.SendDirectConfirmed(bytes, packet.view.length, address)) return;
-    } else if (auto server = config->ById(route.serverId); !systemDns && server && server->transport->ReadyForDns()) {
+        if (packetIo.SendDirectConfirmed(bytes, packet.view.length, address)) return;
+    } else if (auto server = config->ById(route.serverId); currentDns && !systemDns && server && server->transport->ReadyForDns()) {
         auto ready = routes.find(route.serverId);
         if (ready != routes.end() && ready->second.mtu && ready->second.revision == windowsRoutes.Revision()) {
             if (Transmit(packet.bytes->data(), packet.view, packet.address, route, true, *server, ready->second,
@@ -713,7 +716,10 @@ void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
     if (!classifierCommands.TryPush([this, current = config, ticket = item.ticket] {
         if (published.load() != current) return;
         SyntheticDnsResolver::Outputs output;
-        if (ticket->synthetic) syntheticDns.Failed(ticket, buffers, output, Clock::now());
+        if (ticket->synthetic) {
+            syntheticDns.SetNetworkRevision(windowsRoutes);
+            syntheticDns.Failed(ticket, buffers, output, Clock::now());
+        }
         else if (auto reply = dns.Failed(ticket)) output.push_back({std::move(*reply), {}});
         FlushDns(current, std::move(output));
     })) Drop("dns_failure_queue_full");

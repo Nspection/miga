@@ -75,6 +75,7 @@ private:
         uint32_t ttl = 0;
         uint16_t responseCode = 0;
         uint64_t networkRevision = 0;
+        bool clientQueryRequired = false;
     };
     bool StartQuery(const Key& key, const Packet& origin, PacketBufferPool& buffers,
         Clock::time_point now, Outputs& outputs, uint32_t wakeAddress = 0, bool clientQuery = false,
@@ -101,6 +102,7 @@ private:
     struct Context {
         uint32_t upstream, source, interfaceIndex;
         uint64_t minimumAnswerRevision = 0;
+        bool requireClientQuery = false;
     };
     std::unordered_map<uint32_t, Context> contexts_;
     std::optional<uint32_t> Allocate(const Key& key);

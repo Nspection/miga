@@ -615,6 +615,15 @@ struct SyntheticDnsResolverTestAccess {
         if (found == resolver.cache_.end()) return std::nullopt;
         return found->second.expires;
     }
+#ifdef MIGA_ROUTE_POLICY_FIXTURE
+    static bool SetDirectAnswerExpiry(SyntheticDnsResolver& resolver, const char* name, uint32_t upstream,
+        uint32_t source, uint32_t index, Clock::time_point expires) {
+        const auto found = resolver.cache_.find({name, 0, upstream, source, index});
+        if (found == resolver.cache_.end()) return false;
+        found->second.expires = expires;
+        return true;
+    }
+#endif
 };
 }
 

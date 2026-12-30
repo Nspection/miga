@@ -1,6 +1,7 @@
 #include "TunnelRouteCache.h"
 #include <algorithm>
 #include <memory>
+#include <ranges>
 #include <tuple>
 
 uint64_t TunnelRouteCache::Revision() const { return revision_.load(); }
@@ -127,6 +128,7 @@ TunnelRouteCache::DnsPolicyChanges TunnelRouteCache::DnsPolicyChangesSince(uint6
     DnsPolicyChanges result;
     result.version = DnsPolicyVersion();
     result.all = version < dnsAllChangedAt_ || version < dnsLostChangesAt_;
+    result.requireClientQuery = version < dnsVirtualIpv6ChangedAt_;
     if (!result.all) for (const auto& [changedAt, index] : dnsInterfaceChanges_) {
         if (changedAt > version) result.interfaces[result.count++] = index;
     }
@@ -137,8 +139,8 @@ void TunnelRouteCache::CheckDnsPolicy() {
     const auto revision = Revision();
     if (dnsPolicyRevision_ == revision &&
         std::chrono::steady_clock::now() - dnsPolicyChecked_ < std::chrono::seconds(2)) return;
-    const auto previous = std::tuple{hasDnsPolicy_, std::move(dnsSuffixes_), std::move(dnsServers_),
-        std::move(configuredDnsServers_), std::move(dnsGateways_)};
+    const auto previous = std::tuple{hasDnsPolicy_, std::move(dnsSuffixes_), std::move(dnsServers_), std::move(dnsGateways_)};
+    const auto previousConfigured = std::move(configuredDnsServers_);
     auto previousVirtual = std::move(dnsVirtualInterfaces_);
     RefreshDnsPolicy(revision);
     const auto normalize = [](auto& interfaces) {
@@ -147,26 +149,47 @@ void TunnelRouteCache::CheckDnsPolicy() {
     };
     normalize(previousVirtual);
     normalize(dnsVirtualInterfaces_);
-    const bool globalChange = previous != std::tie(hasDnsPolicy_, dnsSuffixes_, dnsServers_,
-        configuredDnsServers_, dnsGateways_);
-    if (!globalChange && previousVirtual == dnsVirtualInterfaces_) return;
+    const auto applicable = [](const auto& servers, const auto& virtuals) {
+        return servers | std::views::filter([&virtuals](const DnsEndpoint& server) {
+            return server.ipv4 || server.ipv6 == std::array<uint8_t, 16>{} ||
+                !std::binary_search(virtuals.begin(), virtuals.end(), server.interfaceIndex);
+        });
+    };
+    const bool configuredChanged = previousConfigured != configuredDnsServers_;
+    const bool globalChange = previous != std::tie(hasDnsPolicy_, dnsSuffixes_, dnsServers_, dnsGateways_) ||
+        (configuredChanged && !std::ranges::equal(applicable(previousConfigured, previousVirtual),
+            applicable(configuredDnsServers_, dnsVirtualInterfaces_)));
+    if (!globalChange && !configuredChanged && previousVirtual == dnsVirtualInterfaces_) return;
 
-    // Virtual membership changes the DNS decision only on that interface. Any
-    // other snapshot change can alter the Windows DNS policy for every zone.
+    // IPv6 servers on an interface whose DNS stays with Windows do not
+    // invalidate an issued answer on another interface. A new DNS request
+    // must still prove the upstream choice before we can refresh that answer.
     const auto version = DnsPolicyVersion() + 1;
     if (globalChange) dnsAllChangedAt_ = version;
     else {
+        if (configuredChanged) dnsVirtualIpv6ChangedAt_ = version;
+        const auto record = [&](uint32_t index) {
+            auto& entry = dnsInterfaceChanges_[nextDnsInterfaceChange_];
+            dnsLostChangesAt_ = (std::max)(dnsLostChangesAt_, entry.first);
+            entry = {version, index};
+            nextDnsInterfaceChange_ = (nextDnsInterfaceChange_ + 1) % dnsInterfaceChanges_.size();
+        };
         const auto recordRemoved = [&](const auto& oldList, const auto& newList) {
             for (const auto index : oldList) {
-                if (std::binary_search(newList.begin(), newList.end(), index)) continue;
-                auto& entry = dnsInterfaceChanges_[nextDnsInterfaceChange_];
-                dnsLostChangesAt_ = (std::max)(dnsLostChangesAt_, entry.first);
-                entry = {version, index};
-                nextDnsInterfaceChange_ = (nextDnsInterfaceChange_ + 1) % dnsInterfaceChanges_.size();
+                if (!std::binary_search(newList.begin(), newList.end(), index)) record(index);
             }
         };
         recordRemoved(previousVirtual, dnsVirtualInterfaces_);
         recordRemoved(dnsVirtualInterfaces_, previousVirtual);
+        if (configuredChanged) {
+            const auto recordChangedServers = [&](const auto& oldList, const auto& newList) {
+                for (const auto& server : oldList) {
+                    if (std::find(newList.begin(), newList.end(), server) == newList.end()) record(server.interfaceIndex);
+                }
+            };
+            recordChangedServers(previousConfigured, configuredDnsServers_);
+            recordChangedServers(configuredDnsServers_, previousConfigured);
+        }
     }
     dnsPolicyVersion_.store(version);
 }

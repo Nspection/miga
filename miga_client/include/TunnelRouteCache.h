@@ -73,6 +73,7 @@ public:
     uint64_t RefreshDnsPolicyVersion();
     struct DnsPolicyChanges {
         uint64_t version = 0;
+        bool requireClientQuery = false;
         bool Affects(uint32_t interfaceIndex) const;
     private:
         friend class TunnelRouteCache;
@@ -106,6 +107,7 @@ private:
     std::atomic<uint64_t> dnsPolicyVersion_{1};
     uint64_t dnsAllChangedAt_ = 1;
     uint64_t dnsLostChangesAt_ = 0;
+    uint64_t dnsVirtualIpv6ChangedAt_ = 0;
     std::array<std::pair<uint64_t, uint32_t>, 64> dnsInterfaceChanges_{};
     size_t nextDnsInterfaceChange_ = 0;
     uint64_t dnsPolicyRevision_ = 0;
