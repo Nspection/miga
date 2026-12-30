@@ -5,6 +5,7 @@ namespace miga::runtime {
 namespace {
 constexpr auto IdleTime = std::chrono::minutes(20);
 constexpr auto ReplyQuarantine = std::chrono::seconds(30);
+constexpr DWORD ReceiveRetryMs = 100;
 
 std::optional<SyntheticUdpContinuation::Bind> FindBind(const SocketTuple& tuple, std::vector<uint64_t>& buffer) {
     constexpr ULONG MaximumBytes = 4 * 1024 * 1024;
@@ -37,9 +38,9 @@ std::string AddressText(uint32_t ip) {
         std::to_string((ip >> 8) & 255) + "." + std::to_string(ip & 255);
 }
 
-bool Send(HANDLE handle, const uint8_t* bytes, UINT size, const WINDIVERT_ADDRESS& address) {
+bool Send(const WinDivertApi& api, HANDLE handle, const uint8_t* bytes, UINT size, const WINDIVERT_ADDRESS& address) {
     UINT sent = 0;
-    return WinDivertSend(handle, bytes, size, &sent, &address) && sent == size;
+    return api.send(handle, bytes, size, &sent, &address) && sent == size;
 }
 
 // A receive is either in flight or ready. Cancel and join before closing its handle.
@@ -113,6 +114,7 @@ struct SyntheticUdpContinuation::Bridge {
     bool revoked = false;
     Clock::time_point retired{};
     Clock::time_point lastActivity;
+    Clock::time_point lastOwnerCheck{};
     std::vector<uint64_t> ownerTable;
     TunnelRouteCache::Route fakeRoute, peerRoute;
 
@@ -121,9 +123,16 @@ struct SyntheticUdpContinuation::Bridge {
     ~Bridge() {
         if (stop) SetEvent(stop);
         if (worker.joinable()) worker.join();
-        if (network != INVALID_HANDLE_VALUE) parent.api_.close(network);
-        if (socket != INVALID_HANDLE_VALUE) parent.api_.close(socket);
+        Close(network);
+        Close(socket);
         if (stop) CloseHandle(stop);
+    }
+
+    bool Close(HANDLE& handle) {
+        if (handle == INVALID_HANDLE_VALUE) return true;
+        if (!parent.api_.close(handle) && GetLastError() != ERROR_INVALID_HANDLE) return false;
+        handle = INVALID_HANDLE_VALUE;
+        return true;
     }
 
     void Revoke(const char* reason) {
@@ -139,10 +148,15 @@ struct SyntheticUdpContinuation::Bridge {
         return !revoked;
     }
 
+    bool OwnerCurrent(Clock::time_point now) {
+        lastOwnerCheck = now;
+        return candidate.owner->owner->process->isAlive() && FindBind(candidate.tuple, ownerTable) == candidate.bind;
+    }
+
     bool Validate() {
         const auto& tuple = candidate.tuple;
-        if (!parent.Ready() || Clock::now() - lastActivity >= IdleTime ||
-            !candidate.owner->owner->process->isAlive() || FindBind(tuple, ownerTable) != candidate.bind) return false;
+        const auto now = Clock::now();
+        if (!parent.Ready() || now - lastActivity >= IdleTime || !OwnerCurrent(now)) return false;
         const auto paths = parent.routes_.SyntheticUdpRoute(tuple.remoteIp, candidate.peer);
         if (!paths || paths->fake != candidate.paths.fake || paths->peer != candidate.paths.peer) return false;
         const auto changes = parent.routes_.ChangesSince(candidate.paths.revision);
@@ -178,9 +192,16 @@ struct SyntheticUdpContinuation::Bridge {
         if (network == INVALID_HANDLE_VALUE) return false;
         worker = std::thread([this] {
             try { Run(); } catch (...) {
-                std::lock_guard lock(submission);
-                Revoke("worker");
+                Clock::time_point deadline;
+                {
+                    std::lock_guard lock(submission);
+                    Revoke("worker");
+                    deadline = retired + ReplyQuarantine;
+                }
+                const auto delay = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+                if (delay > 0) WaitForSingleObject(stop, static_cast<DWORD>(delay));
             }
+            Finish();
         });
         return true;
     }
@@ -195,7 +216,7 @@ struct SyntheticUdpContinuation::Bridge {
         std::lock_guard lock(submission);
         if (address.Outbound && Exact(view.tuple, wire)) {
             Revoke("native_wire_tuple");
-            Send(network, bytes, size, address);
+            Send(parent.api_, network, bytes, size, address);
             return;
         }
         if (revoked || !(address.Outbound ? Exact(view.tuple, candidate.tuple) : Exact(view.IncomingTuple(), wire))) return;
@@ -205,7 +226,7 @@ struct SyntheticUdpContinuation::Bridge {
         }
         Write32(bytes + (address.Outbound ? 16 : 12), address.Outbound ? candidate.peer : candidate.tuple.remoteIp);
         // Inject below both the narrow reader and the ordinary runtime, including after 129.
-        if (WinDivertHelperCalcChecksums(bytes, size, &address, 0) && Send(parent.pool_, bytes, size, address))
+        if (WinDivertHelperCalcChecksums(bytes, size, &address, 0) && Send(parent.api_, parent.pool_, bytes, size, address))
             lastActivity = Clock::now();
         else Revoke("send");
     }
@@ -234,16 +255,22 @@ struct SyntheticUdpContinuation::Bridge {
                     }
                     progress = true;
                 }
-                if (Clock::now() - lastActivity >= IdleTime) Revoke("idle");
+                const auto now = Clock::now();
+                if (now - lastActivity >= IdleTime) Revoke("idle");
+                else if (!revoked && now - lastOwnerCheck >= std::chrono::seconds(1) && !OwnerCurrent(now))
+                    Revoke("socket_owner");
             }
             if (revoked && Clock::now() - retired >= ReplyQuarantine) break;
             lock.unlock();
             const auto read = packets.Poll(bytes.data(), static_cast<UINT>(bytes.size()));
             if (read == Receiver::State::Error) {
-                std::lock_guard failure(submission);
-                Revoke("network_observation");
-                // Keep the handle in place until teardown. Closing a live NETWORK handle can release its queue.
-                return;
+                {
+                    std::lock_guard failure(submission);
+                    Revoke("network_observation");
+                }
+                packets.Cancel();
+                WaitForSingleObject(stop, ReceiveRetryMs);
+                continue;
             }
             if (read == Receiver::State::Ready && packets.addressLength == sizeof(WINDIVERT_ADDRESS))
                 Process(bytes.data(), packets.size, packets.addresses[0]);
@@ -260,7 +287,34 @@ struct SyntheticUdpContinuation::Bridge {
                 else WaitForMultipleObjects(3, events, FALSE, 1000);
             }
         }
-        finished.store(true);
+    }
+
+    void Finish() {
+        // Windivert can reinject queued packets on close. Drain privately where possible;
+        // any undispatched outbound F still reaches the lower-priority service guard.
+        if (network != INVALID_HANDLE_VALUE && parent.api_.shutdown(network, WINDIVERT_SHUTDOWN_RECV)) {
+            Receiver packets(parent.api_, network);
+            std::array<uint8_t, 65535> discard{};
+            const auto deadline = Clock::now() + std::chrono::milliseconds(100);
+            while (Clock::now() < deadline) {
+                const auto status = packets.Poll(discard.data(), static_cast<UINT>(discard.size()));
+                if (status == Receiver::State::Error) break;
+                if (status == Receiver::State::Pending) WaitForSingleObject(packets.operation.hEvent, 5);
+            }
+        }
+        for (;;) {
+            const bool closedNetwork = Close(network);
+            const bool closedSocket = Close(socket);
+            if (closedNetwork && closedSocket) {
+                finished.store(true);
+                parent.logger_->logLazy(LOGGER_LEVEL_DEBUG, [&] {
+                    return "synthetic_udp_continuation_closed local_port=" + std::to_string(candidate.tuple.localPort);
+                });
+                return;
+            }
+            parent.logger_->log(LOGGER_LEVEL_WARNING, "synthetic_udp_continuation_close_failed");
+            if (WaitForSingleObject(stop, 1000) != WAIT_TIMEOUT) return;
+        }
     }
 };
 
@@ -269,23 +323,28 @@ SyntheticUdpContinuation::SyntheticUdpContinuation(const WinDivertApi& api, Synt
 SyntheticUdpContinuation::~SyntheticUdpContinuation() { Stop(); }
 
 DWORD SyntheticUdpContinuation::Start() {
-    if (enabled_) return healthy_ ? ERROR_SUCCESS : ERROR_NOT_READY;
-    if (const auto error = routes_.Start(); error != ERROR_SUCCESS) return error;
-    stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!stop_) { const auto error = GetLastError(); routes_.Stop(); return error; }
-    poolReady_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!poolReady_) { const auto error = GetLastError(); Stop(); return error; }
-    pool_ = api_.open(PoolFilter, WINDIVERT_LAYER_NETWORK, -1, 0);
-    if (pool_ == INVALID_HANDLE_VALUE) { const auto error = GetLastError(); Stop(); return error; }
-    enabled_.store(true);
-    try { poolThread_ = std::thread([this] { Protect(); }); }
-    catch (...) { healthy_.store(false); return ERROR_NOT_ENOUGH_MEMORY; }
+    std::lock_guard lock(guardMutex_);
+    if (Ready()) return ERROR_SUCCESS;
+    if (!enabled_) {
+        if (const auto error = routes_.Start(); error != ERROR_SUCCESS) return error;
+        if (!stop_) stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!poolReady_) poolReady_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stop_ || !poolReady_) return ERROR_NOT_ENOUGH_MEMORY;
+        pool_ = api_.open(PoolFilter, WINDIVERT_LAYER_NETWORK, -1, 0);
+        if (pool_ == INVALID_HANDLE_VALUE) return GetLastError();
+        enabled_.store(true);
+    }
+    if (!poolThread_.joinable()) {
+        try { poolThread_ = std::thread([this] { Protect(); }); }
+        catch (...) { return ERROR_NOT_ENOUGH_MEMORY; }
+    }
     return WaitForSingleObject(poolReady_, 2000) == WAIT_OBJECT_0 && Ready() ? ERROR_SUCCESS : ERROR_NOT_READY;
 }
 
 DWORD SyntheticUdpContinuation::Stop() {
     Revoke();
     bridges_.clear();
+    std::lock_guard lock(guardMutex_);
     if (stop_) SetEvent(stop_);
     if (poolThread_.joinable()) poolThread_.join();
     if (pool_ != INVALID_HANDLE_VALUE) {
@@ -300,34 +359,48 @@ DWORD SyntheticUdpContinuation::Stop() {
 }
 
 void SyntheticUdpContinuation::Protect() {
-    try {
-        Receiver read(api_, pool_);
-        std::vector<uint8_t> bytes(65535);
-        const HANDLE events[]{stop_, read.operation.hEvent};
-        bool ready = false;
-        while (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT) {
-            const auto state = read.Poll(bytes.data(), static_cast<UINT>(bytes.size()));
-            if (state == Receiver::State::Error) break;
-            if (!ready) {
-                ready = true;
-                healthy_.store(true);
-                SetEvent(poolReady_);
-            }
-            if (state == Receiver::State::Pending) { WaitForMultipleObjects(2, events, FALSE, INFINITE); continue; }
-            if (read.addressLength != sizeof(WINDIVERT_ADDRESS) || read.size < 20 || (bytes[0] >> 4) != 4 ||
-                (bytes[0] & 15) < 5 || size_t(bytes[0] & 15) * 4 > read.size || Read16(bytes.data() + 2) != read.size) continue;
-            const auto& address = read.addresses[0];
-            const auto remote = Read32(bytes.data() + 16);
-            if (!address.Outbound || !SyntheticDnsStore::CanIssue(remote) || dns_.HistoryUnknown() || dns_.Issued(remote)) continue;
-            const auto revision = routes_.Revision();
-            if (NativePath(remote, Read32(bytes.data() + 12), address.Network.IfIdx) && routes_.Revision() == revision &&
-                !dns_.Issued(remote)) Send(pool_, bytes.data(), read.size, address);
+    bool retrying = false;
+    while (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT) {
+        try { ReadPool(retrying); } catch (...) {}
+        ResetEvent(poolReady_);
+        const bool wasHealthy = healthy_.exchange(false);
+        if (WaitForSingleObject(stop_, 0) != WAIT_TIMEOUT) break;
+        if (!retrying || wasHealthy)
+            logger_->log(LOGGER_LEVEL_ERROR, "synthetic_address_guard_receive_failed");
+        retrying = true;
+        // A failed read does not remove the filter. Keep absorbing F in the same
+        // handle while receivers restart, with no close/reopen gap in coverage.
+        if (WaitForSingleObject(stop_, ReceiveRetryMs) != WAIT_TIMEOUT) break;
+    }
+}
+
+void SyntheticUdpContinuation::ReadPool(bool recovering) {
+    Receiver read(api_, pool_);
+    std::vector<uint8_t> bytes(65535);
+    const HANDLE events[]{stop_, read.operation.hEvent};
+    bool ready = false;
+    while (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT) {
+        const auto state = read.Poll(bytes.data(), static_cast<UINT>(bytes.size()));
+        if (state == Receiver::State::Error) return;
+        if (!ready) {
+            ready = true;
+            healthy_.store(true);
+            SetEvent(poolReady_);
+            if (recovering) logger_->log(LOGGER_LEVEL_DEBUG, "synthetic_address_guard_receive_recovered");
         }
-    } catch (...) {}
-    healthy_.store(false);
-    SetEvent(poolReady_);
-    if (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT)
-        logger_->log(LOGGER_LEVEL_ERROR, "synthetic_address_guard_receive_failed");
+        if (state == Receiver::State::Pending) {
+            if (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_FAILED) return;
+            continue;
+        }
+        if (read.addressLength != sizeof(WINDIVERT_ADDRESS) || read.size < 20 || (bytes[0] >> 4) != 4 ||
+            (bytes[0] & 15) < 5 || size_t(bytes[0] & 15) * 4 > read.size || Read16(bytes.data() + 2) != read.size) continue;
+        const auto& address = read.addresses[0];
+        const auto remote = Read32(bytes.data() + 16);
+        if (!address.Outbound || !SyntheticDnsStore::CanIssue(remote) || dns_.HistoryUnknown() || dns_.Issued(remote)) continue;
+        const auto revision = routes_.Revision();
+        if (NativePath(remote, Read32(bytes.data() + 12), address.Network.IfIdx) && routes_.Revision() == revision &&
+            !dns_.Issued(remote)) Send(api_, pool_, bytes.data(), read.size, address);
+    }
 }
 
 bool SyntheticUdpContinuation::Revokes(const WINDIVERT_ADDRESS& event, const SocketTuple& tuple,

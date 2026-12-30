@@ -247,8 +247,9 @@ unsigned long NetworkRuntime::StartSyntheticGuard() { return impl_->syntheticUdp
 unsigned long NetworkRuntime::StopSyntheticGuard() { return impl_->syntheticUdp.Stop(); }
 unsigned long NetworkRuntime::Disconnect(const std::string& revision) {
     impl_->syntheticRepliesAllowed.store(false);
-    if (impl_->syntheticUdp.Open() && !impl_->syntheticUdp.Ready()) impl_->syntheticUdp.Revoke();
-    else if (impl_->syntheticUdp.Ready()) {
+    if (HasSyntheticHistory() && !impl_->syntheticUdp.Ready() && impl_->syntheticUdp.Start() != ERROR_SUCCESS)
+        impl_->syntheticUdp.Revoke();
+    if (impl_->syntheticUdp.Ready()) {
         try { impl_->syntheticUdp.Handoff(revision); }
         catch (...) { impl_->syntheticUdp.Revoke(); }
     }

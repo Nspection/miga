@@ -14,6 +14,7 @@ struct WinDivertApi {
     decltype(&WinDivertOpen) open = &WinDivertOpen;
     decltype(&WinDivertClose) close = &WinDivertClose;
     decltype(&WinDivertShutdown) shutdown = &WinDivertShutdown;
+    decltype(&WinDivertSend) send = &WinDivertSend;
 };
 
 // Cancellation must complete while the event, addresses and packet bytes

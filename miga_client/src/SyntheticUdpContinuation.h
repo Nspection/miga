@@ -55,6 +55,7 @@ private:
     };
     struct Bridge;
     void Protect();
+    void ReadPool(bool recovering);
     void PruneCandidates(Clock::time_point now);
     void KeepCandidate(Candidate candidate);
     std::vector<const Candidate*> HandoffCandidates(Clock::time_point now) const;
@@ -66,6 +67,7 @@ private:
     std::atomic<bool> enabled_{false}, healthy_{false};
     HANDLE stop_ = nullptr, poolReady_ = nullptr, pool_ = INVALID_HANDLE_VALUE;
     std::thread poolThread_;
+    std::mutex guardMutex_;
     std::mutex mutex_;
     std::unordered_map<FlowKey, Candidate, FlowKeyHash> candidates_;
     std::vector<uint64_t> ownerTable_;

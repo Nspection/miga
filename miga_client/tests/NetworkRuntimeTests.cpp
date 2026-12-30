@@ -2959,6 +2959,91 @@ struct NetworkRuntimeTests {
 
 namespace miga::runtime {
 struct SyntheticUdpContinuationTestAccess {
+    struct PoolIo {
+        static inline std::atomic<int> opens{0}, closes{0}, sends{0};
+        static inline std::atomic<bool> failed{true}, deliver{false};
+        static inline std::atomic<HANDLE> pending{nullptr};
+        static inline uint32_t fake = 0;
+        static HANDLE Handle() { return reinterpret_cast<HANDLE>(2); }
+
+        static HANDLE Open(const char* filter, WINDIVERT_LAYER layer, INT16 priority, UINT64) {
+            assert(std::string_view(filter) == SyntheticUdpContinuation::PoolFilter);
+            assert(layer == WINDIVERT_LAYER_NETWORK && priority == -1);
+            if (++opens == 1) { SetLastError(ERROR_OPEN_FAILED); return INVALID_HANDLE_VALUE; }
+            return Handle();
+        }
+        static BOOL Close(HANDLE handle) { assert(handle == Handle()); ++closes; return TRUE; }
+        static BOOL Cancel(HANDLE, LPOVERLAPPED) { return TRUE; }
+        static BOOL Result(HANDLE, LPOVERLAPPED, LPDWORD, BOOL) { SetLastError(ERROR_RETRY); return FALSE; }
+        static BOOL Send(HANDLE, const VOID*, UINT size, UINT* sent, const WINDIVERT_ADDRESS*) {
+            ++sends;
+            *sent = size;
+            return TRUE;
+        }
+        static BOOL Receive(HANDLE handle, VOID* buffer, UINT size, UINT* read, UINT64,
+            WINDIVERT_ADDRESS* address, UINT* addressSize, LPOVERLAPPED operation) {
+            assert(handle == Handle());
+            if (failed.load()) { SetLastError(ERROR_RETRY); return FALSE; }
+            if (deliver.exchange(false)) {
+                assert(size >= 28);
+                auto* bytes = static_cast<uint8_t*>(buffer);
+                std::fill_n(bytes, 28, 0);
+                bytes[0] = 0x45;
+                bytes[9] = IPPROTO_UDP;
+                Write16(bytes + 2, 28);
+                Write32(bytes + 12, 0xc000023f);
+                Write32(bytes + 16, fake);
+                *read = 28;
+                *address = {};
+                address->Outbound = 1;
+                address->Network.IfIdx = 6;
+                *addressSize = sizeof(*address);
+                return TRUE;
+            }
+            pending.store(operation->hEvent);
+            SetLastError(ERROR_IO_PENDING);
+            return FALSE;
+        }
+    };
+
+    static void GuardRecovery() {
+        Logger logger;
+        SyntheticDnsResolver resolver(&logger);
+        const auto fake = SyntheticDnsResolverTestAccess::Allocate(resolver, "pool-observation.example");
+        assert(fake && resolver.Issued(*fake));
+        PoolIo::fake = *fake;
+        WinDivertApi api;
+        api.open = PoolIo::Open;
+        api.close = PoolIo::Close;
+        api.receive = PoolIo::Receive;
+        api.cancel = PoolIo::Cancel;
+        api.result = PoolIo::Result;
+        api.send = PoolIo::Send;
+        SyntheticUdpContinuation continuation(api, resolver, &logger);
+        const auto waitFor = [](auto condition) {
+            for (int i = 0; i < 300 && !condition(); ++i) Sleep(10);
+            assert(condition());
+        };
+        assert(continuation.Start() == ERROR_OPEN_FAILED);
+        assert(!continuation.Open());
+        assert(continuation.Start() == ERROR_NOT_READY);
+        assert(continuation.Open() && !continuation.Ready() && PoolIo::closes.load() == 0);
+        PoolIo::deliver.store(true);
+        PoolIo::failed.store(false);
+        assert(continuation.Start() == ERROR_SUCCESS);
+        waitFor([] { return PoolIo::pending.load() != nullptr; });
+        PoolIo::failed.store(true);
+        assert(SetEvent(PoolIo::pending.exchange(nullptr)));
+        waitFor([&] { return !continuation.Ready(); });
+        assert(continuation.Open() && PoolIo::opens.load() == 2 && PoolIo::closes.load() == 0);
+        PoolIo::deliver.store(true);
+        PoolIo::failed.store(false);
+        waitFor([&] { return continuation.Ready() && PoolIo::pending.load() != nullptr; });
+        assert(continuation.Start() == ERROR_SUCCESS);
+        assert(PoolIo::opens.load() == 2 && PoolIo::sends.load() == 0);
+        assert(continuation.Stop() == ERROR_SUCCESS && PoolIo::closes.load() == 1);
+    }
+
     static void CapacityAndProof() {
         Logger logger;
         SyntheticDnsResolver resolver(&logger);
@@ -3014,12 +3099,19 @@ struct SyntheticUdpContinuationTestAccess {
         ambiguous.ambiguous = true;
         assert(!continuation.Proof(reused.tuple, reused.peer));
         assert(continuation.HandoffCandidates(Clock::now()).front()->proof == selected.proof);
+        continuation.revision_ = "previous";
+        continuation.CheckRevision("previous", true);
+        assert(continuation.Proof(selected.tuple, selected.peer) == selected.proof);
+        continuation.CheckRevision("updated", true);
+        assert(!continuation.Proof(selected.tuple, selected.peer));
+        assert(continuation.HandoffCandidates(Clock::now()).empty());
     }
 };
 }
 
 static void SyntheticUdpContinuationTests() {
     miga::runtime::SyntheticUdpContinuationTestAccess::CapacityAndProof();
+    miga::runtime::SyntheticUdpContinuationTestAccess::GuardRecovery();
     using Continuation = miga::runtime::SyntheticUdpContinuation;
     assert(WinDivertHelperCompileFilter(Continuation::PoolFilter, WINDIVERT_LAYER_NETWORK, nullptr, 0, nullptr, nullptr));
     std::array<uint8_t, 28> fragment{};
@@ -3052,7 +3144,9 @@ static void SyntheticUdpContinuationTests() {
     event.Event = WINDIVERT_EVENT_SOCKET_BIND;
     assert(!Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
     ++event.Timestamp;
+    event.Socket.EndpointId = endpoint + 1;
     assert(Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    event.Socket.EndpointId = endpoint;
     event.Event = WINDIVERT_EVENT_SOCKET_CLOSE;
     assert(Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
     event.Timestamp = observed - 1;
