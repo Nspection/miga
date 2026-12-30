@@ -233,7 +233,8 @@
                     TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes);
                     TunnelRouteCacheTestAccess::SetDnsPolicy(routes);
                     check("fake-route-deleted", routes.FakeIpRoute(firstFake) == false && resolver.Issued(firstFake));
-                    refreshConnection(54107, peer + 1, "fake-route-deletion-refreshes-dns-without-client-query");
+                    check("fake-route-deletion-keeps-warm-answer", capture(syn(54107, firstFake), true, peer, 2));
+                    check("fake-route-deletion-keeps-reverse-translation", capture(reply(54107, peer), false, firstFake, 0x12));
                 }
 
                 if (!scenario.notifiedInterface) {

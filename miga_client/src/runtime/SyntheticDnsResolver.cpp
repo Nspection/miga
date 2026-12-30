@@ -166,11 +166,12 @@ void SyntheticDnsResolver::SetNetworkRevision(TunnelRouteCache& routes) {
     std::erase_if(contexts_, [&](const auto& item) {
         return affected(item.second);
     });
-    // The Windows route still blocks traffic to an issued Fake IP while it
-    // overlaps. If it disappears without a network change, keep the binding
-    // but resolve a fresh answer before forwarding any new connection.
+    // Runtime checks the current table before using an issued Fake IP. A
+    // host route to just that address does not change its upstream or answer.
+    // Require a newer answer when a broader covering route has changed.
     for (auto& [address, context] : contexts_) {
-        if (changes.RouteChanged(address)) context.minimumAnswerRevision = revision_;
+        if (changes.RouteChanged(address, TunnelRouteCache::Changes::Prefixes::ExcludingHost))
+            context.minimumAnswerRevision = revision_;
         if (dnsChanges.requireClientQuery) context.requireClientQuery = true;
     }
     std::erase_if(cache_, [&](const auto& item) {

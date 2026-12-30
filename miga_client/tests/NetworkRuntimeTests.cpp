@@ -674,14 +674,18 @@ struct TunnelRouteCacheTestAccess {
         routes.dnsPolicyChecked_ = Clock::now() + std::chrono::hours(1);
     }
     static void Change(TunnelRouteCache& routes, uint32_t index) { routes.Changed(index); }
-    static void NotifyIpv4HostRoute(TunnelRouteCache& routes, uint32_t index, uint32_t destination,
+    static void NotifyIpv4Route(TunnelRouteCache& routes, uint32_t index, uint32_t destination, uint8_t prefix,
         MIB_NOTIFICATION_TYPE type = MibAddInstance) {
         MIB_IPFORWARD_ROW2 row{};
         row.InterfaceIndex = index;
         row.DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
         row.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr = htonl(destination);
-        row.DestinationPrefix.PrefixLength = 32;
+        row.DestinationPrefix.PrefixLength = prefix;
         TunnelRouteCache::RouteChanged(&routes, &row, type);
+    }
+    static void NotifyIpv4HostRoute(TunnelRouteCache& routes, uint32_t index, uint32_t destination,
+        MIB_NOTIFICATION_TYPE type = MibAddInstance) {
+        NotifyIpv4Route(routes, index, destination, 32, type);
     }
     static void NotifyUnknownNetwork(TunnelRouteCache& routes) {
         TunnelRouteCache::AddressChanged(&routes, nullptr, MibParameterNotification);
@@ -2967,6 +2971,10 @@ int main(int argc, char** argv) {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
         return NetworkRuntimeTests::SyntheticDnsVirtualAdapterTests(logger, source) ? 0 : 1;
     }
+    if (option == "--synthetic-dns-host-route-removed") {
+        Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+        return NetworkRuntimeTests::SyntheticDnsVirtualAdapterTests(logger, source, true) ? 0 : 1;
+    }
 #endif
     if (option == "--synthetic-dns-established-conflict") {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
@@ -3065,8 +3073,10 @@ int main(int argc, char** argv) {
     const bool establishedConflict = NetworkRuntimeTests::SyntheticDnsEstablishedConflictTests(logger, source);
 #ifdef MIGA_ROUTE_POLICY_FIXTURE
     const bool virtualAdapter = NetworkRuntimeTests::SyntheticDnsVirtualAdapterTests(logger, source);
+    const bool hostRouteRemoved = NetworkRuntimeTests::SyntheticDnsVirtualAdapterTests(logger, source, true);
 #else
     constexpr bool virtualAdapter = true;
+    constexpr bool hostRouteRemoved = true;
 #endif
-    return routeNotifications && establishedConflict && virtualAdapter ? 0 : 1;
+    return routeNotifications && establishedConflict && virtualAdapter && hostRouteRemoved ? 0 : 1;
 }

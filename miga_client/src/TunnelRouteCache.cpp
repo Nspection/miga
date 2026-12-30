@@ -509,9 +509,10 @@ bool TunnelRouteCache::Changes::InterfaceNotified(uint32_t index) const {
     });
 }
 
-bool TunnelRouteCache::Changes::RouteChanged(uint32_t address) const {
+bool TunnelRouteCache::Changes::RouteChanged(uint32_t address, Prefixes prefixes) const {
     return !complete || std::any_of(entries.begin(), entries.begin() + count, [&](const auto& entry) {
-        return entry.mask && (address & entry.mask) == entry.network;
+        return entry.mask && (prefixes == Prefixes::All || entry.mask != ~uint32_t{0}) &&
+            (address & entry.mask) == entry.network;
     });
 }
 

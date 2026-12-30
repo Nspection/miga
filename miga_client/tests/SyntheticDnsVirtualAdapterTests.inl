@@ -1,4 +1,4 @@
-    static bool SyntheticDnsVirtualAdapterTests(Logger& logger, ConfigManager& source) {
+    static bool SyntheticDnsVirtualAdapterTests(Logger& logger, ConfigManager& source, bool hostRouteRemovalOnly = false) {
         constexpr uint32_t sourceIp = 0xc0000201, replacementSource = 0xc0000202, peer = 0xcb007125;
         constexpr uint16_t resolverPort = 59901, peerPort = 51820;
         enum class Change { None, Upstream, Suffix, Nrpt, Source, PhysicalIpv6Dns, VirtualIpv4Dns };
@@ -8,6 +8,7 @@
             bool addAdapter;
             Change change = Change::None;
             bool ipv6OnlyDns = false;
+            uint8_t removedPrefix = 0;
         };
         size_t failures = 0;
         for (const auto& scenario : {
@@ -15,6 +16,9 @@
             Scenario{"foreign-notifications-only", true, false},
             Scenario{"virtual-adapter-without-dns", true, true},
             Scenario{"virtual-adapter-with-ipv6-dns", true, true, Change::None, true},
+            Scenario{"virtual-adapter-after-fake-host-route-removal", true, true, Change::None, true, 32},
+            Scenario{"virtual-adapter-after-broad-fake-route-removal", true, true, Change::None, true, 24},
+            Scenario{"changed-upstream-after-fake-host-route-removal", true, true, Change::Upstream, true, 32},
             Scenario{"virtual-adapter-and-physical-dns-change", true, true, Change::Upstream},
             Scenario{"virtual-adapter-and-dns-suffix", true, true, Change::Suffix},
             Scenario{"virtual-adapter-and-nrpt", true, true, Change::Nrpt},
@@ -22,6 +26,7 @@
             Scenario{"applicable-ipv6-dns-on-physical-interface", true, false, Change::PhysicalIpv6Dns},
             Scenario{"virtual-adapter-with-ipv4-dns", true, true, Change::VirtualIpv4Dns},
         }) {
+            if (bool(scenario.removedPrefix) != hostRouteRemovalOnly) continue;
             VirtualAdapterFixture adapters;
             virtualAdapterFixture = &adapters;
             auto runtime = Fixture(logger, source);
@@ -121,6 +126,19 @@
             };
             const auto existing = packet(54600, fake);
             capture("existing-udp-before-event-translated", existing, peer);
+            if (scenario.removedPrefix) {
+                const auto mask = ~uint32_t{0} << (32 - scenario.removedPrefix);
+                const auto network = fake & mask;
+                TunnelRouteCacheTestAccess::NotifyIpv4Route(routes, physicalInterface, network, scenario.removedPrefix);
+                TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes, {{network, network | ~mask}});
+                runtime->syntheticDns.SetNetworkRevision(routes);
+                check("temporary-fake-route-present", routes.FakeIpRoute(fake) == true);
+                capture("new-udp-blocked-while-fake-route-active", packet(54607, fake), 0);
+                TunnelRouteCacheTestAccess::NotifyIpv4Route(routes, physicalInterface, network,
+                    scenario.removedPrefix, MibDeleteInstance);
+                TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes);
+                check("temporary-fake-route-removed", routes.FakeIpRoute(fake) == false);
+            }
             const auto revision = routes.Revision();
             const auto policy = routes.DnsPolicyVersion();
             if (scenario.notify) {
@@ -154,15 +172,18 @@
             check("issued-history-intact", runtime->syntheticDns.Issued(fake) && routes.FakeIpRoute(fake) == false);
 
             const auto first = packet(54601, fake, "vpn-client.exe", client);
-            capture("first-new-udp-without-fresh-dns", first, scenario.change == Change::None ? peer : 0);
-            if (scenario.change == Change::None)
+            const bool warmAvailable = scenario.change == Change::None &&
+                (!scenario.removedPrefix || scenario.removedPrefix == 32);
+            capture("first-new-udp-without-fresh-dns", first, warmAvailable ? peer : 0);
+            if (warmAvailable)
                 capture("first-new-udp-reply-translated", reply(54601), fake);
             if (scenario.change != Change::Source) {
                 capture("existing-udp-after-event-translated", existing, peer);
                 capture("existing-udp-reply-translated", reply(54600), fake);
             } else capture("old-source-fake-rejected-for-new-flow", packet(54604, fake), 0);
             capture("neighbor-to-real-peer-blocked", packet(54602, peer, "blocked.exe"), 0);
-            if (scenario.ipv6OnlyDns && scenario.change == Change::None) {
+            if (scenario.removedPrefix) capture("other-process-blocked-on-fake", packet(54608, fake, "blocked.exe"), 0);
+            if (scenario.ipv6OnlyDns && warmAvailable) {
                 using namespace std::chrono_literals;
                 auto& resolver = runtime->syntheticDns;
                 check("retained-answer-can-approach-expiry", SyntheticDnsResolverTestAccess::SetDirectAnswerExpiry(

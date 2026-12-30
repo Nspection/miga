@@ -53,10 +53,11 @@ public:
     };
     bool PreserveSystemDns(std::string_view name, const DnsEndpoint& endpoint, bool privateServer, bool tcp);
     struct Changes {
+        enum class Prefixes { All, ExcludingHost };
         uint64_t revision = 0;
         bool complete = false;
         bool NetworkChanged(uint32_t index) const;
-        bool RouteChanged(uint32_t address) const;
+        bool RouteChanged(uint32_t address, Prefixes prefixes = Prefixes::All) const;
         bool InterfaceNotified(uint32_t index) const;
     private:
         friend class TunnelRouteCache;
