@@ -3802,6 +3802,58 @@ internal static partial class UpdaterTests
                 fixture.Equal(true, UpdateMarkerStore.OffersRetry(marker, installed.ReleaseVersion), $"retry after {code}");
             }
 
+            // The first installer survives the timeout, and a reader blocks replacing
+            // state.json. A new launcher must still see the independent process record.
+            var processStarts = 0;
+            using var first = Start("powershell.exe", "-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60");
+            FileStream? markerReader = null;
+            try
+            {
+                UpdateInstaller.ProcessStartOverride = _ =>
+                {
+                    processStarts++;
+                    markerReader = new FileStream(UpdateMarkerStore.PathFor(options), FileMode.Open,
+                        FileAccess.Read, FileShare.Read);
+                    return Process.GetProcessById(first.Id);
+                };
+                UpdateInstaller.TimeoutTerminationOverride = _ => false;
+                var leaked = installer.Install(package, candidate, installed);
+                fixture.Equal(InstallLaunchOutcome.TimedOut, leaked.Outcome, "timeout with unconfirmed termination");
+                fixture.Equal(false, first.HasExited, "first installer survives failed termination");
+                var blockedMarker = UpdateMarkerStore.Read(options)!;
+                fixture.Equal<string?>(null, blockedMarker.Outcome, "real sharing violation preserved the original marker");
+                fixture.Equal<int?>(null, blockedMarker.PendingInstallerPid, "original state has no installer identity");
+                markerReader!.Dispose();
+                markerReader = null;
+
+                UpdateInstaller.ProcessStartOverride = _ =>
+                {
+                    processStarts++;
+                    return Start("cmd.exe", "/d /c exit /b 1602");
+                };
+                var replacement = new HandshakeProbeInstaller(options);
+                fixture.Equal<PostLaunchReport?>(null, UpdateRecovery.EvaluateAndApply(options), "restart defers live installer state");
+                var denied = replacement.Install(package, candidate, installed);
+                fixture.Equal("UPD_INSTALL_PREVIOUS_RUNNING", denied.Failure!.WireCode, "retry sees independent identity");
+                fixture.Equal(1, processStarts, "zero repeated starts while the first installer lives");
+                first.Kill();
+                first.WaitForExit();
+                var restarted = replacement.Install(package, candidate, installed);
+                fixture.Equal<int?>(1602, restarted.ExitCode, "same verified package starts after the previous process exits");
+                fixture.Equal(2, processStarts, "exactly one repeated start after exit");
+                fixture.Equal(0, replacement.StopCount, "replacement launcher leaves the service running");
+            }
+            finally
+            {
+                markerReader?.Dispose();
+                UpdateInstaller.TimeoutTerminationOverride = null;
+                if (!first.HasExited)
+                {
+                    first.Kill();
+                    first.WaitForExit();
+                }
+            }
+
             fixture.Equal(0, installer.StopCount, "the service stays running on all pre-handshake failures");
             fixture.Equal(0, installer.RestoreCount, "no service recovery is needed before the handshake");
             fixture.Equal(true, UpdatePackageCache.IsUsable(candidate, options), "the final retry still has verified bytes");

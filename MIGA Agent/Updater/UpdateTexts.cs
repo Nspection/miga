@@ -165,6 +165,7 @@ namespace MIGA_Agent.Updater
 
         public const string GuiTimeout = "Установка не началась: MIGA не закрылась вовремя. Закройте MIGA и повторите.";
         public const string InstallerHandshakeTimeout = "Установщик MSI не подтвердил готовность вовремя. Повторите обновление.";
+        public const string InstallerGuardUnavailable = "Не удалось проверить состояние предыдущего запуска MSI. Откройте журнал обновления.";
         public const string PreviousInstallerRunning = "Предыдущий запуск установщика ещё не завершился. Дождитесь завершения и повторите обновление.";
         public const string Busy = "Windows занята другой установкой. Установка не начата — дождитесь завершения и нажмите «Повторить обновление».";
         public const string LogMissing = "Журнал обновления не найден. Откройте журнал приложения в разделе «Диагностика».";

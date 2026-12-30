@@ -83,6 +83,8 @@ namespace MIGA_Agent.Updater
         /// <summary>Test seam: replaces the msiexec startup (busy/timeout regressions).</summary>
         internal static Func<ProcessStartInfo, Process?>? ProcessStartOverride { get; set; }
 
+        internal static Func<Process, bool>? TimeoutTerminationOverride { get; set; }
+
         public virtual TunnelServices StopTunnel()
         {
             var previous = CaptureTunnelState();
@@ -403,6 +405,10 @@ namespace MIGA_Agent.Updater
 
             try
             {
+            using var launchGuard = UpdateInstallerGuard.Acquire(options);
+            if (launchGuard == null)
+                return Fail("UPD_INSTALL_PREVIOUS_RUNNING", UpdateTexts.PreviousInstallerRunning,
+                    "previous updater-owned installer has not exited", null, eventName);
             var logDirectory = options.UpdatesRoot;
             Directory.CreateDirectory(logDirectory);
             var logPath = Path.Combine(logDirectory, $"install-{Sanitize(candidate.Windows.ProductVersion)}.log");
@@ -485,6 +491,7 @@ namespace MIGA_Agent.Updater
                     CreateNoWindow = true,
                     WorkingDirectory = options.InstallDirectory
                 };
+                launchGuard.Reserve();
                 process = ProcessStartOverride != null
                     ? ProcessStartOverride(startInfo) ?? throw new InvalidOperationException("Process.Start returned null")
                     : Process.Start(startInfo) ?? throw new InvalidOperationException("Process.Start returned null");
@@ -501,6 +508,7 @@ namespace MIGA_Agent.Updater
             try
             {
                 var stopwatch = Stopwatch.StartNew();
+                launchGuard.SetInstaller(process);
                 var outcome = WaitForHandshake(options.HandshakeTimeout, handshake.WaitOne,
                     () => process.HasExited, () => stopwatch.Elapsed);
                 if (outcome == InstallLaunchOutcome.Handshake)
@@ -514,7 +522,7 @@ namespace MIGA_Agent.Updater
                     if (!recovery.Ok || recovery.RunningProcess is not { } recoveryProcess || recovery.RecoveryPid is not > 0)
                     {
                         recovery.RunningProcess?.Dispose();
-                        TryKill(process);
+                        if (!TryKill(process)) launchGuard.Keep();
                         UpdateMarkerStore.Delete(options);
                         handshake.Dispose();
                         return Fail(recovery.WireCode, recovery.UserText,
@@ -572,8 +580,9 @@ namespace MIGA_Agent.Updater
                         code, failure, eventName, process.Id);
                 }
                 UpdateLog.Warn($"no CA handshake within {options.HandshakeTimeout.TotalSeconds:0} s; terminating msiexec pid={process.Id}");
-                if (!TryKill(process))
+                if (!(TimeoutTerminationOverride?.Invoke(process) ?? TryKill(process)))
                 {
+                    launchGuard.Keep();
                     marker.PendingInstallerPid = process.Id;
                     try { marker.PendingInstallerStartedAt = process.StartTime.ToUniversalTime(); }
                     catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -590,9 +599,9 @@ namespace MIGA_Agent.Updater
                     new UpdateFailure("UPD_INSTALL_HANDSHAKE_TIMEOUT", UpdateTexts.InstallerHandshakeTimeout,
                         marker.Detail), eventName, process.Id);
             }
-            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
             {
-                TryKill(process);
+                if (!TryKill(process)) launchGuard.Keep();
                 UpdateMarkerStore.Delete(options);
                 handshake.Dispose();
                 return Fail("UPD_LAUNCH", UpdateTexts.InstallFailed(),
@@ -603,6 +612,11 @@ namespace MIGA_Agent.Updater
                 if (!retainInstaller) process.Dispose();
             }
             }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                UpdateLog.Warn("installer launch guard unavailable: " + error.Message);
+                return Fail("UPD_INSTALL_GUARD", UpdateTexts.InstallerGuardUnavailable, error.Message, null, eventName);
             }
             finally
             {
@@ -631,16 +645,20 @@ namespace MIGA_Agent.Updater
         }
 
         internal static bool PreviousInstallerStillRunning(UpdateOptions options) =>
-            PreviousInstallerStillRunning(UpdateMarkerStore.Read(options));
+            UpdateInstallerGuard.IsActive(options) || PreviousInstallerStillRunning(UpdateMarkerStore.Read(options));
 
         internal static bool PreviousInstallerStillRunning(UpdateMarker? marker)
         {
-            if (marker?.PendingInstallerPid is not > 0) return false;
+            return marker?.PendingInstallerPid is > 0 &&
+                InstallerStillRunning(marker.PendingInstallerPid.Value, marker.PendingInstallerStartedAt);
+        }
+
+        internal static bool InstallerStillRunning(int pid, DateTime? startedAt)
+        {
             try
             {
-                using var process = Process.GetProcessById(marker.PendingInstallerPid.Value);
-                return !process.HasExited && (marker.PendingInstallerStartedAt == null ||
-                    process.StartTime.ToUniversalTime() == marker.PendingInstallerStartedAt);
+                using var process = Process.GetProcessById(pid);
+                return !process.HasExited && (startedAt == null || process.StartTime.ToUniversalTime() == startedAt);
             }
             catch (ArgumentException) { return false; }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
