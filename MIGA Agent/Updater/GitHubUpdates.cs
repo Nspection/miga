@@ -31,6 +31,12 @@ internal sealed class GitHubUpdates : IDisposable
     private const int MaxCandidates = 3;
     private const int MaxPageBytes = 2 * 1024 * 1024;
     private static readonly Regex IdentitySegment = new(@"\A[A-Za-z0-9][A-Za-z0-9._+~-]{0,179}\z");
+    // Match the original URL so URI normalization cannot hide a different path or empty user info.
+    private static readonly Regex ReleaseAssetRedirect = new(
+        @"\A(?i:https://(?:release-assets|objects)\.githubusercontent\.com)(?::0*443)?" +
+        @"/github-production-release-asset(?:-[a-z0-9]+)?/[0-9]+/" +
+        @"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?:\?[^#]*)?\z",
+        RegexOptions.CultureInvariant);
     private readonly HttpClient client;
     private readonly UpdateOptions options;
 
@@ -247,9 +253,8 @@ internal sealed class GitHubUpdates : IDisposable
             using (response)
             {
                 if (step == 2 || response.Headers.Location is not { IsAbsoluteUri: true } next ||
-                    !CleanHttps(next) || next.Host is not ("release-assets.githubusercontent.com" or
-                        "objects.githubusercontent.com") ||
-                    !next.AbsolutePath.StartsWith("/github-production-release-asset-", StringComparison.Ordinal))
+                    next.Host is not ("release-assets.githubusercontent.com" or "objects.githubusercontent.com") ||
+                    !ReleaseAssetRedirect.IsMatch(next.OriginalString))
                     throw Invalid("unapproved release asset redirect");
                 uri = next;
             }
@@ -294,9 +299,6 @@ internal sealed class GitHubUpdates : IDisposable
             throw Unavailable(error.HttpRequestError.ToString());
         }
     }
-
-    private static bool CleanHttps(Uri uri) => uri.Scheme == Uri.UriSchemeHttps && uri.Port == 443 &&
-        uri.UserInfo.Length == 0 && uri.Fragment.Length == 0;
 
     private static void EnsureStatus(HttpResponseMessage response, bool package, bool catalog)
     {

@@ -12,6 +12,10 @@ namespace MIGA_Agent.Tests;
 internal static partial class UpdaterTests
 {
     private const string QaPackage = "MIGA-1.3.36-x64.msi";
+    private const string GitHubStorage = "https://release-assets.githubusercontent.com";
+    private const string GitHubAssetId = "abcdef01-2345-6789-abcd-ef0123456789";
+    private const string GitHubAssetPath = "/github-production-release-asset/123456/" + GitHubAssetId;
+    private const string GitHubLegacyAssetPath = "/github-production-release-asset-2/123456/" + GitHubAssetId;
 
     public static async Task RunGitHubTestsAsync()
     {
@@ -32,9 +36,7 @@ internal static partial class UpdaterTests
             if (url.AbsolutePath.EndsWith("/1.99/" + QaPackage))
             {
                 if (missingPackage) return Status(HttpStatusCode.Gone);
-                var redirect = Status(HttpStatusCode.Found);
-                redirect.Headers.Location = new Uri("https://release-assets.githubusercontent.com/github-production-release-asset-2/file?sig=test");
-                return redirect;
+                return Redirect(GitHubStorage + GitHubAssetPath + "?sig=test");
             }
             if (url.Host == "release-assets.githubusercontent.com")
                 return Ok(badHash ? new byte[bytes.Length] : bytes);
@@ -496,22 +498,6 @@ internal static partial class UpdaterTests
                 "late result is discarded without requests, settings status or trusted state");
         }
 
-        var unsafeRedirect = new ProbeHandler((url, _) =>
-        {
-            if (url.Host == "api.github.com") return Json(new[] { Release(1, "qa") });
-            if (url.AbsolutePath.EndsWith("/manifest.json")) return Ok(signed);
-            var response = Status(HttpStatusCode.Found);
-            response.Headers.Location = new Uri("https://objects.githubusercontent.com.evil.example/github-production-release-asset-2/file");
-            return response;
-        });
-        using (var client = Create(unsafeRedirect, new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"))))
-        {
-            var result = await client.CheckAsync(default);
-            await ExpectFailure("UPD_URL", () => client.DownloadAsync(result.Candidate!, null, default));
-            Check(unsafeRedirect.Requests.All(url => url.Host is "api.github.com" or "github.com"),
-                "unapproved redirect receives no request");
-        }
-
         var stable = new ProbeHandler((url, _) => url.Host == "api.github.com"
             ? Json(new[] { Release(1, "qa"), Release(2, "stable", qa: false), Release(3, "draft", draft: true, qa: false) })
             : url.AbsolutePath.EndsWith("/stable/manifest.json")
@@ -524,11 +510,101 @@ internal static partial class UpdaterTests
                 "stable skips prerelease and draft");
         }
 
+        await RunGitHubRedirectTestsAsync(fixture, bytes);
         await RunGitHubPackageFailoverTestsAsync(fixture, bytes);
         await RunSiteRetryAfterFallbackTestsAsync(fixture, bytes);
         await RunInterruptedSiteFallbackTestsAsync(fixture, bytes);
         await RunSiteRetryWithIdenticalGitHubManifestAsync(fixture, bytes);
         Console.WriteLine("Windows GitHub policy, catalog, cache, package failover and persisted sequence checks passed");
+    }
+
+    private static async Task RunGitHubRedirectTestsAsync(Fixture fixture, byte[] bytes)
+    {
+        var signed = fixture.Manifest(packageBytes: bytes);
+        var catalog = new[] { Release(1, "qa") };
+        UpdateCoordinator Create(ProbeHandler github, out ProbeHandler site)
+        {
+            var options = fixture.Options(fixture.NewRoot(), channel: "qa", installedVersion: "1.3.35");
+            site = new ProbeHandler((_, _) => throw new Exception("unexpected site fallback"));
+            return new UpdateCoordinator(options, fixture.Store(options), site, new InMemoryUpdateSourceStore(),
+                gitHubHandler: github);
+        }
+
+        foreach (var (host, path) in new[]
+        {
+            (GitHubStorage, GitHubAssetPath),
+            ("https://objects.githubusercontent.com:443", GitHubLegacyAssetPath)
+        })
+        {
+            var manifestUrl = host + path + "?sig=manifest%2Btoken&download=manifest.json";
+            var packageUrl = host + path + "?sig=package%2Btoken&download=MIGA.msi";
+            var github = new ProbeHandler((url, _) =>
+            {
+                if (url.Host == "api.github.com") return Json(catalog);
+                if (url.Host == "github.com")
+                    return Redirect(url.AbsolutePath.EndsWith("/manifest.json") ? manifestUrl : packageUrl);
+                if (url.OriginalString == manifestUrl) return Ok(signed);
+                if (url.OriginalString == packageUrl) return Ok(bytes);
+                throw new InvalidOperationException("unexpected GitHub asset request");
+            });
+            using var client = Create(github, out var site);
+            var result = await client.CheckAsync(default);
+            var offer = result.Candidate ?? throw new Exception("expected offer from redirected GitHub manifest");
+            Check(offer.FoundAt == UpdateDeliverySource.GitHub, "redirected manifest retains GitHub provenance");
+            var loaded = await client.DownloadAsync(offer, null, default);
+            Check(loaded.DownloadedFrom == UpdateDeliverySource.GitHub && File.ReadAllBytes(loaded.Path).SequenceEqual(bytes) &&
+                  Directory.GetFiles(client.Options.UpdatesRoot, "*.msi", SearchOption.AllDirectories).Length == 1 &&
+                  github.Requests.Count == 5 && site.Requests.IsEmpty,
+                "redirected manifest and MSI yield one verified GitHub package with no site request");
+        }
+
+        var rejected = new[]
+        {
+            "https://objects.githubusercontent.com.evil.example" + GitHubAssetPath,
+            "https://release-assets.githubusercontent.com." + GitHubAssetPath,
+            "http://release-assets.githubusercontent.com" + GitHubAssetPath,
+            GitHubStorage + ":444" + GitHubAssetPath,
+            "https://user@release-assets.githubusercontent.com" + GitHubAssetPath,
+            "https://@release-assets.githubusercontent.com" + GitHubAssetPath,
+            GitHubStorage + GitHubAssetPath + "?sig=test#",
+            GitHubStorage + "/github-production-release-assets/123456/" + GitHubAssetId,
+            GitHubStorage + "/github-production-release-asset-/123456/" + GitHubAssetId,
+            GitHubStorage + "/github-production-release-asset/repo/" + GitHubAssetId,
+            GitHubStorage + "/github-production-release-asset/123456/not-a-uuid",
+            GitHubStorage + GitHubAssetPath + "/extra",
+            GitHubStorage + "/outside/.." + GitHubAssetPath,
+            GitHubStorage + GitHubAssetPath.Replace("/123456/", "/%3123456/")
+        };
+        foreach (var location in rejected)
+        {
+            foreach (var manifestRedirect in new[] { true, false })
+            {
+                var github = new ProbeHandler((url, _) =>
+                {
+                    if (url.Host == "api.github.com") return Json(catalog);
+                    if (url.AbsolutePath.EndsWith("/manifest.json") && !manifestRedirect) return Ok(signed);
+                    return Redirect(location);
+                });
+                using var client = Create(github, out var site);
+                var result = await client.CheckAsync(default);
+                if (manifestRedirect)
+                    Check(result.Status == UpdateCheckStatus.Failed && result.Failure?.WireCode == "UPD_URL" &&
+                          result.Candidate == null, $"unapproved manifest redirect fails trust: {location}");
+                else
+                    await ExpectFailure("UPD_URL", () => client.DownloadAsync(result.Candidate!, null, default));
+                var updates = client.Options.UpdatesRoot;
+                Check(github.Requests.Count == (manifestRedirect ? 2 : 3) && site.Requests.IsEmpty &&
+                      (!Directory.Exists(updates) || Directory.GetFiles(updates, "*.msi", SearchOption.AllDirectories).Length == 0),
+                    $"unapproved redirect gets no request, fallback or MSI: {location}");
+            }
+        }
+
+        var loop = new ProbeHandler((url, _) => url.Host == "api.github.com" ? Json(catalog) :
+            Redirect(GitHubStorage + GitHubAssetPath));
+        using var loopingClient = Create(loop, out var loopSite);
+        var failed = await loopingClient.CheckAsync(default);
+        Check(failed.Failure?.WireCode == "UPD_URL" && loop.Requests.Count == 4 && loopSite.Requests.IsEmpty,
+            "approved destination cannot bypass the two-redirect limit");
     }
 
     private static async Task RunGitHubPackageFailoverTestsAsync(Fixture fixture, byte[] bytes)
@@ -1006,12 +1082,7 @@ internal static partial class UpdaterTests
             return Task.FromResult(Ok(olderManifest));
         if (url.AbsolutePath.EndsWith("/manifest.json")) return Task.FromResult(Ok(manifest));
         if (redirect && url.Host == "github.com")
-        {
-            var response = Status(HttpStatusCode.Found);
-            response.Headers.Location = new Uri(
-                "https://release-assets.githubusercontent.com/github-production-release-asset-2/file");
-            return Task.FromResult(response);
-        }
+            return Task.FromResult(Redirect(GitHubStorage + GitHubLegacyAssetPath));
         return respond(token);
     }, delayed: true);
 
@@ -1078,6 +1149,11 @@ internal static partial class UpdaterTests
     }
 
     private static HttpResponseMessage Status(HttpStatusCode status) => new(status);
+
+    private static HttpResponseMessage Redirect(string location) => new(HttpStatusCode.Found)
+    {
+        Headers = { Location = new Uri(location) }
+    };
 
     private static HttpResponseMessage Ok(byte[] bytes) => new(HttpStatusCode.OK)
     {
