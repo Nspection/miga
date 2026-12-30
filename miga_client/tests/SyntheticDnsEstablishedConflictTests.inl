@@ -129,7 +129,10 @@
         capture("client-final-ack-translated", tcp(true, clientFirst, fake, 0x10, 260, 125, 3007), peer);
         capture("client-data-after-two-fins-rejected", tcp(true, clientFirst, fake, 0x18, 270, 125, 3007, 8), 0);
         auto reopened = tcp(true, clientFirst, fake, 0x10, 290, 125, 3007);
-        owner(reopened, "blocked.exe", 54712, 280);
+        constexpr uint64_t reopenedEndpoint = 54812;
+        owner(reopened, "blocked.exe", reopenedEndpoint, 280);
+        const auto replacement = runtime->directory.Find(reopened.view.tuple, reopened.address.Timestamp, false, Clock::now());
+        check("reopened-tuple-has-new-owner", replacement && replacement->owner->endpointId == reopenedEndpoint);
         capture("other-owner-exact-final-ack-rejected", reopened, 0);
 
         capture("peer-first-fin-ack-translated", tcp(false, peerFirst, peer, 0x11, 230, 3001, 124), fake);
