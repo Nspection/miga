@@ -650,6 +650,14 @@ struct TunnelRouteCacheTestAccess {
     static void NotifyUnknownNetwork(TunnelRouteCache& routes) {
         TunnelRouteCache::AddressChanged(&routes, nullptr, MibParameterNotification);
     }
+    static void SetDirectPinPaths(TunnelRouteCache& routes, uint32_t index, uint32_t gateway, uint32_t fake = 0,
+        uint32_t fakeGateway = 0) {
+        const TunnelRouteCache::Ipv4Path path{37, index, gateway};
+        routes.ipv4RoutesComplete_ = true;
+        routes.ipv4Routes_ = {{0, 0xffffffff, path}};
+        routes.ipv4Paths_.clear();
+        if (fake) routes.ipv4Routes_.push_back({fake, fake, {37, index, fakeGateway ? fakeGateway : gateway}});
+    }
     static void ChangeConfiguredDns(TunnelRouteCache& routes, uint32_t index, uint32_t upstream) {
         routes.configuredDnsServers_ = {{index, upstream}};
         ++routes.dnsPolicyVersion_;
@@ -1934,6 +1942,7 @@ struct NetworkRuntimeTests {
     }
 #include "NetworkRuntimeRouteChangeTests.inl"
 #include "SyntheticDnsRouteNotificationTests.inl"
+#include "SyntheticDnsEstablishedConflictTests.inl"
     static void NoActiveServersTests(Logger& logger, ConfigManager& source) {
         auto runtime = Fixture(logger, source);
         runtime->config->dnsResolverEnabled = true;
@@ -2910,6 +2919,10 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories("Build/tests/runtime");
     assert(SetCurrentDirectoryW(L"Build/tests/runtime"));
     const std::string_view option = argc == 2 ? argv[1] : "";
+    if (option == "--synthetic-dns-established-conflict") {
+        Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+        return NetworkRuntimeTests::SyntheticDnsEstablishedConflictTests(logger, source) ? 0 : 1;
+    }
     if (option == "--synthetic-dns-route-notification") {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
         return NetworkRuntimeTests::SyntheticDnsRouteNotificationTests(logger, source) ? 0 : 1;
@@ -2999,5 +3012,7 @@ int main(int argc, char** argv) {
     }
     NetworkRuntimeTests::Run();
     Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
-    return NetworkRuntimeTests::SyntheticDnsRouteNotificationTests(logger, source) ? 0 : 1;
+    const bool routeNotifications = NetworkRuntimeTests::SyntheticDnsRouteNotificationTests(logger, source);
+    const bool establishedConflict = NetworkRuntimeTests::SyntheticDnsEstablishedConflictTests(logger, source);
+    return routeNotifications && establishedConflict ? 0 : 1;
 }

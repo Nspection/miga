@@ -38,6 +38,82 @@ void FlowTable::Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_po
     }
 }
 
+bool FlowTable::SyntheticDirectHandshake::SameInterface(const PacketContext& address) const {
+    return path.interfaceIndex == address.Network.IfIdx && subInterface == address.Network.SubIfIdx;
+}
+
+void FlowTable::TrackSyntheticDirectSyn(const PacketView& packet, const PacketContext& address,
+    const TunnelRouteCache::SyntheticDirectPath& path, uint64_t policyEpoch) {
+    const auto found = flows_.find(FlowKey::From(packet.tuple));
+    if (found == flows_.end()) return;
+    auto& flow = found->second;
+    if (flow.syntheticDirect || !flow.syn || *flow.syn != packet.tcp.sequence || !flow.evidence.synthetic ||
+        flow.route.kind != FlowRoute::Kind::Direct || !flow.route.translatedIp || !flow.owner ||
+        path.path.interfaceIndex != address.Network.IfIdx) return;
+    flow.syntheticDirect = SyntheticDirectHandshake{path.path, path.revision, policyEpoch, address.Network.SubIfIdx,
+        std::nullopt};
+}
+
+void FlowTable::ObserveSyntheticDirectSynAck(const PacketView& packet, const PacketContext& address, uint32_t fake) {
+    if (packet.tuple.ipv6 || packet.tuple.protocol != 6 || (packet.tcp.flags & 0x17) != 0x12) return;
+    auto tuple = packet.IncomingTuple();
+    tuple.remoteIp = fake;
+    auto found = flows_.find(FlowKey::From(tuple));
+    if (found == flows_.end()) return;
+    auto& flow = found->second;
+    if (!flow.syntheticDirect || !flow.syn || packet.tcp.acknowledgment != *flow.syn + 1 ||
+        !flow.syntheticDirect->SameInterface(address) || flow.route.translatedIp != packet.tuple.localIp ||
+        flow.syntheticDirect->established) return;
+    if (flow.syntheticDirect->peerSyn && *flow.syntheticDirect->peerSyn != packet.tcp.sequence)
+        flow.syntheticDirect.reset();
+    else flow.syntheticDirect->peerSyn = packet.tcp.sequence;
+}
+
+void FlowTable::ObserveSyntheticDirectAck(const PacketView& packet, const PacketContext& address) {
+    if (packet.tuple.ipv6 || packet.tuple.protocol != 6 || (packet.tcp.flags & 0x17) != 0x10) return;
+    const auto found = flows_.find(FlowKey::From(packet.tuple));
+    if (found == flows_.end()) return;
+    auto& flow = found->second;
+    if (flow.syntheticDirect && flow.syntheticDirect->peerSyn && flow.syn &&
+        flow.syntheticDirect->SameInterface(address) && packet.tcp.sequence == *flow.syn + 1 &&
+        packet.tcp.acknowledgment == *flow.syntheticDirect->peerSyn + 1)
+        flow.syntheticDirect->established = true;
+}
+
+void FlowTable::RejectEarlierSyntheticHandshake(const PacketView& packet) {
+    const auto found = flows_.find(FlowKey::From(packet.tuple));
+    if (found != flows_.end() && found->second.syn != packet.tcp.sequence) found->second.syntheticDirect.reset();
+}
+
+std::optional<FlowTable::PinnedDirect> FlowTable::SyntheticDirectPin(const PacketView& packet,
+    const PacketContext& address, uint32_t fake, uint64_t policyEpoch, Clock::time_point now) {
+    if (packet.tuple.ipv6 || packet.tuple.protocol != 6 || (packet.tcp.flags & 0x12) != 0x10) return std::nullopt;
+    auto tuple = address.Outbound ? packet.tuple : packet.IncomingTuple();
+    tuple.remoteIp = fake;
+    const auto found = flows_.find(FlowKey::From(tuple));
+    if (found == flows_.end()) return std::nullopt;
+    const auto& flow = found->second;
+    if (!flow.syntheticDirect || !flow.syntheticDirect->peerSyn || !flow.syn || !flow.owner ||
+        !flow.owner->owner->endpointId || !Exact(flow.owner->tuple, tuple) || !flow.syntheticDirect->SameInterface(address) ||
+        flow.syntheticDirect->policyEpoch != policyEpoch || flow.recheck || flow.policyRejected || flow.reset ||
+        (flow.finIn && flow.finOut) || !Usable(flow, 6, now) || address.Timestamp < flow.first ||
+        flow.route.kind != FlowRoute::Kind::Direct || !flow.route.translatedIp ||
+        !flow.owner->Eligible(tuple, address.Timestamp, false, Millis(now))) return std::nullopt;
+    const auto latest = sockets_.Find(tuple, address.Timestamp, false, now);
+    if (!latest || latest->id != flow.owner->id || latest->owner != flow.owner->owner) return std::nullopt;
+    if (!flow.syntheticDirect->established && (!address.Outbound || (packet.tcp.flags & 5) ||
+        packet.tcp.sequence != *flow.syn + 1 || packet.tcp.acknowledgment != *flow.syntheticDirect->peerSyn + 1))
+        return std::nullopt;
+    if (!address.Outbound && packet.tuple.localIp != flow.route.translatedIp) return std::nullopt;
+    return PinnedDirect{flow.id, flow.syntheticDirect->revision, flow.route.translatedIp, flow.syntheticDirect->path};
+}
+
+void FlowTable::ConfirmSyntheticDirectPath(const SocketTuple& tuple, uint64_t generation, uint64_t revision) {
+    const auto found = flows_.find(FlowKey::From(tuple));
+    if (found != flows_.end() && found->second.id == generation && found->second.syntheticDirect)
+        found->second.syntheticDirect->revision = revision;
+}
+
 FlowTable::Decision FlowTable::Lookup(const PacketView& packet, int64_t timestamp, Clock::time_point now) {
     const auto key = FlowKey::From(packet.tuple);
     auto found = flows_.find(key);

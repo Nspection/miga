@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SocketDirectory.h"
+#include "../TunnelRouteCache.h"
 
 namespace miga::runtime {
 class FlowTable {
@@ -23,6 +24,20 @@ public:
     void SetProbeHandler(ProbeHandler handler);
     void Seed(const SocketTuple& tuple, int64_t timestamp, Clock::time_point now, bool verifyIpv4 = false);
     Decision Lookup(const PacketView& packet, int64_t timestamp, Clock::time_point now);
+    struct PinnedDirect {
+        uint64_t generation = 0;
+        uint64_t revision = 0;
+        uint32_t peer = 0;
+        TunnelRouteCache::Ipv4Path path;
+    };
+    void TrackSyntheticDirectSyn(const PacketView& packet, const PacketContext& address,
+        const TunnelRouteCache::SyntheticDirectPath& path, uint64_t policyEpoch);
+    void ObserveSyntheticDirectSynAck(const PacketView& packet, const PacketContext& address, uint32_t fake);
+    void ObserveSyntheticDirectAck(const PacketView& packet, const PacketContext& address);
+    void RejectEarlierSyntheticHandshake(const PacketView& packet);
+    std::optional<PinnedDirect> SyntheticDirectPin(const PacketView& packet, const PacketContext& address,
+        uint32_t fake, uint64_t policyEpoch, Clock::time_point now);
+    void ConfirmSyntheticDirectPath(const SocketTuple& tuple, uint64_t generation, uint64_t revision);
     bool Commit(const PacketView& packet, int64_t timestamp, const RouteDecision& decision, Clock::time_point now, const char** failure = nullptr);
     Decision Expire(const PacketView& packet, int64_t timestamp, Clock::time_point now);
     std::optional<uint32_t> Inbound(const PacketView& packet, int64_t timestamp, size_t server,
@@ -49,6 +64,15 @@ public:
     }
     void Clear();
 private:
+    struct SyntheticDirectHandshake {
+        TunnelRouteCache::Ipv4Path path;
+        uint64_t revision;
+        uint64_t policyEpoch;
+        uint32_t subInterface;
+        std::optional<uint32_t> peerSyn;
+        bool established = false;
+        bool SameInterface(const PacketContext& address) const;
+    };
     struct Flow {
         uint64_t id = 0;
         uint64_t socketVersion = 0;
@@ -59,6 +83,7 @@ private:
         RouteEvidence evidence;
         OwnerRecord owner, successor;
         std::optional<uint32_t> syn;
+        std::optional<SyntheticDirectHandshake> syntheticDirect;
         bool finOut = false, finIn = false, reset = false;
         bool seeded = false;
         bool recheck = false;

@@ -9,30 +9,79 @@ std::optional<bool> TunnelRouteCache::FakeIpRoute(uint32_t address) const {
     constexpr uint32_t first = 0xc6120000, last = 0xc613ffff;
     if (address && (address < first || address > last)) return false;
     std::lock_guard lock(fakeIpMutex_);
-    const auto now = std::chrono::steady_clock::now();
-    const auto revision = Revision();
-    if (fakeIpRevision_ != revision || now - fakeIpChecked_ >= std::chrono::seconds(2)) {
-        PMIB_IPFORWARD_TABLE2 raw = nullptr;
-        fakeIpRoutesKnown_ = GetIpForwardTable2(AF_INET, &raw) == NO_ERROR;
-        const std::unique_ptr<MIB_IPFORWARD_TABLE2, decltype(&FreeMibTable)> table(raw, FreeMibTable);
-        fakeIpRoutes_.clear();
-        if (fakeIpRoutesKnown_) for (ULONG i = 0; i < table->NumEntries; ++i) {
-            const auto& route = table->Table[i];
-            const auto length = route.DestinationPrefix.PrefixLength;
-            if (!length || length > 32 || route.ValidLifetime == 0) continue;
-            const auto mask = ~uint32_t{0} << (32 - length);
-            const auto low = ntohl(route.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr) & mask;
-            const auto high = low | ~mask;
-            if (low <= last && high >= first) fakeIpRoutes_.emplace_back(low, high);
-        }
-        fakeIpChecked_ = now;
-        fakeIpRevision_ = revision;
-    }
+    RefreshFakeIpRoutes();
     if (!fakeIpRoutesKnown_) return std::nullopt;
     if (!address) return !fakeIpRoutes_.empty();
     return std::any_of(fakeIpRoutes_.begin(), fakeIpRoutes_.end(), [&](const auto& prefix) {
         return prefix.first <= address && address <= prefix.second;
     });
+}
+
+void TunnelRouteCache::RefreshFakeIpRoutes() const {
+    constexpr uint32_t first = 0xc6120000, last = 0xc613ffff;
+    constexpr ULONG maximumProofRoutes = 4096;
+    const auto now = std::chrono::steady_clock::now();
+    const auto revision = Revision();
+    if (fakeIpRevision_ != revision || now - fakeIpChecked_ >= std::chrono::seconds(2)) {
+        PMIB_IPFORWARD_TABLE2 raw = nullptr;
+        fakeIpRoutesKnown_ = GetIpForwardTable2(AF_INET, &raw) == NO_ERROR && raw;
+        const std::unique_ptr<MIB_IPFORWARD_TABLE2, decltype(&FreeMibTable)> table(raw, FreeMibTable);
+        fakeIpRoutes_.clear();
+        ipv4Routes_.clear();
+        ipv4Paths_.clear();
+        ipv4RoutesComplete_ = table && table->NumEntries <= maximumProofRoutes;
+        if (fakeIpRoutesKnown_) for (ULONG i = 0; i < table->NumEntries; ++i) {
+            const auto& route = table->Table[i];
+            const auto length = route.DestinationPrefix.PrefixLength;
+            if (length > 32 || route.ValidLifetime == 0) continue;
+            const auto mask = length ? ~uint32_t{0} << (32 - length) : 0;
+            const auto low = ntohl(route.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr) & mask;
+            const auto high = low | ~mask;
+            if (length && low <= last && high >= first) fakeIpRoutes_.emplace_back(low, high);
+            if (ipv4RoutesComplete_) {
+                const auto nextHop = route.NextHop.si_family == AF_INET ? ntohl(route.NextHop.Ipv4.sin_addr.s_addr) : 0;
+                ipv4Routes_.push_back({low, high, {route.InterfaceLuid.Value, route.InterfaceIndex, nextHop}});
+            }
+        }
+        fakeIpChecked_ = now;
+        fakeIpRevision_ = revision;
+    }
+}
+
+std::optional<TunnelRouteCache::Ipv4Path> TunnelRouteCache::UniqueIpv4Path(uint32_t address) const {
+    if (auto cached = ipv4Paths_.find(address); cached != ipv4Paths_.end()) return cached->second;
+    // Equal-length routes with different paths require Windows metric or
+    // source selection. They cannot establish this proof from the snapshot.
+    std::optional<Ipv4Path> result;
+    uint64_t smallest = uint64_t{1} << 32;
+    for (const auto& route : ipv4Routes_) {
+        if (address < route.low || address > route.high) continue;
+        const auto span = uint64_t{route.high} - route.low;
+        if (span < smallest) {
+            smallest = span;
+            result = route.path;
+        } else if (span == smallest && result != route.path) result.reset();
+    }
+    if (ipv4Paths_.size() < 1024) ipv4Paths_.emplace(address, result);
+    return result;
+}
+
+std::optional<TunnelRouteCache::SyntheticDirectPath> TunnelRouteCache::EquivalentSyntheticDirectPath(
+    uint32_t fake, uint32_t peer, bool requireExactHostRoute) const {
+    std::lock_guard lock(fakeIpMutex_);
+    RefreshFakeIpRoutes();
+    if (!fakeIpRoutesKnown_ || !ipv4RoutesComplete_ || fakeIpRevision_ != Revision()) return std::nullopt;
+    bool exact = false;
+    for (const auto& [first, last] : fakeIpRoutes_) {
+        if (fake < first || fake > last) continue;
+        if (first != last || !requireExactHostRoute) return std::nullopt;
+        exact = true;
+    }
+    if (exact != requireExactHostRoute) return std::nullopt;
+    const auto fakePath = UniqueIpv4Path(fake);
+    if (!fakePath || !fakePath->interfaceIndex || !fakePath->interfaceLuid || !fakePath->nextHop ||
+        fakePath != UniqueIpv4Path(peer)) return std::nullopt;
+    return SyntheticDirectPath{*fakePath, fakeIpRevision_};
 }
 
 bool TunnelRouteCache::PreserveSystemDns(std::string_view name, const DnsEndpoint& endpoint, bool privateServer, bool tcp) {

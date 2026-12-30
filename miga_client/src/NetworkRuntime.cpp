@@ -1191,6 +1191,12 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
             if (measure) first.stages.Switch(PacketStages::FlowQueue, Clock::now());
             return;
         }
+        if (first.view.syn && decision.evidence.synthetic && decision.route.kind == FlowRoute::Kind::Direct &&
+            decision.route.translatedIp && !first.view.tuple.ipv6) {
+            if (auto path = windowsRoutes.EquivalentSyntheticDirectPath(first.view.tuple.remoteIp,
+                decision.route.translatedIp, false))
+                flows.TrackSyntheticDirectSyn(first.view, first.address, *path, routingEpoch);
+        }
         while (group.candidate) {
             Take(group);
             --group.candidate;
@@ -1371,7 +1377,9 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
         AsyncTunnelSender::Timing timing{packet.captured, packet.waitedForRoute, packet.stages};
         const bool measure = packet.fromTunnel && logger->isEnabled(LOGGER_LEVEL_WARNING);
         if (measure) timing.stages.Switch(PacketStages::Sender, Clock::now());
-        packetIo.SendDirect(bytes, packet.view.length, address, measure ? &timing : nullptr);
+        if (packetIo.SendDirect(bytes, packet.view.length, address, measure ? &timing : nullptr) &&
+            address.Outbound && route.translatedIp)
+            flows.ObserveSyntheticDirectAck(packet.view, address);
         return;
     }
     const auto* server = config->ById(route.serverId);
@@ -1573,7 +1581,18 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, PacketContext ad
             return;
         }
         FlowTable::ReplyConflict conflict;
-        if (auto original = flows.Inbound(view, address.Timestamp, 0, Clock::now(), true, &conflict)) {
+        const auto now = Clock::now();
+        const auto original = flows.Inbound(view, address.Timestamp, 0, now, true, &conflict);
+        if (original) {
+            if (RejectUnknownFakeIp(*original)) return;
+            const auto coverage = windowsRoutes.FakeIpRoute(*original);
+            if (coverage != false) {
+                const auto pin = coverage == true ? ValidateSyntheticDirectPin(view, address, *original, now) : std::nullopt;
+                if (!pin || pin->revision != windowsRoutes.Revision()) {
+                    Drop("synthetic_dns_route_conflict");
+                    return;
+                }
+            }
             TranslateDirect(bytes, view, address, *original, true);
         }
         if (conflict != FlowTable::ReplyConflict::None) {
@@ -1596,7 +1615,9 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, PacketContext ad
             // An exposed AAAA answer must already have its route in the classifier.
             if (guarded) return;
         }
-        packetIo.SendDirect(bytes, size, address); return;
+        if (packetIo.SendDirect(bytes, size, address) && original)
+            flows.ObserveSyntheticDirectSynAck(view, address, *original);
+        return;
     }
     const auto serverId = remote->transport->id;
     const bool secondaryInFullRouting = config->fullRoutingServerId && serverId != config->fullRoutingServerId;
@@ -1663,6 +1684,11 @@ void NetworkRuntime::Impl::Deliver(const Server* remote,DecodedPacket payload,st
         return;
     }
     if (original) {
+        if (tcp && SyntheticAddress(*original) &&
+            (RejectUnknownFakeIp(*original) || windowsRoutes.FakeIpRoute(*original) != false)) {
+            Drop("synthetic_dns_route_conflict");
+            return;
+        }
         Write32(inner + 12, *original); decoded.tuple.localIp = *original;
     }
     if (!(decoded.tuple.protocol == 6 && (decoded.tcp.flags & 2) && diagnostics.enabled.load(std::memory_order_relaxed) &&
@@ -1725,9 +1751,9 @@ void NetworkRuntime::Impl::PacketReceived(uint8_t* bytes, size_t size, PacketCon
         return;
     }
     if (size >= 20 && (bytes[0] >> 4) == 4 && bytes[9] == 1) {
+        if (HandleFakeIpConflict(Read32(bytes + (address.Outbound ? 16 : 12)), bytes, address, size)) return;
         if (address.Outbound) {
             PacketView view{};
-            if (HandleFakeIpConflict(Read32(bytes + 16), bytes, address, size)) return;
             if (SyntheticAddress(Read32(bytes + 16)) && !config->dnsResolverEnabled) Drop("synthetic_dns_disabled");
             else if (!DirectIp::Read(bytes, size, view) || bytes[view.header] != 8) Drop("invalid_echo");
             else Defer(bytes, size, address, view, {capturedAt, true});
@@ -1747,9 +1773,12 @@ void NetworkRuntime::Impl::PacketReceived(uint8_t* bytes, size_t size, PacketCon
     PacketView view;
     if (!view.Read(bytes, size)) {
         if (address.Outbound && address.IPv6) {Drop("ipv6_invalid_packet"); return;}
-        if (address.Outbound && size >= 20 && (bytes[0] >> 4) == 4 && SyntheticAddress(Read32(bytes + 16)))
-            Drop("synthetic_invalid_packet");
-        else if (config->fullRoutingServerId) Drop("full_routing_invalid_packet");
+        if (size >= 20 && (bytes[0] >> 4) == 4) {
+            const auto peer = Read32(bytes + (address.Outbound ? 16 : 12));
+            if (HandleFakeIpConflict(peer, bytes, address, size)) return;
+            if (SyntheticAddress(peer)) {Drop("synthetic_invalid_packet"); return;}
+        }
+        if (config->fullRoutingServerId) Drop("full_routing_invalid_packet");
         else packetIo.Reinject(bytes, size, &address, 1);
         return;
     }
@@ -1789,6 +1818,8 @@ void NetworkRuntime::Impl::PacketReceived(uint8_t* bytes, size_t size, PacketCon
         }
     }
     // Invalidate the exemption before allowing a new handshake on a recycled tuple.
+    if (address.Outbound && !view.tuple.ipv6 && view.tuple.protocol == 6 && view.syn &&
+        SyntheticAddress(view.tuple.remoteIp)) flows.RejectEarlierSyntheticHandshake(view);
     if (!view.tuple.ipv6 && view.tuple.protocol == 6 &&
         ((view.tcp.flags & 5) || ((view.tcp.flags & 2) && !(view.tcp.flags & 16))) &&
         !ResetAck(TcpIdentity(address.Outbound ? view.tuple : view.IncomingTuple()))) {
@@ -1850,12 +1881,45 @@ bool NetworkRuntime::Impl::RejectUnknownFakeIp(uint32_t ip) {
     return true;
 }
 
-bool NetworkRuntime::Impl::HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, PacketContext address, size_t length) {
+std::optional<FlowTable::PinnedDirect> NetworkRuntime::Impl::ValidateSyntheticDirectPin(const PacketView& view,
+    const PacketContext& address, uint32_t fake, Clock::time_point now) {
+    if (prepared || !config->dnsResolverEnabled || (packetIo.UsingWinpk() && !packetIo.winpk.ContextCurrent(address)))
+        return std::nullopt;
+    auto pin = flows.SyntheticDirectPin(view, address, fake, routingEpoch, now);
+    if (!pin) return std::nullopt;
+    const auto path = windowsRoutes.EquivalentSyntheticDirectPath(fake, pin->peer, true);
+    if (!path || path->path != pin->path) return std::nullopt;
+    if (path->revision != pin->revision && windowsRoutes.ChangesSince(pin->revision).NetworkChanged(address.Network.IfIdx))
+        return std::nullopt;
+    if (path->revision != windowsRoutes.Revision()) return std::nullopt;
+    auto tuple = address.Outbound ? view.tuple : view.IncomingTuple();
+    tuple.remoteIp = fake;
+    flows.ConfirmSyntheticDirectPath(tuple, pin->generation, path->revision);
+    pin->revision = path->revision;
+    return pin;
+}
+
+bool NetworkRuntime::Impl::HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, PacketContext address, size_t length,
+    const PacketView* captured) {
     if (!SyntheticDnsStore::Contains(ip) || ip == SyntheticDnsStore::DiagnosticEchoAddress) return false;
     if (RejectUnknownFakeIp(ip)) return true;
     const auto route = windowsRoutes.FakeIpRoute(ip);
     if (route == false) return false;
     if (syntheticDns.Issued(ip)) {
+        if (route == true && captured && address.Outbound) {
+            const auto now = Clock::now();
+            if (auto pin = ValidateSyntheticDirectPin(*captured, address, ip, now)) {
+                const auto result = flows.Lookup(*captured, address.Timestamp, now);
+                if (result.action == FlowTable::Action::Send && result.generation == pin->generation &&
+                    result.route.kind == FlowRoute::Kind::Direct && result.route.translatedIp == pin->peer &&
+                    !(diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.TracksPort(captured->tuple) &&
+                      diagnostics.RejectFallback(captured->tuple, result.route)) && pin->revision == windowsRoutes.Revision()) {
+                    TranslateDirect(bytes, *captured, address, pin->peer, false);
+                    if (packetIo.SendDirect(bytes, length, address)) flows.ObserveSyntheticDirectAck(*captured, address);
+                    return true;
+                }
+            }
+        }
         Drop("synthetic_dns_route_conflict");
         return true;
     }
@@ -1866,7 +1930,7 @@ bool NetworkRuntime::Impl::HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, Pac
 
 void NetworkRuntime::Impl::Outbound(uint8_t* bytes, PacketContext address, const PacketView& view,
     bool allowSyntheticDns, Clock::time_point capturedAt, bool waitedForRoute) {
-    if (!view.tuple.ipv6 && HandleFakeIpConflict(view.tuple.remoteIp, bytes, address, view.length)) return;
+    if (!view.tuple.ipv6 && HandleFakeIpConflict(view.tuple.remoteIp, bytes, address, view.length, &view)) return;
     const bool synthetic = SyntheticAddress(view.tuple.remoteIp);
     if (synthetic && !config->dnsResolverEnabled) {Drop("synthetic_dns_disabled"); return;}
     if (!synthetic && PreserveSystemDns(bytes, view, address.Network.IfIdx)) {
@@ -1984,7 +2048,8 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, PacketContext address, const
                 auto sample = ackSamples.find(TcpIdentity(view.tuple));
                 if (sample != ackSamples.end() && sample->second.generation == result.generation) ++sample->second.hits;
             }
-            packetIo.SendDirect(bytes, view.length, address);
+            if (packetIo.SendDirect(bytes, view.length, address) && result.route.translatedIp)
+                flows.ObserveSyntheticDirectAck(view, address);
         } else SendCaptured(bytes, view, address, result.route, {capturedAt, waitedForRoute});
         return;
     }

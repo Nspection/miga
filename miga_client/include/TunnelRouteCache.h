@@ -33,6 +33,18 @@ public:
     uint64_t Revision() const;
     // No address requests a check of the whole synthetic range. Nullopt means the routing table was unavailable.
     std::optional<bool> FakeIpRoute(uint32_t address = 0) const;
+    struct Ipv4Path {
+        uint64_t interfaceLuid = 0;
+        uint32_t interfaceIndex = 0;
+        uint32_t nextHop = 0;
+        bool operator==(const Ipv4Path&) const = default;
+    };
+    struct SyntheticDirectPath {
+        Ipv4Path path;
+        uint64_t revision;
+    };
+    std::optional<SyntheticDirectPath> EquivalentSyntheticDirectPath(uint32_t fake, uint32_t peer,
+        bool requireExactHostRoute) const;
     struct DnsEndpoint {
         uint32_t interfaceIndex = 0;
         uint32_t ipv4 = 0;
@@ -99,11 +111,17 @@ private:
     uint64_t localInterfacesRevision_ = 0;
     friend struct TunnelRouteCacheTestAccess;
     void Changed(uint32_t index, uint32_t network = 0, uint32_t mask = 0);
+    void RefreshFakeIpRoutes() const;
+    std::optional<Ipv4Path> UniqueIpv4Path(uint32_t address) const;
+    struct Ipv4Route { uint32_t low, high; Ipv4Path path; };
     mutable std::mutex fakeIpMutex_;
     mutable uint64_t fakeIpRevision_ = 0;
     mutable std::chrono::steady_clock::time_point fakeIpChecked_{};
     mutable bool fakeIpRoutesKnown_ = false;
     mutable std::vector<std::pair<uint32_t, uint32_t>> fakeIpRoutes_;
+    mutable bool ipv4RoutesComplete_ = false;
+    mutable std::vector<Ipv4Route> ipv4Routes_;
+    mutable std::unordered_map<uint32_t, std::optional<Ipv4Path>> ipv4Paths_;
     mutable std::mutex changeMutex_;
     std::array<Changes::Entry, 64> changes_{};
     std::atomic<uint64_t> revision_{1};
