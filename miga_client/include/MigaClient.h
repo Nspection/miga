@@ -19,10 +19,10 @@ private:
     bool m_CommandBusy = false;
     std::string m_AppliedRevision;
     std::uint32_t StartTunnel(bool filter, const std::string& requiredRevision = {});
-    enum class Cleanup { None, Runtime, Dns };
+    enum class Cleanup { None, Runtime, Disconnect, Dns };
     Cleanup m_Cleanup = Cleanup::None; // Owned by the serial service command loop.
     std::uint32_t FinishCleanup();
-    std::uint32_t StopTunnel();
+    std::uint32_t StopTunnel(bool disconnect = false);
     std::mutex m_ServiceMutex;
     std::condition_variable m_ServiceWake;
     std::unordered_set<std::string> m_RememberedNegotiations;

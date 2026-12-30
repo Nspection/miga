@@ -14,6 +14,7 @@
 #include "WindowsProcessIdentity.h"
 #include "Ipv4Batch.h"
 #include "runtime/WindowsSnapshot.h"
+#include "SyntheticUdpContinuation.h"
 #include <future>
 #include <list>
 #include <set>
@@ -94,6 +95,9 @@ struct NetworkRuntime::Impl {
     int restartLogLevel = LOGGER_LEVEL_WARNING;
     DnsClassifier dns;
     SyntheticDnsResolver syntheticDns;
+    SyntheticUdpContinuation syntheticUdp{api, syntheticDns, logger};
+    bool serviceHistory = false;
+    std::atomic<bool> syntheticRepliesAllowed{false};
     DirectIp directIp;
     std::unordered_map<size_t, TunnelRouteCache::Route> routes, routeCache;
     std::unordered_map<FlowKey, Waiting, FlowKeyHash> waiting;
@@ -140,6 +144,8 @@ struct NetworkRuntime::Impl {
     DWORD DnsWait();
     Clock::time_point nextDnsPoll{};
     void SendDns(const DnsClassifier::Output& item);
+    bool SendDirectWithSyntheticProof(const uint8_t* bytes, size_t size, const PacketContext& address,
+        const SocketTuple& tuple, uint32_t translated, const AsyncTunnelSender::Timing* timing = nullptr);
     void FlushDns(const std::shared_ptr<const Configuration>& current, SyntheticDnsResolver::Outputs output);
     void Worker(auto& mailbox, DWORD (Impl::*nextWait)() = nullptr) {
         HANDLE events[]{stop, mailbox.Event()};

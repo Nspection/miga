@@ -74,6 +74,12 @@ NetworkRuntime::NetworkRuntime(ConfigManager*, Logger*) {}
 NetworkRuntime::~NetworkRuntime() = default;
 void NetworkRuntime::EnableServiceHistory() { historyInitialized = true; }
 bool NetworkRuntime::Start() { return false; }
+unsigned long NetworkRuntime::StartSyntheticGuard() { return ERROR_SUCCESS; }
+unsigned long NetworkRuntime::StopSyntheticGuard() { return ERROR_SUCCESS; }
+unsigned long NetworkRuntime::Disconnect(const std::string&) { return Stop(); }
+bool NetworkRuntime::HasSyntheticGuard() const { return false; }
+bool NetworkRuntime::HasSyntheticHistory() const { return false; }
+void NetworkRuntime::RevokeSyntheticUdp() {}
 bool NetworkRuntime::StartFromConfig(bool filter) { events += filter ? "filter " : "start "; running = true; return true; }
 const char* NetworkRuntime::ProbeCapture() { return driverReady ? "ready" : "missing"; }
 bool NetworkRuntime::CaptureFailed() const { return failed; }

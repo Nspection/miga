@@ -45,6 +45,11 @@ public:
     };
     std::optional<SyntheticDirectPath> EquivalentSyntheticDirectPath(uint32_t fake, uint32_t peer,
         bool requireExactHostRoute) const;
+    struct SyntheticUdpPaths {
+        Ipv4Path fake, peer;
+        uint64_t revision;
+    };
+    std::optional<SyntheticUdpPaths> SyntheticUdpRoute(uint32_t fake, uint32_t peer) const;
     struct DnsEndpoint {
         uint32_t interfaceIndex = 0;
         uint32_t ipv4 = 0;

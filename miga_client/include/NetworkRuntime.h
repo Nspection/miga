@@ -18,6 +18,12 @@ public:
     bool CaptureReceiving() const;
     bool CaptureSending() const;
     unsigned long Stop();
+    unsigned long StartSyntheticGuard();
+    unsigned long StopSyntheticGuard();
+    unsigned long Disconnect(const std::string& revision);
+    bool HasSyntheticGuard() const;
+    bool HasSyntheticHistory() const;
+    void RevokeSyntheticUdp();
     void EnableServiceHistory();
     bool ReloadConfig(const std::string& path, std::string* revision = nullptr);
     bool IsRunning() const;

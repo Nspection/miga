@@ -2957,6 +2957,61 @@ struct NetworkRuntimeTests {
 #include "WinpkIoTests.inl"
 #include "WinpkPppTests.inl"
 
+static void SyntheticUdpContinuationTests() {
+    using Continuation = miga::runtime::SyntheticUdpContinuation;
+    assert(WinDivertHelperCompileFilter(Continuation::PoolFilter, WINDIVERT_LAYER_NETWORK, nullptr, 0, nullptr, nullptr));
+    std::array<uint8_t, 28> fragment{};
+    fragment[0] = 0x45;
+    fragment[9] = IPPROTO_UDP;
+    Write16(fragment.data() + 2, static_cast<uint16_t>(fragment.size()));
+    Write16(fragment.data() + 6, 1);
+    Write32(fragment.data() + 12, 0xc000023f);
+    Write32(fragment.data() + 16, 0xc612ea2e);
+    WINDIVERT_ADDRESS packet{};
+    packet.Layer = WINDIVERT_LAYER_NETWORK;
+    packet.Event = WINDIVERT_EVENT_NETWORK_PACKET;
+    packet.Outbound = 1;
+    assert(WinDivertHelperEvalFilter(Continuation::PoolFilter, fragment.data(), static_cast<UINT>(fragment.size()), &packet));
+    packet.Outbound = 0;
+    assert(!WinDivertHelperEvalFilter(Continuation::PoolFilter, fragment.data(), static_cast<UINT>(fragment.size()), &packet));
+    packet.Outbound = 1;
+    Write32(fragment.data() + 16, 0xc000023e);
+    assert(!WinDivertHelperEvalFilter(Continuation::PoolFilter, fragment.data(), static_cast<UINT>(fragment.size()), &packet));
+    SocketTuple tuple{17, 0xc000023f, 55673, 0xc612ea2e, 51820};
+    constexpr uint32_t peer = 0xc000023e, pid = 7596;
+    constexpr uint64_t endpoint = 256;
+    constexpr int64_t observed = 5719206596;
+    WINDIVERT_ADDRESS event{};
+    event.Socket.Protocol = 17;
+    event.Socket.LocalPort = tuple.localPort;
+    event.Socket.ProcessId = pid;
+    event.Socket.EndpointId = endpoint;
+    event.Timestamp = observed;
+    event.Event = WINDIVERT_EVENT_SOCKET_BIND;
+    assert(!Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    ++event.Timestamp;
+    assert(Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    event.Event = WINDIVERT_EVENT_SOCKET_CLOSE;
+    assert(Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    event.Timestamp = observed - 1;
+    assert(!Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    event.Timestamp = observed + 1;
+    event.Event = WINDIVERT_EVENT_SOCKET_CONNECT;
+    event.Socket.RemoteAddr[0] = tuple.remoteIp;
+    event.Socket.RemotePort = tuple.remotePort;
+    assert(!Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    event.Socket.EndpointId = endpoint + 1;
+    assert(Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    event.Socket.ProcessId = 4;
+    event.Socket.RemoteAddr[0] = peer;
+    assert(!Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    event.Socket.ProcessId = pid + 1;
+    assert(Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    event.Socket.LocalPort = tuple.localPort + 1;
+    assert(!Continuation::Revokes(event, tuple, peer, pid, endpoint, observed));
+    std::cout << "Synthetic UDP continuation fixtures passed\n";
+}
+
 int main(int argc, char** argv) {
     assert(miga::v2::Initialize());
     if (argc == 3 && std::string_view(argv[1]) == "--route-index") {
@@ -2966,6 +3021,10 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories("Build/tests/runtime");
     assert(SetCurrentDirectoryW(L"Build/tests/runtime"));
     const std::string_view option = argc == 2 ? argv[1] : "";
+    if (option == "--synthetic-udp-continuation") {
+        SyntheticUdpContinuationTests();
+        return 0;
+    }
 #ifdef MIGA_ROUTE_POLICY_FIXTURE
     if (option == "--synthetic-dns-virtual-adapter") {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
@@ -3067,6 +3126,7 @@ int main(int argc, char** argv) {
                             NetworkRuntimeTests::Benchmark(tcp, tunnelled, inbound, enabled, bytes, option == "--benchmark-valid-checksums");
         return 0;
     }
+    SyntheticUdpContinuationTests();
     NetworkRuntimeTests::Run();
     Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
     const bool routeNotifications = NetworkRuntimeTests::SyntheticDnsRouteNotificationTests(logger, source);

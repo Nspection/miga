@@ -85,6 +85,20 @@ std::optional<TunnelRouteCache::SyntheticDirectPath> TunnelRouteCache::Equivalen
     return SyntheticDirectPath{*fakePath, fakeIpRevision_};
 }
 
+std::optional<TunnelRouteCache::SyntheticUdpPaths> TunnelRouteCache::SyntheticUdpRoute(uint32_t fake, uint32_t peer) const {
+    std::lock_guard lock(fakeIpMutex_);
+    RefreshFakeIpRoutes();
+    if (!fakeIpRoutesKnown_ || !ipv4RoutesComplete_ || fakeIpRevision_ != Revision()) return std::nullopt;
+    for (const auto& [first, last] : fakeIpRoutes_)
+        if (first <= fake && fake <= last) return std::nullopt;
+    const auto fakePath = UniqueIpv4Path(fake);
+    const auto peerPath = UniqueIpv4Path(peer);
+    if (!fakePath || !peerPath || !fakePath->interfaceIndex || !fakePath->interfaceLuid ||
+        fakePath->interfaceIndex != peerPath->interfaceIndex || fakePath->interfaceLuid != peerPath->interfaceLuid)
+        return std::nullopt;
+    return SyntheticUdpPaths{*fakePath, *peerPath, fakeIpRevision_};
+}
+
 bool TunnelRouteCache::PreserveSystemDns(std::string_view name, const DnsEndpoint& endpoint, bool privateServer, bool tcp) {
     // DNS names in this path are normalized by the packet parser.
     if ((!name.empty() && name.find('.') == std::string_view::npos) || name.ends_with(".local") ||

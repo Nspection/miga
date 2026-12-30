@@ -225,6 +225,8 @@ void NetworkRuntime::RememberNegotiatedProfiles(std::unordered_set<std::string>&
 NetworkRuntime::~NetworkRuntime() = default;
 bool NetworkRuntime::StartFromConfig(bool winpk) {
     impl_->restartRules.reset();
+    impl_->syntheticUdp.CheckRevision(impl_->initial->GetRevision(), !winpk && impl_->initial->GetDnsResolverEnabled() &&
+        impl_->initial->GetFullRoutingProfileId().empty());
     try { if (impl_->Start(winpk)) return true; } catch (...) { impl_->Error("runtime_start_failed", ERROR_NOT_ENOUGH_MEMORY); }
     impl_->Stop();
     return false;
@@ -241,7 +243,25 @@ bool NetworkRuntime::CaptureFailed() const { return impl_->packetIo.Failed(); }
 bool NetworkRuntime::CaptureReceiving() const { return impl_->packetIo.Receiving(); }
 bool NetworkRuntime::CaptureSending() const { return impl_->packetIo.Sending(); }
 unsigned long NetworkRuntime::Stop() { return impl_->Stop(); }
-void NetworkRuntime::EnableServiceHistory() { impl_->syntheticDns.EnableServiceHistory(); }
+unsigned long NetworkRuntime::StartSyntheticGuard() { return impl_->syntheticUdp.Start(); }
+unsigned long NetworkRuntime::StopSyntheticGuard() { return impl_->syntheticUdp.Stop(); }
+unsigned long NetworkRuntime::Disconnect(const std::string& revision) {
+    impl_->syntheticRepliesAllowed.store(false);
+    if (impl_->syntheticUdp.Open() && !impl_->syntheticUdp.Ready()) impl_->syntheticUdp.Revoke();
+    else if (impl_->syntheticUdp.Ready()) {
+        try { impl_->syntheticUdp.Handoff(revision); }
+        catch (...) { impl_->syntheticUdp.Revoke(); }
+    }
+    const auto error = impl_->Stop();
+    return error == ERROR_SUCCESS && HasSyntheticHistory() && !impl_->syntheticUdp.Ready() ? ERROR_NOT_READY : error;
+}
+bool NetworkRuntime::HasSyntheticGuard() const { return impl_->syntheticUdp.Open(); }
+bool NetworkRuntime::HasSyntheticHistory() const { return impl_->syntheticDns.LastAllocated() != 0; }
+void NetworkRuntime::RevokeSyntheticUdp() { impl_->syntheticUdp.Revoke(); }
+void NetworkRuntime::EnableServiceHistory() {
+    impl_->syntheticDns.EnableServiceHistory();
+    impl_->serviceHistory = true;
+}
 bool NetworkRuntime::ReloadConfig(const std::string& path, std::string* revision) { return impl_->Reload(path, revision); }
 bool NetworkRuntime::IsRunning() const { return impl_->running.load() && WaitForSingleObject(impl_->stop, 0) == WAIT_TIMEOUT; }
 
@@ -698,6 +718,15 @@ void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
             (item.syntheticPolicyVersion != windowsRoutes.DnsPolicyVersion() ||
              windowsRoutes.FakeIpRoute() != false ||
              item.syntheticAnswerRevision != windowsRoutes.Revision())) return;
+        if (item.syntheticAnswerRevision && serviceHistory && !syntheticRepliesAllowed.load()) return;
+        if (item.syntheticAnswerRevision && serviceHistory && !syntheticUdp.Ready()) {
+            if (const auto error = syntheticUdp.Start(); error != ERROR_SUCCESS) {
+                Error("synthetic_address_guard_open_failed", error);
+                return;
+            }
+            if (!syntheticRepliesAllowed.load() || item.syntheticPolicyVersion != windowsRoutes.DnsPolicyVersion() ||
+                item.syntheticAnswerRevision != windowsRoutes.Revision()) return;
+        }
         Send(item.packet, item.route, true);
         return;
     }
@@ -733,6 +762,20 @@ void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
         else if (auto reply = dns.Failed(ticket)) output.push_back({std::move(*reply), {}});
         FlushDns(current, std::move(output));
     })) Drop("dns_failure_queue_full");
+}
+
+bool NetworkRuntime::Impl::SendDirectWithSyntheticProof(const uint8_t* bytes, size_t size, const PacketContext& address,
+    const SocketTuple& tuple, uint32_t translated, const AsyncTunnelSender::Timing* timing) {
+    auto original = tuple;
+    if (!address.Outbound) original.remoteIp = translated;
+    if (!translated || !syntheticUdp.Tracks(original, address.Outbound ? translated : tuple.remoteIp))
+        return packetIo.SendDirect(bytes, size, address, timing);
+    return packetIo.ReinjectObserved(bytes, size, &address, 1,
+        [this, tuple, translated, outbound = address.Outbound](bool success) {
+            if (!success) return;
+            if (outbound) syntheticUdp.Sent(tuple, translated);
+            else syntheticUdp.Replied(tuple, translated);
+        }, timing, true);
 }
 
 void NetworkRuntime::Impl::Maintenance() {
@@ -1219,6 +1262,7 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
             Drop("older_flow_generation", "superseded_by_syn");
         }
         group.readyGeneration = flows.Lookup(first.view, first.address.Timestamp, Clock::now()).generation;
+        if (group.readyGeneration && !packetIo.UsingWinpk()) syntheticUdp.Track(first, decision, *config);
         const auto& tuple = first.view.tuple;
         if (packetIo.ReaderCount() != 0 && !prepared && !config->fullRoutingServerId && group.readyGeneration &&
             tuple.protocol == 6 && !tuple.ipv6 && first.view.syn && first.view.tcp.flags == 2 &&
@@ -1393,8 +1437,8 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
         AsyncTunnelSender::Timing timing{packet.captured, packet.waitedForRoute, packet.stages};
         const bool measure = packet.fromTunnel && logger->isEnabled(LOGGER_LEVEL_WARNING);
         if (measure) timing.stages.Switch(PacketStages::Sender, Clock::now());
-        if (packetIo.SendDirect(bytes, packet.view.length, address, measure ? &timing : nullptr) &&
-            address.Outbound && route.translatedIp)
+        if (SendDirectWithSyntheticProof(bytes, packet.view.length, address, packet.view.tuple,
+            address.Outbound ? route.translatedIp : 0, measure ? &timing : nullptr) && address.Outbound && route.translatedIp)
             flows.ConfirmSyntheticDirectPacket(packet.view, address, packet.view.tuple.remoteIp,
                 DirectFinPayload(bytes, packet.view));
         return;
@@ -1635,7 +1679,7 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, PacketContext ad
             // An exposed AAAA answer must already have its route in the classifier.
             if (guarded) return;
         }
-        if (packetIo.SendDirect(bytes, size, address) && original)
+        if (SendDirectWithSyntheticProof(bytes, size, address, view.IncomingTuple(), original.value_or(0)) && original)
             flows.ConfirmSyntheticDirectPacket(view, address, *original, finPayload, deferredGeneration);
         return;
     }
@@ -2070,7 +2114,7 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, PacketContext address, const
                 auto sample = ackSamples.find(TcpIdentity(view.tuple));
                 if (sample != ackSamples.end() && sample->second.generation == result.generation) ++sample->second.hits;
             }
-            if (packetIo.SendDirect(bytes, view.length, address) && result.route.translatedIp)
+            if (SendDirectWithSyntheticProof(bytes, view.length, address, view.tuple, result.route.translatedIp) && result.route.translatedIp)
                 flows.ConfirmSyntheticDirectPacket(view, address, view.tuple.remoteIp, DirectFinPayload(bytes, view));
         } else SendCaptured(bytes, view, address, result.route, {capturedAt, waitedForRoute});
         return;
@@ -2582,6 +2626,7 @@ bool NetworkRuntime::Impl::Start(bool winpk) {
     }
     packetIo.reinject.SetErrorHandler([this](DWORD code) {Error("reinject_send_failed", code);});
     packetIo.tunnel.SetErrorHandler([this](DWORD code) {Error("tunnel_send_failed", code);});
+    syntheticRepliesAllowed.store(true);
     running.store(true);
     classifierThread = std::thread([this] {Worker(classifierCommands, &Impl::DnsWait);});
     windowsThread = std::thread([this] {Worker(windowsCommands);});
@@ -2676,6 +2721,7 @@ bool NetworkRuntime::Impl::Start(bool winpk) {
 
 DWORD NetworkRuntime::Impl::Stop() {
     const bool wasRunning = running.load();
+    syntheticRepliesAllowed.store(false);
     running.store(false);
     SetEvent(stop);
     PublishConfiguration({});

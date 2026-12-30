@@ -1,0 +1,462 @@
+#include "SyntheticUdpContinuation.h"
+
+namespace miga::runtime {
+namespace {
+constexpr size_t Capacity = 8;
+constexpr auto IdleTime = std::chrono::minutes(20);
+constexpr auto ReplyQuarantine = std::chrono::seconds(30);
+
+class UdpTable {
+public:
+    std::optional<SyntheticUdpContinuation::Bind> Find(const SocketTuple& tuple) {
+        constexpr ULONG MaximumBytes = 4 * 1024 * 1024;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            ULONG bytes = static_cast<ULONG>(buffer_.size() * sizeof(buffer_.front()));
+            const auto error = GetExtendedUdpTable(buffer_.data(), &bytes, FALSE, AF_INET, UDP_TABLE_OWNER_MODULE, 0);
+            if (error == ERROR_INSUFFICIENT_BUFFER && bytes <= MaximumBytes) {
+                buffer_.resize((bytes + sizeof(buffer_.front()) - 1) / sizeof(buffer_.front()));
+                continue;
+            }
+            if (error != NO_ERROR || bytes < offsetof(MIB_UDPTABLE_OWNER_MODULE, table)) return {};
+            const auto* table = reinterpret_cast<const MIB_UDPTABLE_OWNER_MODULE*>(buffer_.data());
+            if (table->dwNumEntries > (bytes - offsetof(MIB_UDPTABLE_OWNER_MODULE, table)) / sizeof(table->table[0])) return {};
+            std::optional<SyntheticUdpContinuation::Bind> match;
+            for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+                const auto& row = table->table[i];
+                const auto local = ntohl(row.dwLocalAddr);
+                if (ntohs(static_cast<uint16_t>(row.dwLocalPort)) != tuple.localPort || (local && local != tuple.localIp)) continue;
+                if (match || !row.dwOwningPid || !row.liCreateTimestamp.QuadPart) return {};
+                match = SyntheticUdpContinuation::Bind{local, row.dwOwningPid, row.liCreateTimestamp.QuadPart};
+            }
+            return match;
+        }
+        return {};
+    }
+
+private:
+    std::vector<uint64_t> buffer_ = std::vector<uint64_t>(512);
+};
+
+std::string AddressText(uint32_t ip) {
+    return std::to_string(ip >> 24) + "." + std::to_string((ip >> 16) & 255) + "." +
+        std::to_string((ip >> 8) & 255) + "." + std::to_string(ip & 255);
+}
+
+bool Send(HANDLE handle, const uint8_t* bytes, UINT size, const WINDIVERT_ADDRESS& address) {
+    UINT sent = 0;
+    return WinDivertSend(handle, bytes, size, &sent, &address) && sent == size;
+}
+
+// A receive is either in flight or ready. Cancel and join before closing its handle.
+class Receiver : public WinDivertRead {
+public:
+    enum class State { Error, Pending, Ready };
+    Receiver(const WinDivertApi& api, HANDLE input) : WinDivertRead(api) { handle = input; }
+    State Poll(uint8_t* data = nullptr, UINT capacity = 0) {
+        if (!operation.hEvent) return State::Error;
+        if (pending) {
+            if (WaitForSingleObject(operation.hEvent, 0) == WAIT_TIMEOUT) return State::Pending;
+            DWORD transferred = 0;
+            if (!api.result(handle, &operation, &transferred, FALSE)) return State::Error;
+            size = transferred;
+            pending = false;
+            return State::Ready;
+        }
+        ResetEvent(operation.hEvent);
+        size = 0;
+        addressLength = data ? sizeof(addresses[0]) : sizeof(addresses);
+        if (api.receive(handle, data, capacity, data ? &size : nullptr, 0, addresses.data(), &addressLength, &operation)) return State::Ready;
+        if (GetLastError() != ERROR_IO_PENDING) return State::Error;
+        pending = true;
+        return State::Pending;
+    }
+    UINT size = 0;
+};
+
+bool PhysicalSource(TunnelRouteCache& routes, uint32_t target, uint32_t source,
+    uint32_t index, TunnelRouteCache::Route& route) {
+    if (!index || routes.Resolve(htonl(target), route) != NO_ERROR || ntohl(route.path.source) != source) return false;
+    NET_LUID luid{};
+    luid.Value = route.path.interfaceLuid;
+    NET_IFINDEX actual = 0;
+    return ConvertInterfaceLuidToIndex(&luid, &actual) == NO_ERROR && actual == index;
+}
+
+bool NativePath(uint32_t remote, uint32_t local, uint32_t index) {
+    SOCKADDR_INET source{}, target{}, bestSource{};
+    source.Ipv4.sin_family = target.Ipv4.sin_family = AF_INET;
+    source.Ipv4.sin_addr.s_addr = htonl(local);
+    target.Ipv4.sin_addr.s_addr = htonl(remote);
+    MIB_IPFORWARD_ROW2 best{};
+    return index && local && GetBestRoute2(nullptr, 0, &source, &target, 0, &best, &bestSource) == NO_ERROR &&
+        best.InterfaceIndex == index && bestSource.Ipv4.sin_addr.s_addr == source.Ipv4.sin_addr.s_addr;
+}
+
+bool BoundBeforePacket(int64_t created, int64_t captured) {
+    LARGE_INTEGER frequency{}, now{};
+    FILETIME timestamp{};
+    if (captured <= 0 || !QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&now) || now.QuadPart < captured)
+        return false;
+    GetSystemTimePreciseAsFileTime(&timestamp);
+    const auto age = now.QuadPart - captured;
+    const auto wall = (uint64_t{timestamp.dwHighDateTime} << 32) | timestamp.dwLowDateTime;
+    constexpr uint64_t TicksPerSecond = 10'000'000;
+    const auto maxAge = static_cast<uint64_t>(age / frequency.QuadPart) * TicksPerSecond +
+        static_cast<uint64_t>(age % frequency.QuadPart) * TicksPerSecond / frequency.QuadPart;
+    return created > 0 && maxAge < wall && static_cast<uint64_t>(created) <= wall - maxAge;
+}
+}
+
+struct SyntheticUdpContinuation::Candidate {
+    SocketTuple tuple;
+    uint32_t peer, index, subIndex;
+    Bind bind;
+    OwnerRecord owner;
+    TunnelRouteCache::SyntheticUdpPaths paths;
+    uint64_t dnsVersion;
+    Clock::time_point last = Clock::now();
+    bool sent = false, replied = false, ambiguous = false;
+};
+
+struct SyntheticUdpContinuation::Bridge {
+    SyntheticUdpContinuation& parent;
+    Candidate candidate;
+    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE network = INVALID_HANDLE_VALUE, socket = INVALID_HANDLE_VALUE;
+    std::thread worker;
+    std::mutex submission;
+    std::atomic<bool> finished{false};
+    bool revoked = false;
+    Clock::time_point retired{};
+    UdpTable table;
+    TunnelRouteCache::Route fakeRoute, peerRoute;
+
+    Bridge(SyntheticUdpContinuation& parent, const Candidate& candidate) : parent(parent), candidate(candidate) {}
+    ~Bridge() {
+        if (stop) SetEvent(stop);
+        if (worker.joinable()) worker.join();
+        if (network != INVALID_HANDLE_VALUE) parent.api_.close(network);
+        if (socket != INVALID_HANDLE_VALUE) parent.api_.close(socket);
+        if (stop) CloseHandle(stop);
+    }
+
+    void Revoke(const char* reason) {
+        if (revoked) return;
+        revoked = true;
+        retired = Clock::now();
+        parent.logger_->log(LOGGER_LEVEL_DEBUG, std::string("synthetic_udp_continuation_revoked reason=") + reason +
+            " local_port=" + std::to_string(candidate.tuple.localPort));
+    }
+
+    bool Validate() {
+        const auto& tuple = candidate.tuple;
+        if (!parent.Ready() || Clock::now() - candidate.last >= IdleTime ||
+            !candidate.owner->owner->process->isAlive() || table.Find(tuple) != candidate.bind) return false;
+        const auto paths = parent.routes_.SyntheticUdpRoute(tuple.remoteIp, candidate.peer);
+        if (!paths || paths->fake != candidate.paths.fake || paths->peer != candidate.paths.peer) return false;
+        const auto changes = parent.routes_.ChangesSince(candidate.paths.revision);
+        if (changes.NetworkChanged(candidate.index) || changes.RouteChanged(tuple.localIp) ||
+            changes.RouteChanged(tuple.remoteIp) || changes.RouteChanged(candidate.peer)) return false;
+        const auto dns = parent.routes_.RefreshDnsPolicyVersion();
+        if (dns != candidate.dnsVersion) {
+            const auto dnsChanges = parent.routes_.DnsPolicyChangesSince(candidate.dnsVersion);
+            if (dnsChanges.Affects(candidate.index)) return false;
+        }
+        if (!PhysicalSource(parent.routes_, tuple.remoteIp, tuple.localIp, candidate.index, fakeRoute) ||
+            !PhysicalSource(parent.routes_, candidate.peer, tuple.localIp, candidate.index, peerRoute) ||
+            parent.routes_.Revision() != paths->revision) return false;
+        candidate.paths.revision = paths->revision;
+        candidate.dnsVersion = dns;
+        return true;
+    }
+
+    bool Start() {
+        if (!stop || !Validate()) return false;
+        const auto& tuple = candidate.tuple;
+        const auto watcher = "!ipv6 and protocol == 17 and localPort == " + std::to_string(tuple.localPort);
+        socket = parent.api_.open(watcher.c_str(), WINDIVERT_LAYER_SOCKET, 2, WINDIVERT_FLAG_SNIFF | WINDIVERT_FLAG_RECV_ONLY);
+        if (socket == INVALID_HANDLE_VALUE || candidate.owner->activity->closed.load() ||
+            candidate.owner->activity->cutoff.load() || !Validate()) return false;
+        const auto local = AddressText(tuple.localIp), fake = AddressText(tuple.remoteIp), peer = AddressText(candidate.peer);
+        const auto localPort = std::to_string(tuple.localPort), remotePort = std::to_string(tuple.remotePort);
+        const auto filter = "ip and udp and ((outbound and ip.SrcAddr == " + local + " and udp.SrcPort == " + localPort +
+            " and (ip.DstAddr == " + fake + " or ip.DstAddr == " + peer + ") and udp.DstPort == " + remotePort +
+            ") or (inbound and ip.SrcAddr == " + peer + " and udp.SrcPort == " + remotePort +
+            " and ip.DstAddr == " + local + " and udp.DstPort == " + localPort + "))";
+        network = parent.api_.open(filter.c_str(), WINDIVERT_LAYER_NETWORK, 2, 0);
+        if (network == INVALID_HANDLE_VALUE) return false;
+        worker = std::thread([this] {
+            try { Run(); } catch (...) {
+                std::lock_guard lock(submission);
+                Revoke("worker");
+            }
+        });
+        return true;
+    }
+
+    void Process(uint8_t* bytes, UINT size, WINDIVERT_ADDRESS address) {
+        PacketView view;
+        if (address.IPv6 || address.Loopback || size < 28 || !view.Read(bytes, size) || view.length != size ||
+            view.tuple.protocol != 17 || view.tuple.ipv6 || (Read16(bytes + 6) & 0x3fff) ||
+            Read16(bytes + view.header + 4) != size - view.header) return;
+        auto wire = candidate.tuple;
+        wire.remoteIp = candidate.peer;
+        std::lock_guard lock(submission);
+        if (address.Outbound && Exact(view.tuple, wire)) {
+            Revoke("native_wire_tuple");
+            Send(network, bytes, size, address);
+            return;
+        }
+        if (revoked || !(address.Outbound ? Exact(view.tuple, candidate.tuple) : Exact(view.IncomingTuple(), wire))) return;
+        if (address.Network.IfIdx != candidate.index || address.Network.SubIfIdx != candidate.subIndex || !Validate()) {
+            Revoke("path_or_owner");
+            return;
+        }
+        Write32(bytes + (address.Outbound ? 16 : 12), address.Outbound ? candidate.peer : candidate.tuple.remoteIp);
+        // Inject below both the narrow reader and the ordinary runtime, including after 129.
+        if (WinDivertHelperCalcChecksums(bytes, size, &address, 0) && Send(parent.pool_, bytes, size, address))
+            candidate.last = Clock::now();
+        else Revoke("send");
+    }
+
+    void Run() {
+        Receiver observations(parent.api_, socket), packets(parent.api_, network);
+        std::vector<uint8_t> bytes(65535);
+        const HANDLE events[]{stop, observations.operation.hEvent, packets.operation.hEvent};
+        while (WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) {
+            bool progress = false;
+            std::unique_lock lock(submission);
+            if (!revoked) {
+                for (int burst = 0; burst < 8; ++burst) {
+                    const auto read = observations.Poll();
+                    if (read == Receiver::State::Pending) break;
+                    if (read == Receiver::State::Error || !observations.addressLength ||
+                        observations.addressLength > sizeof(observations.addresses) ||
+                        observations.addressLength % sizeof(WINDIVERT_ADDRESS)) {
+                        Revoke("socket_observation");
+                        break;
+                    }
+                    for (size_t i = 0; i < observations.addressLength / sizeof(WINDIVERT_ADDRESS); ++i) {
+                        const auto& owner = *candidate.owner->owner;
+                        if (Revokes(observations.addresses[i], candidate.tuple, candidate.peer, owner.process->pid,
+                            owner.endpointId, owner.timestamp)) Revoke("socket_changed");
+                    }
+                    progress = true;
+                }
+                if (Clock::now() - candidate.last >= IdleTime) Revoke("idle");
+            }
+            if (revoked && Clock::now() - retired >= ReplyQuarantine) break;
+            lock.unlock();
+            const auto read = packets.Poll(bytes.data(), static_cast<UINT>(bytes.size()));
+            if (read == Receiver::State::Error) {
+                std::lock_guard failure(submission);
+                Revoke("network_observation");
+                // Keep the handle in place until teardown. Closing a live NETWORK handle can release its queue.
+                return;
+            }
+            if (read == Receiver::State::Ready && packets.addressLength == sizeof(WINDIVERT_ADDRESS))
+                Process(bytes.data(), packets.size, packets.addresses[0]);
+            else if (!progress && read == Receiver::State::Pending) {
+                bool quarantined = false;
+                {
+                    std::lock_guard state(submission);
+                    quarantined = revoked;
+                }
+                if (quarantined) observations.Cancel();
+                // A canceled observer has a signaled event, which must not spin the quarantine loop.
+                const HANDLE packetEvents[]{stop, packets.operation.hEvent};
+                if (quarantined) WaitForMultipleObjects(2, packetEvents, FALSE, 500);
+                else WaitForMultipleObjects(3, events, FALSE, 1000);
+            }
+        }
+        finished.store(true);
+    }
+};
+
+SyntheticUdpContinuation::SyntheticUdpContinuation(const WinDivertApi& api, SyntheticDnsResolver& dns, Logger* logger)
+    : api_(api), dns_(dns), logger_(logger) {}
+SyntheticUdpContinuation::~SyntheticUdpContinuation() { Stop(); }
+
+DWORD SyntheticUdpContinuation::Start() {
+    if (enabled_) return healthy_ ? ERROR_SUCCESS : ERROR_NOT_READY;
+    if (const auto error = routes_.Start(); error != ERROR_SUCCESS) return error;
+    stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!stop_) { const auto error = GetLastError(); routes_.Stop(); return error; }
+    poolReady_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!poolReady_) { const auto error = GetLastError(); Stop(); return error; }
+    pool_ = api_.open(PoolFilter, WINDIVERT_LAYER_NETWORK, -1, 0);
+    if (pool_ == INVALID_HANDLE_VALUE) { const auto error = GetLastError(); Stop(); return error; }
+    enabled_.store(true);
+    try { poolThread_ = std::thread([this] { Protect(); }); }
+    catch (...) { healthy_.store(false); return ERROR_NOT_ENOUGH_MEMORY; }
+    return WaitForSingleObject(poolReady_, 2000) == WAIT_OBJECT_0 && Ready() ? ERROR_SUCCESS : ERROR_NOT_READY;
+}
+
+DWORD SyntheticUdpContinuation::Stop() {
+    Revoke();
+    bridges_.clear();
+    if (stop_) SetEvent(stop_);
+    if (poolThread_.joinable()) poolThread_.join();
+    if (pool_ != INVALID_HANDLE_VALUE) {
+        if (!api_.close(pool_)) return GetLastError();
+        pool_ = INVALID_HANDLE_VALUE;
+    }
+    if (stop_) { CloseHandle(stop_); stop_ = nullptr; }
+    if (poolReady_) { CloseHandle(poolReady_); poolReady_ = nullptr; }
+    enabled_.store(false);
+    healthy_.store(false);
+    return routes_.Stop();
+}
+
+void SyntheticUdpContinuation::Protect() {
+    try {
+        Receiver read(api_, pool_);
+        std::vector<uint8_t> bytes(65535);
+        const HANDLE events[]{stop_, read.operation.hEvent};
+        bool ready = false;
+        while (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT) {
+            const auto state = read.Poll(bytes.data(), static_cast<UINT>(bytes.size()));
+            if (state == Receiver::State::Error) break;
+            if (!ready) {
+                ready = true;
+                healthy_.store(true);
+                SetEvent(poolReady_);
+            }
+            if (state == Receiver::State::Pending) { WaitForMultipleObjects(2, events, FALSE, INFINITE); continue; }
+            if (read.addressLength != sizeof(WINDIVERT_ADDRESS) || read.size < 20 || (bytes[0] >> 4) != 4 ||
+                (bytes[0] & 15) < 5 || size_t(bytes[0] & 15) * 4 > read.size || Read16(bytes.data() + 2) != read.size) continue;
+            const auto& address = read.addresses[0];
+            const auto remote = Read32(bytes.data() + 16);
+            if (!address.Outbound || !SyntheticDnsStore::CanIssue(remote) || dns_.HistoryUnknown() || dns_.Issued(remote) ||
+                routes_.FakeIpRoute(remote) != true) continue;
+            const auto revision = routes_.Revision();
+            if (NativePath(remote, Read32(bytes.data() + 12), address.Network.IfIdx) && routes_.Revision() == revision &&
+                routes_.FakeIpRoute(remote) == true && !dns_.Issued(remote)) Send(pool_, bytes.data(), read.size, address);
+        }
+    } catch (...) {}
+    healthy_.store(false);
+    SetEvent(poolReady_);
+    if (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT)
+        logger_->log(LOGGER_LEVEL_ERROR, "synthetic_address_guard_receive_failed");
+}
+
+bool SyntheticUdpContinuation::Revokes(const WINDIVERT_ADDRESS& event, const SocketTuple& tuple,
+    uint32_t peer, uint32_t pid, uint64_t endpoint, int64_t observed) {
+    const auto& socket = event.Socket;
+    if (event.IPv6 || socket.Protocol != 17 || socket.LocalPort != tuple.localPort || event.Timestamp < observed ||
+        (socket.LocalAddr[0] && socket.LocalAddr[0] != tuple.localIp)) return false;
+    if (event.Event == WINDIVERT_EVENT_SOCKET_CLOSE) return socket.EndpointId == endpoint;
+    if (event.Event == WINDIVERT_EVENT_SOCKET_BIND)
+        return event.Timestamp != observed || socket.EndpointId != endpoint || socket.ProcessId != pid;
+    if (event.Event != WINDIVERT_EVENT_SOCKET_CONNECT) return false;
+    if (socket.ProcessId == 4 && socket.RemoteAddr[0] == peer && socket.RemotePort == tuple.remotePort) return false;
+    return socket.ProcessId != pid || socket.EndpointId != endpoint ||
+        (socket.RemoteAddr[0] == peer && socket.RemotePort == tuple.remotePort);
+}
+
+void SyntheticUdpContinuation::Track(const Packet& packet, const RouteDecision& decision, const Configuration& config) {
+    const auto& tuple = packet.view.tuple;
+    const auto peer = decision.route.translatedIp;
+    const auto& name = decision.evidence.domain;
+    const auto& owner = decision.owner;
+    if (!Ready() || !packet.address.Outbound || packet.address.Loopback || packet.address.link.valid || tuple.ipv6 ||
+        tuple.protocol != 17 || !tuple.localIp || !tuple.localPort || !tuple.remotePort || tuple.remotePort == 53 ||
+        !config.dnsResolverEnabled || config.fullRoutingServerId || !decision.evidence.synthetic || name.empty() ||
+        decision.route.kind != FlowRoute::Kind::Direct || !peer || SyntheticDnsStore::Contains(peer) ||
+        !dns_.Issued(tuple.remoteIp) || !owner || owner->owner->snapshot || !owner->owner->endpointId ||
+        !owner->owner->process->isAlive() || owner->owner->process->pid <= 4) return;
+    const auto ownerName = owner->owner->process->Name();
+    if (ownerName == "unknown" || config.BlocksProcess(ownerName) || config.Process(ownerName) ||
+        config.BlocksDomain(name) || config.Domain(name) || config.BlocksStatic(peer) || config.Static(peer) ||
+        (decision.route.policyAddress && (config.BlocksStatic(decision.route.policyAddress) || config.Static(decision.route.policyAddress)))) return;
+    const auto now = Clock::now();
+    std::lock_guard lock(mutex_);
+    std::erase_if(candidates_, [&](const Candidate& candidate) { return now - candidate.last >= IdleTime; });
+    for (auto& candidate : candidates_) {
+        if (candidate.tuple.localIp != tuple.localIp || candidate.tuple.localPort != tuple.localPort ||
+            candidate.tuple.remotePort != tuple.remotePort) continue;
+        if ((candidate.peer == peer || Exact(candidate.tuple, tuple)) &&
+            (!Exact(candidate.tuple, tuple) || candidate.peer != peer ||
+                candidate.owner->owner->endpointId != owner->owner->endpointId || candidate.owner->activity != owner->activity))
+            candidate.ambiguous = true;
+        if (candidate.peer == peer || Exact(candidate.tuple, tuple)) return;
+    }
+    if (candidates_.size() >= Capacity) return;
+    UdpTable table;
+    const auto bind = table.Find(tuple);
+    const auto paths = routes_.SyntheticUdpRoute(tuple.remoteIp, peer);
+    if (!bind || bind->pid != owner->owner->process->pid || !BoundBeforePacket(bind->created, packet.address.Timestamp) ||
+        !paths || paths->fake.interfaceIndex != packet.address.Network.IfIdx) {
+        logger_->logLazy(LOGGER_LEVEL_DEBUG, [&] {
+            return "synthetic_udp_candidate_unavailable local_port=" + std::to_string(tuple.localPort) +
+                " bind=" + std::to_string(bind && bind->pid == owner->owner->process->pid) +
+                " path=" + std::to_string(paths && paths->fake.interfaceIndex == packet.address.Network.IfIdx);
+        });
+        return;
+    }
+    candidates_.push_back({tuple, peer, packet.address.Network.IfIdx, packet.address.Network.SubIfIdx,
+        *bind, owner, *paths, routes_.RefreshDnsPolicyVersion()});
+}
+
+bool SyntheticUdpContinuation::Tracks(const SocketTuple& tuple, uint32_t peer) {
+    if (!Ready() || tuple.ipv6 || tuple.protocol != 17) return false;
+    std::lock_guard lock(mutex_);
+    return std::ranges::any_of(candidates_, [&](const Candidate& candidate) {
+        return !candidate.ambiguous && candidate.peer == peer && Exact(candidate.tuple, tuple);
+    });
+}
+
+void SyntheticUdpContinuation::Sent(const SocketTuple& tuple, uint32_t peer) {
+    if (!Ready() || tuple.ipv6 || tuple.protocol != 17) return;
+    std::lock_guard lock(mutex_);
+    for (auto& candidate : candidates_) if (candidate.peer == peer && Exact(candidate.tuple, tuple)) {
+        candidate.sent = true;
+        candidate.last = Clock::now();
+    }
+}
+
+void SyntheticUdpContinuation::Replied(const SocketTuple& wire, uint32_t fake) {
+    if (!Ready() || wire.ipv6 || wire.protocol != 17) return;
+    auto tuple = wire;
+    tuple.remoteIp = fake;
+    std::lock_guard lock(mutex_);
+    for (auto& candidate : candidates_) if (candidate.peer == wire.remoteIp && Exact(candidate.tuple, tuple)) {
+        candidate.replied = true;
+        candidate.last = Clock::now();
+    }
+}
+
+void SyntheticUdpContinuation::Handoff(const std::string& revision) {
+    std::lock_guard lock(mutex_);
+    std::erase_if(bridges_, [](const auto& bridge) { return bridge->finished.load(); });
+    if (Ready() && !revision.empty()) for (const auto& candidate : candidates_) {
+        if (bridges_.size() >= Capacity) break;
+        if (candidate.ambiguous || !candidate.sent || !candidate.replied || !candidate.owner->activity->present.load() ||
+            candidate.owner->activity->closed.load() || candidate.owner->activity->cutoff.load()) continue;
+        if (std::ranges::any_of(bridges_, [&](const auto& bridge) {
+            return bridge->candidate.tuple.localPort == candidate.tuple.localPort;
+        })) continue;
+        auto bridge = std::make_unique<Bridge>(*this, candidate);
+        if (bridge->Start()) {
+            logger_->log(LOGGER_LEVEL_DEBUG, "synthetic_udp_continuation_started local_port=" + std::to_string(candidate.tuple.localPort));
+            bridges_.push_back(std::move(bridge));
+        } else logger_->log(LOGGER_LEVEL_DEBUG, "synthetic_udp_continuation_unavailable local_port=" + std::to_string(candidate.tuple.localPort));
+    }
+    candidates_.clear();
+    revision_ = revision;
+}
+
+void SyntheticUdpContinuation::CheckRevision(const std::string& revision, bool eligible) {
+    if (!eligible || revision != revision_) Revoke();
+}
+
+void SyntheticUdpContinuation::Revoke() {
+    std::lock_guard lock(mutex_);
+    for (auto& bridge : bridges_) {
+        std::lock_guard submission(bridge->submission);
+        bridge->Revoke("policy");
+    }
+    candidates_.clear();
+    revision_.clear();
+}
+}
