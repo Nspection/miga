@@ -122,6 +122,12 @@ namespace MIGA_Agent.Updater
                 title = "Служба MIGA не найдена";
                 message = UpdateTexts.ServiceMissing;
             }
+            else if (marker.Outcome == UpdateOutcomes.HandshakeTimeout && !versionMatches)
+            {
+                outcome = PostLaunchOutcome.Failed;
+                title = "Обновление не завершилось";
+                message = UpdateTexts.InstallerHandshakeTimeout;
+            }
             else if (marker.WasServiceRunning && (versionMatches || previousVersionPresent) &&
                 !ServiceReady(options, marker, previousVersionPresent && !versionMatches,
                     waitForService: bootChanged || !marker.TunnelStateCaptured))
@@ -177,7 +183,8 @@ namespace MIGA_Agent.Updater
                 PostLaunchOutcome.RebootRequired => UpdateOutcomes.RebootRequired,
                 PostLaunchOutcome.Cancelled => UpdateOutcomes.Cancelled,
                 PostLaunchOutcome.Busy => UpdateOutcomes.Busy,
-                _ => UpdateOutcomes.Failed
+                _ => marker.Outcome == UpdateOutcomes.HandshakeTimeout
+                    ? UpdateOutcomes.HandshakeTimeout : UpdateOutcomes.Failed
             };
             marker.RebootRequired = outcome == PostLaunchOutcome.RebootRequired;
             marker.Detail = $"installed={installed.ReleaseVersion} app_match={appMatches} service_match={serviceMatches}";

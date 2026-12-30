@@ -375,6 +375,10 @@ namespace MIGA_Agent.Updater
         protected virtual InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
             InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive, bool tunnelModeWasRunning)
         {
+            if (PreviousInstallerStillRunning(options))
+                return Fail("UPD_INSTALL_PREVIOUS_RUNNING", UpdateTexts.PreviousInstallerRunning,
+                    "previous updater-owned installer has not exited", null, null);
+
             UpdateLog.Info($"install start kind={package.Kind} target={candidate.Windows.ProductVersion} " +
                            $"installed={installed.ReleaseVersion}");
             var eventName = $"Global\\MIGAUpdate-{Environment.ProcessId}-{Guid.NewGuid():N}";
@@ -496,74 +500,47 @@ namespace MIGA_Agent.Updater
             var retainInstaller = false;
             try
             {
-                var deadline = DateTime.UtcNow + options.HandshakeTimeout;
-                // A live msiexec without a CA handshake usually waits for the installer mutex
-                // of another installation. Killing it at the generic timeout would report a
-                // bogus GUI timeout and delete the retry source, so the busy state has its own,
-                // earlier detection and its own marker outcome.
-                var busyDeadline = DateTime.UtcNow + options.BusyTimeout;
-                while (DateTime.UtcNow < deadline)
+                var stopwatch = Stopwatch.StartNew();
+                var outcome = WaitForHandshake(options.HandshakeTimeout, handshake.WaitOne,
+                    () => process.HasExited, () => stopwatch.Elapsed);
+                if (outcome == InstallLaunchOutcome.Handshake)
                 {
-                    if (handshake.WaitOne(100))
+                    UpdateLog.Info($"CA handshake received; msiexec pid={process.Id}");
+                    // R4: the GUI is about to exit. A detached recovery host outside
+                    // INSTALLFOLDER must prove it can wait for this msiexec and write
+                    // recovery.ready. Otherwise the install is cancelled before close.
+                    var recovery = UpdateRecoveryHost.Start(options, marker, process.Id,
+                        UpdatePreflight.CurrentSessionId, hardenDirectory: true, retainProcess: true);
+                    if (!recovery.Ok || recovery.RunningProcess is not { } recoveryProcess || recovery.RecoveryPid is not > 0)
                     {
-                        if (process.HasExited) break;
-                        UpdateLog.Info($"CA handshake received; msiexec pid={process.Id}");
-                        // R4: the GUI is about to exit. A detached recovery host outside
-                        // INSTALLFOLDER must prove it can wait for this msiexec and write
-                        // recovery.ready. Otherwise the install is cancelled before close.
-                        var recovery = UpdateRecoveryHost.Start(options, marker, process.Id,
-                            UpdatePreflight.CurrentSessionId, hardenDirectory: true, retainProcess: true);
-                        if (!recovery.Ok || recovery.RunningProcess is not { } recoveryProcess || recovery.RecoveryPid is not > 0)
-                        {
-                            recovery.RunningProcess?.Dispose();
-                            TryKill(process);
-                            UpdateMarkerStore.Delete(options);
-                            handshake.Dispose();
-                            return Fail(recovery.WireCode, recovery.UserText,
-                                "recovery cannot be started: " + recovery.Detail, null, eventName);
-                        }
-                        handshake.Dispose();
-                        if (process.HasExited)
-                        {
-                            recoveryProcess.Dispose();
-                            // The watcher already owns the marker. An installer that has
-                            // exited can no longer be waiting for us to stop the tunnel.
-                            var code = SafeExitCode(process);
-                            return new InstallLaunchResult(InstallLaunchOutcome.ExitedEarly, code,
-                                ClassifyExitCode(code ?? -1, installed.ReleaseVersion), eventName, process.Id);
-                        }
-                        var result = new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id)
-                        {
-                            ApprovalEvent = approval,
-                            ApprovalContext = new InstallApprovalContext(marker.Pid, marker.SessionId, operatorSid,
-                                eventName, recovery.RecoveryPid.Value),
-                            InstallerProcess = process,
-                            RecoveryProcess = recoveryProcess
-                        };
-                        approval = null;
-                        retainInstaller = true;
-                        return result;
-                    }
-                    if (process.HasExited) break;
-                    if (DateTime.UtcNow >= busyDeadline)
-                    {
-                        UpdateLog.Warn($"msiexec pid={process.Id} is alive without a CA handshake after " +
-                                       $"{options.BusyTimeout.TotalSeconds:0} s; another installation holds the installer mutex");
+                        recovery.RunningProcess?.Dispose();
                         TryKill(process);
-                        // msiexec may have logged 1618 just before the busy deadline: keep the
-                        // real code when it is available instead of losing it.
-                        process.WaitForExit(5000);
-                        var busyCode = SafeExitCode(process);
-                        marker.InstallerExitCode = busyCode;
-                        marker.Outcome = UpdateOutcomes.Busy;
-                        marker.Detail = "installer did not reach the CA handshake while another installation was running";
-                        UpdateMarkerStore.WriteResult(options, marker, UpdateOutcomes.Busy, marker.Detail);
-                        if (!UpdateMarkerStore.TryWrite(options, marker, out var busyError))
-                            UpdateLog.Warn("busy marker keep failed: " + busyError);
+                        UpdateMarkerStore.Delete(options);
                         handshake.Dispose();
-                        return new InstallLaunchResult(InstallLaunchOutcome.Busy, null,
-                            new UpdateFailure("UPD_INSTALL_BUSY", UpdateTexts.Busy, marker.Detail), eventName, process.Id);
+                        return Fail(recovery.WireCode, recovery.UserText,
+                            "recovery cannot be started: " + recovery.Detail, null, eventName);
                     }
+                    handshake.Dispose();
+                    if (process.HasExited)
+                    {
+                        recoveryProcess.Dispose();
+                        // The watcher already owns the marker. An installer that has
+                        // exited can no longer be waiting for us to stop the tunnel.
+                        var code = SafeExitCode(process);
+                        return new InstallLaunchResult(InstallLaunchOutcome.ExitedEarly, code,
+                            ClassifyExitCode(code ?? -1, installed.ReleaseVersion), eventName, process.Id);
+                    }
+                    var result = new InstallLaunchResult(InstallLaunchOutcome.Handshake, null, null, eventName, process.Id)
+                    {
+                        ApprovalEvent = approval,
+                        ApprovalContext = new InstallApprovalContext(marker.Pid, marker.SessionId, operatorSid,
+                            eventName, recovery.RecoveryPid.Value),
+                        InstallerProcess = process,
+                        RecoveryProcess = recoveryProcess
+                    };
+                    approval = null;
+                    retainInstaller = true;
+                    return result;
                 }
                 if (process.HasExited)
                 {
@@ -591,17 +568,27 @@ namespace MIGA_Agent.Updater
                         UpdateLog.Warn("early-exit marker keep failed: " + keepError);
                     handshake.Dispose();
                     var failure = ClassifyExitCode(code ?? -1, installed.ReleaseVersion);
-                    return new InstallLaunchResult(InstallLaunchOutcome.ExitedEarly, code, failure, eventName, process.Id);
+                    return new InstallLaunchResult(code == 1618 ? InstallLaunchOutcome.Busy : InstallLaunchOutcome.ExitedEarly,
+                        code, failure, eventName, process.Id);
                 }
-                UpdateLog.Warn($"no CA handshake within {options.HandshakeTimeout.TotalSeconds:0} s; terminating msiexec");
-                TryKill(process);
-                    UpdateMarkerStore.WriteResult(options, marker, "handshake-timeout", null);
-                    UpdateMarkerStore.Delete(options);
-                    UpdateRecoveryHost.Cleanup(options, marker);
-                    handshake.Dispose();
-                    return new InstallLaunchResult(InstallLaunchOutcome.TimedOut, null,
-                        new UpdateFailure("UPD_GUI_TIMEOUT", UpdateTexts.GuiTimeout,
-                            "no CA handshake in time"), eventName, process.Id);
+                UpdateLog.Warn($"no CA handshake within {options.HandshakeTimeout.TotalSeconds:0} s; terminating msiexec pid={process.Id}");
+                if (!TryKill(process))
+                {
+                    marker.PendingInstallerPid = process.Id;
+                    try { marker.PendingInstallerStartedAt = process.StartTime.ToUniversalTime(); }
+                    catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+                    {
+                        UpdateLog.Warn("could not read previous installer creation time: " + error.Message);
+                    }
+                }
+                marker.Outcome = UpdateOutcomes.HandshakeTimeout;
+                marker.Detail = "no CA handshake in time";
+                UpdateMarkerStore.WriteResult(options, marker, marker.Outcome, marker.Detail);
+                if (!UpdateMarkerStore.TryWrite(options, marker, out var timeoutError))
+                    UpdateLog.Warn("timeout marker keep failed: " + timeoutError);
+                return new InstallLaunchResult(InstallLaunchOutcome.TimedOut, null,
+                    new UpdateFailure("UPD_INSTALL_HANDSHAKE_TIMEOUT", UpdateTexts.InstallerHandshakeTimeout,
+                        marker.Detail), eventName, process.Id);
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
@@ -621,6 +608,43 @@ namespace MIGA_Agent.Updater
             {
                 handshake.Dispose();
                 approval?.Dispose();
+            }
+        }
+
+        internal static InstallLaunchOutcome WaitForHandshake(TimeSpan timeout, Func<TimeSpan, bool> waitForSignal,
+            Func<bool> hasExited, Func<TimeSpan> elapsed)
+        {
+            while (true)
+            {
+                if (hasExited()) return InstallLaunchOutcome.ExitedEarly;
+                var remaining = timeout - elapsed();
+                var wait = remaining <= TimeSpan.Zero ? TimeSpan.Zero :
+                    remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100);
+
+                // A zero-length check at the deadline observes a signal that arrived
+                // during the last wait. A dead installer cannot receive approval.
+                var signaled = waitForSignal(wait);
+                if (hasExited()) return InstallLaunchOutcome.ExitedEarly;
+                if (signaled) return InstallLaunchOutcome.Handshake;
+                if (wait == TimeSpan.Zero) return InstallLaunchOutcome.TimedOut;
+            }
+        }
+
+        internal static bool PreviousInstallerStillRunning(UpdateOptions options)
+        {
+            var marker = UpdateMarkerStore.Read(options);
+            if (marker?.PendingInstallerPid is not > 0) return false;
+            try
+            {
+                using var process = Process.GetProcessById(marker.PendingInstallerPid.Value);
+                return !process.HasExited && (marker.PendingInstallerStartedAt == null ||
+                    process.StartTime.ToUniversalTime() == marker.PendingInstallerStartedAt);
+            }
+            catch (ArgumentException) { return false; }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                UpdateLog.Warn("could not confirm previous installer exited: " + error.Message);
+                return true;
             }
         }
 
@@ -704,7 +728,7 @@ namespace MIGA_Agent.Updater
             _ => new UpdateFailure("UPD_INSTALL_FAILED", UpdateTexts.InstallFailed(), $"installer exit code {code}")
         };
 
-        private InstallLaunchResult Fail(string code, string text, string detail, int? exitCode, string eventName) =>
+        private InstallLaunchResult Fail(string code, string text, string detail, int? exitCode, string? eventName) =>
             new(InstallLaunchOutcome.LaunchFailed, exitCode,
                 new UpdateFailure(code, text, detail), eventName, 0);
 
@@ -714,16 +738,18 @@ namespace MIGA_Agent.Updater
             catch { return null; }
         }
 
-        private static void TryKill(Process process)
+        private static bool TryKill(Process process)
         {
             try
             {
-                if (!process.HasExited) process.Kill(entireProcessTree: false);
-                process.WaitForExit(5000);
+                if (process.HasExited) return true;
+                process.Kill(entireProcessTree: false);
+                return process.WaitForExit(5000);
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
                 UpdateLog.Warn("msiexec termination failed: " + error.Message);
+                return false;
             }
         }
 

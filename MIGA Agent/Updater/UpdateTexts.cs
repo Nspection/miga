@@ -164,6 +164,8 @@ namespace MIGA_Agent.Updater
             $"Установка отменена. MIGA работает в прежней версии {fromVersion ?? ""}. Можно повторить.".Replace("  ", " ").Replace(" .", ".");
 
         public const string GuiTimeout = "Установка не началась: MIGA не закрылась вовремя. Закройте MIGA и повторите.";
+        public const string InstallerHandshakeTimeout = "Установщик MSI не подтвердил готовность вовремя. Повторите обновление.";
+        public const string PreviousInstallerRunning = "Предыдущий запуск установщика ещё не завершился. Дождитесь завершения и повторите обновление.";
         public const string Busy = "Windows занята другой установкой. Установка не начата — дождитесь завершения и нажмите «Повторить обновление».";
         public const string LogMissing = "Журнал обновления не найден. Откройте журнал приложения в разделе «Диагностика».";
         public const string DefenderRemoved = "Windows Defender удалил файл обновления. Установка не начата.";

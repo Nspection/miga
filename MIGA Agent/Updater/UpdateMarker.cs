@@ -45,6 +45,8 @@ namespace MIGA_Agent.Updater
         [JsonPropertyName("service_start_error")] public string? ServiceStartError { get; set; }
         [JsonPropertyName("service_restarted")] public bool ServiceRestarted { get; set; }
         [JsonPropertyName("legacy_service_restored")] public bool LegacyServiceRestored { get; set; }
+        [JsonPropertyName("pending_installer_pid")] public int? PendingInstallerPid { get; set; }
+        [JsonPropertyName("pending_installer_started_at")] public DateTime? PendingInstallerStartedAt { get; set; }
         [JsonPropertyName("installer_exit_code")] public int? InstallerExitCode { get; set; }
         [JsonPropertyName("reboot_required")] public bool RebootRequired { get; set; }
         [JsonPropertyName("boot_time_utc")] public DateTimeOffset? BootTimeUtc { get; set; }
@@ -65,6 +67,7 @@ namespace MIGA_Agent.Updater
         public const string Cancelled = "cancelled";
         public const string Busy = "busy";
         public const string Failed = "failed";
+        public const string HandshakeTimeout = "handshake-timeout";
         public const string RebootRequired = "reboot-required";
 
         /// <summary>
@@ -159,7 +162,8 @@ namespace MIGA_Agent.Updater
         public static bool IsSuperseded(UpdateMarker? marker, string? installedVersion) =>
             marker != null &&
             (marker.ReportedAt != null || marker.RecoveryComplete ||
-                (marker.RecoveryPath == null && marker.InstallerExitCode != null)) &&
+                (marker.RecoveryPath == null && (marker.InstallerExitCode != null ||
+                    marker.Outcome == UpdateOutcomes.HandshakeTimeout))) &&
             Version.TryParse(marker.To, out var target) &&
             Version.TryParse(installedVersion, out var installed) && installed > target;
 
@@ -171,12 +175,13 @@ namespace MIGA_Agent.Updater
         public static bool OffersRetry(UpdateMarker? marker, string? installedVersion)
         {
             if (marker == null || string.IsNullOrEmpty(marker.To) || IsSuperseded(marker, installedVersion)) return false;
-            // A busy attempt has no msiexec exit code (it was stopped while waiting for the
-            // installer mutex) but it is still a retryable state with a verified package.
-            if (marker.InstallerExitCode == null && marker.Outcome != UpdateOutcomes.Busy) return false;
+            // Older versions could write a busy marker without an installer exit code.
+            if (marker.InstallerExitCode == null &&
+                marker.Outcome is not (UpdateOutcomes.Busy or UpdateOutcomes.HandshakeTimeout)) return false;
             if (string.Equals(installedVersion, marker.To, StringComparison.Ordinal)) return false;
             if (marker.Outcome != null &&
-                marker.Outcome is not (UpdateOutcomes.Cancelled or UpdateOutcomes.Busy or UpdateOutcomes.Failed))
+                marker.Outcome is not (UpdateOutcomes.Cancelled or UpdateOutcomes.Busy or UpdateOutcomes.Failed or
+                    UpdateOutcomes.HandshakeTimeout))
                 return false;
             if (marker.RecoveryPath != null && !marker.RecoveryComplete && marker.RecoveryError == null)
                 return false;
@@ -199,6 +204,7 @@ namespace MIGA_Agent.Updater
                 return UpdateTexts.RollbackServiceNotStarted;
             if (marker.InstallerExitCode == 1618 || marker.Outcome == UpdateOutcomes.Busy)
                 return UpdateTexts.Busy;
+            if (marker.Outcome == UpdateOutcomes.HandshakeTimeout) return UpdateTexts.InstallerHandshakeTimeout;
             if (marker.InstallerExitCode == 1602) return UpdateTexts.Cancelled(marker.From);
             return UpdateTexts.InstallFailed(marker.From);
         }
