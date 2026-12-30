@@ -60,11 +60,12 @@ internal sealed class UpdateInstallerGuard : IDisposable
         try
         {
             PackageMaintenance.RejectLink(path);
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             return ReadActive(stream);
         }
         catch (FileNotFoundException) { return false; }
         catch (DirectoryNotFoundException) { return false; }
+        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33) { return true; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             UpdateLog.Warn("could not read the installer launch guard: " + error.Message);
@@ -72,18 +73,36 @@ internal sealed class UpdateInstallerGuard : IDisposable
         }
     }
 
-    private static bool ReadActive(FileStream stream)
+    internal static bool ReadActive(Stream stream, Func<Process[]>? enumerateInstallers = null)
     {
         using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
         var line = reader.ReadLine()?.TrimEnd();
         if (line == Idle) return false;
-        // An incomplete write cannot prove it is safe to launch a second installer.
+        // Reset an incomplete reservation only when a fresh process snapshot
+        // confirms that no Windows Installer process could belong to it.
         var fields = line?.Split(' ');
         if (fields is not { Length: 3 } || fields[2] != "end" ||
             !int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0 ||
             !long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
-            ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks) return true;
+            ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
+            return AnyInstallerRunning(enumerateInstallers ?? (() => Process.GetProcessesByName("msiexec")));
         return UpdateInstaller.InstallerStillRunning(pid, new DateTime(ticks, DateTimeKind.Utc));
+    }
+
+    private static bool AnyInstallerRunning(Func<Process[]> enumerateInstallers)
+    {
+        try
+        {
+            var installers = enumerateInstallers();
+            foreach (var installer in installers) installer.Dispose();
+            return installers.Length != 0;
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+            or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            UpdateLog.Warn("could not confirm the absence of Windows Installer: " + error.Message);
+            return true;
+        }
     }
 
     internal void Reserve() => Write(Starting);

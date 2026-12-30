@@ -3721,6 +3721,19 @@ internal static partial class UpdaterTests
             "an early exit at the deadline takes precedence over a signal");
         fixture.Equal(InstallLaunchOutcome.TimedOut, Simulate(null), "a live process without a signal times out");
 
+        using (var incomplete = new MemoryStream(System.Text.Encoding.ASCII.GetBytes("123 456")))
+        {
+            fixture.Equal(false, UpdateInstallerGuard.ReadActive(incomplete, () => []),
+                "incomplete guard clears after confirming no MSI process");
+            incomplete.Position = 0;
+            fixture.Equal(true, UpdateInstallerGuard.ReadActive(incomplete, () => [Process.GetCurrentProcess()]),
+                "incomplete guard blocks when an MSI process may still be running");
+            incomplete.Position = 0;
+            fixture.Equal(true, UpdateInstallerGuard.ReadActive(incomplete,
+                () => throw new System.ComponentModel.Win32Exception(5)),
+                "incomplete guard blocks when process enumeration cannot be confirmed");
+        }
+
         var options = fixture.Options(fixture.NewRoot(), handshakeTimeout: TimeSpan.FromSeconds(3));
         Directory.CreateDirectory(options.InstallDirectory);
         var configPath = Path.Combine(options.InstallDirectory, "config.json");
