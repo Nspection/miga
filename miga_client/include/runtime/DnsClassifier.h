@@ -27,7 +27,13 @@ public:
         Clock::time_point expires;
         uint64_t networkRevision = 0;
     };
-    struct Output { Packet packet; FlowRoute route; std::shared_ptr<const Ticket> ticket{}; };
+    struct Output {
+        Packet packet;
+        FlowRoute route;
+        std::shared_ptr<const Ticket> ticket{};
+        uint64_t syntheticAnswerRevision = 0;
+        uint64_t syntheticPolicyVersion = 0;
+    };
     static Packet Failure(Packet packet);
     std::optional<Packet> Failed(const std::shared_ptr<const Ticket>& ticket);
     void Poll(const Configuration& config, Clock::time_point now, std::vector<Output>& out);

@@ -40,7 +40,25 @@ public:
         bool operator==(const DnsEndpoint&) const = default;
     };
     bool PreserveSystemDns(std::string_view name, const DnsEndpoint& endpoint, bool privateServer, bool tcp);
-    bool InterfaceChangedSince(uint32_t index, uint64_t revision) const;
+    struct Changes {
+        uint64_t revision = 0;
+        bool complete = false;
+        bool NetworkChanged(uint32_t index) const;
+        bool RouteChanged(uint32_t address) const;
+        bool InterfaceNotified(uint32_t index) const;
+    private:
+        friend class TunnelRouteCache;
+        struct Entry {
+            uint32_t index = 0;
+            uint32_t network = 0;
+            uint32_t mask = 0;
+        };
+        std::array<Entry, 64> entries{};
+        size_t count = 0;
+    };
+    Changes ChangesSince(uint64_t revision) const;
+    uint64_t DnsPolicyVersion() const { return dnsPolicyVersion_.load(); }
+    uint64_t RefreshDnsPolicyVersion();
     ~TunnelRouteCache();
     DWORD Start();
     DWORD Stop();
@@ -61,12 +79,15 @@ private:
         const std::array<uint8_t, 16>& server);
     void RefreshRouterDns();
     void RefreshDnsPolicy(uint64_t revision);
+    void CheckDnsPolicy();
     std::mutex dnsPolicyMutex_;
+    std::atomic<uint64_t> dnsPolicyVersion_{1};
     uint64_t dnsPolicyRevision_ = 0;
     std::chrono::steady_clock::time_point dnsPolicyChecked_{};
     bool hasDnsPolicy_ = false;
     std::vector<std::wstring> dnsSuffixes_;
     std::vector<DnsEndpoint> dnsServers_;
+    std::vector<DnsEndpoint> configuredDnsServers_;
     std::vector<uint32_t> dnsVirtualInterfaces_;
     std::vector<std::pair<uint32_t, uint32_t>> dnsGateways_;
     std::vector<RouterDns> routerDns_;
@@ -77,15 +98,14 @@ private:
     std::unordered_multimap<uint32_t, uint32_t> localInterfaces_;
     uint64_t localInterfacesRevision_ = 0;
     friend struct TunnelRouteCacheTestAccess;
-    void Changed(uint32_t index);
+    void Changed(uint32_t index, uint32_t network = 0, uint32_t mask = 0);
     mutable std::mutex fakeIpMutex_;
     mutable uint64_t fakeIpRevision_ = 0;
     mutable std::chrono::steady_clock::time_point fakeIpChecked_{};
     mutable bool fakeIpRoutesKnown_ = false;
     mutable std::vector<std::pair<uint32_t, uint32_t>> fakeIpRoutes_;
     mutable std::mutex changeMutex_;
-    std::unordered_map<uint32_t, uint64_t> changedAt_;
-    uint64_t allChangedAt_ = 1;
+    std::array<Changes::Entry, 64> changes_{};
     std::atomic<uint64_t> revision_{1};
     HANDLE routeNotification_ = nullptr;
     HANDLE addressNotification_ = nullptr;

@@ -102,6 +102,7 @@ void SyntheticDnsResolver::Stop() {
     listeners_ = 0;
     speculative_.clear();
     revision_ = 0;
+    dnsPolicyVersion_ = 0;
     retired_.clear();
     retirement_.Clear();
     version_ = 0;
@@ -138,31 +139,51 @@ bool SyntheticDnsResolver::Configure(const Configuration& config) {
     return enabled;
 }
 
-void SyntheticDnsResolver::SetNetworkRevision(const TunnelRouteCache& routes) {
+void SyntheticDnsResolver::SetNetworkRevision(TunnelRouteCache& routes) {
+    const bool newSource = routes_ && routes_ != &routes;
     routes_ = &routes;
     const auto revision = routes.Revision();
-    if (revision_ == revision) return;
-    const auto previous = std::exchange(revision_, revision);
-    if (!previous) return;
-    // Preserve bindings across unrelated interface notifications. Invalidate
-    // only the affected zones, including pending replies and warm answers.
-    std::unordered_map<uint32_t, bool> changed;
-    const auto affected = [&](uint32_t index) {
-        auto [entry, inserted] = changed.try_emplace(index);
-        if (inserted) entry->second = routes.InterfaceChangedSince(index, previous);
-        return entry->second;
+    const auto policy = routes.DnsPolicyVersion();
+    if (!newSource && revision_ == revision && dnsPolicyVersion_ == policy) return;
+    if (!revision_ || (contexts_.empty() && cache_.empty() && queries_.empty() && lookups_.empty())) {
+        revision_ = revision;
+        dnsPolicyVersion_ = policy;
+        return;
+    }
+    const auto changes = routes.ChangesSince(newSource ? 0 : revision_);
+    const auto currentPolicy = changes.revision != revision_ ? routes.RefreshDnsPolicyVersion() : policy;
+    const bool policyChanged = dnsPolicyVersion_ != currentPolicy;
+    revision_ = changes.revision;
+    dnsPolicyVersion_ = currentPolicy;
+    const auto affected = [&](const auto& scope) {
+        return policyChanged || changes.NetworkChanged(scope.interfaceIndex) ||
+            changes.RouteChanged(scope.source) || changes.RouteChanged(scope.upstream);
     };
-    std::erase_if(contexts_, [&](const auto& item) { return affected(item.second.interfaceIndex); });
-    std::erase_if(cache_, [&](const auto& item) { return affected(item.first.interfaceIndex); });
+    const auto invalidatePending = [&](const Key& key) {
+        return affected(key) || changes.InterfaceNotified(key.interfaceIndex);
+    };
+    std::erase_if(contexts_, [&](const auto& item) {
+        return affected(item.second);
+    });
+    // The Windows route still blocks traffic to an issued Fake IP while it
+    // overlaps. If it disappears without a network change, keep the binding
+    // but resolve a fresh answer before forwarding any new connection.
+    for (auto& [address, context] : contexts_)
+        if (changes.RouteChanged(address)) context.minimumAnswerRevision = revision_;
+    std::erase_if(cache_, [&](const auto& item) {
+        return affected(item.first) ||
+            std::any_of(item.second.addresses.begin(), item.second.addresses.end(),
+                [&](uint32_t address) { return changes.RouteChanged(address); });
+    });
     std::erase_if(lookups_, [&](const auto& item) {
-        if (!affected(item.first.interfaceIndex)) return false;
+        if (!invalidatePending(item.first)) return false;
         listeners_ -= item.second.listeners.size();
         return true;
     });
     const auto now = Clock::now();
     for (auto it = queries_.begin(); it != queries_.end();) {
         const auto current = it++;
-        if (affected(current->second.key.interfaceIndex)) Retire(current->first, now);
+        if (invalidatePending(current->second.key)) Retire(current->first, now);
     }
 }
 
@@ -171,7 +192,7 @@ std::optional<uint32_t> SyntheticDnsResolver::Allocate(const Key& key) {
     const auto scope = ":" + std::to_string(key.upstream) + ":" + std::to_string(key.source) +
         ":" + std::to_string(key.interfaceIndex);
     auto ip = store_.FindOrAllocate(key.name, scope);
-    if (ip) contexts_[*ip] = {key.upstream, key.source, key.interfaceIndex};
+    if (ip) contexts_.try_emplace(*ip, Context{key.upstream, key.source, key.interfaceIndex});
     return ip;
 }
 
@@ -194,7 +215,7 @@ void SyntheticDnsResolver::Failed(const std::shared_ptr<const Ticket>& ticket, P
     Complete(state.key, nullptr, buffers, outputs);
     if (state.wakeAddress) {
         if (cache_.size() >= maxCachedAnswers) cache_.erase(cache_.begin());
-        cache_[state.key] = {now + std::chrono::seconds(1), {}, 0, 2};
+        cache_[state.key] = {now + std::chrono::seconds(1), {}, 0, 2, state.networkRevision};
         wakeups_.push_back(state.wakeAddress);
     }
     Retire(ticket->id, now);
@@ -231,13 +252,16 @@ void SyntheticDnsResolver::Cleanup(Clock::time_point now, const Configuration& c
 }
 
 bool SyntheticDnsResolver::StartQuery(const Key& key, const Packet& origin, PacketBufferPool& buffers,
-    Clock::time_point now, Outputs& outputs, uint32_t wakeAddress, bool clientQuery) {
+    Clock::time_point now, Outputs& outputs, uint32_t wakeAddress, bool clientQuery, uint64_t minimumRevision) {
     if (!key.upstream || !key.source) return false;
     if (const auto pending = pending_.find(key); pending != pending_.end()) {
-        speculative_.erase(pending->second);
         auto& state = queries_.at(pending->second);
-        if (wakeAddress) state.wakeAddress = wakeAddress;
-        return true;
+        if (state.networkRevision >= minimumRevision) {
+            speculative_.erase(pending->second);
+            if (wakeAddress) state.wakeAddress = wakeAddress;
+            return true;
+        }
+        Retire(pending->second, now);
     }
     // An early positive reply leaves optional work for later connections.
     // Reclaim it before refusing fresh traffic or a route waiting on DNS.
@@ -256,11 +280,13 @@ bool SyntheticDnsResolver::StartQuery(const Key& key, const Packet& origin, Pack
     QueryState state{key, tuple, origin.address, std::move(wire), now + queryLifetime, wakeAddress};
     const auto routeRevision = origin.view.tuple.ipv6 && !key.server ? revision_ : 0;
     state.ticket = std::make_shared<Ticket>(id, true, state.expires, routeRevision);
+    state.networkRevision = revision_;
     const auto position = queries_.emplace(id, std::move(state)).first;
     pending_.emplace(key, id);
     deadlines_.Set(id, now + retryDelay);
     // Keep an unexpired answer usable while the replacement is in flight.
-    if (const auto prior = cache_.find(key); prior != cache_.end() && prior->second.expires <= now)
+    if (const auto prior = cache_.find(key); prior != cache_.end() &&
+        (prior->second.expires <= now || prior->second.networkRevision < minimumRevision))
         cache_.erase(prior);
     QueueQuery(position->second, buffers, now, outputs);
     if (clientQuery) {
@@ -285,28 +311,35 @@ void SyntheticDnsResolver::QueueQuery(const QueryState& state, PacketBufferPool&
 const SyntheticDnsResolver::Answer* SyntheticDnsResolver::Resolve(const Key& key, const Packet& origin,
     PacketBufferPool& buffers, Clock::time_point now, Outputs& outputs, uint32_t wakeAddress, const Configuration& config) {
     static const Answer unavailable{{}, {}, 0, 2};
+    const auto context = contexts_.find(wakeAddress);
+    const auto minimumRevision = context == contexts_.end() ? 0 : context->second.minimumAnswerRevision;
     if (!Ready(config, key.server)) return &unavailable;
-    if (const auto answer = cache_.find(key); answer != cache_.end() && now < answer->second.expires) {
+    if (const auto answer = cache_.find(key); answer != cache_.end() && now < answer->second.expires &&
+        answer->second.networkRevision >= minimumRevision) {
         // Refresh only actively used positive answers, at most eight per second.
         const auto& cached = answer->second;
         if (cached.ttl >= 10 && !cached.addresses.empty() && now >= nextRefresh_ &&
             cached.expires - now <= std::chrono::seconds((std::min)(5u, cached.ttl / 5)) &&
             !pending_.contains(key) && queries_.size() < maxQueries / 2) {
             nextRefresh_ = now + std::chrono::milliseconds(125);
-            if (StartQuery(key, origin, buffers, now, outputs))
+            if (StartQuery(key, origin, buffers, now, outputs, 0, false, minimumRevision))
                 speculative_.insert(pending_.at(key));
         }
         return &cached;
     }
-    if (!StartQuery(key, origin, buffers, now, outputs, wakeAddress)) return &unavailable;
+    if (!StartQuery(key, origin, buffers, now, outputs, wakeAddress, false, minimumRevision)) return &unavailable;
     return nullptr;
 }
 
 void SyntheticDnsResolver::Reply(const Packet& query, std::span<const uint8_t> wire,
-    PacketBufferPool& buffers, Outputs& outputs) {
+    PacketBufferPool& buffers, Outputs& outputs, bool syntheticAnswer) {
     if (wire.empty()) return;
     outputs.push_back({MakePacket(query.address, query.view.IncomingTuple(),
         false, wire, buffers, Clock::now()), {}});
+    if (syntheticAnswer) {
+        outputs.back().syntheticAnswerRevision = revision_;
+        outputs.back().syntheticPolicyVersion = dnsPolicyVersion_;
+    }
 }
 
 void SyntheticDnsResolver::FailClient(const Packet& query, PacketBufferPool& buffers, Outputs& outputs) {
@@ -354,7 +387,8 @@ void SyntheticDnsResolver::CompleteLookup(const Key& lookupKey, const Key& key, 
     }
     for (const auto& listener : lookup.listeners) {
         const auto question = ParseSyntheticDnsQuestion(Payload(listener));
-        if (question) Reply(listener, BuildSyntheticDnsAnswer(*question, address, lookup.responseCode, ttl), buffers, outputs);
+        if (question) Reply(listener, BuildSyntheticDnsAnswer(*question, address, lookup.responseCode, ttl),
+            buffers, outputs, address.has_value());
     }
     listeners_ -= lookup.listeners.size();
     lookups_.erase(found);
@@ -406,7 +440,8 @@ bool SyntheticDnsResolver::Query(const Packet& packet, const Configuration& conf
                 cached->second.expires > now) {
                 const auto ttl = std::chrono::duration_cast<std::chrono::seconds>(cached->second.expires - now);
                 const auto ip = Allocate(key);
-                Reply(packet, BuildSyntheticDnsAnswer(*question, ip, ip ? 0 : 2, uint32_t(ttl.count())), buffers, outputs);
+                Reply(packet, BuildSyntheticDnsAnswer(*question, ip, ip ? 0 : 2, uint32_t(ttl.count())),
+                    buffers, outputs, ip.has_value());
                 lookups_.erase(found);
                 return true;
             }
@@ -434,6 +469,10 @@ void SyntheticDnsResolver::Route(const Packet& packet, const Configuration& conf
     std::optional<size_t> serverOverride, const FlowRoute* established) {
     decision.route = {FlowRoute::Kind::Unavailable};
     decision.reason = "synthetic_address_unavailable";
+    if (!established) {
+        decision.syntheticNetworkRevision = revision_;
+        decision.syntheticPolicyVersion = dnsPolicyVersion_;
+    }
     if (!Configure(config)) return;
     if (packet.view.tuple.protocol == 6 && !packet.view.syn && !established) return;
     const auto ip = packet.view.tuple.remoteIp;
@@ -504,6 +543,7 @@ void SyntheticDnsResolver::Response(const Packet& packet, size_t server, const C
     const auto message = ReadSyntheticDnsResponse(wire);
     if (!message || message->name != state.key.name) return;
     Answer answer;
+    answer.networkRevision = state.networkRevision;
     answer.responseCode = message->truncated ? 2 : message->responseCode;
     answer.ttl = message->negativeTtl;
     if (!answer.responseCode) {
@@ -517,6 +557,15 @@ void SyntheticDnsResolver::Response(const Packet& packet, size_t server, const C
     if (answer.responseCode == 3 && logger_)
         logger_->log(LOGGER_LEVEL_WARNING, "synthetic_dns_nxdomain name=" + LogValue(message->name) +
             " server_id=" + std::to_string(server));
+    if (routes_ && state.networkRevision && state.networkRevision != revision_) {
+        const auto changes = routes_->ChangesSince(state.networkRevision);
+        if (std::any_of(answer.addresses.begin(), answer.addresses.end(),
+            [&](uint32_t address) { return changes.RouteChanged(address); })) {
+            const auto ticket = state.ticket;
+            Failed(ticket, buffers, outputs, now);
+            return;
+        }
+    }
     // Give pending packet retries a bounded handoff for TTL zero. Never replay it to DNS clients.
     if (answer.responseCode != 0 && answer.responseCode != 3) answer.ttl = 0;
     answer.expires = now + std::chrono::seconds((std::max)(1u, answer.ttl));

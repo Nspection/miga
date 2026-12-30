@@ -1,6 +1,7 @@
 #include "TunnelRouteCache.h"
 #include <algorithm>
 #include <memory>
+#include <tuple>
 
 uint64_t TunnelRouteCache::Revision() const { return revision_.load(); }
 
@@ -41,10 +42,7 @@ bool TunnelRouteCache::PreserveSystemDns(std::string_view name, const DnsEndpoin
         name.ends_with(".internal") || name.ends_with(".corp") || name.ends_with(".lan") ||
         name.ends_with(".in-addr.arpa") || name.ends_with(".ip6.arpa")) return true;
     std::lock_guard lock(dnsPolicyMutex_);
-    const auto revision = Revision();
-    if (dnsPolicyRevision_ != revision ||
-        std::chrono::steady_clock::now() - dnsPolicyChecked_ >= std::chrono::seconds(2))
-        RefreshDnsPolicy(revision);
+    CheckDnsPolicy();
     if (hasDnsPolicy_ || std::find(dnsVirtualInterfaces_.begin(), dnsVirtualInterfaces_.end(), endpoint.interfaceIndex) !=
         dnsVirtualInterfaces_.end()) return true;
     if (privateServer && std::find(dnsGateways_.begin(), dnsGateways_.end(),
@@ -64,12 +62,30 @@ bool TunnelRouteCache::PreserveSystemDns(std::string_view name, const DnsEndpoin
     return false;
 }
 
+uint64_t TunnelRouteCache::RefreshDnsPolicyVersion() {
+    std::lock_guard lock(dnsPolicyMutex_);
+    CheckDnsPolicy();
+    return DnsPolicyVersion();
+}
+
+void TunnelRouteCache::CheckDnsPolicy() {
+    const auto revision = Revision();
+    if (dnsPolicyRevision_ == revision &&
+        std::chrono::steady_clock::now() - dnsPolicyChecked_ < std::chrono::seconds(2)) return;
+    const auto previous = std::tuple{hasDnsPolicy_, std::move(dnsSuffixes_), std::move(dnsServers_),
+        std::move(configuredDnsServers_), std::move(dnsVirtualInterfaces_), std::move(dnsGateways_)};
+    RefreshDnsPolicy(revision);
+    if (previous != std::tie(hasDnsPolicy_, dnsSuffixes_, dnsServers_, configuredDnsServers_,
+        dnsVirtualInterfaces_, dnsGateways_)) ++dnsPolicyVersion_;
+}
+
 void TunnelRouteCache::RefreshDnsPolicy(uint64_t revision) {
     dnsPolicyRevision_ = revision;
     dnsPolicyChecked_ = std::chrono::steady_clock::now();
     hasDnsPolicy_ = false;
     dnsSuffixes_.clear();
     dnsServers_.clear();
+    configuredDnsServers_.clear();
     dnsVirtualInterfaces_.clear();
     dnsGateways_.clear();
     // Defer to Windows for all DNS while a local or Group Policy NRPT is present.
@@ -117,20 +133,23 @@ void TunnelRouteCache::RefreshDnsPolicy(uint64_t revision) {
         addSuffix(adapter->DnsSuffix);
         if (adapter->Length >= sizeof(*adapter))
             for (auto suffix = adapter->FirstDnsSuffix; suffix; suffix = suffix->Next) addSuffix(suffix->String);
-        if (hasPrimarySuffix || dnsSuffixes_.size() != suffixCount) {
-            for (auto dns = adapter->FirstDnsServerAddress; dns; dns = dns->Next) {
-                const auto* address = dns->Address.lpSockaddr;
-                if (!address) continue;
-                if (address->sa_family == AF_INET && adapter->IfIndex) {
-                    const auto ip = reinterpret_cast<const sockaddr_in*>(address)->sin_addr.s_addr;
-                    dnsServers_.push_back({adapter->IfIndex, ntohl(ip)});
-                } else if (address->sa_family == AF_INET6 && adapter->Ipv6IfIndex) {
-                    const auto& ip = reinterpret_cast<const sockaddr_in6*>(address)->sin6_addr;
-                    DnsEndpoint endpoint{adapter->Ipv6IfIndex};
-                    std::copy_n(ip.s6_addr, endpoint.ipv6.size(), endpoint.ipv6.begin());
-                    dnsServers_.push_back(endpoint);
-                }
+        const bool hasSuffix = hasPrimarySuffix || dnsSuffixes_.size() != suffixCount;
+        for (auto dns = adapter->FirstDnsServerAddress; dns; dns = dns->Next) {
+            const auto* address = dns->Address.lpSockaddr;
+            if (!address) continue;
+            DnsEndpoint endpoint;
+            if (address->sa_family == AF_INET && adapter->IfIndex) {
+                endpoint.interfaceIndex = adapter->IfIndex;
+                endpoint.ipv4 = ntohl(reinterpret_cast<const sockaddr_in*>(address)->sin_addr.s_addr);
+            } else if (address->sa_family == AF_INET6 && adapter->Ipv6IfIndex) {
+                endpoint.interfaceIndex = adapter->Ipv6IfIndex;
+                const auto& ip = reinterpret_cast<const sockaddr_in6*>(address)->sin6_addr;
+                std::copy_n(ip.s6_addr, endpoint.ipv6.size(), endpoint.ipv6.begin());
+            } else {
+                continue;
             }
+            configuredDnsServers_.push_back(endpoint);
+            if (hasSuffix) dnsServers_.push_back(endpoint);
         }
         MIB_IF_ROW2 entry{};
         entry.InterfaceLuid = adapter->Luid;
@@ -345,29 +364,54 @@ void TunnelRouteCache::RefreshRouterDns() {
     }
 }
 
-void TunnelRouteCache::Changed(uint32_t index) {
+void TunnelRouteCache::Changed(uint32_t index, uint32_t network, uint32_t mask) {
     std::lock_guard lock(changeMutex_);
-    const auto revision = ++revision_;
-    // A callback without an interface cannot be attributed safely.
-    if (index && changedAt_.size() < 1024) {
-        try {
-            changedAt_[index] = revision;
-            return;
-        } catch (const std::bad_alloc&) {}
+    const auto revision = Revision() + 1;
+    changes_[revision % changes_.size()] = {index, network, mask};
+    revision_.store(revision);
+}
+
+TunnelRouteCache::Changes TunnelRouteCache::ChangesSince(uint64_t revision) const {
+    std::lock_guard lock(changeMutex_);
+    Changes result;
+    result.revision = Revision();
+    if (!revision || result.revision - revision > changes_.size()) return result;
+    result.complete = true;
+    for (auto current = revision + 1; current <= result.revision; ++current)
+        result.entries[result.count++] = changes_[current % changes_.size()];
+    return result;
+}
+
+bool TunnelRouteCache::Changes::NetworkChanged(uint32_t index) const {
+    return !complete || !index || std::any_of(entries.begin(), entries.begin() + count, [&](const auto& entry) {
+        return !entry.mask && (!entry.index || entry.index == index);
+    });
+}
+
+bool TunnelRouteCache::Changes::InterfaceNotified(uint32_t index) const {
+    return !complete || !index || std::any_of(entries.begin(), entries.begin() + count, [&](const auto& entry) {
+        return !entry.index || entry.index == index;
+    });
+}
+
+bool TunnelRouteCache::Changes::RouteChanged(uint32_t address) const {
+    return !complete || std::any_of(entries.begin(), entries.begin() + count, [&](const auto& entry) {
+        return entry.mask && (address & entry.mask) == entry.network;
+    });
+}
+
+VOID CALLBACK TunnelRouteCache::RouteChanged(PVOID context, PMIB_IPFORWARD_ROW2 row, MIB_NOTIFICATION_TYPE type) {
+    auto& routes = *static_cast<TunnelRouteCache*>(context);
+    // Only adds and deletes with a complete IPv4 prefix identify the affected destinations.
+    if (row && row->InterfaceIndex && row->DestinationPrefix.Prefix.si_family == AF_INET &&
+        row->DestinationPrefix.PrefixLength > 0 && row->DestinationPrefix.PrefixLength <= 32 &&
+        (type == MibAddInstance || type == MibDeleteInstance)) {
+        const auto mask = ~uint32_t{0} << (32 - row->DestinationPrefix.PrefixLength);
+        const auto network = ntohl(row->DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr) & mask;
+        routes.Changed(row->InterfaceIndex, network, mask);
+    } else {
+        routes.Changed(0);
     }
-    changedAt_.clear();
-    allChangedAt_ = revision;
-}
-
-bool TunnelRouteCache::InterfaceChangedSince(uint32_t index, uint64_t revision) const {
-    std::lock_guard lock(changeMutex_);
-    if (!index || revision < allChangedAt_) return true;
-    const auto found = changedAt_.find(index);
-    return found != changedAt_.end() && found->second > revision;
-}
-
-VOID CALLBACK TunnelRouteCache::RouteChanged(PVOID context, PMIB_IPFORWARD_ROW2 row, MIB_NOTIFICATION_TYPE) {
-    static_cast<TunnelRouteCache*>(context)->Changed(row ? row->InterfaceIndex : 0);
 }
 
 VOID CALLBACK TunnelRouteCache::AddressChanged(PVOID context, PMIB_UNICASTIPADDRESS_ROW row, MIB_NOTIFICATION_TYPE) {

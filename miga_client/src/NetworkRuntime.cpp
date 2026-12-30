@@ -684,6 +684,10 @@ DWORD NetworkRuntime::Impl::DnsWait() {
 
 void NetworkRuntime::Impl::SendDns(const DnsClassifier::Output& item) {
     if (!item.ticket) {
+        if (item.syntheticAnswerRevision &&
+            (item.syntheticPolicyVersion != windowsRoutes.DnsPolicyVersion() ||
+             windowsRoutes.FakeIpRoute() != false ||
+             item.syntheticAnswerRevision != windowsRoutes.Revision())) return;
         Send(item.packet, item.route, true);
         return;
     }
@@ -730,6 +734,7 @@ void NetworkRuntime::Impl::Maintenance() {
             if (overflow) logger->log(LOGGER_LEVEL_WARNING, "dns_capacity_exceeded count=" + std::to_string(overflow));
         });
         QueueRouteRefresh();
+        if (syntheticDns.Port()) windowsCommands.TryPush([this] { windowsRoutes.RefreshDnsPolicyVersion(); });
         if (++ticks % 30 == 0) windowsCommands.TryPush([this] {processes.Cleanup();});
         networkCommands.TryPush([this] {
             flows.Cleanup(Clock::now());
@@ -1087,6 +1092,9 @@ void NetworkRuntime::Impl::Classified(const FlowKey& key, const RouteDecision& d
     auto& group = found->second; group.outstanding = false;
     if (prepared) return;
     if (decision.configVersion != config->version) {Request(key); return;}
+    if (decision.syntheticNetworkRevision &&
+        (decision.syntheticNetworkRevision != windowsRoutes.Revision() ||
+         decision.syntheticPolicyVersion != windowsRoutes.DnsPolicyVersion())) {Request(key); return;}
     auto& first = group.packets[group.candidate];
     first.failure = nullptr;
     const bool measure = logger->isEnabled(LOGGER_LEVEL_WARNING);

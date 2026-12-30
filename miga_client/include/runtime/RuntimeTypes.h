@@ -68,6 +68,8 @@ struct RouteDecision {
     OwnerRecord owner;
     uint64_t configVersion = 0;
     uint64_t request = 0;
+    uint64_t syntheticNetworkRevision = 0;
+    uint64_t syntheticPolicyVersion = 0;
     const char* reason = "no_matching_rule";
     bool resolutionPending = false;
     bool ownerIndependent = false;

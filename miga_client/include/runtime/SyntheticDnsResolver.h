@@ -25,7 +25,7 @@ public:
     bool HistoryUnknown() const { return store_.HistoryUnknown(); }
     uint32_t LastAllocated() const { return store_.LastAllocated(); }
     void Stop();
-    void SetNetworkRevision(const TunnelRouteCache& routes);
+    void SetNetworkRevision(TunnelRouteCache& routes);
     void Failed(const std::shared_ptr<const Ticket>& ticket, PacketBufferPool& buffers, Outputs& outputs,
         Clock::time_point now);
     std::vector<uint32_t> TakeWakeups() { return std::exchange(wakeups_, {}); }
@@ -61,6 +61,7 @@ private:
         Clock::time_point expires;
         uint32_t wakeAddress = 0;
         std::shared_ptr<const Ticket> ticket;
+        uint64_t networkRevision = 0;
     };
     struct Lookup {
         std::vector<Packet> listeners;
@@ -73,13 +74,16 @@ private:
         std::vector<uint32_t> addresses;
         uint32_t ttl = 0;
         uint16_t responseCode = 0;
+        uint64_t networkRevision = 0;
     };
     bool StartQuery(const Key& key, const Packet& origin, PacketBufferPool& buffers,
-        Clock::time_point now, Outputs& outputs, uint32_t wakeAddress = 0, bool clientQuery = false);
+        Clock::time_point now, Outputs& outputs, uint32_t wakeAddress = 0, bool clientQuery = false,
+        uint64_t minimumRevision = 0);
     static void QueueQuery(const QueryState& state, PacketBufferPool& buffers, Clock::time_point now, Outputs& outputs);
     const Answer* Resolve(const Key& key, const Packet& origin, PacketBufferPool& buffers,
         Clock::time_point now, Outputs& outputs, uint32_t wakeAddress, const Configuration& config);
-    void Reply(const Packet& query, std::span<const uint8_t> wire, PacketBufferPool& buffers, Outputs& outputs);
+    void Reply(const Packet& query, std::span<const uint8_t> wire, PacketBufferPool& buffers, Outputs& outputs,
+        bool syntheticAnswer = false);
     void FailClient(const Packet& query, PacketBufferPool& buffers, Outputs& outputs);
     void Complete(const Key& key, const Answer* answer, PacketBufferPool& buffers, Outputs& outputs);
     void CompleteLookup(const Key& lookupKey, const Key& key, const Answer* answer, PacketBufferPool& buffers, Outputs& outputs);
@@ -94,7 +98,10 @@ private:
     std::unordered_map<Key, uint16_t, KeyHash> pending_;
     std::unordered_map<Key, Lookup, KeyHash> lookups_;
     std::unordered_map<Key, Answer, KeyHash> cache_;
-    struct Context { uint32_t upstream, source, interfaceIndex; };
+    struct Context {
+        uint32_t upstream, source, interfaceIndex;
+        uint64_t minimumAnswerRevision = 0;
+    };
     std::unordered_map<uint32_t, Context> contexts_;
     std::optional<uint32_t> Allocate(const Key& key);
     std::vector<uint32_t> wakeups_;
@@ -103,6 +110,7 @@ private:
     Clock::time_point nextCheck_{};
     Clock::time_point nextRefresh_{};
     uint64_t revision_ = 0;
+    uint64_t dnsPolicyVersion_ = 0;
     const TunnelRouteCache* routes_ = nullptr;
     SOCKET socket_ = INVALID_SOCKET;
     std::atomic<uint16_t> port_{0};

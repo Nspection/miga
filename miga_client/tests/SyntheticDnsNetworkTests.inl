@@ -206,11 +206,14 @@
             cfg.servers = saved;
             ++cfg.version;
             TunnelRouteCacheTestAccess::Change(notifications, 8);
+            TunnelRouteCacheTestAccess::SetDnsPolicy(notifications);
             r.SetNetworkRevision(notifications);
             connect(x, 34);
             assert(out.size() == 1 && out.front().packet.view.tuple.remoteIp == resolver && out.front().route.serverId == 1);
             auto delayed = answer(*out.front().packet.bytes, shared);
             TunnelRouteCacheTestAccess::Change(notifications, 7);
+            TunnelRouteCacheTestAccess::SetDnsPolicy(notifications);
+            TunnelRouteCacheTestAccess::SetFakeIpRoutes(notifications);
             r.SetNetworkRevision(notifications);
             out.clear();
             r.Response(delayed, 1, cfg, pool, now + 34s, out, wake);
@@ -228,6 +231,7 @@
             assert(out.size() == 512 && !r.Pending());
             request(resolver);
             assert(out.size() == 1 && out.front().route.serverId == 1);
+            r.SetNetworkRevision(runtime->windowsRoutes);
         }
 
         {

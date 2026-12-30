@@ -592,8 +592,9 @@ struct SyntheticDnsResolverTestAccess {
     static void SetHistoryUnknown(SyntheticDnsResolver& resolver, bool unknown) {
         SyntheticDnsStoreTests::SetHistoryUnknown(resolver.store_, unknown);
     }
-    static std::optional<uint32_t> Allocate(SyntheticDnsResolver& resolver, const std::string& name) {
-        return resolver.Allocate({name, 0, 0x08080808, 0xc0000201, 7});
+    static std::optional<uint32_t> Allocate(SyntheticDnsResolver& resolver, const std::string& name,
+        uint32_t upstream = 0x08080808, uint32_t source = 0xc0000201, uint32_t index = 7) {
+        return resolver.Allocate({name, 0, upstream, source, index});
     }
     static size_t Pending(const SyntheticDnsResolver& resolver) { return resolver.queries_.size(); }
     static void StartResolver(SyntheticDnsResolver& resolver) {
@@ -607,6 +608,12 @@ struct SyntheticDnsResolverTestAccess {
         assert(resolver.Configure(config));
         resolver.cache_[{domain, server, 0x08080808, 0xc0000201, 7}] =
             {Clock::now() + std::chrono::minutes(1), {address}, 60};
+    }
+    static std::optional<Clock::time_point> DirectAnswerExpiry(const SyntheticDnsResolver& resolver,
+        const char* name, uint32_t upstream, uint32_t source, uint32_t index) {
+        const auto found = resolver.cache_.find({name, 0, upstream, source, index});
+        if (found == resolver.cache_.end()) return std::nullopt;
+        return found->second.expires;
     }
 };
 }
@@ -631,6 +638,22 @@ struct TunnelRouteCacheTestAccess {
         routes.dnsPolicyChecked_ = Clock::now() + std::chrono::hours(1);
     }
     static void Change(TunnelRouteCache& routes, uint32_t index) { routes.Changed(index); }
+    static void NotifyIpv4HostRoute(TunnelRouteCache& routes, uint32_t index, uint32_t destination,
+        MIB_NOTIFICATION_TYPE type = MibAddInstance) {
+        MIB_IPFORWARD_ROW2 row{};
+        row.InterfaceIndex = index;
+        row.DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
+        row.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr = htonl(destination);
+        row.DestinationPrefix.PrefixLength = 32;
+        TunnelRouteCache::RouteChanged(&routes, &row, type);
+    }
+    static void NotifyUnknownNetwork(TunnelRouteCache& routes) {
+        TunnelRouteCache::AddressChanged(&routes, nullptr, MibParameterNotification);
+    }
+    static void ChangeConfiguredDns(TunnelRouteCache& routes, uint32_t index, uint32_t upstream) {
+        routes.configuredDnsServers_ = {{index, upstream}};
+        ++routes.dnsPolicyVersion_;
+    }
     static bool SameRouter(const MIB_IPNET_ROW2& neighbor4, const MIB_IPNET_ROW2* neighbor6, const Ip6& server) {
         return TunnelRouteCache::SameRouter(neighbor4, neighbor6, server);
     }
@@ -1910,6 +1933,7 @@ struct NetworkRuntimeTests {
         runtime->packetIo.reinject.RequestStop(); runtime->packetIo.reinject.Drain(); assert(pendingSends.empty());
     }
 #include "NetworkRuntimeRouteChangeTests.inl"
+#include "SyntheticDnsRouteNotificationTests.inl"
     static void NoActiveServersTests(Logger& logger, ConfigManager& source) {
         auto runtime = Fixture(logger, source);
         runtime->config->dnsResolverEnabled = true;
@@ -2886,6 +2910,10 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories("Build/tests/runtime");
     assert(SetCurrentDirectoryW(L"Build/tests/runtime"));
     const std::string_view option = argc == 2 ? argv[1] : "";
+    if (option == "--synthetic-dns-route-notification") {
+        Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+        return NetworkRuntimeTests::SyntheticDnsRouteNotificationTests(logger, source) ? 0 : 1;
+    }
     if (option == "--route-change") {
         Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
         NetworkRuntimeTests::RouteChangeTests(logger, source);
@@ -2970,4 +2998,6 @@ int main(int argc, char** argv) {
         return 0;
     }
     NetworkRuntimeTests::Run();
+    Logger logger; logger.enable(LOGGER_LEVEL_NONE, false); ConfigManager source(&logger);
+    return NetworkRuntimeTests::SyntheticDnsRouteNotificationTests(logger, source) ? 0 : 1;
 }
