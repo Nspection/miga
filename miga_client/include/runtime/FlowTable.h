@@ -73,18 +73,19 @@ public:
     }
     void Clear();
 private:
-    struct SecondFin {
+    struct Fin {
         TcpPacketState packet;
         FinDigest digest{};
         bool incoming = false;
         bool payloadAcknowledged = false;
+        bool Matches(bool fromPeer, const TcpPacketState& tcp, const FinPayload& payload) const;
     };
     struct SyntheticDirectHandshake {
         TunnelRouteCache::Ipv4Path path;
         uint64_t revision;
         uint64_t policyEpoch;
         uint32_t subInterface;
-        std::optional<uint32_t> peerSyn;
+        std::optional<uint32_t> peerSyn, peerNext;
         std::optional<uint32_t> clientFinEnd, peerFinEnd;
         bool established = false;
         bool SameInterface(const PacketContext& address) const;
@@ -122,10 +123,9 @@ private:
     void ExpireRetiredUdpWires(Clock::time_point now, size_t budget);
     void Touch(Flow& flow, const SocketTuple& tuple, int64_t timestamp, Clock::time_point now,
         const TcpPacketState* tcp, bool incoming);
-    bool MatchesSecondFin(uint64_t generation, bool incoming, const TcpPacketState& tcp, const FinPayload& payload) const;
     SocketDirectory& sockets_;
     std::unordered_map<FlowKey, Flow, FlowKeyHash> flows_;
-    std::unordered_map<uint64_t, SecondFin> secondFins_;
+    std::unordered_map<uint64_t, Fin> unacknowledgedFirstFins_, secondFins_;
     DeadlineIndex<FlowKey, FlowKeyHash> deadlines_;
     uint64_t nextId_ = 0;
     std::unordered_map<ReverseKey, FlowKey, ReverseHash> reverse_;

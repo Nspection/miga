@@ -50,7 +50,7 @@
         check("positive-fake-answer", answered && resolver.Issued(fake) && message.addresses.front().second == 60);
 
         const auto tcp = [&](bool outbound, uint16_t port, uint32_t remote, uint8_t flags, int64_t timestamp,
-            uint32_t sequence, uint32_t ack, size_t payload = 0, uint32_t interfaceIndex = 0) {
+            uint32_t sequence, uint32_t ack, size_t payload = 0, uint32_t interfaceIndex = 0, uint32_t subInterface = 0) {
             auto packet = MakePacket(true, outbound ? port : 443, outbound ? 443 : port, sequence);
             auto& bytes = *packet.bytes;
             bytes.resize(40 + payload, 0x5a);
@@ -62,6 +62,7 @@
             packet.address.Outbound = outbound;
             packet.address.Timestamp = timestamp;
             packet.address.Network.IfIdx = interfaceIndex ? interfaceIndex : index;
+            packet.address.Network.SubIfIdx = subInterface;
             parse(packet);
             return packet;
         };
@@ -75,7 +76,9 @@
             fprintf(stderr, "MIGA-61 established-fake-conflict %s sent=%zu wire-peer=%08x\n", control, count, unsigned(wirePeer));
             check(control, expectedPeer ? count == 1 && lastSubmissionOutbound == packet.address.Outbound &&
                 wirePeer == expectedPeer && submissions.back()[33] == (*packet.bytes)[33] &&
-                submissions.back().size() == packet.bytes->size() : count == 0);
+                submissions.back().size() == packet.bytes->size() &&
+                Read32(submissions.back().data() + 24) == packet.view.tcp.sequence &&
+                Read32(submissions.back().data() + 28) == packet.view.tcp.acknowledgment : count == 0);
         };
         const auto start = [&](uint16_t port, uint32_t address, uint64_t endpoint, const char* process = "vpn-client.exe") {
             auto syn = tcp(true, port, address, 2, 200, 123, 0);
@@ -91,7 +94,10 @@
         capture("late-ack-syn-translated-before-conflict", start(54504, fake, 54704), peer);
         capture("late-ack-syn-ack-translated-before-conflict", tcp(false, 54504, peer, 0x12, 210, 4000, 124), fake);
         constexpr uint16_t inboundReset = 54510, outboundReset = 54511, clientFirst = 54512, peerFirst = 54513, plainSecond = 54514;
-        for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond}) {
+        constexpr uint16_t bareReset = 54515, foreignReset = 54516, advancedReset = 54517;
+        constexpr uint16_t crossedClientFirst = 54518, crossedPeerFirst = 54519;
+        for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
+            foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -114,6 +120,26 @@
         capture("fake-source-on-inbound-wire-still-blocked", tcp(false, establishedPort, fake, 0x18, 270, 3017, 156, 16), 0);
         capture("other-owner-to-real-peer-remains-blocked", start(54503, peer, 54703, "blocked.exe"), 0);
         capture("other-interface-wire-reply-rejected", tcp(false, establishedPort, peer, 0x18, 278, 3017, 156, 16, 8), 0);
+
+        capture("r2-half-open-bare-reset-rejected", tcp(false, 54501, peer, 0x04, 230, 3001, 0), 0);
+        capture("r2-unmapped-tuple-does-not-reverse-translate", tcp(false, bareReset, peer + 1, 0x04, 230, 3001, 0), peer + 1);
+        capture("r2-wrong-interface-bare-reset-rejected", tcp(false, bareReset, peer, 0x04, 230, 3001, 0, 0, 8), 0);
+        capture("r2-wrong-subinterface-bare-reset-rejected", tcp(false, bareReset, peer, 0x04, 231, 3001, 0, 0, index, 1), 0);
+        capture("r2-bare-reset-wrong-sequence-rejected", tcp(false, bareReset, peer, 0x04, 232, 3002, 0), 0);
+        capture("r2-bare-reset-with-payload-rejected", tcp(false, bareReset, peer, 0x04, 233, 3001, 0, 1), 0);
+        capture("r2-bare-reset-with-fin-rejected", tcp(false, bareReset, peer, 0x05, 234, 3001, 0), 0);
+        capture("r2-outbound-bare-reset-rejected", tcp(true, bareReset, fake, 0x04, 235, 124, 0), 0);
+        capture("r2-established-bare-reset-translated", tcp(false, bareReset, peer, 0x04, 240, 3001, 0), fake);
+        capture("r2-after-bare-reset-data-rejected", tcp(true, bareReset, fake, 0x18, 250, 124, 3001, 8), 0);
+
+        capture("r2-peer-data-translated", tcp(false, advancedReset, peer, 0x18, 230, 3001, 124, 9), fake);
+        capture("r2-advanced-client-ack-translated", tcp(true, advancedReset, fake, 0x10, 235, 124, 3010), peer);
+        capture("r2-stale-client-ack-translated", tcp(true, advancedReset, fake, 0x10, 237, 124, 3001), peer);
+        capture("r2-stale-bare-reset-rejected", tcp(false, advancedReset, peer, 0x04, 238, 3001, 0), 0);
+        capture("r2-advanced-bare-reset-translated", tcp(false, advancedReset, peer, 0x04, 240, 3010, 0), fake);
+        auto resetReplacement = tcp(true, foreignReset, fake, 0x10, 239, 124, 3001);
+        owner(resetReplacement, "blocked.exe", 54816, 230);
+        capture("r2-new-owner-bare-reset-rejected", tcp(false, foreignReset, peer, 0x04, 240, 3001, 0), 0);
 
         capture("wrong-interface-rst-ack-rejected", tcp(false, inboundReset, peer, 0x14, 230, 3001, 124, 0, 8), 0);
         capture("peer-rst-ack-translated", tcp(false, inboundReset, peer, 0x14, 240, 3001, 124), fake);
@@ -181,6 +207,60 @@
         capture("plain-second-fin-translated", tcp(false, plainSecond, peer, 0x11, 240, 3001, 125), fake);
         capture("plain-second-fin-retry-translated", tcp(false, plainSecond, peer, 0x11, 250, 3001, 125), fake);
         capture("plain-final-ack-translated", tcp(true, plainSecond, fake, 0x10, 260, 125, 3002), peer);
+
+        for (const auto port : {crossedClientFirst, crossedPeerFirst}) {
+            const bool clientSentFirst = port == crossedClientFirst;
+            const auto firstPeer = clientSentFirst ? fake : peer;
+            const auto secondPeer = clientSentFirst ? peer : fake;
+            const auto firstWirePeer = clientSentFirst ? peer : fake;
+            const auto secondWirePeer = clientSentFirst ? fake : peer;
+            const uint32_t firstSequence = clientSentFirst ? 124 : 3001;
+            const uint32_t secondSequence = clientSentFirst ? 3001 : 124;
+            const size_t payloadLength = clientSentFirst ? 0 : 5;
+            const uint32_t firstEnd = firstSequence + static_cast<uint32_t>(payloadLength) + 1;
+            const auto firstFin = tcp(clientSentFirst, port, firstPeer, 0x11, 230, firstSequence, secondSequence, payloadLength);
+            const auto secondFin = tcp(!clientSentFirst, port, secondPeer, 0x11, 240, secondSequence, firstSequence);
+            capture("r3-crossed-first-fin-translated", firstFin, firstWirePeer);
+            capture("r3-crossed-second-fin-translated", secondFin, secondWirePeer);
+            capture("r3-crossed-ack-of-second-fin-translated",
+                tcp(clientSentFirst, port, firstPeer, 0x10, 250, firstEnd, secondSequence + 1), firstWirePeer);
+
+            capture("r3-first-fin-with-changed-ack-rejected",
+                tcp(clientSentFirst, port, firstPeer, 0x11, 260, firstSequence, secondSequence + 1, payloadLength), 0);
+            capture("r3-first-fin-with-changed-flags-rejected",
+                tcp(clientSentFirst, port, firstPeer, 0x19, 261, firstSequence, secondSequence, payloadLength), 0);
+            capture("r3-first-fin-with-changed-sequence-rejected",
+                tcp(clientSentFirst, port, firstPeer, 0x11, 262, firstSequence + 1, secondSequence, payloadLength), 0);
+            capture("r3-first-fin-on-wrong-interface-rejected",
+                tcp(clientSentFirst, port, firstPeer, 0x11, 263, firstSequence, secondSequence, payloadLength, 8), 0);
+            if (payloadLength) {
+                auto changedPayload = tcp(clientSentFirst, port, firstPeer, 0x11, 264, firstSequence, secondSequence, payloadLength);
+                (*changedPayload.bytes)[40] ^= 1;
+                capture("r3-first-fin-with-changed-data-rejected", changedPayload, 0);
+                capture("r3-first-fin-with-trimmed-data-rejected",
+                    tcp(clientSentFirst, port, firstPeer, 0x11, 265, firstEnd - 1, secondSequence), 0);
+            }
+            capture("r3-second-fin-with-changed-ack-rejected",
+                tcp(!clientSentFirst, port, secondPeer, 0x11, 266, secondSequence, firstEnd), 0);
+            auto secondRetry = secondFin;
+            secondRetry.address.Timestamp = 267;
+            capture("r3-crossed-second-fin-retry-translated", secondRetry, secondWirePeer);
+            auto firstRetry = firstFin;
+            firstRetry.address.Timestamp = 268;
+            capture(clientSentFirst ? "r3-unacknowledged-client-first-fin-replayed" : "r3-unacknowledged-peer-first-fin-replayed",
+                firstRetry, firstWirePeer);
+            if (clientSentFirst) {
+                capture("r3-crossed-ack-of-first-fin-translated",
+                    tcp(false, port, peer, 0x10, 270, secondSequence + 1, firstEnd), fake);
+                firstRetry.address.Timestamp = 271;
+                capture("r3-acknowledged-first-fin-rejected", firstRetry, 0);
+            } else {
+                auto replacementAck = tcp(true, port, fake, 0x10, 270, secondSequence + 1, firstEnd);
+                owner(replacementAck, "blocked.exe", 54819, 270);
+                firstRetry.address.Timestamp = 271;
+                capture("r3-other-owner-first-fin-rejected", firstRetry, 0);
+            }
+        }
 
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
         capture("different-host-route-gateway-still-blocked", tcp(true, establishedPort, fake, 0x18, 279, 156, 3017, 32), 0);
