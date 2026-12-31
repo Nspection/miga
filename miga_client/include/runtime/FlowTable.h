@@ -58,6 +58,10 @@ public:
             uint32_t end;
             uint64_t id;
         };
+        struct ClientFinSend {
+            TcpPacketState packet;
+            std::optional<FinDigest> digest;
+        };
         FlowKey key;
         uint64_t generation;
         std::optional<uint32_t> acknowledgedEnd;
@@ -68,15 +72,17 @@ public:
         uint64_t peerFinAckThrough = 0;
         std::optional<uint32_t> pendingPeerFinalAckSequence;
         bool peerReset = false;
+        std::optional<ClientFinSend> clientFinSend;
     };
     SyntheticDirectSend PrepareSyntheticDirectSend(const SocketTuple& tuple, const PacketView& packet,
         const PacketContext& address, const FinPayload& payload, uint64_t deferredGeneration, bool pinned,
         std::optional<SyntheticDirectDelivery>& delivery);
     void CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& delivery, bool success);
     bool HasPendingPeerFin(const SocketTuple& tuple) const;
+    bool HasPendingClientFin(const SocketTuple& tuple) const;
     bool HasPendingPeerReset(const SocketTuple& tuple) const;
     void ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
-        const PacketContext& address, const FinPayload& payload, bool deferred);
+        const PacketContext& address, bool deferred);
     void RejectEarlierSyntheticHandshake(const PacketView& packet);
     std::optional<PinnedDirect> SyntheticDirectPin(const PacketView& packet, const PacketContext& address,
         uint32_t fake, uint64_t policyEpoch, Clock::time_point now, const FinPayload& payload);
@@ -156,6 +162,7 @@ private:
         uint32_t subInterface;
         std::optional<uint32_t> peerSyn, peerNext;
         std::optional<uint32_t> clientFinEnd, peerFinEnd;
+        size_t clientFinsInFlight = 0;
         uint64_t peerFinConfirmedSend = 0;
         std::optional<SyntheticDirectDelivery::PeerFinInjection> peerFinInjection;
         bool established = false;

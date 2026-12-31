@@ -1035,6 +1035,68 @@
             Check(pendingSends.empty(), "old generation reset completion was not reaped");
         }
 
+        uint16_t r13Port = 54640;
+        const auto startR13 = [&](uint16_t port) {
+            hostRoute(false);
+            capture("r13-syn", start(port, fake, port + 450), peer);
+            capture("r13-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
+            capture("r13-handshake-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
+        };
+        for (const bool asynchronous : {false, true}) {
+            const auto port = r13Port++;
+            startR13(port);
+            deferNextSend = asynchronous;
+            rejectNextSend = !asynchronous;
+            capture("r13-client-fin-attempt-before-host-route", tcp(true, port, fake, 0x11, 230, 124, 3001, 8), peer);
+            if (asynchronous) finishAck(false);
+            capture("r13-crossed-peer-fin", tcp(false, port, peer, 0x11, 240, 3001, 124), fake);
+            capture("r13-local-ack-of-peer-fin", tcp(true, port, fake, 0x10, 250, 133, 3002), peer);
+            hostRoute(true);
+            capture("r13-data-retransmission-while-client-fin-undelivered",
+                tcp(true, port, fake, 0x18, 260, 124, 3002, 8), peer);
+            capture("r13-retry-with-changed-sequence-rejected", tcp(true, port, fake, 0x11, 261, 125, 3001, 8), 0);
+            capture("r13-retry-with-changed-ack-rejected", tcp(true, port, fake, 0x11, 262, 124, 3002, 8), 0);
+            capture("r13-retry-with-changed-flags-rejected", tcp(true, port, fake, 0x19, 263, 124, 3001, 8), 0);
+            capture("r13-retry-with-trimmed-payload-rejected", tcp(true, port, fake, 0x11, 264, 132, 3001), 0);
+            auto changed = tcp(true, port, fake, 0x11, 265, 124, 3001, 8);
+            changed.bytes->back() ^= 0x01;
+            capture("r13-retry-with-changed-payload-rejected", changed, 0);
+            capture("r13-exact-client-fin-retry-after-failed-send", tcp(true, port, fake, 0x11, 270, 124, 3001, 8), peer);
+            capture("r13-peer-final-ack", tcp(false, port, peer, 0x10, 280, 3002, 133), fake);
+            capture("r13-local-final-ack-retry", tcp(true, port, fake, 0x10, 290, 133, 3002), peer);
+            capture("r13-both-fins-delivered-rejects-data", tcp(true, port, fake, 0x18, 300, 124, 3002, 8), 0);
+        }
+        for (const bool asynchronous : {false, true}) {
+            const auto port = r13Port++;
+            startR13(port);
+            deferNextSend = asynchronous;
+            capture("r13-successful-client-fin-attempt", tcp(true, port, fake, 0x11, 230, 124, 3001, 8), peer);
+            if (asynchronous) signalSend(true);
+            hostRoute(true);
+            capture("r13-pin-reaps-client-fin-before-peer-fin-ack",
+                tcp(false, port, peer, 0x11, 240, 3001, 133), fake);
+            capture("r13-close-after-successful-client-fin", tcp(true, port, fake, 0x10, 250, 133, 3002), peer);
+            capture("r13-acknowledged-first-client-fin-rejected", tcp(true, port, fake, 0x11, 260, 124, 3001, 8), 0);
+            Check(pendingSends.empty(), "client FIN completion was not reaped");
+        }
+        {
+            const auto port = r13Port++;
+            startR13(port);
+            deferNextSend = true;
+            capture("r13-old-client-fin-awaits-completion", tcp(true, port, fake, 0x11, 230, 124, 3001, 8), peer);
+            const auto replacement = tcp(true, port, fake, 0x02, 270, 123, 0);
+            owner(replacement, "vpn-client.exe", port + 300, 269);
+            capture("r13-replacement-syn", replacement, peer);
+            capture("r13-replacement-syn-ack", tcp(false, port, peer, 0x12, 280, 3000, 124), fake);
+            capture("r13-replacement-handshake-ack", tcp(true, port, fake, 0x10, 290, 124, 3001), peer);
+            finishAck(true);
+            capture("r13-replacement-peer-fin", tcp(false, port, peer, 0x11, 300, 3001, 124), fake);
+            capture("r13-replacement-local-ack", tcp(true, port, fake, 0x10, 310, 124, 3002), peer);
+            hostRoute(true);
+            capture("r13-replacement-can-use-different-fin", tcp(true, port, fake, 0x11, 320, 124, 3002, 3), peer);
+            capture("r13-replacement-peer-final-ack", tcp(false, port, peer, 0x10, 330, 3002, 128), fake);
+        }
+
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
         capture("different-host-route-gateway-still-blocked", tcp(true, establishedPort, fake, 0x18, 279, 156, 3017, 32), 0);
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake);

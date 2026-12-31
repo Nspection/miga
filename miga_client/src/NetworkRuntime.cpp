@@ -786,13 +786,15 @@ void NetworkRuntime::Impl::SendSyntheticDirectTcp(const uint8_t* bytes, size_t s
     tuple.remoteIp = fake;
     if (!deferredGeneration && address.Outbound && (view.tcp.flags & 0x16) == 0x10 && flows.HasPendingPeerFin(tuple))
         packetIo.reinject.Reap();
+    if (deferredGeneration && !address.Outbound && (view.tcp.flags & 0x16) == 0x10 && flows.HasPendingClientFin(tuple))
+        packetIo.reinject.Reap();
     std::optional<FlowTable::SyntheticDirectDelivery> delivery;
     const auto send = flows.PrepareSyntheticDirectSend(tuple, view, address, payload, deferredGeneration, pinned, delivery);
     // Reinjection callbacks run on the network thread and do not replace flows.
     const bool submitted = delivery ? packetIo.ReinjectObserved(bytes, size, &address, 1,
         [this, delivery = *delivery](bool success) { flows.CompleteSyntheticDirectDelivery(delivery, success); }, timing, true)
         : packetIo.SendDirect(bytes, size, address, timing);
-    if (submitted) flows.ConfirmSyntheticDirectPacket(send, tuple, view, address, payload, deferredGeneration != 0);
+    if (submitted) flows.ConfirmSyntheticDirectPacket(send, tuple, view, address, deferredGeneration != 0);
 }
 
 void NetworkRuntime::Impl::Maintenance() {
@@ -1975,7 +1977,8 @@ std::optional<FlowTable::PinnedDirect> NetworkRuntime::Impl::ValidateSyntheticDi
     tuple.remoteIp = fake;
     // A delivered reset can invalidate the pin for any packet in its generation.
     if ((view.tcp.flags & 1) || (!address.Outbound && (view.tcp.flags & 4)) || flows.HasPendingPeerReset(tuple) ||
-        (address.Outbound && (view.tcp.flags & 0x16) == 0x10 && flows.HasPendingPeerFin(tuple))) packetIo.reinject.Reap();
+        ((view.tcp.flags & 0x16) == 0x10 && (address.Outbound ? flows.HasPendingPeerFin(tuple) : flows.HasPendingClientFin(tuple))))
+        packetIo.reinject.Reap();
     auto pin = flows.SyntheticDirectPin(view, address, fake, routingEpoch, now, payload);
     if (!pin) return std::nullopt;
     const auto path = windowsRoutes.EquivalentSyntheticDirectPath(fake, pin->peer, true);
