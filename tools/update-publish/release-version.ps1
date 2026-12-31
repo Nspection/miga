@@ -14,9 +14,9 @@ function Assert-MigaSiteNames($Release, $Msi, $Apk) {
 }
 
 # Read metadata from the actual packages. Renaming an older APK must not pass.
-function Assert-MigaPackageVersions($Msi, $Apk, $Release, $Android) {
+function Assert-MigaPackageVersions([string]$Msi, [string]$Apk, [string]$Release, $Android) {
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($Msi, 0))
+    $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @([IO.Path]::GetFullPath($Msi), 0))
     $view = $db.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductVersion'")
     try {
         $view.Execute()
