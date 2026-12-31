@@ -6,6 +6,7 @@
 
 namespace miga::runtime {
 class FlowTable {
+    struct Flow;
 public:
     enum class Action { Send, Classify, Wait, Drop };
     enum class ReplyConflict { None, Generation, Policy };
@@ -40,8 +41,24 @@ public:
     };
     void TrackSyntheticDirectSyn(const PacketView& packet, const PacketContext& address,
         const TunnelRouteCache::SyntheticDirectPath& path, uint64_t policyEpoch);
-    void ConfirmSyntheticDirectPacket(const PacketView& packet, const PacketContext& address, uint32_t fake,
-        const FinPayload& payload, uint64_t deferredGeneration = 0);
+    struct SyntheticDirectSend {
+    private:
+        friend class FlowTable;
+        // Used only during the send on the network thread. Completions keep the key and generation.
+        Flow* flow = nullptr;
+    };
+    struct FinAcknowledgment {
+        FlowKey key;
+        uint64_t generation;
+        uint32_t sequenceEnd;
+        bool incoming;
+        bool finalAck;
+    };
+    SyntheticDirectSend PrepareSyntheticDirectSend(const SocketTuple& tuple, const PacketView& packet,
+        const PacketContext& address, uint64_t deferredGeneration, std::optional<FinAcknowledgment>& ack);
+    void ConfirmSyntheticDirectFinAck(const FinAcknowledgment& ack);
+    void ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
+        const PacketContext& address, const FinPayload& payload, bool deferred, bool observesFinAck);
     void RejectEarlierSyntheticHandshake(const PacketView& packet);
     std::optional<PinnedDirect> SyntheticDirectPin(const PacketView& packet, const PacketContext& address,
         uint32_t fake, uint64_t policyEpoch, Clock::time_point now, const FinPayload& payload);
@@ -88,6 +105,8 @@ private:
         std::optional<uint32_t> peerSyn, peerNext;
         std::optional<uint32_t> clientFinEnd, peerFinEnd;
         bool established = false;
+        bool clientFinAcknowledged = false, peerFinAcknowledged = false;
+        bool clientFinAfterPeerFin = false;
         bool SameInterface(const PacketContext& address) const;
     };
     struct Flow {

@@ -53,22 +53,63 @@ void FlowTable::TrackSyntheticDirectSyn(const PacketView& packet, const PacketCo
     flow.syntheticDirect = SyntheticDirectHandshake{path.path, path.revision, policyEpoch, address.Network.SubIfIdx};
 }
 
-void FlowTable::ConfirmSyntheticDirectPacket(const PacketView& packet, const PacketContext& address,
-    uint32_t fake, const FinPayload& payload, uint64_t deferredGeneration) {
-    if (packet.tuple.ipv6 || packet.tuple.protocol != 6) return;
-    const auto flags = packet.tcp.flags;
+FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const SocketTuple& tuple,
+    const PacketView& packet, const PacketContext& address, uint64_t deferredGeneration,
+    std::optional<FinAcknowledgment>& ack) {
+    SyntheticDirectSend send;
+    const auto& tcp = packet.tcp;
     const bool incoming = !address.Outbound;
-    const bool handshake = (flags & 0x17) == (incoming ? 0x12 : 0x10);
-    if (!deferredGeneration && !handshake && !(flags & 1)) return;
-    auto tuple = incoming ? packet.IncomingTuple() : packet.tuple;
-    tuple.remoteIp = fake;
-    const auto found = flows_.find(FlowKey::From(tuple));
-    if (found == flows_.end()) return;
+    const bool handshake = (tcp.flags & 0x17) == (incoming ? 0x12 : 0x10);
+    if (!deferredGeneration && !handshake && !(tcp.flags & 1)) return send;
+    const auto key = FlowKey::From(tuple);
+    const auto found = flows_.find(key);
+    if (found == flows_.end()) return send;
     auto& flow = found->second;
     if (!flow.syntheticDirect || !flow.syn || flow.route.kind != FlowRoute::Kind::Direct || !flow.route.translatedIp ||
         (incoming && flow.route.translatedIp != packet.tuple.localIp) ||
-        (deferredGeneration && deferredGeneration != flow.id)) return;
-    if (deferredGeneration) Touch(flow, tuple, address.Timestamp, Clock::now(), &packet.tcp, incoming);
+        (deferredGeneration && deferredGeneration != flow.id)) return send;
+    send.flow = &flow;
+    if ((tcp.flags & 0x16) != 0x10) return send;
+    const auto& proof = *flow.syntheticDirect;
+    const auto& otherEnd = incoming ? proof.clientFinEnd : proof.peerFinEnd;
+    if (!proof.established || !otherEnd || tcp.acknowledgment != *otherEnd || flow.reset ||
+        !proof.SameInterface(address)) return send;
+    const auto& sentEnd = incoming ? proof.peerFinEnd : proof.clientFinEnd;
+    const bool finalAck = sentEnd && (tcp.flags & 0x3f) == 0x10 && !tcp.payloadLength && tcp.sequence == *sentEnd;
+    ack.emplace(FinAcknowledgment{key, flow.id, *otherEnd, incoming, finalAck});
+    return send;
+}
+
+void FlowTable::ConfirmSyntheticDirectFinAck(const FinAcknowledgment& ack) {
+    const auto found = flows_.find(ack.key);
+    if (found == flows_.end()) return;
+    auto& flow = found->second;
+    if (flow.id != ack.generation || !flow.syntheticDirect || flow.reset || flow.recheck || flow.policyRejected) return;
+    auto& proof = *flow.syntheticDirect;
+    const auto& acknowledgedEnd = ack.incoming ? proof.clientFinEnd : proof.peerFinEnd;
+    if (!proof.established || acknowledgedEnd != ack.sequenceEnd) return;
+    if (ack.incoming) proof.clientFinAcknowledged = true;
+    else {
+        proof.peerFinAcknowledged = true;
+        if (ack.sequenceEnd - *proof.peerNext < 0x80000000u) proof.peerNext = ack.sequenceEnd;
+    }
+    const auto firstFin = unacknowledgedFirstFins_.find(flow.id);
+    if (firstFin != unacknowledgedFirstFins_.end() && firstFin->second.incoming != ack.incoming)
+        unacknowledgedFirstFins_.erase(firstFin);
+    if (ack.finalAck) {
+        const auto fin = secondFins_.find(flow.id);
+        if (fin != secondFins_.end() && fin->second.incoming != ack.incoming) fin->second.payloadAcknowledged = true;
+    }
+}
+
+void FlowTable::ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
+    const PacketContext& address, const FinPayload& payload, bool deferred, bool observesFinAck) {
+    if (!send.flow) return;
+    auto& flow = *send.flow;
+    const auto flags = packet.tcp.flags;
+    const bool incoming = !address.Outbound;
+    const bool handshake = (flags & 0x17) == (incoming ? 0x12 : 0x10);
+    if (deferred) Touch(flow, tuple, address.Timestamp, Clock::now(), &packet.tcp, incoming);
 
     auto& proof = *flow.syntheticDirect;
     if (!proof.SameInterface(address) || flow.reset) return;
@@ -77,14 +118,12 @@ void FlowTable::ConfirmSyntheticDirectPacket(const PacketView& packet, const Pac
         const auto& otherEnd = incoming ? proof.clientFinEnd : proof.peerFinEnd;
         const bool acknowledges = (flags & 0x16) == 0x10;
         // Only confirmed client ACKs advance the receive sequence used for a bare peer reset.
-        if (!incoming && acknowledges && packet.tcp.acknowledgment - *proof.peerNext < 0x80000000u)
+        if (!incoming && acknowledges && !observesFinAck && packet.tcp.acknowledgment - *proof.peerNext < 0x80000000u)
             proof.peerNext = packet.tcp.acknowledgment;
-        if (acknowledges && otherEnd && packet.tcp.acknowledgment == *otherEnd) {
-            const auto firstFin = unacknowledgedFirstFins_.find(flow.id);
-            if (firstFin != unacknowledgedFirstFins_.end() && firstFin->second.incoming != incoming)
-                unacknowledgedFirstFins_.erase(firstFin);
-        }
         if ((flags & 1) && !finEnd) {
+            if (!incoming && otherEnd)
+                proof.clientFinAfterPeerFin = proof.peerFinAcknowledged ||
+                    (acknowledges && packet.tcp.acknowledgment == *otherEnd);
             finEnd = packet.tcp.sequence + packet.tcp.payloadLength + 1u;
             Fin fin{packet.tcp, {}, incoming};
             if (!packet.tcp.payloadLength || (payload.bytes.size() == packet.tcp.payloadLength &&
@@ -92,10 +131,6 @@ void FlowTable::ConfirmSyntheticDirectPacket(const PacketView& packet, const Pac
                 auto& retries = otherEnd ? secondFins_ : unacknowledgedFirstFins_;
                 retries.emplace(flow.id, std::move(fin));
             }
-        } else if (finEnd && otherEnd && (flags & 0x3f) == 0x10 && !packet.tcp.payloadLength &&
-            packet.tcp.sequence == *finEnd && packet.tcp.acknowledgment == *otherEnd) {
-            const auto fin = secondFins_.find(flow.id);
-            if (fin != secondFins_.end() && fin->second.incoming != incoming) fin->second.payloadAcknowledged = true;
         }
     } else if (handshake && incoming && packet.tcp.acknowledgment == *flow.syn + 1) {
         if (proof.peerSyn && *proof.peerSyn != packet.tcp.sequence) flow.syntheticDirect.reset();
@@ -163,7 +198,11 @@ std::optional<FlowTable::PinnedDirect> FlowTable::SyntheticDirectPin(const Packe
         // After both FINs, allow final ACKs and validated FIN retries.
         // The first FIN can only be retried until its ACK has crossed this path.
         if (!sent || !received) return std::nullopt;
-        if (packet.tcp.flags & 1) {
+        if (barePeerReset) {
+            // The local socket is in CLOSING only while its FIN is still unacknowledged.
+            if (proof.clientFinAfterPeerFin || proof.clientFinAcknowledged || !proof.peerFinAcknowledged ||
+                packet.tcp.sequence != *sent) return std::nullopt;
+        } else if (packet.tcp.flags & 1) {
             const auto second = secondFins_.find(flow.id);
             if (second != secondFins_.end() && second->second.incoming != address.Outbound) {
                 if (!second->second.Matches(!address.Outbound, packet.tcp, payload)) return std::nullopt;

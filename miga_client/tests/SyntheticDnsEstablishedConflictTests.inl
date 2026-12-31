@@ -96,8 +96,11 @@
         constexpr uint16_t inboundReset = 54510, outboundReset = 54511, clientFirst = 54512, peerFirst = 54513, plainSecond = 54514;
         constexpr uint16_t bareReset = 54515, foreignReset = 54516, advancedReset = 54517;
         constexpr uint16_t crossedClientFirst = 54518, crossedPeerFirst = 54519;
+        constexpr uint16_t closingReset = 54520, timeWaitReset = 54521, replacedReset = 54522;
+        constexpr uint16_t pendingClientFin = 54523, pendingPeerFin = 54524, pendingReplacedFin = 54525;
         for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
-            foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst}) {
+            foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst, closingReset, timeWaitReset,
+            replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -259,6 +262,91 @@
                 owner(replacementAck, "blocked.exe", 54819, 270);
                 firstRetry.address.Timestamp = 271;
                 capture("r3-other-owner-first-fin-rejected", firstRetry, 0);
+            }
+        }
+
+        for (const auto port : {closingReset, timeWaitReset, replacedReset}) {
+            capture("r4-client-fin-translated", tcp(true, port, fake, 0x11, 230, 124, 3001), peer);
+            capture("r4-crossed-peer-fin-translated", tcp(false, port, peer, 0x11, 240, 3001, 124), fake);
+            capture("r4-client-ack-translated", tcp(true, port, fake, 0x10, 250, 125, 3002), peer);
+            if (port == timeWaitReset) {
+                capture("r4-peer-ack-translated", tcp(false, port, peer, 0x10, 260, 3002, 125), fake);
+                capture("r4-time-wait-reset-rejected", tcp(false, port, peer, 0x04, 270, 3002, 0), 0);
+            } else if (port == replacedReset) {
+                const auto replacement = tcp(true, port, fake, 0x10, 260, 125, 3002);
+                owner(replacement, "blocked.exe", 54822, 260);
+                capture("r4-other-owner-reset-rejected", tcp(false, port, peer, 0x04, 270, 3002, 0), 0);
+            } else {
+                capture("r4-wrong-interface-reset-rejected", tcp(false, port, peer, 0x04, 260, 3002, 0, 0, 8), 0);
+                capture("r4-wrong-sequence-reset-rejected", tcp(false, port, peer, 0x04, 261, 3001, 0), 0);
+                capture("r4-closing-exact-reset-translated", tcp(false, port, peer, 0x04, 270, 3002, 0), fake);
+            }
+        }
+
+        static bool deferNextSend = false;
+        runtime->packetIo.reinject.SetApi({[](HANDLE handle, const VOID* bytes, UINT length, UINT* sent, UINT64 flags,
+            const WINDIVERT_ADDRESS* addresses, UINT addressLength, OVERLAPPED* operation) -> BOOL {
+            const auto record = SendMock(handle, bytes, length, sent, flags, addresses, addressLength, operation);
+            if (std::exchange(deferNextSend, false))
+                return PendingSend(handle, bytes, length, sent, flags, addresses, addressLength, operation);
+            return record;
+        }, SendResult, CancelSend});
+        const auto finishAck = [&](bool success) {
+            Check(pendingSends.size() == 1, "expected one pending FIN acknowledgment");
+            const auto pending = pendingSends.begin();
+            pending->second.cancelled = !success;
+            SetEvent(pending->first->hEvent);
+            runtime->packetIo.reinject.Reap();
+            Check(pendingSends.empty(), "FIN acknowledgment completion was not reaped");
+        };
+        for (const auto port : {pendingClientFin, pendingPeerFin, pendingReplacedFin}) {
+            const bool clientSentFirst = port != pendingPeerFin;
+            const auto firstAddress = clientSentFirst ? fake : peer;
+            const auto secondAddress = clientSentFirst ? peer : fake;
+            const auto firstSequence = clientSentFirst ? 124u : 3001u;
+            const auto secondSequence = clientSentFirst ? 3001u : 124u;
+            auto firstFin = tcp(clientSentFirst, port, firstAddress, 0x11, 230, firstSequence, secondSequence);
+            const auto secondFin = tcp(!clientSentFirst, port, secondAddress, 0x11, 240, secondSequence, firstSequence);
+            auto ack = tcp(!clientSentFirst, port, secondAddress, 0x10, 250, secondSequence + 1, firstSequence + 1);
+            capture("r5-first-fin-translated", firstFin, secondAddress);
+            capture("r5-crossed-second-fin-translated", secondFin, firstAddress);
+            deferNextSend = true;
+            capture("r5-fin-ack-submitted", ack, firstAddress);
+            Check(pendingSends.size() == 1, "FIN acknowledgment was not pending");
+            firstFin.address.Timestamp = 260;
+            capture(clientSentFirst ? "r5-client-first-fin-replayed-while-ack-pending" :
+                "r5-peer-first-fin-replayed-while-ack-pending", firstFin, secondAddress);
+            if (port == pendingReplacedFin) {
+                // Reuse the tuple and TCP sequence numbers while the old send is still pending.
+                TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes, {});
+                TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway);
+                auto syn = tcp(true, port, fake, 2, 310, 123, 0);
+                owner(syn, "vpn-client.exe", 54825, 300);
+                capture("r5-replacement-syn-translated", syn, peer);
+                capture("r5-replacement-syn-ack-translated", tcp(false, port, peer, 0x12, 320, 3000, 124), fake);
+                capture("r5-replacement-handshake-confirmed", tcp(true, port, fake, 0x10, 330, 124, 3001), peer);
+                TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes, {{fake, fake}});
+                TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake);
+                firstFin.address.Timestamp = 340;
+                auto nextSecondFin = secondFin;
+                nextSecondFin.address.Timestamp = 350;
+                capture("r5-replacement-first-fin-translated", firstFin, secondAddress);
+                capture("r5-replacement-second-fin-translated", nextSecondFin, firstAddress);
+                finishAck(true);
+                firstFin.address.Timestamp = 360;
+                capture("r5-old-completion-keeps-new-generation-fin-retry", firstFin, secondAddress);
+            } else {
+                finishAck(false);
+                firstFin.address.Timestamp = 270;
+                capture(clientSentFirst ? "r5-client-first-fin-replayed-after-ack-failure" :
+                    "r5-peer-first-fin-replayed-after-ack-failure", firstFin, secondAddress);
+                ack.address.Timestamp = 280;
+                deferNextSend = true;
+                capture("r5-fin-ack-resubmitted", ack, firstAddress);
+                finishAck(true);
+                firstFin.address.Timestamp = 290;
+                capture(clientSentFirst ? "r5-client-first-fin-rejected-after-ack-success" :
+                    "r5-peer-first-fin-rejected-after-ack-success", firstFin, 0);
             }
         }
 

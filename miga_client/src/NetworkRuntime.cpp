@@ -779,6 +779,21 @@ bool NetworkRuntime::Impl::SendDirectWithSyntheticProof(const uint8_t* bytes, si
         }, timing, true);
 }
 
+void NetworkRuntime::Impl::SendSyntheticDirectTcp(const uint8_t* bytes, size_t size, const PacketView& view,
+    const PacketContext& address, uint32_t fake, const FlowTable::FinPayload& payload, uint64_t deferredGeneration,
+    const AsyncTunnelSender::Timing* timing) {
+    auto tuple = address.Outbound ? view.tuple : view.IncomingTuple();
+    tuple.remoteIp = fake;
+    std::optional<FlowTable::FinAcknowledgment> ack;
+    const auto send = flows.PrepareSyntheticDirectSend(tuple, view, address, deferredGeneration, ack);
+    // The reinjection sender completes on the network thread, including inline sends.
+    // Its callbacks do not replace flows, and only FIN acknowledgments need a callback here.
+    const bool submitted = ack ? packetIo.ReinjectObserved(bytes, size, &address, 1,
+        [this, ack = *ack](bool success) { if (success) flows.ConfirmSyntheticDirectFinAck(ack); }, timing, true)
+        : packetIo.SendDirect(bytes, size, address, timing);
+    if (submitted) flows.ConfirmSyntheticDirectPacket(send, tuple, view, address, payload, deferredGeneration != 0, ack.has_value());
+}
+
 void NetworkRuntime::Impl::Maintenance() {
     size_t ticks = 0;
     while (WaitForSingleObject(stop, 1000) == WAIT_TIMEOUT) {
@@ -1439,11 +1454,11 @@ void NetworkRuntime::Impl::Send(const Packet& packet, const FlowRoute& route, bo
         AsyncTunnelSender::Timing timing{packet.captured, packet.waitedForRoute, packet.stages};
         const bool measure = packet.fromTunnel && logger->isEnabled(LOGGER_LEVEL_WARNING);
         if (measure) timing.stages.Switch(PacketStages::Sender, Clock::now());
-        if (SendDirectWithSyntheticProof(bytes, packet.view.length, address, packet.view.tuple,
-            address.Outbound ? route.translatedIp : 0, measure ? &timing : nullptr, generation, owner) &&
-            address.Outbound && route.translatedIp)
-            flows.ConfirmSyntheticDirectPacket(packet.view, address, packet.view.tuple.remoteIp,
-                DirectFinPayload(bytes, packet.view));
+        if (address.Outbound && route.translatedIp && packet.view.tuple.protocol == 6 && !packet.view.tuple.ipv6)
+            SendSyntheticDirectTcp(bytes, packet.view.length, packet.view, address, packet.view.tuple.remoteIp,
+                DirectFinPayload(bytes, packet.view), 0, measure ? &timing : nullptr);
+        else SendDirectWithSyntheticProof(bytes, packet.view.length, address, packet.view.tuple,
+            address.Outbound ? route.translatedIp : 0, measure ? &timing : nullptr, generation, owner);
         return;
     }
     const auto* server = config->ById(route.serverId);
@@ -1682,8 +1697,9 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, PacketContext ad
             // An exposed AAAA answer must already have its route in the classifier.
             if (guarded) return;
         }
-        if (SendDirectWithSyntheticProof(bytes, size, address, view.IncomingTuple(), original.value_or(0)) && original)
-            flows.ConfirmSyntheticDirectPacket(view, address, *original, finPayload, deferredGeneration);
+        if (deferredGeneration && original)
+            SendSyntheticDirectTcp(bytes, size, view, address, *original, finPayload, deferredGeneration);
+        else SendDirectWithSyntheticProof(bytes, size, address, view.IncomingTuple(), original.value_or(0));
         return;
     }
     const auto serverId = remote->transport->id;
@@ -1952,6 +1968,7 @@ std::optional<FlowTable::PinnedDirect> NetworkRuntime::Impl::ValidateSyntheticDi
     const PacketContext& address, uint32_t fake, Clock::time_point now, const FlowTable::FinPayload& payload) {
     if (prepared || !config->dnsResolverEnabled || (packetIo.UsingWinpk() && !packetIo.winpk.ContextCurrent(address)))
         return std::nullopt;
+    if (!address.Outbound && view.tcp.flags == 4) packetIo.reinject.Reap();
     auto pin = flows.SyntheticDirectPin(view, address, fake, routingEpoch, now, payload);
     if (!pin) return std::nullopt;
     const auto path = windowsRoutes.EquivalentSyntheticDirectPath(fake, pin->peer, true);
@@ -1983,8 +2000,7 @@ bool NetworkRuntime::Impl::HandleFakeIpConflict(uint32_t ip, uint8_t* bytes, Pac
                     !(diagnostics.enabled.load(std::memory_order_relaxed) && diagnostics.TracksPort(captured->tuple) &&
                       diagnostics.RejectFallback(captured->tuple, result.route)) && pin->revision == windowsRoutes.Revision()) {
                     TranslateDirect(bytes, *captured, address, pin->peer, false);
-                    if (packetIo.SendDirect(bytes, length, address))
-                        flows.ConfirmSyntheticDirectPacket(*captured, address, ip, finPayload, pin->generation);
+                    SendSyntheticDirectTcp(bytes, length, *captured, address, ip, finPayload, pin->generation);
                     return true;
                 }
             }
@@ -2117,9 +2133,10 @@ void NetworkRuntime::Impl::Outbound(uint8_t* bytes, PacketContext address, const
                 auto sample = ackSamples.find(TcpIdentity(view.tuple));
                 if (sample != ackSamples.end() && sample->second.generation == result.generation) ++sample->second.hits;
             }
-            if (SendDirectWithSyntheticProof(bytes, view.length, address, view.tuple, result.route.translatedIp, nullptr,
-                result.generation, result.owner) && result.route.translatedIp)
-                flows.ConfirmSyntheticDirectPacket(view, address, view.tuple.remoteIp, DirectFinPayload(bytes, view));
+            if (result.route.translatedIp && view.tuple.protocol == 6 && !view.tuple.ipv6)
+                SendSyntheticDirectTcp(bytes, view.length, view, address, view.tuple.remoteIp, DirectFinPayload(bytes, view));
+            else SendDirectWithSyntheticProof(bytes, view.length, address, view.tuple, result.route.translatedIp, nullptr,
+                result.generation, result.owner);
         } else SendCaptured(bytes, view, address, result.route, {capturedAt, waitedForRoute});
         return;
     }
