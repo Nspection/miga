@@ -121,6 +121,7 @@ private:
         bool established = false;
         bool clientFinAcknowledged = false;
         bool peerFinInjected = false, peerFinObservedByClient = false;
+        bool peerFinAmbiguous = false;
         bool pendingPeerFinOverflow = false;
         std::optional<bool> clientFinAfterPeerFin;
         bool SameInterface(const PacketContext& address) const;

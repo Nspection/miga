@@ -90,6 +90,7 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
                     (peerPacket.flags & 0x16) == 0x10 && peerPacket.acknowledgment == *proof.clientFinEnd;
                 proof.peerFinEnd = tcp.acknowledgment;
                 proof.peerFinInjected = true;
+                proof.peerFinAmbiguous = received->ambiguous;
                 Touch(flow, tuple, address.Timestamp, Clock::now(), &peerPacket, true);
                 // The endpoint is known even if the ACK cannot distinguish
                 // between different packets ending there. Only replay an exact FIN.
@@ -261,7 +262,8 @@ std::optional<FlowTable::PinnedDirect> FlowTable::SyntheticDirectPin(const Packe
     // If the ordinary path exceeded the pending budget, an unrecorded FIN
     // may have arrived. Do not infer its close state from pinned FINs or resets.
     if (proof.pendingPeerFinOverflow && !proof.peerFinEnd && (packet.tcp.flags & 5)) return std::nullopt;
-    if (barePeerReset && (!proof.established || proof.peerNext != packet.tcp.sequence)) return std::nullopt;
+    if (barePeerReset && (!proof.established || proof.peerFinAmbiguous || proof.peerNext != packet.tcp.sequence))
+        return std::nullopt;
     const auto& sent = address.Outbound ? proof.clientFinEnd : proof.peerFinEnd;
     if ((packet.tcp.flags & 1) && sent && packet.tcp.sequence + packet.tcp.payloadLength + 1u != *sent)
         return std::nullopt;

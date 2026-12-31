@@ -105,12 +105,14 @@
         constexpr uint16_t foreignPreRouteFin = 54534, foreignPreRouteReset = 54535;
         constexpr uint16_t distantPreRouteFin = 54536, acknowledgedPreRouteFin = 54537;
         constexpr uint16_t earlierPreRouteFin = 54538, laterPreRouteFin = 54539, replacedPreRouteFin = 54540;
+        constexpr uint16_t overflowPreRouteFin = 54541, ambiguousPreRouteFin = 54542;
         for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
             foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst, closingReset, timeWaitReset,
             replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin, closingPendingAck, closingFailedAck,
             finWaitPending, finWaitFailed, finWaitSuccess, timeWaitBeforeClientAck, timeWaitAfterClientAck,
             closingWithoutObservedAck, foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin,
-            acknowledgedPreRouteFin, earlierPreRouteFin, laterPreRouteFin, replacedPreRouteFin}) {
+            acknowledgedPreRouteFin, earlierPreRouteFin, laterPreRouteFin, replacedPreRouteFin,
+            overflowPreRouteFin, ambiguousPreRouteFin}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -141,9 +143,26 @@
             peerFinBeforeRoute(timestamp++, 0x50000000);
             peerFinBeforeRoute(timestamp++, 0x40000000);
             peerFinBeforeRoute(timestamp++, 0x60000000);
+            for (uint32_t extra = 0; extra < 20; ++extra) peerFinBeforeRoute(timestamp++, 0x70000000 + extra);
+            peerFinBeforeRoute(timestamp++, 3001, 8);
             capture("r8-local-ack-selects-pre-route-fin",
                 tcp(true, port, fake, 0x10, timestamp, 124, 3010), peer);
         }
+        for (uint32_t extra = 0; extra < 20; ++extra)
+            capture("r8-overflow-candidates-use-original-route",
+                tcp(false, overflowPreRouteFin, peer, 0x11, 230 + extra, 0x70000000 + extra, 124), fake);
+        capture("r8-fin-beyond-budget-still-uses-original-route",
+            tcp(false, overflowPreRouteFin, peer, 0x11, 250, 3101, 124), fake);
+        capture("r8-ack-of-unrecorded-fin-still-uses-original-route",
+            tcp(true, overflowPreRouteFin, fake, 0x10, 255, 124, 3102), peer);
+        capture("r8-client-fin-before-ambiguous-peer-ack",
+            tcp(true, ambiguousPreRouteFin, fake, 0x11, 230, 124, 3001), peer);
+        capture("r8-first-peer-fin-variant",
+            tcp(false, ambiguousPreRouteFin, peer, 0x11, 232, 3001, 125, 8), fake);
+        capture("r8-second-peer-fin-variant-same-end",
+            tcp(false, ambiguousPreRouteFin, peer, 0x11, 233, 3001, 124, 8), fake);
+        capture("r8-local-ack-of-shared-peer-fin-end",
+            tcp(true, ambiguousPreRouteFin, fake, 0x10, 235, 125, 3010), peer);
         capture("r8-old-generation-fin-before-replacement",
             tcp(false, replacedPreRouteFin, peer, 0x11, 230, 3001, 124, 8), fake);
         auto newGeneration = tcp(true, replacedPreRouteFin, fake, 0x02, 240, 223, 0);
@@ -180,12 +199,24 @@
             tcp(false, acknowledgedPreRouteFin, peer, 0x10, 260, 3010, 125), fake);
         for (const auto port : {earlierPreRouteFin, laterPreRouteFin}) {
             capture("r8-competing-fin-rejected-after-pinning",
-                tcp(false, port, peer, 0x11, 260, 3010, 124), 0);
+                tcp(false, port, peer, 0x11, 280, 3010, 124), 0);
             capture("r8-client-fin-acknowledges-selected-peer-fin",
-                tcp(true, port, fake, 0x11, 265, 124, 3010), peer);
+                tcp(true, port, fake, 0x11, 285, 124, 3010), peer);
             capture("r8-peer-final-ack-matches-selected-fin",
-                tcp(false, port, peer, 0x10, 270, 3010, 125), fake);
+                tcp(false, port, peer, 0x10, 290, 3010, 125), fake);
         }
+        capture("r8-overflow-does-not-admit-unproven-pinned-fin",
+            tcp(false, overflowPreRouteFin, peer, 0x11, 260, 3102, 124), 0);
+        capture("r8-overflow-does-not-admit-unproven-pinned-reset",
+            tcp(false, overflowPreRouteFin, peer, 0x04, 265, 3102, 0), 0);
+        capture("r8-ambiguous-end-still-matches-final-ack",
+            tcp(true, ambiguousPreRouteFin, fake, 0x10, 260, 125, 3010), peer);
+        capture("r8-ambiguous-first-fin-variant-cannot-be-replayed",
+            tcp(false, ambiguousPreRouteFin, peer, 0x11, 265, 3001, 125, 8), 0);
+        capture("r8-ambiguous-second-fin-variant-cannot-be-replayed",
+            tcp(false, ambiguousPreRouteFin, peer, 0x11, 270, 3001, 124, 8), 0);
+        capture("r8-ambiguous-peer-ack-does-not-authorize-reset",
+            tcp(false, ambiguousPreRouteFin, peer, 0x04, 275, 3010, 0), 0);
         capture("r8-replacement-can-close-at-a-different-fin-end",
             tcp(false, replacedPreRouteFin, peer, 0x11, 260, 3010, 224), fake);
         capture("r8-replacement-client-fin",
