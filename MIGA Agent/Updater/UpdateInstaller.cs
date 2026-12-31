@@ -83,7 +83,11 @@ namespace MIGA_Agent.Updater
         /// <summary>Test seam: replaces the msiexec startup (busy/timeout regressions).</summary>
         internal static Func<ProcessStartInfo, Process?>? ProcessStartOverride { get; set; }
 
-        internal static Func<Process, bool>? TimeoutTerminationOverride { get; set; }
+        internal static Func<Process, bool>? TerminationOverride { get; set; }
+
+        internal virtual RecoveryStartResult StartRecovery(UpdateMarker marker, int installerPid) =>
+            UpdateRecoveryHost.Start(options, marker, installerPid,
+                UpdatePreflight.CurrentSessionId, hardenDirectory: true, retainProcess: true);
 
         public virtual TunnelServices StopTunnel()
         {
@@ -517,8 +521,7 @@ namespace MIGA_Agent.Updater
                     // R4: the GUI is about to exit. A detached recovery host outside
                     // INSTALLFOLDER must prove it can wait for this msiexec and write
                     // recovery.ready. Otherwise the install is cancelled before close.
-                    var recovery = UpdateRecoveryHost.Start(options, marker, process.Id,
-                        UpdatePreflight.CurrentSessionId, hardenDirectory: true, retainProcess: true);
+                    var recovery = StartRecovery(marker, process.Id);
                     if (!recovery.Ok || recovery.RunningProcess is not { } recoveryProcess || recovery.RecoveryPid is not > 0)
                     {
                         recovery.RunningProcess?.Dispose();
@@ -547,6 +550,9 @@ namespace MIGA_Agent.Updater
                         RecoveryProcess = recoveryProcess
                     };
                     approval = null;
+                    // Cancellation can fail to stop msiexec after Launch returns.
+                    // Preserve its PID and creation time independently of the receipt.
+                    launchGuard.Keep();
                     retainInstaller = true;
                     return result;
                 }
@@ -580,7 +586,7 @@ namespace MIGA_Agent.Updater
                         code, failure, eventName, process.Id);
                 }
                 UpdateLog.Warn($"no CA handshake within {options.HandshakeTimeout.TotalSeconds:0} s; terminating msiexec pid={process.Id}");
-                if (!(TimeoutTerminationOverride?.Invoke(process) ?? TryKill(process)))
+                if (!TryKill(process))
                 {
                     launchGuard.Keep();
                     marker.PendingInstallerPid = process.Id;
@@ -760,6 +766,7 @@ namespace MIGA_Agent.Updater
 
         private static bool TryKill(Process process)
         {
+            if (TerminationOverride is { } terminate) return terminate(process);
             try
             {
                 if (process.HasExited) return true;

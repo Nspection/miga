@@ -56,6 +56,11 @@ if (args is ["--package-cache-only"])
     await MIGA_Agent.Tests.UpdaterTests.RunCacheTestsAsync();
     return;
 }
+if (args is ["--installer-handshake-only"])
+{
+    MIGA_Agent.Tests.UpdaterTests.RunInstallerHandshakeTests();
+    return;
+}
 if (args is ["--elevated-watcher-only"])
 {
     MIGA_Agent.Tests.UpdaterTests.RunElevatedWatcherTests();

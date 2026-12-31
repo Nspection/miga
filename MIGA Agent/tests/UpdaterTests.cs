@@ -3695,6 +3695,13 @@ internal static partial class UpdaterTests
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    public static void RunInstallerHandshakeTests()
+    {
+        using var fixture = new Fixture();
+        CheckInstallerHandshake(fixture);
+        Console.WriteLine("MIGA-63 installer handshake passed");
+    }
+
     private static void CheckInstallerHandshake(Fixture fixture)
     {
         var deadline = new UpdateOptions().HandshakeTimeout;
@@ -3829,7 +3836,7 @@ internal static partial class UpdaterTests
                         FileAccess.Read, FileShare.Read);
                     return Process.GetProcessById(first.Id);
                 };
-                UpdateInstaller.TimeoutTerminationOverride = _ => false;
+                UpdateInstaller.TerminationOverride = _ => false;
                 var leaked = installer.Install(package, candidate, installed);
                 fixture.Equal(InstallLaunchOutcome.TimedOut, leaked.Outcome, "timeout with unconfirmed termination");
                 fixture.Equal(false, first.HasExited, "first installer survives failed termination");
@@ -3859,7 +3866,7 @@ internal static partial class UpdaterTests
             finally
             {
                 markerReader?.Dispose();
-                UpdateInstaller.TimeoutTerminationOverride = null;
+                UpdateInstaller.TerminationOverride = null;
                 if (!first.HasExited)
                 {
                     first.Kill();
@@ -3869,6 +3876,59 @@ internal static partial class UpdaterTests
 
             fixture.Equal(0, installer.StopCount, "the service stays running on all pre-handshake failures");
             fixture.Equal(0, installer.RestoreCount, "no service recovery is needed before the handshake");
+            // Signal the real handshake event, then cancel before approval. Only the
+            // watcher and installer executables are replaced by sleeping processes.
+            using var pending = Start("powershell.exe", "-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60");
+            using var watcher = Start("powershell.exe", "-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60");
+            try
+            {
+                var starts = 0;
+                int? attemptedKill = null;
+                UpdateInstaller.ProcessStartOverride = _ =>
+                {
+                    starts++;
+                    var marker = UpdateMarkerStore.Read(options)!;
+                    using var signal = EventWaitHandle.OpenExisting(marker.Event!);
+                    signal.Set();
+                    return Process.GetProcessById(pending.Id);
+                };
+                UpdateInstaller.TerminationOverride = process =>
+                {
+                    attemptedKill = process.Id;
+                    return false;
+                };
+                var launch = new HandshakeProbeInstaller(options) { Watcher = watcher };
+                var cancelled = launch.Install(package, candidate, installed, () => false);
+                fixture.Equal("UPD_INSTALL_CANCELLED", cancelled.Failure!.WireCode, "cancel after handshake");
+                fixture.Equal<int?>(pending.Id, attemptedKill, "cancellation targets the original installer");
+                fixture.Equal(false, pending.HasExited, "installer survives cancellation");
+                fixture.Equal(true, watcher.HasExited, "cancellation stops the watcher");
+                fixture.Equal<UpdateMarker?>(null, UpdateMarkerStore.Read(options), "cancelled receipt removed");
+                fixture.Equal(0, launch.StopCount, "cancel before tunnel shutdown");
+                UpdateInstaller.ProcessStartOverride = _ =>
+                {
+                    starts++;
+                    return Start("cmd.exe", "/d /c exit /b 1602");
+                };
+                var retry = new HandshakeProbeInstaller(options);
+                var denied = retry.Install(package, candidate, installed);
+                fixture.Equal(1, starts, "MIGA-63 R1: no second start after cancelled handshake");
+                fixture.Equal("UPD_INSTALL_PREVIOUS_RUNNING", denied.Failure!.WireCode, "cancelled installer still running");
+                var stale = FormattableString.Invariant($"{pending.Id} {pending.StartTime.ToUniversalTime().Ticks - 1} end");
+                using var record = new MemoryStream(Encoding.ASCII.GetBytes(stale));
+                fixture.Equal(false, UpdateInstallerGuard.ReadActive(record), "reused PID cannot keep guard active");
+                pending.Kill();
+                pending.WaitForExit();
+                fixture.Equal<int?>(1602, retry.Install(package, candidate, installed).ExitCode, "retry after cancelled installer exits");
+                fixture.Equal(2, starts, "one retry after cancelled installer exits");
+                fixture.Equal(false, unrelated.HasExited, "cancellation leaves unrelated process alone");
+            }
+            finally
+            {
+                UpdateInstaller.TerminationOverride = null;
+                if (!watcher.HasExited) watcher.Kill();
+                if (!pending.HasExited) pending.Kill();
+            }
             fixture.Equal(true, UpdatePackageCache.IsUsable(candidate, options), "the final retry still has verified bytes");
             fixture.Equal(config, File.ReadAllText(configPath), "config is unchanged through timeout and repeated failures");
             fixture.Equal(config, File.ReadAllText(Path.Combine(backup.Directory, "config.json")), "config backup is intact");
@@ -3884,8 +3944,24 @@ internal static partial class UpdaterTests
         }
     }
 
-    private sealed class HandshakeProbeInstaller(UpdateOptions options) : UpdateInstaller(options, new UpdatePreflight(options))
+    private sealed class HandshakeProbeInstaller : UpdateInstaller
     {
+        private readonly UpdateOptions options;
+
+        public HandshakeProbeInstaller(UpdateOptions options) : base(options, new UpdatePreflight(options)) =>
+            this.options = options;
+
+        public Process? Watcher { get; init; }
+
+        internal override RecoveryStartResult StartRecovery(UpdateMarker marker, int installerPid)
+        {
+            var watcher = Watcher ?? throw new Exception("unexpected installer handshake");
+            marker.RecoveryPid = watcher.Id;
+            UpdateMarkerStore.Write(options, marker);
+            return new RecoveryStartResult(true, "", "", null, watcher.Id)
+                { RunningProcess = Process.GetProcessById(watcher.Id) };
+        }
+
         public int StopCount { get; private set; }
         public int RestoreCount { get; private set; }
 
