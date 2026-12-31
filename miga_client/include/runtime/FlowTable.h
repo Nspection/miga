@@ -47,16 +47,17 @@ public:
         // Used only during the send on the network thread. Completions keep the key and generation.
         Flow* flow = nullptr;
     };
-    struct FinAcknowledgment {
+    struct SyntheticDirectDelivery {
         FlowKey key;
         uint64_t generation;
-        uint32_t sequenceEnd;
+        std::optional<uint32_t> acknowledgedEnd;
+        std::optional<uint32_t> incomingFinEnd;
         bool incoming;
         bool finalAck;
     };
     SyntheticDirectSend PrepareSyntheticDirectSend(const SocketTuple& tuple, const PacketView& packet,
-        const PacketContext& address, uint64_t deferredGeneration, std::optional<FinAcknowledgment>& ack);
-    void ConfirmSyntheticDirectFinAck(const FinAcknowledgment& ack);
+        const PacketContext& address, uint64_t deferredGeneration, std::optional<SyntheticDirectDelivery>& delivery);
+    void ConfirmSyntheticDirectDelivery(const SyntheticDirectDelivery& delivery);
     void ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
         const PacketContext& address, const FinPayload& payload, bool deferred, bool observesFinAck);
     void RejectEarlierSyntheticHandshake(const PacketView& packet);
@@ -105,8 +106,9 @@ private:
         std::optional<uint32_t> peerSyn, peerNext;
         std::optional<uint32_t> clientFinEnd, peerFinEnd;
         bool established = false;
-        bool clientFinAcknowledged = false, peerFinAcknowledged = false;
-        bool clientFinAfterPeerFin = false;
+        bool clientFinAcknowledged = false;
+        bool peerFinInjected = false, peerFinObservedByClient = false;
+        std::optional<bool> clientFinAfterPeerFin;
         bool SameInterface(const PacketContext& address) const;
     };
     struct Flow {

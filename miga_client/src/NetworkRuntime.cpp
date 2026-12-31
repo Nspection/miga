@@ -784,14 +784,14 @@ void NetworkRuntime::Impl::SendSyntheticDirectTcp(const uint8_t* bytes, size_t s
     const AsyncTunnelSender::Timing* timing) {
     auto tuple = address.Outbound ? view.tuple : view.IncomingTuple();
     tuple.remoteIp = fake;
-    std::optional<FlowTable::FinAcknowledgment> ack;
-    const auto send = flows.PrepareSyntheticDirectSend(tuple, view, address, deferredGeneration, ack);
-    // The reinjection sender completes on the network thread, including inline sends.
-    // Its callbacks do not replace flows, and only FIN acknowledgments need a callback here.
-    const bool submitted = ack ? packetIo.ReinjectObserved(bytes, size, &address, 1,
-        [this, ack = *ack](bool success) { if (success) flows.ConfirmSyntheticDirectFinAck(ack); }, timing, true)
+    std::optional<FlowTable::SyntheticDirectDelivery> delivery;
+    const auto send = flows.PrepareSyntheticDirectSend(tuple, view, address, deferredGeneration, delivery);
+    // Reinjection callbacks run on the network thread and do not replace flows.
+    const bool submitted = delivery ? packetIo.ReinjectObserved(bytes, size, &address, 1,
+        [this, delivery = *delivery](bool success) { if (success) flows.ConfirmSyntheticDirectDelivery(delivery); }, timing, true)
         : packetIo.SendDirect(bytes, size, address, timing);
-    if (submitted) flows.ConfirmSyntheticDirectPacket(send, tuple, view, address, payload, deferredGeneration != 0, ack.has_value());
+    if (submitted) flows.ConfirmSyntheticDirectPacket(send, tuple, view, address, payload, deferredGeneration != 0,
+        delivery && delivery->acknowledgedEnd.has_value());
 }
 
 void NetworkRuntime::Impl::Maintenance() {
@@ -1968,7 +1968,9 @@ std::optional<FlowTable::PinnedDirect> NetworkRuntime::Impl::ValidateSyntheticDi
     const PacketContext& address, uint32_t fake, Clock::time_point now, const FlowTable::FinPayload& payload) {
     if (prepared || !config->dnsResolverEnabled || (packetIo.UsingWinpk() && !packetIo.winpk.ContextCurrent(address)))
         return std::nullopt;
-    if (!address.Outbound && view.tcp.flags == 4) packetIo.reinject.Reap();
+    // A FIN acknowledgment can complete while we process the current receive batch.
+    // Collect it before checking reset eligibility or allowing a FIN retry.
+    if ((view.tcp.flags & 1) || (!address.Outbound && view.tcp.flags == 4)) packetIo.reinject.Reap();
     auto pin = flows.SyntheticDirectPin(view, address, fake, routingEpoch, now, payload);
     if (!pin) return std::nullopt;
     const auto path = windowsRoutes.EquivalentSyntheticDirectPath(fake, pin->peer, true);

@@ -98,9 +98,15 @@
         constexpr uint16_t crossedClientFirst = 54518, crossedPeerFirst = 54519;
         constexpr uint16_t closingReset = 54520, timeWaitReset = 54521, replacedReset = 54522;
         constexpr uint16_t pendingClientFin = 54523, pendingPeerFin = 54524, pendingReplacedFin = 54525;
+        constexpr uint16_t closingPendingAck = 54526, closingFailedAck = 54527;
+        constexpr uint16_t finWaitPending = 54528, finWaitFailed = 54529, finWaitSuccess = 54530;
+        constexpr uint16_t timeWaitBeforeClientAck = 54531, timeWaitAfterClientAck = 54532;
+        constexpr uint16_t closingWithoutObservedAck = 54533;
         for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
             foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst, closingReset, timeWaitReset,
-            replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin}) {
+            replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin, closingPendingAck, closingFailedAck,
+            finWaitPending, finWaitFailed, finWaitSuccess, timeWaitBeforeClientAck, timeWaitAfterClientAck,
+            closingWithoutObservedAck}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -291,11 +297,14 @@
                 return PendingSend(handle, bytes, length, sent, flags, addresses, addressLength, operation);
             return record;
         }, SendResult, CancelSend});
-        const auto finishAck = [&](bool success) {
+        const auto signalSend = [&](bool success) {
             Check(pendingSends.size() == 1, "expected one pending FIN acknowledgment");
             const auto pending = pendingSends.begin();
             pending->second.cancelled = !success;
-            SetEvent(pending->first->hEvent);
+            Check(SetEvent(pending->first->hEvent), "test send completion event was not signaled");
+        };
+        const auto finishAck = [&](bool success) {
+            signalSend(success);
             runtime->packetIo.reinject.Reap();
             Check(pendingSends.empty(), "FIN acknowledgment completion was not reaped");
         };
@@ -343,11 +352,64 @@
                 ack.address.Timestamp = 280;
                 deferNextSend = true;
                 capture("r5-fin-ack-resubmitted", ack, firstAddress);
-                finishAck(true);
+                signalSend(true);
                 firstFin.address.Timestamp = 290;
                 capture(clientSentFirst ? "r5-client-first-fin-rejected-after-ack-success" :
                     "r5-peer-first-fin-rejected-after-ack-success", firstFin, 0);
+                runtime->packetIo.reinject.Reap();
+                Check(pendingSends.empty(), "first FIN acknowledgment completion was not reaped");
             }
+        }
+
+        for (const auto port : {closingPendingAck, closingFailedAck, closingWithoutObservedAck,
+            timeWaitBeforeClientAck, timeWaitAfterClientAck}) {
+            capture("r6-closing-client-fin-translated", tcp(true, port, fake, 0x11, 230, 124, 3001), peer);
+            capture("r6-closing-peer-fin-translated", tcp(false, port, peer, 0x11, 240, 3001, 124), fake);
+            if (port == closingWithoutObservedAck) {
+                capture("r6-injected-fin-rejects-pre-fin-reset", tcp(false, port, peer, 0x04, 245, 3001, 0), 0);
+                capture("r6-wrong-client-ack-sequence-rejected", tcp(true, port, fake, 0x10, 246, 124, 3002), 0);
+                capture("r6-unobserved-fin-rejects-post-fin-reset", tcp(false, port, peer, 0x04, 247, 3002, 0), 0);
+                continue;
+            }
+            const auto peerAck = tcp(false, port, peer, 0x10, 250, 3002, 125);
+            const auto clientAck = tcp(true, port, fake, 0x10, 251, 125, 3002);
+            if (port == timeWaitBeforeClientAck)
+                capture("r6-time-wait-peer-ack-first", peerAck, fake);
+            deferNextSend = true;
+            capture("r6-closing-client-ack-submitted", clientAck, peer);
+            Check(pendingSends.size() == 1, "expected pending client acknowledgment");
+            if (port == closingFailedAck || port == timeWaitBeforeClientAck) finishAck(false);
+            if (port == timeWaitAfterClientAck) {
+                auto laterAck = peerAck;
+                laterAck.address.Timestamp = 252;
+                capture("r6-time-wait-peer-ack-second", laterAck, fake);
+            }
+            capture("r6-closing-stale-reset-rejected", tcp(false, port, peer, 0x04, 260, 3001, 0), 0);
+            capture("r6-closing-advanced-reset-rejected", tcp(false, port, peer, 0x04, 261, 3003, 0), 0);
+            capture("r6-closing-foreign-interface-reset-rejected", tcp(false, port, peer, 0x04, 262, 3002, 0, 8), 0);
+            const bool closing = port == closingPendingAck || port == closingFailedAck;
+            capture(port == closingPendingAck ? "r6-closing-reset-during-client-ack" :
+                port == closingFailedAck ? "r6-closing-reset-after-client-ack-failure" : "r6-time-wait-exact-reset-rejected",
+                tcp(false, port, peer, 0x04, 270, 3002, 0), closing ? fake : 0);
+            if (port == closingPendingAck || port == timeWaitAfterClientAck) finishAck(true);
+            if (port == timeWaitAfterClientAck)
+                capture("r6-time-wait-after-client-ack-success", tcp(false, port, peer, 0x04, 271, 3002, 0), 0);
+        }
+
+        for (const auto port : {finWaitPending, finWaitFailed, finWaitSuccess}) {
+            capture("r6-fin-wait-client-fin-translated", tcp(true, port, fake, 0x11, 230, 124, 3001), peer);
+            deferNextSend = true;
+            capture("r6-fin-wait-peer-fin-ack-submitted", tcp(false, port, peer, 0x11, 240, 3001, 125), fake);
+            Check(pendingSends.size() == 1, "expected pending peer FIN+ACK");
+            if (port == finWaitFailed) finishAck(false);
+            if (port == finWaitSuccess) signalSend(true);
+            capture("r6-fin-wait-post-fin-reset-rejected", tcp(false, port, peer, 0x04, 250, 3002, 0), 0);
+            capture("r6-fin-wait-wrong-interface-reset-rejected", tcp(false, port, peer, 0x04, 251, 3001, 0, 8), 0);
+            capture(port == finWaitPending ? "r6-fin-wait-reset-during-peer-fin-ack" :
+                port == finWaitFailed ? "r6-fin-wait-reset-after-peer-fin-ack-failure" : "r6-reset-rejected-after-peer-fin-ack-success",
+                tcp(false, port, peer, 0x04, 260, 3001, 0), port == finWaitSuccess ? 0 : fake);
+            if (port == finWaitPending) finishAck(false);
+            if (port == finWaitSuccess) Check(pendingSends.empty(), "peer FIN+ACK completion was not reaped");
         }
 
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);

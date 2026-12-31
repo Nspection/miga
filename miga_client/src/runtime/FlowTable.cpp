@@ -55,7 +55,7 @@ void FlowTable::TrackSyntheticDirectSyn(const PacketView& packet, const PacketCo
 
 FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const SocketTuple& tuple,
     const PacketView& packet, const PacketContext& address, uint64_t deferredGeneration,
-    std::optional<FinAcknowledgment>& ack) {
+    std::optional<SyntheticDirectDelivery>& delivery) {
     SyntheticDirectSend send;
     const auto& tcp = packet.tcp;
     const bool incoming = !address.Outbound;
@@ -69,36 +69,47 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
         (incoming && flow.route.translatedIp != packet.tuple.localIp) ||
         (deferredGeneration && deferredGeneration != flow.id)) return send;
     send.flow = &flow;
-    if ((tcp.flags & 0x16) != 0x10) return send;
-    const auto& proof = *flow.syntheticDirect;
+    auto& proof = *flow.syntheticDirect;
+    if (!proof.established || flow.reset || !proof.SameInterface(address)) return send;
+
     const auto& otherEnd = incoming ? proof.clientFinEnd : proof.peerFinEnd;
-    if (!proof.established || !otherEnd || tcp.acknowledgment != *otherEnd || flow.reset ||
-        !proof.SameInterface(address)) return send;
+    const bool acknowledges = (tcp.flags & 0x16) == 0x10 && otherEnd && tcp.acknowledgment == *otherEnd;
+    const bool fin = (tcp.flags & 1) != 0;
+    if (!incoming) {
+        // The captured local ACK proves receipt even if forwarding it fails.
+        if (acknowledges) {
+            proof.peerFinObservedByClient = true;
+            if (tcp.acknowledgment - *proof.peerNext < 0x80000000u) proof.peerNext = tcp.acknowledgment;
+        }
+        if (fin && !proof.clientFinAfterPeerFin.has_value())
+            proof.clientFinAfterPeerFin = proof.peerFinObservedByClient;
+    }
+    if (!acknowledges && !(incoming && fin)) return send;
     const auto& sentEnd = incoming ? proof.peerFinEnd : proof.clientFinEnd;
     const bool finalAck = sentEnd && (tcp.flags & 0x3f) == 0x10 && !tcp.payloadLength && tcp.sequence == *sentEnd;
-    ack.emplace(FinAcknowledgment{key, flow.id, *otherEnd, incoming, finalAck});
+    const auto finEnd = incoming && fin ? std::optional{tcp.sequence + tcp.payloadLength + 1u} : std::nullopt;
+    delivery.emplace(SyntheticDirectDelivery{key, flow.id, acknowledges ? otherEnd : std::nullopt, finEnd, incoming, finalAck});
     return send;
 }
 
-void FlowTable::ConfirmSyntheticDirectFinAck(const FinAcknowledgment& ack) {
-    const auto found = flows_.find(ack.key);
+void FlowTable::ConfirmSyntheticDirectDelivery(const SyntheticDirectDelivery& delivery) {
+    const auto found = flows_.find(delivery.key);
     if (found == flows_.end()) return;
     auto& flow = found->second;
-    if (flow.id != ack.generation || !flow.syntheticDirect || flow.reset || flow.recheck || flow.policyRejected) return;
+    if (flow.id != delivery.generation || !flow.syntheticDirect || flow.reset || flow.recheck || flow.policyRejected) return;
     auto& proof = *flow.syntheticDirect;
-    const auto& acknowledgedEnd = ack.incoming ? proof.clientFinEnd : proof.peerFinEnd;
-    if (!proof.established || acknowledgedEnd != ack.sequenceEnd) return;
-    if (ack.incoming) proof.clientFinAcknowledged = true;
-    else {
-        proof.peerFinAcknowledged = true;
-        if (ack.sequenceEnd - *proof.peerNext < 0x80000000u) proof.peerNext = ack.sequenceEnd;
-    }
+    if (!proof.established) return;
+    if (delivery.incomingFinEnd && (!proof.peerFinEnd || proof.peerFinEnd == delivery.incomingFinEnd))
+        proof.peerFinInjected = true;
+    const auto& acknowledgedEnd = delivery.incoming ? proof.clientFinEnd : proof.peerFinEnd;
+    if (!delivery.acknowledgedEnd || acknowledgedEnd != delivery.acknowledgedEnd) return;
+    if (delivery.incoming) proof.clientFinAcknowledged = true;
     const auto firstFin = unacknowledgedFirstFins_.find(flow.id);
-    if (firstFin != unacknowledgedFirstFins_.end() && firstFin->second.incoming != ack.incoming)
+    if (firstFin != unacknowledgedFirstFins_.end() && firstFin->second.incoming != delivery.incoming)
         unacknowledgedFirstFins_.erase(firstFin);
-    if (ack.finalAck) {
+    if (delivery.finalAck) {
         const auto fin = secondFins_.find(flow.id);
-        if (fin != secondFins_.end() && fin->second.incoming != ack.incoming) fin->second.payloadAcknowledged = true;
+        if (fin != secondFins_.end() && fin->second.incoming != delivery.incoming) fin->second.payloadAcknowledged = true;
     }
 }
 
@@ -117,13 +128,10 @@ void FlowTable::ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const Soc
         auto& finEnd = incoming ? proof.peerFinEnd : proof.clientFinEnd;
         const auto& otherEnd = incoming ? proof.clientFinEnd : proof.peerFinEnd;
         const bool acknowledges = (flags & 0x16) == 0x10;
-        // Only confirmed client ACKs advance the receive sequence used for a bare peer reset.
+        // ACKs of the peer FIN are observed separately before forwarding.
         if (!incoming && acknowledges && !observesFinAck && packet.tcp.acknowledgment - *proof.peerNext < 0x80000000u)
             proof.peerNext = packet.tcp.acknowledgment;
         if ((flags & 1) && !finEnd) {
-            if (!incoming && otherEnd)
-                proof.clientFinAfterPeerFin = proof.peerFinAcknowledged ||
-                    (acknowledges && packet.tcp.acknowledgment == *otherEnd);
             finEnd = packet.tcp.sequence + packet.tcp.payloadLength + 1u;
             Fin fin{packet.tcp, {}, incoming};
             if (!packet.tcp.payloadLength || (payload.bytes.size() == packet.tcp.payloadLength &&
@@ -199,9 +207,12 @@ std::optional<FlowTable::PinnedDirect> FlowTable::SyntheticDirectPin(const Packe
         // The first FIN can only be retried until its ACK has crossed this path.
         if (!sent || !received) return std::nullopt;
         if (barePeerReset) {
-            // The local socket is in CLOSING only while its FIN is still unacknowledged.
-            if (proof.clientFinAfterPeerFin || proof.clientFinAcknowledged || !proof.peerFinAcknowledged ||
-                packet.tcp.sequence != *sent) return std::nullopt;
+            if (proof.clientFinAfterPeerFin.value_or(false) || proof.clientFinAcknowledged) return std::nullopt;
+            // A captured ACK proves CLOSING. Once the FIN was injected, require
+            // that proof before admitting a reset at the peer's post-FIN sequence.
+            // A pending or failed FIN leaves FIN_WAIT_1 at the last observed RCV.NXT.
+            if (proof.peerFinObservedByClient ? packet.tcp.sequence != *sent : proof.peerFinInjected)
+                return std::nullopt;
         } else if (packet.tcp.flags & 1) {
             const auto second = secondFins_.find(flow.id);
             if (second != secondFins_.end() && second->second.incoming != address.Outbound) {
