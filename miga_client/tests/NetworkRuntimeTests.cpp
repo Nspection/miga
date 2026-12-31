@@ -681,6 +681,7 @@ struct TunnelRouteCacheTestAccess {
         row.DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
         row.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr = htonl(destination);
         row.DestinationPrefix.PrefixLength = prefix;
+        if (type == MibParameterNotification) row.Metric = 123;
         TunnelRouteCache::RouteChanged(&routes, &row, type);
     }
     static void NotifyIpv4HostRoute(TunnelRouteCache& routes, uint32_t index, uint32_t destination,

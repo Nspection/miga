@@ -21,12 +21,28 @@
             bool unknownNetwork = false;
             bool dnsChanged = false;
             bool beforeDispatch = false;
+            MIB_NOTIFICATION_TYPE notification = MibAddInstance;
+            uint8_t prefixLength = 32;
         };
         size_t failures = 0;
         for (const auto& scenario : {
             Scenario{"no-notification", 0, 0},
             Scenario{"unrelated-same-interface", dnsInterface, unrelatedRoute},
             Scenario{"unrelated-other-interface", 8, unrelatedRoute},
+            Scenario{.name = "unrelated-host-metric", .notifiedInterface = 8, .prefix = unrelatedRoute,
+                .notification = MibParameterNotification},
+            Scenario{.name = "source-host-metric", .notifiedInterface = 8, .prefix = localIp,
+                .notification = MibParameterNotification},
+            Scenario{.name = "upstream-host-metric", .notifiedInterface = 8, .prefix = upstream,
+                .notification = MibParameterNotification},
+            Scenario{.name = "peer-host-metric", .notifiedInterface = 8, .prefix = peer,
+                .notification = MibParameterNotification},
+            Scenario{.name = "default-route-metric", .notifiedInterface = 8, .prefix = 0,
+                .notification = MibParameterNotification, .prefixLength = 0},
+            Scenario{.name = "invalid-prefix-metric", .notifiedInterface = 8, .prefix = unrelatedRoute,
+                .notification = MibParameterNotification, .prefixLength = 33},
+            Scenario{.name = "unknown-route-notification", .notifiedInterface = 8, .prefix = unrelatedRoute,
+                .notification = MibInitialNotification},
             Scenario{"fake-32-after-answer", dnsInterface, firstFake},
             Scenario{"fake-32-before-answer", dnsInterface, firstFake, true},
             Scenario{"unknown-table-after-answer", dnsInterface, unrelatedRoute, false, false},
@@ -99,7 +115,8 @@
                 if (!scenario.notifiedInterface) return;
                 const auto revision = routes.Revision();
                 if (scenario.unknownNetwork) TunnelRouteCacheTestAccess::NotifyUnknownNetwork(routes);
-                else TunnelRouteCacheTestAccess::NotifyIpv4HostRoute(routes, scenario.notifiedInterface, scenario.prefix);
+                else TunnelRouteCacheTestAccess::NotifyIpv4Route(routes, scenario.notifiedInterface, scenario.prefix,
+                    scenario.prefixLength, scenario.notification);
                 // Feed the route-table result after the real callback invalidates its cached revision.
                 std::vector<std::pair<uint32_t, uint32_t>> covered;
                 if (scenario.prefix == firstFake) covered.emplace_back(firstFake, firstFake);
@@ -108,8 +125,9 @@
                 if (scenario.dnsChanged)
                     TunnelRouteCacheTestAccess::ChangeConfiguredDns(routes, dnsInterface, replacementUpstream);
                 const auto coverage = routes.FakeIpRoute(firstFake);
-                fprintf(stderr, "MIGA-61 %s route if=%u prefix=%08x/32 revision=%llu->%llu coverage=%d\n",
+                fprintf(stderr, "MIGA-61 %s route if=%u prefix=%08x/%u revision=%llu->%llu coverage=%d\n",
                     scenario.name, unsigned(scenario.notifiedInterface), unsigned(scenario.prefix),
+                    unsigned(scenario.prefixLength),
                     static_cast<unsigned long long>(revision), static_cast<unsigned long long>(routes.Revision()),
                     coverage.has_value() ? int(*coverage) : -1);
                 check("route-callback", routes.Revision() > revision &&
@@ -203,7 +221,9 @@
                 check("positive-ttl-before-event", expiry && *expiry > Clock::now());
                 notify();
                 const bool available = scenario.prefix != firstFake && scenario.tableKnown;
-                const bool bound = available && !scenario.unknownNetwork && !scenario.dnsChanged &&
+                const bool globalNotification = scenario.unknownNetwork || scenario.prefixLength != 32 ||
+                    scenario.notification == MibInitialNotification;
+                const bool bound = available && !globalNotification && !scenario.dnsChanged &&
                     scenario.prefix != upstream && scenario.prefix != localIp;
                 if (scenario.prefix == peer) {
                     refreshConnection(54103, peer + 1, "real-peer-route-forces-dns-refresh-before-syn");

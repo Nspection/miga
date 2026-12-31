@@ -532,10 +532,13 @@ bool TunnelRouteCache::Changes::RouteChanged(uint32_t address, Prefixes prefixes
 
 VOID CALLBACK TunnelRouteCache::RouteChanged(PVOID context, PMIB_IPFORWARD_ROW2 row, MIB_NOTIFICATION_TYPE type) {
     auto& routes = *static_cast<TunnelRouteCache*>(context);
-    // Only adds and deletes with a complete IPv4 prefix identify the affected destinations.
+    // A parameter change on a known IPv4 host route affects only that destination.
+    // Keep broader or incomplete parameter notifications conservative.
     if (row && row->InterfaceIndex && row->DestinationPrefix.Prefix.si_family == AF_INET &&
         row->DestinationPrefix.PrefixLength > 0 && row->DestinationPrefix.PrefixLength <= 32 &&
-        (type == MibAddInstance || type == MibDeleteInstance)) {
+        (type == MibAddInstance || type == MibDeleteInstance ||
+            (type == MibParameterNotification && row->DestinationPrefix.PrefixLength == 32 &&
+                row->DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr))) {
         const auto mask = ~uint32_t{0} << (32 - row->DestinationPrefix.PrefixLength);
         const auto network = ntohl(row->DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr) & mask;
         routes.Changed(row->InterfaceIndex, network, mask);
