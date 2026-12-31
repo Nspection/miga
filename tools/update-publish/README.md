@@ -86,6 +86,14 @@ MSI/APK referenced by each signed v2 manifest at its original path.
 
 ## GitHub release assets for miga-mirror
 
+GitHub export requires PowerShell 7 on Windows, Windows Installer and Android SDK
+build-tools (set `ANDROID_HOME` or `ANDROID_SDK_ROOT` for a custom SDK path).
+Build both APK variants even for Windows-only fixes. Set Android versionName to
+`<Release>-qa` for QA or `<Release>` for stable and increment versionCode.
+The publisher checks ProductVersion and the actual APK identity against the
+release and manifest. For prebuilt portal assets use matching names
+`MIGA-<Release>-full.msi` and `MIGA-<Release>-full.apk` (or both `-light`).
+
 Add `-GitHubReleaseDir D:\temp\miga-1.3.40-assets` to a normal
 `publish-v2.ps1` invocation. Choose a new directory outside the served root.
 The script reports its path as `github_release_dir` and makes no network calls.

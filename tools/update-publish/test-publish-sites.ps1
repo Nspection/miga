@@ -19,7 +19,23 @@ try {
     $template.android.version_code = 35
     $template.android.signer_sha256 = 'a' * 64
     $template | ConvertTo-Json -Depth 8 | Set-Content "$root/template.json"
-    $summary = & "$PSScriptRoot/publish-v2.ps1" -Cli $Cli -KeyFile $key -KeyId test-sites `
+    . "$PSScriptRoot/release-version.ps1"
+    Assert-MigaReleaseVersion '1.4.2' qa $template.android
+    Assert-MigaSiteNames '1.4.2' 'MIGA-1.4.2-full.msi' 'MIGA-1.4.2-full.apk'
+    try {
+        Assert-MigaReleaseVersion '1.4.3' qa $template.android
+        throw 'Accepted stale Android version'
+    } catch { if ($_.Exception.Message -notlike 'Expected Android*') { throw } }
+    foreach ($bad in 'MIGA-1.4.1-full.apk','MIGA-1.4.2-light.apk') {
+        try {
+            Assert-MigaSiteNames '1.4.2' 'MIGA-1.4.2-full.msi' $bad
+            throw 'Accepted mixed site installers'
+        } catch { if ($_.Exception.Message -notlike 'Expected matching*') { throw } }
+    }
+    # The mirror tests below use text fixtures instead of native installers.
+    Copy-Item "$PSScriptRoot/publish-v2.ps1","$PSScriptRoot/release-version.ps1","$PSScriptRoot/site-bundle.ps1" -Destination $root
+    Add-Content "$root/release-version.ps1" 'function Assert-MigaPackageVersions {}'
+    $summary = & "$root/publish-v2.ps1" -Cli $Cli -KeyFile $key -KeyId test-sites `
         -PayloadTemplate "$root/template.json" -Sequence 42 -OutDir "$root/out" -Release 1.4.2 `
         -WindowsPackage $msi -AndroidPackage $apk -SiteOrigin https://example.org `
         -GitHubReleaseDir $dir -FullPortalOrigins @() -IssuerOrigin "" | ConvertFrom-Json
@@ -38,7 +54,7 @@ try {
             -PayloadTemplate "$root/template.json" -Sequence 43 -OutDir "$root/bad" -Release 1.4.3
         throw 'Accepted an incomplete pair'
     } catch { if ($_.Exception.Message -notlike 'Site publication requires*') { throw } }
-    Copy-Item "$PSScriptRoot/publish-v2.ps1","$PSScriptRoot/publish-sites.ps1","$PSScriptRoot/site-bundle.ps1" -Destination $root
+    Copy-Item "$PSScriptRoot/publish-sites.ps1" -Destination $root
     Set-Content "$root/personalize-msi.ps1" @'
 param($Msi,$OutFile,$UpdateSource,[switch]$FullPortal,$CertificateThumbprint)
 Set-Content $OutFile "$UpdateSource $FullPortal MSI"
@@ -61,6 +77,24 @@ $digest = if ($ApkSigner) { 'b' * 64 } else { 'a' * 64 }
         Cli=$Cli; KeyFile=$key; KeyId='test-sites'; PayloadTemplate="$root/template.json"
         Sequence=42; OutDir="$root/batch"; Release='1.4.2'; WindowsPackage=$msi; AndroidPackage=$apk
         SiteOrigin='https://example.org'; GitHubReleaseDir=$dir; NoSiteBundle=$true
+    }
+    foreach ($bad in @(
+        @{ Release='1.4.3' },
+        @{ AndroidPackage='MIGA-1.4.1-qa.apk' },
+        @{ PrimaryMsi='MIGA-1.4.2-full.msi'; PrimaryApk='MIGA-1.4.1-full.apk'; NoSiteBundle=$false }
+    )) {
+        $invalid = $batch.Clone()
+        foreach ($entry in $bad.GetEnumerator()) { $invalid[$entry.Key] = $entry.Value }
+        $invalid.FullPortalOrigins = @()
+        try {
+            & "$root/publish-v2.ps1" @invalid
+            throw 'Published mixed release'
+        } catch {
+            if ($_.Exception.Message -notmatch '^(Expected Android|Package name|Expected matching)') { throw }
+        }
+        if ((Test-Path $dir) -or (Test-Path "$root/batch/update/qa/v2/manifest.json")) {
+            throw 'Mixed versions reached signing or export'
+        }
     }
     $auto = $batch.Clone()
     $auto.GitHubReleaseDir = "$root/auto"

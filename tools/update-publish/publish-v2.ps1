@@ -105,6 +105,17 @@ function Copy-Shared([string]$Path, [string]$Extension) {
     }
 }
 
+. "$PSScriptRoot/release-version.ps1"
+if ($GitHubReleaseDir) {
+    Assert-MigaReleaseVersion $Release $Channel $payload.android
+    foreach ($package in $WindowsPackage, $AndroidPackage) {
+        $name = [IO.Path]::GetFileName($package)
+        if ($name -match '^MIGA-([0-9]+(?:[.][0-9]+){2,3})(?:-|[.](?:msi|apk)$)' -and $Matches[1] -cne $Release) {
+            throw "Package name $name does not match release $Release"
+        }
+    }
+    if ($PrimaryMsi) { Assert-MigaSiteNames $Release $PrimaryMsi $PrimaryApk }
+}
 $shared = @()
 if (!$WindowsPackage -and !$AndroidPackage) { throw 'Supply at least one shared package' }
 if ($MspPackage -and !$WindowsPackage) { throw '-MspPackage requires -WindowsPackage' }
@@ -134,6 +145,10 @@ $payload.android.path = $androidShared.path
 $payload.android.size = $androidShared.size
 $payload.android.sha256 = $androidShared.sha256
 $payload.android.version_name = if ($payload.android.version_name) { $payload.android.version_name } else { "$Release-qa" }
+
+if ($GitHubReleaseDir) {
+    Assert-MigaPackageVersions (Join-Path $releases $windowsShared.name) (Join-Path $releases $androidShared.name) $Release $payload.android
+}
 
 # The invariant "v2 sequence is strictly newer than the last v1 sequence" (D2/W-19) is a
 # release-process check: the caller passes the next sequence and v1/v2 share the counter.
@@ -205,6 +220,9 @@ if (!$NoSiteBundle) {
             platform = 'android'; name = (Split-Path -Leaf $target)
             size = Get-Size $target; sha256 = Get-Sha256 $target
         }
+    }
+    if ($PrimaryMsi -and $GitHubReleaseDir) {
+        Assert-MigaPackageVersions (Join-Path $siteDir $installers[0].name) (Join-Path $siteDir $installers[1].name) $Release $payload.android
     }
     if (!$PrimaryMsi) {
         # Preserve the legacy signed output in pull mode. Reuse the two shared files in place.

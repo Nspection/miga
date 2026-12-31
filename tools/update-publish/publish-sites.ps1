@@ -16,6 +16,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. "$PSScriptRoot/release-version.ps1"
 . (Join-Path $PSScriptRoot 'site-bundle.ps1')
 $dir = (Resolve-Path -LiteralPath $GitHubReleaseDir).Path
 $manifest = Join-Path $dir 'manifest.json'
@@ -42,7 +43,7 @@ try {
         !$payload.android.path.StartsWith("/update/releases/$release/", [StringComparison]::Ordinal)) {
         throw 'Inconsistent release versions'
     }
-    if ($payload.android.version_name -cnotmatch '^[A-Za-z0-9._+-]+$') { throw 'Unsafe Gradle version name' }
+    Assert-MigaReleaseVersion $release $payload.channel $payload.android
     if ($payload.channel -eq 'stable' -and !$ServerAssets) { throw 'Stable requires reviewed server assets' }
     $msiInput = Join-Path $work 'source.msi'
     Copy-Item -LiteralPath $Msi -Destination $msiInput
@@ -72,6 +73,7 @@ try {
         if (($android.signer_certificate -split ': ')[-1] -ne $payload.android.signer_sha256) {
             throw 'APK signer does not match shared manifest'
         }
+        Assert-MigaPackageVersions $msiPath $apkPath $release $payload.android
         $installers = foreach ($platform in 'windows', 'android') {
             $result, $path = if ($platform -eq 'windows') { $windows, $msiPath } else { $android, $apkPath }
             $file = Get-Item -LiteralPath $path
