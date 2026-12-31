@@ -566,6 +566,10 @@
                 capture("r10-changed-client-fin-before-peer-fin-rejected", changed, 0);
                 capture("r10-client-fin-with-changed-ack-before-peer-fin-rejected",
                     tcp(true, port, fake, 0x11, 244, 137, 3011, 3), 0);
+                capture("r10-client-fin-with-shorter-payload-rejected",
+                    tcp(true, port, fake, 0x11, 245, 137, 3012, 2), 0);
+                capture("r10-client-fin-with-longer-payload-rejected",
+                    tcp(true, port, fake, 0x11, 246, 137, 3012, 4), 0);
                 capture("r10-exact-client-fin-before-peer-fin", clientFin, peer);
                 capture("r10-client-data-retry-before-peer-fin",
                     tcp(true, port, fake, 0x18, 245, 124, 3001, 13), peer);
@@ -589,17 +593,25 @@
             auto changedPeerFin = tcp(false, port, peer, 0x11, 252, 3012, clientFirst ? 141 : 137, 8);
             (*changedPeerFin.bytes)[40] ^= 1;
             capture("r10-peer-fin-with-changed-data-before-local-ack-rejected", changedPeerFin, 0);
+            capture("r10-peer-fin-with-shorter-payload-before-local-ack-rejected",
+                tcp(false, port, peer, 0x11, 253, 3012, clientFirst ? 141 : 137, 7), 0);
+            capture("r10-peer-fin-with-longer-payload-before-local-ack-rejected",
+                tcp(false, port, peer, 0x11, 254, 3012, clientFirst ? 141 : 137, 9), 0);
+            capture("r10-peer-fin-with-changed-length-and-ack-before-local-ack-rejected",
+                tcp(false, port, peer, 0x11, 255, 3012, clientFirst ? 140 : 136, 10), 0);
+            capture("r10-peer-fin-with-changed-length-and-flags-before-local-ack-rejected",
+                tcp(false, port, peer, 0x19, 256, 3012, clientFirst ? 141 : 137, 6), 0);
             capture("r10-exact-peer-fin-before-local-ack", peerFin, fake);
             capture("r10-local-ack-confirms-pinned-peer-fin",
-                tcp(true, port, fake, 0x10, 253, clientFirst ? 141 : 137, 3021), peer);
+                tcp(true, port, fake, 0x10, 257, clientFirst ? 141 : 137, 3021), peer);
             capture("r10-different-peer-fin-end-after-local-ack-rejected",
-                tcp(false, port, peer, 0x11, 254, 3021, clientFirst ? 141 : 137), 0);
+                tcp(false, port, peer, 0x11, 258, 3021, clientFirst ? 141 : 137), 0);
             if (!clientFirst) {
                 capture("r10-changed-peer-fin-after-local-ack-before-client-fin-rejected", changedPeerFin, 0);
                 capture("r10-exact-peer-fin-after-local-ack-before-client-fin", peerFin, fake);
                 capture("r10-client-fin-after-peer-fin-confirmation",
-                    tcp(true, port, fake, 0x11, 255, 137, 3021, 3), peer);
-                capture("r10-peer-final-ack", tcp(false, port, peer, 0x10, 256, 3021, 141), fake);
+                    tcp(true, port, fake, 0x11, 259, 137, 3021, 3), peer);
+                capture("r10-peer-final-ack", tcp(false, port, peer, 0x10, 260, 3021, 141), fake);
             }
         }
 

@@ -1,5 +1,7 @@
 #include "runtime/FlowTable.h"
 
+#include <algorithm>
+
 namespace miga::runtime {
 namespace {
 constexpr auto udpIdleTimeout = std::chrono::minutes(20);
@@ -306,8 +308,15 @@ std::optional<FlowTable::PinnedDirect> FlowTable::SyntheticDirectPin(const Packe
                 // the last receive position reported by the local stack.
                 if (const auto* candidate = pending->second.Find(end)) {
                     if (candidate->ambiguous || !candidate->fin.Matches(true, packet.tcp, payload)) return std::nullopt;
-                } else if (packet.tcp.sequence != *proof.peerNext ||
-                    pending->second.candidates.size() == PendingPeerFins::MaximumCandidates) return std::nullopt;
+                } else {
+                    const auto& candidates = pending->second.candidates;
+                    if (packet.tcp.sequence != *proof.peerNext ||
+                        candidates.size() == PendingPeerFins::MaximumCandidates) return std::nullopt;
+                    // A FIN already seen at this sequence cannot move to a new endpoint.
+                    if (std::any_of(candidates.begin(), candidates.end(), [&](const PendingPeerFin& candidate) {
+                        return candidate.fin.packet.sequence == packet.tcp.sequence;
+                    })) return std::nullopt;
+                }
             }
         }
     }
