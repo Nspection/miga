@@ -300,42 +300,51 @@ while ([DateTime]::UtcNow -lt $limit) {
         info.ArgumentList.Add(name);
         using var child = Process.Start(info) ?? throw new InvalidOperationException();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        child.EnableRaisingEvents = true;
-        child.Exited += (_, _) => { try { timeout.Cancel(); } catch (ObjectDisposedException) { } };
-        if (child.HasExited)
-        {
-            UpdateLog.Warn($"elevated helper exited immediately before pipe connection exit_code={child.ExitCode}");
-            return new ElevatedStartResult(false, ElevatedFailureReason.InvalidArgsOrNotAdmin, child.Id);
-        }
         var token = timeout.Token;
-        await pipe.WaitForConnectionAsync(token);
+        child.EnableRaisingEvents = true;
+        // Exit can interrupt connection, but an authenticated helper may exit
+        // immediately after writing its refusal. Let the pipe deliver that frame.
+        using (var connection = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            void OnChildExit(object? sender, EventArgs args)
+            {
+                try { connection.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+
+            child.Exited += OnChildExit;
+            try
+            {
+                if (child.HasExited)
+                {
+                    UpdateLog.Warn($"elevated helper exited immediately before pipe connection exit_code={child.ExitCode}");
+                    return new ElevatedStartResult(false, ElevatedFailureReason.InvalidArgsOrNotAdmin, child.Id);
+                }
+                await pipe.WaitForConnectionAsync(connection.Token);
+            }
+            finally { child.Exited -= OnChildExit; }
+        }
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid) || pid != child.Id)
         {
             UpdateLog.Warn($"elevated helper pipe peer mismatch expected_pid={child.Id}");
             return new ElevatedStartResult(false, ElevatedFailureReason.PipePeerMismatch, child.Id);
         }
-        foreach (var bytes in new[] { Encoding.UTF8.GetBytes(candidate.SourceOrigin), candidate.Envelope })
+        byte[] reply;
+        int read;
+        try
         {
-            await pipe.WriteAsync(BitConverter.GetBytes(bytes.Length), token);
-            await pipe.WriteAsync(bytes, token);
-        }
-        await using (var file = new FileStream(package.Path, FileMode.Open, FileAccess.Read, FileShare.Read,
-                         81920, true))
-        {
-            if (file.Length != candidate.Artifact.Size)
+            (reply, read) = await ExchangeStatusAsync(pipe, candidate.SourceOrigin, candidate.Envelope, async uploadToken =>
             {
-                UpdateLog.Warn("elevated helper aborted: local cached package size changed");
-                return new ElevatedStartResult(false, ElevatedFailureReason.PackageHashMismatch, child.Id);
-            }
-            await file.CopyToAsync(pipe, token);
+                await using var file = new FileStream(package.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+                if (file.Length != candidate.Artifact.Size)
+                    throw new InvalidDataException("Local cached package size changed.");
+                await file.CopyToAsync(pipe, uploadToken);
+            }, token);
         }
-        var reply = new byte[2];
-        var read = 0;
-        while (read < reply.Length)
+        catch (InvalidDataException)
         {
-            int chunk = await pipe.ReadAsync(reply.AsMemory(read), token);
-            if (chunk == 0) break;
-            read += chunk;
+            UpdateLog.Warn("elevated helper aborted: local cached package size changed");
+            return new ElevatedStartResult(false, ElevatedFailureReason.PackageHashMismatch, child.Id);
         }
         if (read == 0)
         {
@@ -386,6 +395,62 @@ while ([DateTime]::UtcNow -lt $limit) {
                 pipe.Dispose();
             }
         }
+    }
+
+    internal static async Task<(byte[] Reply, int Length)> ExchangeStatusAsync(Stream pipe,
+        string source, byte[] envelope, Func<CancellationToken, Task> sendPackage, CancellationToken token)
+    {
+        using var exchange = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var uploadCancellation = CancellationTokenSource.CreateLinkedTokenSource(exchange.Token);
+        // Refusal can arrive at any point in the upload, including while a
+        // large write is waiting for space in the pipe.
+        var status = ReadStatusAsync(pipe, exchange.Token);
+        var upload = WriteRequestAsync(pipe, source, envelope, sendPackage, uploadCancellation.Token);
+        try
+        {
+            if (await Task.WhenAny(status, upload) == status &&
+                (!status.IsCompletedSuccessfully || !IsSuccess(status.Result)))
+                uploadCancellation.Cancel();
+
+            try { await upload; }
+            catch (Exception error) when (error is IOException or OperationCanceledException && !token.IsCancellationRequested)
+            {
+                // A broken write may be observed before a refusal that is already
+                // in flight. Bound the wait in case the local package read failed.
+                var received = await status.WaitAsync(TimeSpan.FromSeconds(2), token);
+                if (!IsSuccess(received)) return received;
+                throw;
+            }
+            return await status;
+        }
+        finally { exchange.Cancel(); }
+
+        static bool IsSuccess((byte[] Reply, int Length) result) =>
+            result.Length != 0 && result.Reply[0] == 1;
+    }
+
+    private static async Task WriteRequestAsync(Stream pipe, string source, byte[] envelope,
+        Func<CancellationToken, Task> sendPackage, CancellationToken token)
+    {
+        foreach (var bytes in new[] { Encoding.UTF8.GetBytes(source), envelope })
+        {
+            await pipe.WriteAsync(BitConverter.GetBytes(bytes.Length), token);
+            await pipe.WriteAsync(bytes, token);
+        }
+        await sendPackage(token);
+    }
+
+    private static async Task<(byte[] Reply, int Length)> ReadStatusAsync(Stream pipe, CancellationToken token)
+    {
+        var reply = new byte[2];
+        var read = 0;
+        while (read < reply.Length)
+        {
+            int chunk = await pipe.ReadAsync(reply.AsMemory(read), token);
+            if (chunk == 0) break;
+            read += chunk;
+        }
+        return (reply, read);
     }
 
     private static async Task<byte[]> ReadBlock(Stream pipe, int limit, CancellationToken token)
@@ -620,7 +685,7 @@ while ([DateTime]::UtcNow -lt $limit) {
         }
     }
 
-    private static async Task SendStatusAsync(NamedPipeClientStream pipe, bool ok, ElevatedFailureReason reason)
+    internal static async Task SendStatusAsync(NamedPipeClientStream pipe, bool ok, ElevatedFailureReason reason)
     {
         if (!pipe.IsConnected) return;
         try

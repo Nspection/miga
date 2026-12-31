@@ -63,7 +63,12 @@ if (args is ["--installer-handshake-only"])
 }
 if (args is ["--installer-guard-only"])
 {
-    MIGA_Agent.Tests.UpdaterTests.RunInstallerGuardTests();
+    await MIGA_Agent.Tests.UpdaterTests.RunInstallerGuardTestsAsync();
+    return;
+}
+if (args is ["--installer-guard-pipe-peer", var pipeName, var updatesRoot, var scenario])
+{
+    await MIGA_Agent.Tests.UpdaterTests.RunInstallerGuardPipePeerAsync(pipeName, updatesRoot, scenario);
     return;
 }
 if (args is ["--elevated-watcher-only"])

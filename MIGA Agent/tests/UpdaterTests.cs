@@ -3702,11 +3702,144 @@ internal static partial class UpdaterTests
         Console.WriteLine("MIGA-63 installer handshake passed");
     }
 
-    public static void RunInstallerGuardTests()
+    private const int GuardPipePackageSize = 8 * 1024 * 1024;
+
+    public static async Task RunInstallerGuardTestsAsync()
     {
         using var fixture = new Fixture();
         CheckInstallerGuard(fixture);
         Console.WriteLine("MIGA-63 R11 installer guard passed");
+        await CheckInstallerGuardPipeAsync(fixture);
+        Console.WriteLine("MIGA-63 R11 IPC elevated installer guard pipe passed");
+    }
+
+    private static async Task CheckInstallerGuardPipeAsync(Fixture fixture)
+    {
+        var options = fixture.Options(fixture.NewRoot());
+        var guard = Path.Combine(Path.GetDirectoryName(UpdateMarkerStore.PathFor(options))!, "installer-launch.guard");
+        Directory.CreateDirectory(Path.GetDirectoryName(guard)!);
+        var failures = new List<string>();
+        var packageBytes = new byte[GuardPipePackageSize];
+        Array.Fill(packageBytes, (byte)0x5a);
+        var packagePath = Path.Combine(options.UpdatesRoot, "test-package.bin");
+        File.WriteAllBytes(packagePath, packageBytes);
+
+        async Task CheckAsync(string scenario, ElevatedFailureReason expected)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var name = "MIGA.GuardTest." + Guid.NewGuid().ToString("N");
+            using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096);
+            var command = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+            if (Path.GetFileNameWithoutExtension(command.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                command.ArgumentList.Add(typeof(UpdaterTests).Assembly.Location);
+            foreach (var argument in new[] { "--installer-guard-pipe-peer", name, options.UpdatesRoot, scenario })
+                command.ArgumentList.Add(argument);
+            using var child = Process.Start(command) ?? throw new InvalidOperationException("Could not start the pipe peer.");
+            var completedBytes = 0;
+
+            async Task SendPackageAsync(CancellationToken token)
+            {
+                await using var package = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+                var buffer = new byte[81920];
+                int count;
+                while ((count = await package.ReadAsync(buffer, token)) != 0)
+                {
+                    await server.WriteAsync(buffer.AsMemory(0, count), token);
+                    completedBytes += count;
+                }
+            }
+
+            try
+            {
+                await server.WaitForConnectionAsync(timeout.Token);
+                var (reply, length) = await ElevatedUpdate.ExchangeStatusAsync(server, "https://example.test",
+                    new byte[] { 0x7b, 0x7d }, SendPackageAsync, timeout.Token);
+                if (scenario == "disconnect")
+                    fixture.Equal(0, length, "disconnected peer cannot supply a status frame");
+                else
+                {
+                    fixture.Equal(2, length, scenario + " status length");
+                    fixture.Equal(expected == ElevatedFailureReason.None ? (byte)1 : (byte)0, reply[0], scenario + " status type");
+                    fixture.Equal(expected, (ElevatedFailureReason)reply[1], scenario + " status reason");
+                }
+                if (expected == ElevatedFailureReason.None)
+                    fixture.Equal(GuardPipePackageSize, completedBytes, "success completed every package write");
+                else
+                    fixture.Equal(true, completedBytes < GuardPipePackageSize, scenario + " ended before full upload");
+                await child.WaitForExitAsync(timeout.Token);
+                fixture.Equal(0, child.ExitCode, scenario + " peer exit");
+                Console.WriteLine($"MIGA-63 R11 IPC {scenario}: {expected}, completed package writes {completedBytes}/{GuardPipePackageSize} bytes");
+            }
+            catch (IOException error) when (scenario == "disconnect" && error is not EndOfStreamException)
+            {
+                await child.WaitForExitAsync(timeout.Token);
+                fixture.Equal(0, child.ExitCode, "disconnect peer exit");
+                fixture.Equal(true, completedBytes < GuardPipePackageSize, "disconnect ended before full upload");
+                Console.WriteLine($"MIGA-63 R11 IPC disconnect: IOException, completed package writes {completedBytes}/{GuardPipePackageSize} bytes");
+            }
+            catch (Exception error)
+            {
+                failures.Add($"{scenario}: {error.GetType().Name}: {error.Message}");
+                Console.WriteLine($"MIGA-63 R11 IPC {failures[^1]}");
+            }
+            finally
+            {
+                if (!child.HasExited)
+                {
+                    child.Kill();
+                    child.WaitForExit(5000);
+                }
+            }
+        }
+
+        File.WriteAllText(guard, "idle\n");
+        using (File.Open(guard, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await CheckAsync("active", ElevatedFailureReason.PreviousInstallerRunning);
+        File.Delete(guard);
+        Directory.CreateDirectory(guard);
+        await CheckAsync("unavailable", ElevatedFailureReason.InstallerGuardUnavailable);
+        Directory.Delete(guard);
+        await CheckAsync("disconnect", ElevatedFailureReason.UnexpectedError);
+        await CheckAsync("success", ElevatedFailureReason.None);
+        if (failures.Count != 0) throw new Exception(string.Join(Environment.NewLine, failures));
+    }
+
+    internal static async Task RunInstallerGuardPipePeerAsync(string name, string updatesRoot, string scenario)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await pipe.ConnectAsync(5000, timeout.Token);
+        foreach (var expected in new[] { Encoding.UTF8.GetBytes("https://example.test"), new byte[] { 0x7b, 0x7d } })
+        {
+            var size = new byte[4];
+            await pipe.ReadExactlyAsync(size, timeout.Token);
+            if (BitConverter.ToInt32(size) != expected.Length) throw new InvalidDataException("Wrong metadata size.");
+            var bytes = new byte[expected.Length];
+            await pipe.ReadExactlyAsync(bytes, timeout.Token);
+            if (!bytes.SequenceEqual(expected)) throw new InvalidDataException("Wrong metadata.");
+        }
+        var guardFailure = ElevatedUpdate.GetInstallerGuardFailure(new UpdateOptions { UpdatesRoot = updatesRoot });
+        if (guardFailure != ElevatedFailureReason.None)
+        {
+            await ElevatedUpdate.SendStatusAsync(pipe, false, guardFailure);
+            return;
+        }
+        var buffer = new byte[81920];
+        if (scenario == "disconnect")
+        {
+            await pipe.ReadExactlyAsync(buffer.AsMemory(0, 4096), timeout.Token);
+            return;
+        }
+        for (var remaining = GuardPipePackageSize; remaining > 0;)
+        {
+            var count = Math.Min(remaining, buffer.Length);
+            await pipe.ReadExactlyAsync(buffer.AsMemory(0, count), timeout.Token);
+            if (buffer.AsSpan(0, count).ContainsAnyExcept((byte)0x5a))
+                throw new InvalidDataException("Package bytes changed in transit.");
+            remaining -= count;
+        }
+        await ElevatedUpdate.SendStatusAsync(pipe, true, ElevatedFailureReason.None);
     }
 
     private static void CheckInstallerGuard(Fixture fixture)
