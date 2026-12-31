@@ -101,6 +101,16 @@ private:
         bool Matches(bool fromPeer, const TcpPacketState& tcp, const FinPayload& payload) const;
         uint32_t End() const { return packet.sequence + packet.payloadLength + 1u; }
     };
+    struct PendingPeerFin {
+        Fin fin;
+        bool ambiguous = false;
+    };
+    struct PendingPeerFins {
+        static constexpr size_t MaximumCandidates = 8;
+        std::vector<PendingPeerFin> candidates;
+        PendingPeerFin* Find(uint32_t end);
+        bool Remember(Fin fin);
+    };
     struct SyntheticDirectHandshake {
         TunnelRouteCache::Ipv4Path path;
         uint64_t revision;
@@ -111,6 +121,7 @@ private:
         bool established = false;
         bool clientFinAcknowledged = false;
         bool peerFinInjected = false, peerFinObservedByClient = false;
+        bool pendingPeerFinOverflow = false;
         std::optional<bool> clientFinAfterPeerFin;
         bool SameInterface(const PacketContext& address) const;
     };
@@ -149,7 +160,8 @@ private:
         const TcpPacketState* tcp, bool incoming);
     SocketDirectory& sockets_;
     std::unordered_map<FlowKey, Flow, FlowKeyHash> flows_;
-    std::unordered_map<uint64_t, Fin> unacknowledgedFirstFins_, secondFins_, pendingPeerFins_;
+    std::unordered_map<uint64_t, Fin> unacknowledgedFirstFins_, secondFins_;
+    std::unordered_map<uint64_t, PendingPeerFins> pendingPeerFins_;
     DeadlineIndex<FlowKey, FlowKeyHash> deadlines_;
     uint64_t nextId_ = 0;
     std::unordered_map<ReverseKey, FlowKey, ReverseHash> reverse_;

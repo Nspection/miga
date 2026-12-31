@@ -104,12 +104,13 @@
         constexpr uint16_t closingWithoutObservedAck = 54533;
         constexpr uint16_t foreignPreRouteFin = 54534, foreignPreRouteReset = 54535;
         constexpr uint16_t distantPreRouteFin = 54536, acknowledgedPreRouteFin = 54537;
+        constexpr uint16_t earlierPreRouteFin = 54538, laterPreRouteFin = 54539, replacedPreRouteFin = 54540;
         for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
             foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst, closingReset, timeWaitReset,
             replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin, closingPendingAck, closingFailedAck,
             finWaitPending, finWaitFailed, finWaitSuccess, timeWaitBeforeClientAck, timeWaitAfterClientAck,
             closingWithoutObservedAck, foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin,
-            acknowledgedPreRouteFin}) {
+            acknowledgedPreRouteFin, earlierPreRouteFin, laterPreRouteFin, replacedPreRouteFin}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -126,6 +127,34 @@
             tcp(false, acknowledgedPreRouteFin, peer, 0x11, 230, 3001, 124, 8), fake);
         capture("r8-pre-route-peer-fin-observed-by-client",
             tcp(true, acknowledgedPreRouteFin, fake, 0x10, 235, 124, 3010), peer);
+        for (const auto port : {earlierPreRouteFin, laterPreRouteFin}) {
+            const auto peerFinBeforeRoute = [&](int64_t timestamp, uint32_t sequence, size_t data = 0) {
+                capture("r8-competing-pre-route-fin-uses-original-route",
+                    tcp(false, port, peer, 0x11, timestamp, sequence, 124, data), fake);
+            };
+            int64_t timestamp = 230;
+            if (port == earlierPreRouteFin) peerFinBeforeRoute(timestamp++, 3001, 8);
+            // Repeated copies must leave room for a distinct endpoint.
+            for (int repeat = 0; repeat < 20; ++repeat) peerFinBeforeRoute(timestamp++, 0x40000000);
+            if (port == laterPreRouteFin) peerFinBeforeRoute(timestamp++, 3001, 8);
+            peerFinBeforeRoute(timestamp++, 3001, 8);
+            peerFinBeforeRoute(timestamp++, 0x50000000);
+            peerFinBeforeRoute(timestamp++, 0x40000000);
+            peerFinBeforeRoute(timestamp++, 0x60000000);
+            capture("r8-local-ack-selects-pre-route-fin",
+                tcp(true, port, fake, 0x10, timestamp, 124, 3010), peer);
+        }
+        capture("r8-old-generation-fin-before-replacement",
+            tcp(false, replacedPreRouteFin, peer, 0x11, 230, 3001, 124, 8), fake);
+        auto newGeneration = tcp(true, replacedPreRouteFin, fake, 0x02, 240, 223, 0);
+        owner(newGeneration, "vpn-client.exe", 54900, 239);
+        capture("r8-replacement-syn-before-host-route", newGeneration, peer);
+        capture("r8-replacement-syn-ack-before-host-route",
+            tcp(false, replacedPreRouteFin, peer, 0x12, 241, 3000, 224), fake);
+        capture("r8-replacement-handshake-ack-before-host-route",
+            tcp(true, replacedPreRouteFin, fake, 0x10, 242, 224, 3001), peer);
+        capture("r8-replacement-data-ack-does-not-confirm-old-fin",
+            tcp(true, replacedPreRouteFin, fake, 0x10, 249, 224, 3010), peer);
         for (const auto port : {foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin})
             capture("r8-client-fin-on-original-route", tcp(true, port, fake, 0x11, 240, 124, 3001), peer);
 
@@ -149,6 +178,20 @@
             tcp(true, acknowledgedPreRouteFin, fake, 0x11, 250, 124, 3010), peer);
         capture("r8-peer-final-ack-after-observed-pre-route-fin",
             tcp(false, acknowledgedPreRouteFin, peer, 0x10, 260, 3010, 125), fake);
+        for (const auto port : {earlierPreRouteFin, laterPreRouteFin}) {
+            capture("r8-competing-fin-rejected-after-pinning",
+                tcp(false, port, peer, 0x11, 260, 3010, 124), 0);
+            capture("r8-client-fin-acknowledges-selected-peer-fin",
+                tcp(true, port, fake, 0x11, 265, 124, 3010), peer);
+            capture("r8-peer-final-ack-matches-selected-fin",
+                tcp(false, port, peer, 0x10, 270, 3010, 125), fake);
+        }
+        capture("r8-replacement-can-close-at-a-different-fin-end",
+            tcp(false, replacedPreRouteFin, peer, 0x11, 260, 3010, 224), fake);
+        capture("r8-replacement-client-fin",
+            tcp(true, replacedPreRouteFin, fake, 0x11, 265, 224, 3011), peer);
+        capture("r8-replacement-final-ack",
+            tcp(false, replacedPreRouteFin, peer, 0x10, 270, 3011, 225), fake);
         capture("established-data-translated-after-host-route", tcp(true, establishedPort, fake, 0x18, 230, 124, 3001, 32), peer);
         capture("established-wire-reply-translated-back", tcp(false, establishedPort, peer, 0x18, 240, 3001, 156, 16), fake);
         capture("host-route-rejects-invalid-final-ack", tcp(true, 54504, fake, 0x10, 230, 124, 4002), 0);
