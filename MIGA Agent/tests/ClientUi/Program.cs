@@ -500,6 +500,7 @@ internal static class Program
         if (UpdateWindow.CloseBlockReason(reopened, adminBlocked: true) == null ||
             UpdateWindow.CloseBlockReason(reopened, adminBlocked: false) != null)
             throw new Exception("updater failed the VPS or clean model guard");
+        var activeConfig = await File.ReadAllBytesAsync(config.ConfigFilePath);
         var first = reopened.Servers.Single();
         reopened.AddServerCommand.Execute(null);
         var second = reopened.SelectedServer!;
@@ -508,9 +509,32 @@ internal static class Program
         second.ServerIp = "second.test";
         second.RedirectProcesses.Add(new("demo.exe"));
         if (!first.RedirectProcesses.Single().IsConflicting || !second.RedirectProcesses.Single().IsConflicting ||
-            await reopened.ConfirmClosingAsync() || !reopened.HasUnsavedChanges || messages.ConflictConfirmations != 0 ||
-            !messages.Warnings.Any(message => message.Contains("demo.exe")) || (await config.LoadAsync()).Servers.Count != 1)
-            throw new Exception("same-name active tabs must report overlaps and keep the draft without saving");
+            !reopened.HasUnsavedChanges)
+            throw new Exception("same-name active tabs must report overlaps as pending edits");
+
+        var warningCount = messages.Warnings.Count;
+        var errorCount = messages.Errors.Count;
+        if (!await reopened.ConfirmClosingAsync() || !reopened.HasUnsavedChanges ||
+            !reopened.ApplyPreparedError.StartsWith("Черновик сохранён. Прежние маршруты действуют.", StringComparison.Ordinal) ||
+            messages.ConflictConfirmations != 0 || messages.Warnings.Count != warningCount || messages.Errors.Count != errorCount)
+            throw new Exception("saving the overlapping draft must allow closing without a warning or conflict confirmation");
+        if (!(await File.ReadAllBytesAsync(config.ConfigFilePath)).SequenceEqual(activeConfig) ||
+            local.ReloadAttempts != 0 || local.StartEntered.Task.IsCompleted || local.StopEntered.Task.IsCompleted)
+            throw new Exception("saving the overlapping draft changed the active configuration or tried to apply it to the tunnel");
+
+        reopened = new MainViewModel(local, config, dialogs);
+        await reopened.Initialization;
+        if (reopened.Servers.Count != 2 || !reopened.HasUnsavedChanges || !reopened.NeedsCloseConfirmation ||
+            messages.Warnings.Count != warningCount || messages.Errors.Count != errorCount)
+            throw new Exception("opening the active configuration did not restore the separate pending draft");
+        first = reopened.Servers[0];
+        second = reopened.Servers[1];
+        if (!first.Enabled || !second.Enabled || second.ConnectionName != first.ConnectionName ||
+            second.ProfileId != "second-profile" || second.ServerIp != "second.test" ||
+            reopened.Servers.Any(tab => tab.RedirectProcesses.Count != 1 ||
+                tab.RedirectProcesses[0].Value != "demo.exe" || !tab.RedirectProcesses[0].IsConflicting))
+            throw new Exception("the restored draft lost an active tab or its overlapping route");
+
         // R2: a server used by rules cannot be disabled. Free the draft tab before the
         // disabled-tab/close scenario (this tab is the "free server" for that check).
         second.RedirectProcesses.Clear();
@@ -1491,6 +1515,7 @@ internal static class Program
         public TaskCompletionSource StopEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AllowStart { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AllowStop { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int ReloadAttempts { get; private set; }
         private ServiceControllerStatus status = ServiceControllerStatus.Stopped;
 
         public ServiceControllerStatus? GetStatus() => status;
@@ -1498,7 +1523,11 @@ internal static class Program
             Task.FromResult(status == ServiceControllerStatus.Running);
         public Task ReloadAndWaitForAppliedConfigurationAsync(string configPath, string revision, CancellationToken token) { ReloadConfig(); return Task.CompletedTask; }
 
-        public void ReloadConfig() => throw new NotSupportedException();
+        public void ReloadConfig()
+        {
+            ReloadAttempts++;
+            throw new NotSupportedException();
+        }
 
         public void Start()
         {

@@ -640,7 +640,7 @@ internal static class UpdateIntegrationTests
             {
                 site.PrepareEmbedded(host, () => current && ReferenceEquals(section.Content, page));
                 var show = typeof(MIGA_Agent.AdminPanel).GetMethod("HostSectionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-                var closed = (Task)show.Invoke(panel, new object[] { site })!;
+                var closed = (Task)show.Invoke(panel, new object?[] { site, null })!;
                 await host.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
                 for (int i = 0; i < 500 && F<bool>("_busy"); i++) await Task.Delay(10);
                 Check(!site.IsVisible && page.IsVisible && Window.GetWindow(page) == host && F<bool>("_verified") &&
