@@ -61,6 +61,11 @@ if (args is ["--installer-handshake-only"])
     MIGA_Agent.Tests.UpdaterTests.RunInstallerHandshakeTests();
     return;
 }
+if (args is ["--installer-guard-only"])
+{
+    MIGA_Agent.Tests.UpdaterTests.RunInstallerGuardTests();
+    return;
+}
 if (args is ["--elevated-watcher-only"])
 {
     MIGA_Agent.Tests.UpdaterTests.RunElevatedWatcherTests();

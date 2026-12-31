@@ -38,7 +38,8 @@ namespace MIGA_Agent.Updater
         public static PostLaunchReport? EvaluateAndApply(UpdateOptions options)
         {
             var marker = UpdateMarkerStore.Read(options);
-            if (marker == null || UpdateInstallerGuard.IsActive(options) || UpdateInstaller.PreviousInstallerStillRunning(marker)) return null;
+            if (marker == null || UpdateInstallerGuard.Check(options) != InstallerGuardStatus.Idle ||
+                UpdateInstaller.PreviousInstallerStillRunning(marker)) return null;
             var installed = InstalledRelease.Read(options);
             if (UpdateMarkerStore.IsSuperseded(marker, installed.ReleaseVersion)) return null;
             if (marker.ReportedAt != null && marker.Outcome != UpdateOutcomes.RebootRequired)

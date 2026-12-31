@@ -33,7 +33,8 @@ internal enum ElevatedFailureReason : byte
     TunnelStateChanged = 16,
     InstallerBusy = 17,
     InstallerHandshakeTimedOut = 18,
-    PreviousInstallerRunning = 19
+    PreviousInstallerRunning = 19,
+    InstallerGuardUnavailable = 20
 }
 
 internal readonly record struct ElevatedStartResult(
@@ -250,9 +251,32 @@ while ([DateTime]::UtcNow -lt $limit) {
         ElevatedFailureReason.InstallerBusy => "Windows занята другой установкой. Установка не начата. Дождитесь завершения другой установки и повторите обновление.",
         ElevatedFailureReason.InstallerHandshakeTimedOut => UpdateTexts.InstallerHandshakeTimeout,
         ElevatedFailureReason.PreviousInstallerRunning => UpdateTexts.PreviousInstallerRunning,
+        ElevatedFailureReason.InstallerGuardUnavailable => UpdateTexts.InstallerGuardUnavailable,
         _ => string.IsNullOrWhiteSpace(detail)
             ? "Помощник установки не подтвердил запуск установщика."
             : detail
+    };
+
+    internal static ElevatedFailureReason GetInstallerGuardFailure(UpdateOptions options) =>
+        UpdateInstaller.CheckPreviousInstaller(options) switch
+        {
+            InstallerGuardStatus.Idle => ElevatedFailureReason.None,
+            InstallerGuardStatus.Active => ElevatedFailureReason.PreviousInstallerRunning,
+            _ => ElevatedFailureReason.InstallerGuardUnavailable
+        };
+
+    internal static ElevatedFailureReason GetInstallFailureReason(InstallLaunchResult result) => result.ExitCode switch
+    {
+        3010 or 1641 => ElevatedFailureReason.RestartRequired,
+        1618 => ElevatedFailureReason.InstallerBusy,
+        _ => result.Failure?.WireCode switch
+        {
+            "UPD_INSTALL_HANDSHAKE_TIMEOUT" => ElevatedFailureReason.InstallerHandshakeTimedOut,
+            "UPD_INSTALL_PREVIOUS_RUNNING" => ElevatedFailureReason.PreviousInstallerRunning,
+            "UPD_INSTALL_GUARD" => ElevatedFailureReason.InstallerGuardUnavailable,
+            "UPD_TUNNEL_STATE" => ElevatedFailureReason.TunnelStateChanged,
+            _ => ElevatedFailureReason.InstallerFailed
+        }
     };
 
     internal static async Task<ElevatedStartResult> StartAsync(UpdateCandidate candidate, DownloadedPackage package,
@@ -423,10 +447,11 @@ while ([DateTime]::UtcNow -lt $limit) {
                 await SendStatusAsync(pipe, false, ElevatedFailureReason.ServiceStartBlocked);
                 return 1;
             }
-            if (UpdateInstaller.PreviousInstallerStillRunning(options))
+            var guardFailure = GetInstallerGuardFailure(options);
+            if (guardFailure != ElevatedFailureReason.None)
             {
-                UpdateLog.Warn("elevated helper rejected: previous updater-owned installer has not exited");
-                await SendStatusAsync(pipe, false, ElevatedFailureReason.PreviousInstallerRunning);
+                UpdateLog.Warn($"elevated helper rejected: installer guard status={guardFailure}");
+                await SendStatusAsync(pipe, false, guardFailure);
                 return 1;
             }
             var installed = coordinator.Installed;
@@ -491,19 +516,7 @@ while ([DateTime]::UtcNow -lt $limit) {
                 if (result.Outcome != InstallLaunchOutcome.Handshake)
                 {
                     UpdateLog.Warn($"elevated helper install did not reach handshake outcome={result.Outcome} exit={result.ExitCode} code={result.Failure?.WireCode}");
-                    var reason = result.ExitCode switch
-                    {
-                        3010 or 1641 => ElevatedFailureReason.RestartRequired,
-                        1618 => ElevatedFailureReason.InstallerBusy,
-                        _ => result.Failure?.WireCode switch
-                        {
-                            "UPD_INSTALL_HANDSHAKE_TIMEOUT" => ElevatedFailureReason.InstallerHandshakeTimedOut,
-                            "UPD_INSTALL_PREVIOUS_RUNNING" => ElevatedFailureReason.PreviousInstallerRunning,
-                            "UPD_TUNNEL_STATE" => ElevatedFailureReason.TunnelStateChanged,
-                            _ => ElevatedFailureReason.InstallerFailed
-                        }
-                    };
-                    await SendStatusAsync(pipe, false, reason);
+                    await SendStatusAsync(pipe, false, GetInstallFailureReason(result));
                     return 1;
                 }
                 launched = true;

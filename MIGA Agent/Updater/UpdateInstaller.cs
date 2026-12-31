@@ -381,7 +381,11 @@ namespace MIGA_Agent.Updater
         protected virtual InstallLaunchResult Launch(DownloadedPackage package, UpdateCandidate candidate,
             InstalledProduct installed, bool wasServiceRunning, bool wasTunnelActive, bool tunnelModeWasRunning)
         {
-            if (PreviousInstallerStillRunning(options))
+            var previousInstaller = CheckPreviousInstaller(options);
+            if (previousInstaller == InstallerGuardStatus.Unavailable)
+                return Fail("UPD_INSTALL_GUARD", UpdateTexts.InstallerGuardUnavailable,
+                    "could not read the installer launch guard", null, null);
+            if (previousInstaller == InstallerGuardStatus.Active)
                 return Fail("UPD_INSTALL_PREVIOUS_RUNNING", UpdateTexts.PreviousInstallerRunning,
                     "previous updater-owned installer has not exited", null, null);
 
@@ -650,8 +654,13 @@ namespace MIGA_Agent.Updater
             }
         }
 
-        internal static bool PreviousInstallerStillRunning(UpdateOptions options) =>
-            UpdateInstallerGuard.IsActive(options) || PreviousInstallerStillRunning(UpdateMarkerStore.Read(options));
+        internal static InstallerGuardStatus CheckPreviousInstaller(UpdateOptions options)
+        {
+            var guard = UpdateInstallerGuard.Check(options);
+            if (guard == InstallerGuardStatus.Idle && PreviousInstallerStillRunning(UpdateMarkerStore.Read(options)))
+                return InstallerGuardStatus.Active;
+            return guard;
+        }
 
         internal static bool PreviousInstallerStillRunning(UpdateMarker? marker)
         {

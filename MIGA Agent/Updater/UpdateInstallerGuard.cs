@@ -6,6 +6,13 @@ using System.Text;
 
 namespace MIGA_Agent.Updater;
 
+internal enum InstallerGuardStatus
+{
+    Idle,
+    Active,
+    Unavailable
+}
+
 /// <summary>Serializes launches and preserves an installer identity independently of state.json.</summary>
 internal sealed class UpdateInstallerGuard : IDisposable
 {
@@ -28,10 +35,16 @@ internal sealed class UpdateInstallerGuard : IDisposable
         FileStream stream;
         try
         {
-            stream = new FileStream(path, exists ? FileMode.Open : FileMode.CreateNew,
-                FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
+            try { stream = Open(exists ? FileMode.Open : FileMode.CreateNew); }
+            catch (IOException error) when (!exists && (error.HResult & 0xffff) is 80 or 183)
+            {
+                // A concurrent create may have left a usable guard or an inaccessible path.
+                PackageMaintenance.RejectLink(path);
+                stream = Open(FileMode.Open);
+                exists = true;
+            }
         }
-        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 or 80 or 183)
+        catch (IOException error) when (IsSharingViolation(error))
         {
             return null;
         }
@@ -52,24 +65,28 @@ internal sealed class UpdateInstallerGuard : IDisposable
             guard.Dispose();
             throw;
         }
+
+        FileStream Open(FileMode mode) => new(path, mode, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
     }
 
-    internal static bool IsActive(UpdateOptions options)
+    private static bool IsSharingViolation(IOException error) => (error.HResult & 0xffff) is 32 or 33;
+
+    internal static InstallerGuardStatus Check(UpdateOptions options)
     {
         var path = GuardPath(options);
         try
         {
             PackageMaintenance.RejectLink(path);
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return ReadActive(stream);
+            return ReadActive(stream) ? InstallerGuardStatus.Active : InstallerGuardStatus.Idle;
         }
-        catch (FileNotFoundException) { return false; }
-        catch (DirectoryNotFoundException) { return false; }
-        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33) { return true; }
+        catch (FileNotFoundException) { return InstallerGuardStatus.Idle; }
+        catch (DirectoryNotFoundException) { return InstallerGuardStatus.Idle; }
+        catch (IOException error) when (IsSharingViolation(error)) { return InstallerGuardStatus.Active; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             UpdateLog.Warn("could not read the installer launch guard: " + error.Message);
-            return true;
+            return InstallerGuardStatus.Unavailable;
         }
     }
 

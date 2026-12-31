@@ -3702,6 +3702,87 @@ internal static partial class UpdaterTests
         Console.WriteLine("MIGA-63 installer handshake passed");
     }
 
+    public static void RunInstallerGuardTests()
+    {
+        using var fixture = new Fixture();
+        CheckInstallerGuard(fixture);
+        Console.WriteLine("MIGA-63 R11 installer guard passed");
+    }
+
+    private static void CheckInstallerGuard(Fixture fixture)
+    {
+        var options = fixture.Options(fixture.NewRoot());
+        Directory.CreateDirectory(options.InstallDirectory);
+        Directory.CreateDirectory(options.UpdatesRoot);
+        UpdateLog.Configure(Path.Combine(options.UpdatesRoot, "updater.log"));
+        var candidate = fixture.Verify(fixture.Manifest(), options);
+        var package = new DownloadedPackage(UpdatePackageCache.TargetPath(candidate, options),
+            candidate.Artifact.Kind, candidate.Windows.ProductVersion, candidate.Artifact.Size, candidate.Artifact.Sha256);
+        var installed = fixture.Installed(options);
+        var installer = new HandshakeProbeInstaller(options);
+        var markerPath = UpdateMarkerStore.PathFor(options);
+        var guard = Path.Combine(Path.GetDirectoryName(markerPath)!, "installer-launch.guard");
+        UpdateMarkerStore.Write(options, new UpdateMarker
+        {
+            Stage = "launched", From = installed.ReleaseVersion, To = candidate.Windows.ProductVersion,
+            StartedAt = DateTimeOffset.UtcNow, Outcome = UpdateOutcomes.HandshakeTimeout
+        });
+        var marker = File.ReadAllText(markerPath);
+
+        var failures = new List<string>();
+
+        void Check(string expected, string? actual, string description)
+        {
+            Console.WriteLine($"MIGA-63 R11 {description}: {actual}");
+            if (expected != actual) failures.Add($"{description}: expected '{expected}', got '{actual}'");
+        }
+
+        void VerifyBlocked(string code, string text, string reason, string preflightReason, string description)
+        {
+            var preflight = ElevatedUpdate.GetInstallerGuardFailure(options);
+            var result = installer.Install(package, candidate, installed);
+            fixture.Equal(InstallLaunchOutcome.LaunchFailed, result.Outcome, description + " launch outcome");
+            fixture.Equal(marker, File.ReadAllText(markerPath), description + " marker preserved");
+            var elevated = ElevatedUpdate.GetInstallFailureReason(result);
+            Check(code, result.Failure?.WireCode, description + " direct wire code");
+            Check(text, result.Failure?.UserText, description + " direct user text");
+            Check(preflightReason, preflight.ToString(), description + " elevated preflight status");
+            if (preflight != ElevatedFailureReason.None)
+                Check(text, ElevatedUpdate.DescribeFailure(preflight), description + " elevated preflight text");
+            Check(reason, elevated.ToString(), description + " elevated install status");
+            Check(text, ElevatedUpdate.DescribeFailure(elevated), description + " elevated install text");
+        }
+
+        try
+        {
+            UpdateInstaller.ProcessStartOverride = _ => throw new Exception("blocked guard started an installer");
+            File.WriteAllText(guard, "idle\n");
+            using (new FileStream(guard, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                fixture.Equal<PostLaunchReport?>(null, UpdateRecovery.EvaluateAndApply(options), "busy guard defers recovery");
+                VerifyBlocked("UPD_INSTALL_PREVIOUS_RUNNING", UpdateTexts.PreviousInstallerRunning,
+                    "PreviousInstallerRunning", "PreviousInstallerRunning", "busy guard");
+            }
+
+            File.SetAttributes(guard, FileAttributes.ReadOnly);
+            try
+            {
+                VerifyBlocked("UPD_INSTALL_GUARD", UpdateTexts.InstallerGuardUnavailable,
+                    "InstallerGuardUnavailable", "None", "guard readable but not writable");
+            }
+            finally { File.SetAttributes(guard, FileAttributes.Normal); }
+
+            File.Delete(guard);
+            Directory.CreateDirectory(guard);
+            fixture.Equal<PostLaunchReport?>(null, UpdateRecovery.EvaluateAndApply(options), "unavailable guard defers recovery");
+            VerifyBlocked("UPD_INSTALL_GUARD", UpdateTexts.InstallerGuardUnavailable,
+                "InstallerGuardUnavailable", "InstallerGuardUnavailable", "unavailable guard");
+            fixture.Equal(0, installer.StopCount, "guard failures leave the tunnel running");
+        }
+        finally { UpdateInstaller.ProcessStartOverride = null; }
+        if (failures.Count != 0) throw new Exception(string.Join(Environment.NewLine, failures));
+    }
+
     private static void CheckInstallerHandshake(Fixture fixture)
     {
         var deadline = new UpdateOptions().HandshakeTimeout;
@@ -3797,7 +3878,8 @@ internal static partial class UpdaterTests
             fixture.Equal(false, unrelated.HasExited, "blocked retry does not terminate a process");
             timeoutMarker.PendingInstallerStartedAt = timeoutMarker.PendingInstallerStartedAt.Value.AddSeconds(-1);
             UpdateMarkerStore.Write(options, timeoutMarker);
-            fixture.Equal(false, UpdateInstaller.PreviousInstallerStillRunning(options), "recycled PID does not block retry");
+            fixture.Equal(false, UpdateInstaller.PreviousInstallerStillRunning(UpdateMarkerStore.Read(options)),
+                "recycled PID does not block retry");
             fixture.Equal(UpdateTexts.InstallerHandshakeTimeout, UpdateRecovery.EvaluateAndApply(options)!.Message,
                 "restart reports handshake timeout after the installer exits");
             fixture.Equal(true, UpdateMarkerStore.OffersRetry(UpdateMarkerStore.Read(options), installed.ReleaseVersion),
