@@ -1097,6 +1097,109 @@
             capture("r13-replacement-peer-final-ack", tcp(false, port, peer, 0x10, 330, 3002, 128), fake);
         }
 
+        const auto queueR14 = [&](const char* control, const Packet& packet, uint32_t wirePeer) {
+            const auto previous = pendingSends;
+            deferNextSend = true;
+            capture(control, packet, wirePeer);
+            const auto queued = std::find_if(pendingSends.begin(), pendingSends.end(),
+                [&](const auto& entry) { return !previous.contains(entry.first); });
+            Check(queued != pendingSends.end(), "expected a pending send");
+            return queued->first;
+        };
+        for (const bool pinned : {false, true}) {
+            for (const bool finAck : {false, true}) {
+                for (const bool finFirst : {false, true}) {
+                    for (const bool ackSucceeds : {false, true}) {
+                        const auto port = r13Port++;
+                        startR13(port);
+                        hostRoute(pinned);
+                        auto clientFin = tcp(true, port, fake, 0x11, 230, 124, 3001, 8);
+                        const auto finSend = queueR14("r14-client-fin-submitted", clientFin, peer);
+                        const auto crossedFin = tcp(false, port, peer, 0x11, 240, 3001, 124);
+                        if (!finAck) {
+                            capture("r14-crossed-peer-fin", crossedFin, fake);
+                            capture("r14-client-ack-of-crossed-peer-fin",
+                                tcp(true, port, fake, 0x10, 245, 133, 3002), peer);
+                        }
+                        const auto ack = finAck ? tcp(false, port, peer, 0x11, 250, 3001, 133)
+                            : tcp(false, port, peer, 0x10, 250, 3002, 133);
+                        const auto ackSend = queueR14("r14-early-peer-ack-submitted", ack, fake);
+                        if (finFirst) {
+                            completeR11(finSend, true);
+                            if (!finAck) {
+                                hostRoute(true);
+                                clientFin.address.Timestamp = 255;
+                                capture("r14-first-fin-retry-before-ack-delivery", clientFin, peer);
+                                hostRoute(pinned);
+                            }
+                            completeR11(ackSend, ackSucceeds);
+                        } else {
+                            completeR11(ackSend, ackSucceeds);
+                            if (finAck && ackSucceeds)
+                                capture("r14-client-ack-before-client-fin-completion",
+                                    tcp(true, port, fake, 0x10, 255, 133, 3002), peer);
+                            completeR11(finSend, true);
+                        }
+                        if (finAck) {
+                            if (!ackSucceeds)
+                                capture("r14-crossed-peer-fin-after-failed-fin-ack",
+                                    tcp(false, port, peer, 0x11, 260, 3001, 124), fake);
+                            capture("r14-client-final-ack", tcp(true, port, fake, 0x10, 265, 133, 3002), peer);
+                        }
+                        hostRoute(true);
+                        clientFin.address.Timestamp = 270;
+                        capture(ackSucceeds ? "r14-delivered-early-ack-rejects-first-fin-retry"
+                            : "r14-failed-early-ack-preserves-exact-first-fin-retry", clientFin, ackSucceeds ? 0 : peer);
+                        auto changed = tcp(true, port, fake, 0x11, 275, 124, 3001, 8);
+                        changed.bytes->back() ^= 1;
+                        capture("r14-changed-retry-still-rejected", changed, 0);
+                        Check(pendingSends.empty(), "early FIN and ACK completions were not reaped");
+                    }
+                }
+            }
+        }
+        for (const bool earlierSucceeds : {false, true}) {
+            const auto port = r13Port++;
+            startR13(port);
+            auto fin = tcp(true, port, fake, 0x11, 230, 124, 3001, 8);
+            const auto first = queueR14("r14-first-attempt-awaits-completion", fin, peer);
+            capture("r14-ack-before-second-attempt", tcp(false, port, peer, 0x10, 240, 3001, 133), fake);
+            fin.address.Timestamp = 245;
+            const auto second = queueR14("r14-second-attempt-after-ack", fin, peer);
+            capture("r14-crossed-fin-after-second-attempt", tcp(false, port, peer, 0x11, 250, 3001, 124), fake);
+            capture("r14-client-ack-of-crossed-fin", tcp(true, port, fake, 0x10, 255, 133, 3002), peer);
+            completeR11(second, true);
+            completeR11(first, earlierSucceeds);
+            hostRoute(true);
+            fin.address.Timestamp = 270;
+            capture(earlierSucceeds ? "r14-late-success-of-covered-attempt-rejects-retry"
+                : "r14-failed-covered-attempt-does-not-acknowledge-later-attempt", fin, earlierSucceeds ? 0 : peer);
+            Check(pendingSends.empty(), "competing client FIN completions were not reaped");
+        }
+        {
+            const auto port = r13Port++;
+            startR13(port);
+            auto fin = tcp(true, port, fake, 0x11, 230, 124, 3001, 8);
+            const auto oldFin = queueR14("r14-old-fin-awaits-completion", fin, peer);
+            const auto oldAck = queueR14("r14-old-ack-awaits-completion",
+                tcp(false, port, peer, 0x10, 240, 3001, 133), fake);
+            const auto replacement = tcp(true, port, fake, 0x02, 250, 123, 0);
+            owner(replacement, "vpn-client.exe", port + 600, 249);
+            capture("r14-replacement-syn", replacement, peer);
+            capture("r14-replacement-syn-ack", tcp(false, port, peer, 0x12, 260, 3000, 124), fake);
+            capture("r14-replacement-handshake-ack", tcp(true, port, fake, 0x10, 270, 124, 3001), peer);
+            fin.address.Timestamp = 280;
+            capture("r14-replacement-client-fin", fin, peer);
+            capture("r14-replacement-crossed-fin", tcp(false, port, peer, 0x11, 290, 3001, 124), fake);
+            capture("r14-replacement-local-ack", tcp(true, port, fake, 0x10, 300, 133, 3002), peer);
+            completeR11(oldAck, true);
+            completeR11(oldFin, true);
+            hostRoute(true);
+            fin.address.Timestamp = 310;
+            capture("r14-stale-successes-do-not-acknowledge-new-generation", fin, peer);
+            Check(pendingSends.empty(), "old generation FIN and ACK completions were not reaped");
+        }
+
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
         capture("different-host-route-gateway-still-blocked", tcp(true, establishedPort, fake, 0x18, 279, 156, 3017, 32), 0);
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake);

@@ -84,20 +84,20 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
     }
 
     const bool fin = (tcp.flags & 1) != 0;
+    const auto clientFinAckThrough = incoming ? ClientFinAckThrough(flow, tcp) : 0;
     // A peer FIN needs both a successful injection and a matching local ACK.
     if (incoming && fin && !proof.peerFinEnd) {
         send.pendingPeerFin = true;
         delivery.emplace(SyntheticDirectDelivery{key, flow.id, {}, {}, true, false});
-        const bool beforeClientFin = !proof.clientFinEnd;
+        const auto id = ++nextFinSendId_;
         if (pinned && tcp.sequence == *proof.peerNext)
-            delivery->peerFinInjection = SyntheticDirectDelivery::PeerFinInjection{tcp.sequence, beforeClientFin};
+            delivery->peerFinInjection = SyntheticDirectDelivery::PeerFinInjection{tcp.sequence, id};
         Fin candidate{tcp};
         if (!tcp.payloadLength || (payload.bytes.size() == tcp.payloadLength &&
             payload.hash && payload.hash(payload.bytes, candidate.digest))) {
             const auto end = candidate.End();
-            const auto id = ++nextPeerFinSendId_;
             // SendObserved may invoke its callback before returning.
-            if (pendingPeerFins_[flow.id].Register(std::move(candidate), beforeClientFin, id)) {
+            if (pendingPeerFins_[flow.id].Register(std::move(candidate), id, clientFinAckThrough)) {
                 delivery->peerFinSend = SyntheticDirectDelivery::PeerFinSend{end, id};
             } else {
                 ++proof.peerFinOverflowInFlight;
@@ -113,8 +113,8 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
         if (pending != pendingPeerFins_.end() && advance < 0x80000000u) {
             if (auto* endpoint = pending->second.Find(tcp.acknowledgment)) {
                 if (advance && !endpoint->localAck) {
-                    endpoint->localAck = PeerFinEndpoint::LocalAck{tuple, address.Timestamp, nextPeerFinSendId_,
-                        proof.clientFinEnd, !proof.clientFinAfterPeerFin.has_value()};
+                    endpoint->localAck = PeerFinEndpoint::LocalAck{tuple, address.Timestamp, nextFinSendId_,
+                        !proof.clientFinAfterPeerFin.has_value()};
                 }
                 if (endpoint->localAck) {
                     peerFinAckThrough = endpoint->localAck->through;
@@ -128,8 +128,8 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
             }
         }
     }
-    const auto& otherEnd = incoming ? proof.clientFinEnd : proof.peerFinEnd;
-    const bool acknowledges = (tcp.flags & 0x16) == 0x10 && otherEnd && tcp.acknowledgment == *otherEnd;
+    const bool acknowledges = incoming ? clientFinAckThrough != 0 :
+        (tcp.flags & 0x16) == 0x10 && proof.peerFinEnd == tcp.acknowledgment;
     const bool firstClientFinObserved = !incoming && fin && !proof.clientFinAfterPeerFin.has_value();
     if (!incoming) {
         // The captured local ACK proves receipt even if forwarding it fails.
@@ -148,9 +148,12 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
     delivery.emplace(SyntheticDirectDelivery{key, flow.id, {}, {}, incoming, finalAck});
     if (acknowledges || peerFinAckThrough) delivery->acknowledgedEnd = tcp.acknowledgment;
     delivery->peerFinAckThrough = peerFinAckThrough;
+    delivery->clientFinAckThrough = clientFinAckThrough;
     if (firstClientFin) {
-        auto& attempt = delivery->clientFinSend.emplace(SyntheticDirectDelivery::ClientFinSend{tcp});
+        const auto id = ++nextFinSendId_;
+        auto& attempt = delivery->clientFinSend.emplace(SyntheticDirectDelivery::ClientFinSend{tcp, id});
         Fin candidate{tcp};
+        pendingClientFins_[flow.id][candidate.End()].inFlight.push_back(id);
         if (!tcp.payloadLength || (payload.bytes.size() == tcp.payloadLength &&
             payload.hash && payload.hash(payload.bytes, candidate.digest))) {
             attempt.digest = candidate.digest;
@@ -185,8 +188,8 @@ bool FlowTable::ConfirmPeerFin(Flow& flow, const PeerFinEndpoint& endpoint) {
 
     proof.peerFinAcknowledged |= ack->deliveredThrough >= endpoint.firstSuccessfulSend;
     proof.peerFinPayloadAcknowledged |= ack->finalDeliveredThrough >= endpoint.firstSuccessfulSend;
-    if (ack->deliveredPeerFinalAck && ack->deliveredPeerFinalAck == proof.clientFinEnd)
-        proof.clientFinPayloadAcknowledged = true;
+    for (const auto& [end, through] : ack->deliveredPeerFinalAcks)
+        RecordClientFinAck(flow, end, through, true);
     UpdateConfirmedPeerFin(flow, endpoint);
     return true;
 }
@@ -198,16 +201,42 @@ void FlowTable::UpdateConfirmedPeerFin(Flow& flow, const PeerFinEndpoint& endpoi
     // Unfinished variants can veto a retry, but only successful ones can leave
     // permanent ambiguity or prove that the peer FIN preceded the client FIN.
     proof.peerFinAmbiguous = candidate.ambiguous;
-    if (endpoint.injected->beforeClientFin) proof.peerFinBeforeClientFin = true;
-    else if (!candidate.beforeClientFin) proof.peerFinBeforeClientFin = false;
+    proof.peerFinConfirmedSend = endpoint.firstSuccessfulSend;
+    proof.peerFinFirstPossibleSend = candidate.firstSend;
     if (candidate.ambiguous) return;
 
     peerFins_.try_emplace(flow.id, candidate.fin);
-    const auto& clientFinEnd = endpoint.localAck->clientFinEnd;
-    const auto& packet = candidate.fin.packet;
-    if (clientFinEnd && clientFinEnd == proof.clientFinEnd &&
-        (packet.flags & 0x16) == 0x10 && packet.acknowledgment == *clientFinEnd)
+    RecordClientFinAck(flow, endpoint.injected->fin.packet.acknowledgment, endpoint.injected->clientFinAckThrough, false);
+}
+
+uint64_t FlowTable::ClientFinAckThrough(const Flow& flow, const TcpPacketState& packet) const {
+    return (packet.flags & 0x16) == 0x10 && IsClientFinEndpoint(flow, packet.acknowledgment)
+        ? nextFinSendId_ : 0;
+}
+
+bool FlowTable::IsClientFinEndpoint(const Flow& flow, uint32_t end) const {
+    const auto& proof = *flow.syntheticDirect;
+    if (proof.clientFinEnd) return proof.clientFinEnd == end;
+    const auto pending = pendingClientFins_.find(flow.id);
+    return pending != pendingClientFins_.end() && pending->second.contains(end);
+}
+
+void FlowTable::RecordClientFinAck(Flow& flow, uint32_t end, uint64_t through, bool finalAck) {
+    if (!through || flow.reset || flow.recheck || flow.policyRejected) return;
+    auto& proof = *flow.syntheticDirect;
+    // The ACK can complete on either side of the FIN's completion. Its
+    // capture only covers attempts that were already submitted at that point.
+    if (proof.clientFinEnd == end && proof.clientFinConfirmedSend <= through) {
         proof.clientFinAcknowledged = true;
+        proof.clientFinPayloadAcknowledged |= finalAck;
+    }
+    if (const auto pending = pendingClientFins_.find(flow.id); pending != pendingClientFins_.end()) {
+        if (const auto endpoint = pending->second.find(end); endpoint != pending->second.end()) {
+            auto& state = endpoint->second;
+            state.acknowledgedThrough = (std::max)(state.acknowledgedThrough, through);
+            if (finalAck) state.finalAcknowledgedThrough = (std::max)(state.finalAcknowledgedThrough, through);
+        }
+    }
 }
 
 bool FlowTable::HasPendingPeerFin(const SocketTuple& tuple) const {
@@ -243,7 +272,6 @@ void FlowTable::CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& d
     }
     if (!flow.syntheticDirect) return;
     auto& proof = *flow.syntheticDirect;
-    if (delivery.clientFinSend) --proof.clientFinsInFlight;
     if (const auto& send = delivery.peerFinSend; send) {
         if (!send->id) {
             --proof.peerFinOverflowInFlight;
@@ -266,26 +294,65 @@ void FlowTable::CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& d
             }
         }
     }
-    if (!success || flow.reset || flow.recheck || flow.policyRejected || !proof.established) return;
-    if (const auto& attempt = delivery.clientFinSend; attempt && !proof.clientFinEnd) {
+    const bool delivered = success && !flow.reset && !flow.recheck && !flow.policyRejected && proof.established;
+    if (const auto& attempt = delivery.clientFinSend; attempt) {
         const Fin fin{attempt->packet, attempt->digest.value_or(FinDigest{})};
-        proof.clientFinEnd = fin.End();
-        if (attempt->digest) clientFins_.insert_or_assign(flow.id, fin);
-        else clientFins_.erase(flow.id);
-        flow.finOut = true;
-        flow.lastSeen = Clock::now();
-        if (flow.finIn) deadlines_.Set(delivery.key, Due(flow, delivery.key.proto));
+        const auto end = fin.End();
+        const auto pending = pendingClientFins_.find(flow.id);
+        if (pending == pendingClientFins_.end()) return;
+        auto& endpoints = pending->second;
+        const auto endpoint = endpoints.find(end);
+        if (endpoint == endpoints.end()) return;
+        auto& state = endpoint->second;
+        const auto submitted = std::find(state.inFlight.begin(), state.inFlight.end(), attempt->id);
+        if (submitted == state.inFlight.end()) return;
+        --proof.clientFinsInFlight;
+        if (delivered && !proof.clientFinEnd) {
+            proof.clientFinEnd = end;
+            proof.clientFinConfirmedSend = attempt->id;
+            if (attempt->digest) clientFins_.insert_or_assign(flow.id, fin);
+            else clientFins_.erase(flow.id);
+            flow.finOut = true;
+            flow.lastSeen = Clock::now();
+            if (flow.finIn) deadlines_.Set(delivery.key, Due(flow, delivery.key.proto));
+        }
+        if (delivered && proof.clientFinEnd == end) {
+            proof.clientFinConfirmedSend = (std::min)(proof.clientFinConfirmedSend, attempt->id);
+            proof.clientFinAcknowledged |= attempt->id <= state.acknowledgedThrough;
+            proof.clientFinPayloadAcknowledged |= attempt->id <= state.finalAcknowledgedThrough;
+        }
+        state.inFlight.erase(submitted);
+        if (state.inFlight.empty()) endpoints.erase(endpoint);
+        if (endpoints.empty()) pendingClientFins_.erase(pending);
     }
+    if (!delivered) return;
     if (const auto& injection = delivery.peerFinInjection; injection && !proof.peerFinEnd &&
         proof.peerNext == injection->receivePosition) {
         // A later send can complete first. Keep evidence of a peer FIN sent
         // before the client FIN regardless of the order of completions.
         auto& known = proof.peerFinInjection;
-        if (!known || known->receivePosition != injection->receivePosition || injection->beforeClientFin)
+        if (!known || known->receivePosition != injection->receivePosition || injection->id < known->id)
             known = injection;
     }
-    const auto& acknowledgedEnd = delivery.incoming ? proof.clientFinEnd : proof.peerFinEnd;
     if (!delivery.acknowledgedEnd) return;
+    if (delivery.incoming) {
+        if (delivery.pendingPeerFinalAckSequence && !proof.peerFinEnd) {
+            const auto pending = pendingPeerFins_.find(flow.id);
+            if (pending != pendingPeerFins_.end()) {
+                auto* endpoint = pending->second.Find(*delivery.pendingPeerFinalAckSequence);
+                if (endpoint && endpoint->localAck && IsClientFinEndpoint(flow, *delivery.acknowledgedEnd)) {
+                    auto& acks = endpoint->localAck->deliveredPeerFinalAcks;
+                    std::erase_if(acks, [&](const auto& ack) { return !IsClientFinEndpoint(flow, ack.first); });
+                    auto& through = acks[*delivery.acknowledgedEnd];
+                    through = (std::max)(through, delivery.clientFinAckThrough);
+                }
+            }
+        }
+        const bool finalAck = delivery.finalAck ||
+            (delivery.pendingPeerFinalAckSequence && delivery.pendingPeerFinalAckSequence == proof.peerFinEnd);
+        RecordClientFinAck(flow, *delivery.acknowledgedEnd, delivery.clientFinAckThrough, finalAck);
+        return;
+    }
     if (delivery.peerFinAckThrough && !proof.peerFinEnd) {
         const auto pending = pendingPeerFins_.find(flow.id);
         if (pending != pendingPeerFins_.end()) {
@@ -298,24 +365,10 @@ void FlowTable::CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& d
         }
         return;
     }
-    if (acknowledgedEnd != delivery.acknowledgedEnd ||
+    if (proof.peerFinEnd != delivery.acknowledgedEnd ||
         (delivery.peerFinAckThrough && delivery.peerFinAckThrough < proof.peerFinConfirmedSend)) return;
-    if (delivery.pendingPeerFinalAckSequence && !proof.peerFinEnd) {
-        const auto pending = pendingPeerFins_.find(flow.id);
-        if (pending != pendingPeerFins_.end()) {
-            auto* endpoint = pending->second.Find(*delivery.pendingPeerFinalAckSequence);
-            if (endpoint && endpoint->localAck) endpoint->localAck->deliveredPeerFinalAck = delivery.acknowledgedEnd;
-        }
-    }
-    const bool finalAck = delivery.finalAck ||
-        (delivery.pendingPeerFinalAckSequence && delivery.pendingPeerFinalAckSequence == proof.peerFinEnd);
-    if (delivery.incoming) {
-        proof.clientFinAcknowledged = true;
-        proof.clientFinPayloadAcknowledged |= finalAck;
-    } else {
-        proof.peerFinAcknowledged = true;
-        proof.peerFinPayloadAcknowledged |= finalAck;
-    }
+    proof.peerFinAcknowledged = true;
+    proof.peerFinPayloadAcknowledged |= delivery.finalAck;
 }
 
 void FlowTable::ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
@@ -350,6 +403,7 @@ void FlowTable::RejectEarlierSyntheticHandshake(const PacketView& packet) {
         clientFins_.erase(found->second.id);
         peerFins_.erase(found->second.id);
         pendingPeerFins_.erase(found->second.id);
+        pendingClientFins_.erase(found->second.id);
         found->second.syntheticDirect.reset();
     }
 }
@@ -359,7 +413,7 @@ void FlowTable::PendingPeerFin::Merge(const PendingPeerFin& other) {
     ambiguous |= other.ambiguous || fin.packet.sequence != packet.sequence || fin.packet.flags != packet.flags ||
         fin.packet.acknowledgment != packet.acknowledgment || fin.packet.payloadLength != packet.payloadLength ||
         fin.digest != other.fin.digest;
-    beforeClientFin |= other.beforeClientFin;
+    firstSend = (std::min)(firstSend, other.firstSend);
 }
 
 FlowTable::PendingPeerFin FlowTable::PeerFinEndpoint::Candidate() const {
@@ -375,8 +429,10 @@ bool FlowTable::PeerFinEndpoint::Complete(uint64_t id, bool success) {
     if (attempt == inFlight.end()) return false;
     if (success) {
         if (!firstSuccessfulSend || id < firstSuccessfulSend) firstSuccessfulSend = id;
-        if (injected) injected->Merge(attempt->candidate);
-        else injected = std::move(attempt->candidate);
+        if (injected) {
+            injected->Merge(attempt->candidate);
+            injected->clientFinAckThrough = (std::max)(injected->clientFinAckThrough, attempt->candidate.clientFinAckThrough);
+        } else injected = std::move(attempt->candidate);
     }
     inFlight.erase(attempt);
     return true;
@@ -388,13 +444,13 @@ FlowTable::PeerFinEndpoint* FlowTable::PendingPeerFins::Find(uint32_t end) {
     return nullptr;
 }
 
-bool FlowTable::PendingPeerFins::Register(Fin fin, bool beforeClientFin, uint64_t id) {
+bool FlowTable::PendingPeerFins::Register(Fin fin, uint64_t id, uint64_t clientFinAckThrough) {
     auto* endpoint = Find(fin.End());
     if (!endpoint) {
         if (endpoints.size() == MaximumCandidates) return false;
         endpoint = &endpoints.emplace_back(PeerFinEndpoint{fin.End()});
     }
-    endpoint->inFlight.push_back({id, {std::move(fin), beforeClientFin}});
+    endpoint->inFlight.push_back({id, {std::move(fin), id, clientFinAckThrough}});
     return true;
 }
 
@@ -460,9 +516,19 @@ std::optional<FlowTable::PinnedDirect> FlowTable::SyntheticDirectPin(const Packe
 
             // A still-pending attempt may change which FIN was sent first.
             // Grant second-FIN retry rules only once that ordering is known.
-            const bool second = proof.peerFinEnd
-                ? proof.peerFinBeforeClientFin == !incoming
-                : pendingClose && injection->beforeClientFin;
+            auto firstPossibleClientFin = proof.clientFinConfirmedSend;
+            if (proof.clientFinEnd) {
+                const auto pending = pendingClientFins_.find(flow.id);
+                if (pending != pendingClientFins_.end()) {
+                    const auto endpoint = pending->second.find(*proof.clientFinEnd);
+                    if (endpoint != pending->second.end())
+                        firstPossibleClientFin = (std::min)(firstPossibleClientFin, endpoint->second.inFlight.front());
+                }
+            }
+            const bool second = incoming
+                ? proof.clientFinConfirmedSend && proof.clientFinConfirmedSend < proof.peerFinFirstPossibleSend
+                : (proof.peerFinEnd ? proof.peerFinConfirmedSend < firstPossibleClientFin
+                    : pendingClose && injection->id < firstPossibleClientFin);
             const bool acknowledged = incoming ? proof.peerFinAcknowledged : proof.clientFinAcknowledged;
             const bool payloadAcknowledged = incoming ? proof.peerFinPayloadAcknowledged : proof.clientFinPayloadAcknowledged;
             if ((!second && (bothFins || pendingClose) && acknowledged) ||
@@ -772,7 +838,7 @@ size_t FlowTable::Size() const { return flows_.size(); }
 
 void FlowTable::Clear() {
     flows_.clear(); deadlines_.Clear(); reverse_.clear();
-    clientFins_.clear(); peerFins_.clear(); pendingPeerFins_.clear();
+    clientFins_.clear(); peerFins_.clear(); pendingPeerFins_.clear(); pendingClientFins_.clear();
     retiredTunnelUdpWires_.clear(); retiredDirectUdpWires_.clear(); retiredUdpDeadlines_.Clear();
 }
 
@@ -810,7 +876,10 @@ bool FlowTable::ReverseKey::operator==(const ReverseKey& other) const {return se
 size_t FlowTable::ReverseHash::operator()(const ReverseKey& key) const {return FlowKeyHash{}(key.flow) ^ (key.server * 0x9e3779b9);}
 
 void FlowTable::RemoveReverse(const FlowKey& key, const Flow& flow) {
-    if (flow.syntheticDirect) pendingPeerFins_.erase(flow.id);
+    if (flow.syntheticDirect) {
+        pendingPeerFins_.erase(flow.id);
+        pendingClientFins_.erase(flow.id);
+    }
     if (flow.syntheticDirect && flow.syntheticDirect->clientFinAfterPeerFin.has_value()) clientFins_.erase(flow.id);
     if (flow.syntheticDirect && flow.finIn) peerFins_.erase(flow.id);
     if (!flow.route.translatedIp) return;
