@@ -1973,8 +1973,8 @@ std::optional<FlowTable::PinnedDirect> NetworkRuntime::Impl::ValidateSyntheticDi
         return std::nullopt;
     auto tuple = address.Outbound ? view.tuple : view.IncomingTuple();
     tuple.remoteIp = fake;
-    // Collect available close completions before evaluating a reset, FIN retry or local ACK.
-    if ((view.tcp.flags & 1) || (!address.Outbound && view.tcp.flags == 4) ||
+    // A delivered reset can invalidate the pin for any packet in its generation.
+    if ((view.tcp.flags & 1) || (!address.Outbound && (view.tcp.flags & 4)) || flows.HasPendingPeerReset(tuple) ||
         (address.Outbound && (view.tcp.flags & 0x16) == 0x10 && flows.HasPendingPeerFin(tuple))) packetIo.reinject.Reap();
     auto pin = flows.SyntheticDirectPin(view, address, fake, routingEpoch, now, payload);
     if (!pin) return std::nullopt;

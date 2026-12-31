@@ -47,6 +47,7 @@ public:
         // Used only during the send on the network thread. Completions keep the key and generation.
         Flow* flow = nullptr;
         bool pendingPeerFin = false;
+        bool deferredPeerReset = false;
     };
     struct SyntheticDirectDelivery {
         struct PeerFinInjection {
@@ -66,12 +67,14 @@ public:
         std::optional<PeerFinSend> peerFinSend;
         uint64_t peerFinAckThrough = 0;
         std::optional<uint32_t> pendingPeerFinalAckSequence;
+        bool peerReset = false;
     };
     SyntheticDirectSend PrepareSyntheticDirectSend(const SocketTuple& tuple, const PacketView& packet,
         const PacketContext& address, const FinPayload& payload, uint64_t deferredGeneration, bool pinned,
         std::optional<SyntheticDirectDelivery>& delivery);
     void CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& delivery, bool success);
     bool HasPendingPeerFin(const SocketTuple& tuple) const;
+    bool HasPendingPeerReset(const SocketTuple& tuple) const;
     void ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
         const PacketContext& address, const FinPayload& payload, bool deferred);
     void RejectEarlierSyntheticHandshake(const PacketView& packet);
@@ -179,6 +182,7 @@ private:
         OwnerRecord owner, successor;
         std::optional<uint32_t> syn;
         std::optional<SyntheticDirectHandshake> syntheticDirect;
+        size_t peerResetsInFlight = 0;
         bool finOut = false, finIn = false, reset = false;
         bool seeded = false;
         bool recheck = false;

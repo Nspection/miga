@@ -949,6 +949,92 @@
         capture("r11-old-variant-cannot-authorize-retry-in-replacement",
             tcp(false, replacedRetryPort, peer, 0x11, 280, 3001, 124, 7), 0);
 
+        uint16_t r12Port = 54620;
+        const auto startR12 = [&](uint16_t port, bool closing) {
+            hostRoute(false);
+            capture("r12-syn", start(port, fake, port + 450), peer);
+            capture("r12-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
+            capture("r12-handshake-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
+            if (closing) {
+                capture("r12-client-fin", tcp(true, port, fake, 0x11, 230, 124, 3001), peer);
+                capture("r12-crossed-peer-fin", tcp(false, port, peer, 0x11, 240, 3001, 124), fake);
+                capture("r12-local-final-ack", tcp(true, port, fake, 0x10, 250, 125, 3002), peer);
+            }
+        };
+        for (const bool closing : {false, true}) {
+            for (const uint8_t flags : {0x04, 0x14}) {
+                const bool pinnedResetAllowed = !closing || flags == 0x04;
+                for (const bool pinnedFirst : {false, true}) {
+                    if (pinnedFirst && !pinnedResetAllowed) continue;
+                    for (const bool asynchronousFailure : {false, true}) {
+                        const auto port = r12Port++;
+                        startR12(port, closing);
+                        hostRoute(pinnedFirst);
+                        const auto sequence = closing ? 3002u : 3001u;
+                        const auto local = closing ? 125u : 124u;
+                        const auto ack = flags == 0x14 ? local : 0;
+                        const auto reset = [&](int64_t stamp) { return tcp(false, port, peer, flags, stamp, sequence, ack); };
+                        const auto probe = [&](int64_t stamp) { return tcp(true, port, fake, 0x10, stamp, local, sequence); };
+                        deferNextSend = asynchronousFailure;
+                        rejectNextSend = !asynchronousFailure;
+                        capture("r12-first-reset-attempt", reset(260), fake);
+                        hostRoute(true);
+                        if (asynchronousFailure) {
+                            capture("r12-pending-reset-keeps-flow-live", probe(270), peer);
+                            signalSend(false);
+                        }
+                        if (!pinnedResetAllowed) {
+                            capture("r12-pinned-closing-rst-ack-still-rejected", reset(280), 0);
+                            capture("r12-closing-flow-live-after-rst-ack-failure", probe(281), peer);
+                            hostRoute(false);
+                        }
+                        capture("r12-valid-reset-retried-after-failure", reset(290), fake);
+                        runtime->packetIo.reinject.Reap();
+                        Check(pendingSends.empty(), "reset failure completion was not reaped");
+                        hostRoute(true);
+                        capture("r12-flow-closed-after-successful-retry", probe(300), 0);
+                        capture("r12-no-pinned-reset-after-success", reset(310), 0);
+                    }
+                }
+            }
+        }
+        enum class ResetFollowUp { Data, Reset, RetryWhilePending, Replacement };
+        for (const auto followUp : {ResetFollowUp::Data, ResetFollowUp::Reset, ResetFollowUp::RetryWhilePending,
+            ResetFollowUp::Replacement}) {
+            const auto port = r12Port++;
+            startR12(port, false);
+            hostRoute(true);
+            deferNextSend = true;
+            capture("r12-pinned-reset-submitted", tcp(false, port, peer, 0x14, 260, 3001, 124), fake);
+            if (followUp == ResetFollowUp::RetryWhilePending) {
+                capture("r12-successful-retry-before-original-reset-completes", tcp(false, port, peer, 0x14, 270, 3001, 124), fake);
+                signalSend(false);
+                capture("r12-original-reset-failure-cannot-reopen-flow", tcp(true, port, fake, 0x18, 280, 124, 3001, 8), 0);
+                runtime->packetIo.reinject.Reap();
+                continue;
+            }
+            if (followUp != ResetFollowUp::Replacement) {
+                signalSend(true);
+                if (followUp == ResetFollowUp::Data)
+                    capture("r12-reap-reset-success-before-ordinary-data", tcp(true, port, fake, 0x18, 270, 124, 3001, 8), 0);
+                else
+                    capture("r12-reap-success-before-rst-ack-retry", tcp(false, port, peer, 0x14, 270, 3001, 124), 0);
+                check("r12-success-is-reaped-before-pin-validation", pendingSends.empty());
+                runtime->packetIo.reinject.Reap();
+                continue;
+            }
+            hostRoute(false);
+            const auto replacementSyn = tcp(true, port, fake, 0x02, 270, 223, 0);
+            owner(replacementSyn, "vpn-client.exe", port + 300, 269);
+            capture("r12-new-syn-while-old-reset-is-pending", replacementSyn, peer);
+            capture("r12-new-syn-ack", tcp(false, port, peer, 0x12, 280, 3000, 224), fake);
+            capture("r12-new-handshake-ack", tcp(true, port, fake, 0x10, 290, 224, 3001), peer);
+            signalSend(true);
+            hostRoute(true);
+            capture("r12-old-reset-success-keeps-new-generation-live", tcp(false, port, peer, 0x04, 300, 3001, 0), fake);
+            Check(pendingSends.empty(), "old generation reset completion was not reaped");
+        }
+
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
         capture("different-host-route-gateway-still-blocked", tcp(true, establishedPort, fake, 0x18, 279, 156, 3017, 32), 0);
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake);

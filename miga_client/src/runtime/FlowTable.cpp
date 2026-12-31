@@ -74,9 +74,18 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
     auto& proof = *flow.syntheticDirect;
     if (!proof.established || flow.reset || !proof.SameInterface(address)) return send;
 
+    if (incoming && (tcp.flags & 4)) {
+        // A queued reset has not reached the local socket yet.
+        send.deferredPeerReset = true;
+        delivery.emplace(SyntheticDirectDelivery{key, flow.id, {}, {}, true, false});
+        delivery->peerReset = true;
+        ++flow.peerResetsInFlight;
+        return send;
+    }
+
     const bool fin = (tcp.flags & 1) != 0;
     // A peer FIN needs both a successful injection and a matching local ACK.
-    if (incoming && fin && !proof.peerFinEnd && !(tcp.flags & 4)) {
+    if (incoming && fin && !proof.peerFinEnd) {
         send.pendingPeerFin = true;
         delivery.emplace(SyntheticDirectDelivery{key, flow.id, {}, {}, true, false});
         const bool beforeClientFin = !proof.clientFinEnd;
@@ -193,11 +202,26 @@ bool FlowTable::HasPendingPeerFin(const SocketTuple& tuple) const {
     return found != flows_.end() && pendingPeerFins_.contains(found->second.id);
 }
 
+bool FlowTable::HasPendingPeerReset(const SocketTuple& tuple) const {
+    const auto found = flows_.find(FlowKey::From(tuple));
+    return found != flows_.end() && found->second.peerResetsInFlight;
+}
+
 void FlowTable::CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& delivery, bool success) {
     const auto found = flows_.find(delivery.key);
     if (found == flows_.end()) return;
     auto& flow = found->second;
-    if (flow.id != delivery.generation || !flow.syntheticDirect) return;
+    if (flow.id != delivery.generation) return;
+    if (delivery.peerReset) {
+        --flow.peerResetsInFlight;
+        if (success && !flow.reset) {
+            flow.reset = true;
+            flow.lastSeen = Clock::now();
+            deadlines_.Set(delivery.key, Due(flow, delivery.key.proto));
+        }
+        return;
+    }
+    if (!flow.syntheticDirect) return;
     auto& proof = *flow.syntheticDirect;
     if (const auto& send = delivery.peerFinSend; send) {
         if (!send->id) {
@@ -274,8 +298,8 @@ void FlowTable::ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const Soc
     auto& proof = *flow.syntheticDirect;
     const bool sameInterface = proof.SameInterface(address);
     if (deferred) Touch(flow, tuple, address.Timestamp, Clock::now(),
-        sameInterface && !send.pendingPeerFin ? &packet.tcp : nullptr, incoming);
-    if (!sameInterface || flow.reset) return;
+        sameInterface && !send.pendingPeerFin && !send.deferredPeerReset ? &packet.tcp : nullptr, incoming);
+    if (!sameInterface || flow.reset || send.deferredPeerReset) return;
     if (proof.established) {
         auto& finEnd = incoming ? proof.peerFinEnd : proof.clientFinEnd;
         const bool acknowledges = (flags & 0x16) == 0x10;
