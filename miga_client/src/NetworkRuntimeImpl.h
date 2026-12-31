@@ -149,7 +149,7 @@ struct NetworkRuntime::Impl {
         uint64_t generation = 0, const OwnerRecord& owner = {});
     void SendSyntheticDirectTcp(const uint8_t* bytes, size_t size, const PacketView& view,
         const PacketContext& address, uint32_t fake, const FlowTable::FinPayload& payload,
-        uint64_t deferredGeneration = 0, const AsyncTunnelSender::Timing* timing = nullptr);
+        uint64_t deferredGeneration = 0, const AsyncTunnelSender::Timing* timing = nullptr, bool pinned = false);
     void FlushDns(const std::shared_ptr<const Configuration>& current, SyntheticDnsResolver::Outputs output);
     void Worker(auto& mailbox, DWORD (Impl::*nextWait)() = nullptr) {
         HANDLE events[]{stop, mailbox.Event()};

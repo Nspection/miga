@@ -46,6 +46,7 @@ public:
         friend class FlowTable;
         // Used only during the send on the network thread. Completions keep the key and generation.
         Flow* flow = nullptr;
+        bool pendingPeerFin = false;
     };
     struct SyntheticDirectDelivery {
         FlowKey key;
@@ -56,7 +57,8 @@ public:
         bool finalAck;
     };
     SyntheticDirectSend PrepareSyntheticDirectSend(const SocketTuple& tuple, const PacketView& packet,
-        const PacketContext& address, uint64_t deferredGeneration, std::optional<SyntheticDirectDelivery>& delivery);
+        const PacketContext& address, uint64_t deferredGeneration, bool pinned,
+        std::optional<SyntheticDirectDelivery>& delivery);
     void ConfirmSyntheticDirectDelivery(const SyntheticDirectDelivery& delivery);
     void ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
         const PacketContext& address, const FinPayload& payload, bool deferred, bool observesFinAck);
@@ -97,6 +99,7 @@ private:
         bool incoming = false;
         bool payloadAcknowledged = false;
         bool Matches(bool fromPeer, const TcpPacketState& tcp, const FinPayload& payload) const;
+        uint32_t End() const { return packet.sequence + packet.payloadLength + 1u; }
     };
     struct SyntheticDirectHandshake {
         TunnelRouteCache::Ipv4Path path;
@@ -146,7 +149,7 @@ private:
         const TcpPacketState* tcp, bool incoming);
     SocketDirectory& sockets_;
     std::unordered_map<FlowKey, Flow, FlowKeyHash> flows_;
-    std::unordered_map<uint64_t, Fin> unacknowledgedFirstFins_, secondFins_;
+    std::unordered_map<uint64_t, Fin> unacknowledgedFirstFins_, secondFins_, pendingPeerFins_;
     DeadlineIndex<FlowKey, FlowKeyHash> deadlines_;
     uint64_t nextId_ = 0;
     std::unordered_map<ReverseKey, FlowKey, ReverseHash> reverse_;

@@ -102,21 +102,53 @@
         constexpr uint16_t finWaitPending = 54528, finWaitFailed = 54529, finWaitSuccess = 54530;
         constexpr uint16_t timeWaitBeforeClientAck = 54531, timeWaitAfterClientAck = 54532;
         constexpr uint16_t closingWithoutObservedAck = 54533;
+        constexpr uint16_t foreignPreRouteFin = 54534, foreignPreRouteReset = 54535;
+        constexpr uint16_t distantPreRouteFin = 54536, acknowledgedPreRouteFin = 54537;
         for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
             foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst, closingReset, timeWaitReset,
             replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin, closingPendingAck, closingFailedAck,
             finWaitPending, finWaitFailed, finWaitSuccess, timeWaitBeforeClientAck, timeWaitAfterClientAck,
-            closingWithoutObservedAck}) {
+            closingWithoutObservedAck, foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin,
+            acknowledgedPreRouteFin}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
         }
+
+        check("r8-original-route", routes.FakeIpRoute(fake) == false);
+        capture("r8-foreign-fin-uses-original-route",
+            tcp(false, foreignPreRouteFin, peer, 0x11, 230, 3001, 124, 0, 8), fake);
+        capture("r8-foreign-reset-uses-original-route",
+            tcp(false, foreignPreRouteReset, peer, 0x04, 230, 3001, 0, 0, index, 1), fake);
+        capture("r8-distant-fin-uses-original-route",
+            tcp(false, distantPreRouteFin, peer, 0x11, 230, 0x40000000, 124), fake);
+        capture("r8-pre-route-peer-fin-with-data",
+            tcp(false, acknowledgedPreRouteFin, peer, 0x11, 230, 3001, 124, 8), fake);
+        capture("r8-pre-route-peer-fin-observed-by-client",
+            tcp(true, acknowledgedPreRouteFin, fake, 0x10, 235, 124, 3010), peer);
+        for (const auto port : {foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin})
+            capture("r8-client-fin-on-original-route", tcp(true, port, fake, 0x11, 240, 124, 3001), peer);
 
         TunnelRouteCacheTestAccess::NotifyIpv4HostRoute(routes, index, fake);
         TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes, {{fake, fake}});
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake);
         TunnelRouteCacheTestAccess::SetDnsPolicy(routes);
         check("host-route-present", routes.FakeIpRoute(fake) == true);
+        for (const auto port : {foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin}) {
+            capture("r8-foreign-interface-fin-rejected-after-host-route",
+                tcp(false, port, peer, 0x11, 245, 3001, 125, 0, 8), 0);
+            capture("r8-correct-peer-fin-after-host-route", tcp(false, port, peer, 0x11, 250, 3001, 125), fake);
+            capture("r8-client-final-ack-after-host-route", tcp(true, port, fake, 0x10, 260, 125, 3002), peer);
+            capture("r8-changed-peer-fin-rejected", tcp(false, port, peer, 0x11, 265, 3001, 124), 0);
+            capture("r8-exact-peer-fin-retry", tcp(false, port, peer, 0x11, 270, 3001, 125), fake);
+            capture("r8-time-wait-reset-rejected", tcp(false, port, peer, 0x04, 275, 3002, 0), 0);
+        }
+        capture("r8-acknowledged-pre-route-fin-remains-confirmed",
+            tcp(false, acknowledgedPreRouteFin, peer, 0x11, 245, 3010, 124), 0);
+        capture("r8-client-fin-after-observed-pre-route-fin",
+            tcp(true, acknowledgedPreRouteFin, fake, 0x11, 250, 124, 3010), peer);
+        capture("r8-peer-final-ack-after-observed-pre-route-fin",
+            tcp(false, acknowledgedPreRouteFin, peer, 0x10, 260, 3010, 125), fake);
         capture("established-data-translated-after-host-route", tcp(true, establishedPort, fake, 0x18, 230, 124, 3001, 32), peer);
         capture("established-wire-reply-translated-back", tcp(false, establishedPort, peer, 0x18, 240, 3001, 156, 16), fake);
         capture("host-route-rejects-invalid-final-ack", tcp(true, 54504, fake, 0x10, 230, 124, 4002), 0);

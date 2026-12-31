@@ -54,7 +54,7 @@ void FlowTable::TrackSyntheticDirectSyn(const PacketView& packet, const PacketCo
 }
 
 FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const SocketTuple& tuple,
-    const PacketView& packet, const PacketContext& address, uint64_t deferredGeneration,
+    const PacketView& packet, const PacketContext& address, uint64_t deferredGeneration, bool pinned,
     std::optional<SyntheticDirectDelivery>& delivery) {
     SyntheticDirectSend send;
     const auto& tcp = packet.tcp;
@@ -72,9 +72,33 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
     auto& proof = *flow.syntheticDirect;
     if (!proof.established || flow.reset || !proof.SameInterface(address)) return send;
 
+    const bool fin = (tcp.flags & 1) != 0;
+    // Before the host route appears, reinjection still follows the ordinary route.
+    // A FIN supplied to that route needs receive-side evidence before it can
+    // constrain teardown on a subsequently pinned route.
+    if (incoming && !pinned && fin && !proof.peerFinEnd && !(tcp.flags & 4)) {
+        send.pendingPeerFin = true;
+        return send;
+    }
+    if (!incoming && !proof.peerFinEnd && (tcp.flags & 0x16) == 0x10) {
+        const auto pending = pendingPeerFins_.find(flow.id);
+        if (pending != pendingPeerFins_.end() && tcp.acknowledgment == pending->second.End() &&
+            tcp.acknowledgment - *proof.peerNext < 0x80000000u) {
+            const auto& received = pending->second;
+            const bool acknowledgesClient = proof.clientFinEnd && (received.packet.flags & 0x16) == 0x10 &&
+                received.packet.acknowledgment == *proof.clientFinEnd;
+            proof.peerFinEnd = received.End();
+            proof.peerFinInjected = true;
+            Touch(flow, tuple, address.Timestamp, Clock::now(), &received.packet, true);
+            auto& retries = proof.clientFinEnd ? secondFins_ : unacknowledgedFirstFins_;
+            retries.emplace(flow.id, std::move(pending->second));
+            pendingPeerFins_.erase(pending);
+            if (acknowledgesClient)
+                ConfirmSyntheticDirectDelivery({key, flow.id, proof.clientFinEnd, proof.peerFinEnd, true, false});
+        }
+    }
     const auto& otherEnd = incoming ? proof.clientFinEnd : proof.peerFinEnd;
     const bool acknowledges = (tcp.flags & 0x16) == 0x10 && otherEnd && tcp.acknowledgment == *otherEnd;
-    const bool fin = (tcp.flags & 1) != 0;
     if (!incoming) {
         // The captured local ACK proves receipt even if forwarding it fails.
         if (acknowledges) {
@@ -120,10 +144,11 @@ void FlowTable::ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const Soc
     const auto flags = packet.tcp.flags;
     const bool incoming = !address.Outbound;
     const bool handshake = (flags & 0x17) == (incoming ? 0x12 : 0x10);
-    if (deferred) Touch(flow, tuple, address.Timestamp, Clock::now(), &packet.tcp, incoming);
-
     auto& proof = *flow.syntheticDirect;
-    if (!proof.SameInterface(address) || flow.reset) return;
+    const bool sameInterface = proof.SameInterface(address);
+    if (deferred) Touch(flow, tuple, address.Timestamp, Clock::now(),
+        sameInterface && !send.pendingPeerFin ? &packet.tcp : nullptr, incoming);
+    if (!sameInterface || flow.reset) return;
     if (proof.established) {
         auto& finEnd = incoming ? proof.peerFinEnd : proof.clientFinEnd;
         const auto& otherEnd = incoming ? proof.clientFinEnd : proof.peerFinEnd;
@@ -132,12 +157,18 @@ void FlowTable::ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const Soc
         if (!incoming && acknowledges && !observesFinAck && packet.tcp.acknowledgment - *proof.peerNext < 0x80000000u)
             proof.peerNext = packet.tcp.acknowledgment;
         if ((flags & 1) && !finEnd) {
-            finEnd = packet.tcp.sequence + packet.tcp.payloadLength + 1u;
             Fin fin{packet.tcp, {}, incoming};
+            if (!send.pendingPeerFin) {
+                finEnd = fin.End();
+                if (incoming) pendingPeerFins_.erase(flow.id);
+            }
             if (!packet.tcp.payloadLength || (payload.bytes.size() == packet.tcp.payloadLength &&
                 payload.hash && payload.hash(payload.bytes, fin.digest))) {
-                auto& retries = otherEnd ? secondFins_ : unacknowledgedFirstFins_;
-                retries.emplace(flow.id, std::move(fin));
+                if (send.pendingPeerFin) pendingPeerFins_.insert_or_assign(flow.id, std::move(fin));
+                else {
+                    auto& retries = otherEnd ? secondFins_ : unacknowledgedFirstFins_;
+                    retries.emplace(flow.id, std::move(fin));
+                }
             }
         }
     } else if (handshake && incoming && packet.tcp.acknowledgment == *flow.syn + 1) {
@@ -155,6 +186,7 @@ void FlowTable::RejectEarlierSyntheticHandshake(const PacketView& packet) {
     if (found != flows_.end() && found->second.syntheticDirect && found->second.syn != packet.tcp.sequence) {
         unacknowledgedFirstFins_.erase(found->second.id);
         secondFins_.erase(found->second.id);
+        pendingPeerFins_.erase(found->second.id);
         found->second.syntheticDirect.reset();
     }
 }
@@ -472,7 +504,7 @@ size_t FlowTable::Size() const { return flows_.size(); }
 
 void FlowTable::Clear() {
     flows_.clear(); deadlines_.Clear(); reverse_.clear();
-    unacknowledgedFirstFins_.clear(); secondFins_.clear();
+    unacknowledgedFirstFins_.clear(); secondFins_.clear(); pendingPeerFins_.clear();
     retiredTunnelUdpWires_.clear(); retiredDirectUdpWires_.clear(); retiredUdpDeadlines_.Clear();
 }
 
@@ -510,6 +542,7 @@ bool FlowTable::ReverseKey::operator==(const ReverseKey& other) const {return se
 size_t FlowTable::ReverseHash::operator()(const ReverseKey& key) const {return FlowKeyHash{}(key.flow) ^ (key.server * 0x9e3779b9);}
 
 void FlowTable::RemoveReverse(const FlowKey& key, const Flow& flow) {
+    if (flow.syntheticDirect) pendingPeerFins_.erase(flow.id);
     if (flow.syntheticDirect && (flow.finIn || flow.finOut)) unacknowledgedFirstFins_.erase(flow.id);
     if (flow.syntheticDirect && flow.finIn && flow.finOut) secondFins_.erase(flow.id);
     if (!flow.route.translatedIp) return;

@@ -781,11 +781,11 @@ bool NetworkRuntime::Impl::SendDirectWithSyntheticProof(const uint8_t* bytes, si
 
 void NetworkRuntime::Impl::SendSyntheticDirectTcp(const uint8_t* bytes, size_t size, const PacketView& view,
     const PacketContext& address, uint32_t fake, const FlowTable::FinPayload& payload, uint64_t deferredGeneration,
-    const AsyncTunnelSender::Timing* timing) {
+    const AsyncTunnelSender::Timing* timing, bool pinned) {
     auto tuple = address.Outbound ? view.tuple : view.IncomingTuple();
     tuple.remoteIp = fake;
     std::optional<FlowTable::SyntheticDirectDelivery> delivery;
-    const auto send = flows.PrepareSyntheticDirectSend(tuple, view, address, deferredGeneration, delivery);
+    const auto send = flows.PrepareSyntheticDirectSend(tuple, view, address, deferredGeneration, pinned, delivery);
     // Reinjection callbacks run on the network thread and do not replace flows.
     const bool submitted = delivery ? packetIo.ReinjectObserved(bytes, size, &address, 1,
         [this, delivery = *delivery](bool success) { if (success) flows.ConfirmSyntheticDirectDelivery(delivery); }, timing, true)
@@ -1662,6 +1662,7 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, PacketContext ad
         FlowTable::ReplyConflict conflict;
         const auto now = Clock::now();
         uint64_t deferredGeneration = 0;
+        bool pinned = false;
         const auto original = flows.Inbound(view, address.Timestamp, 0, now, true, &conflict, &deferredGeneration);
         const auto finPayload = original ? DirectFinPayload(bytes, view) : FlowTable::FinPayload{};
         if (original) {
@@ -1674,6 +1675,7 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, PacketContext ad
                     Drop("synthetic_dns_route_conflict");
                     return;
                 }
+                pinned = true;
             }
             TranslateDirect(bytes, view, address, *original, true);
         }
@@ -1698,7 +1700,7 @@ void NetworkRuntime::Impl::Inbound(uint8_t* bytes, size_t size, PacketContext ad
             if (guarded) return;
         }
         if (deferredGeneration && original)
-            SendSyntheticDirectTcp(bytes, size, view, address, *original, finPayload, deferredGeneration);
+            SendSyntheticDirectTcp(bytes, size, view, address, *original, finPayload, deferredGeneration, nullptr, pinned);
         else SendDirectWithSyntheticProof(bytes, size, address, view.IncomingTuple(), original.value_or(0));
         return;
     }
