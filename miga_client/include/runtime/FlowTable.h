@@ -108,10 +108,7 @@ private:
     struct Fin {
         TcpPacketState packet;
         FinDigest digest{};
-        bool incoming = false;
-        bool acknowledged = false;
-        bool payloadAcknowledged = false;
-        bool Matches(bool fromPeer, const TcpPacketState& tcp, const FinPayload& payload) const;
+        bool Matches(const TcpPacketState& tcp, const FinPayload& payload, bool mayOmitPayload = false) const;
         uint32_t End() const { return packet.sequence + packet.payloadLength + 1u; }
     };
     struct PendingPeerFin {
@@ -141,7 +138,7 @@ private:
         };
         std::optional<LocalAck> localAck;
         PendingPeerFin Candidate() const;
-        void Complete(uint64_t id, bool success);
+        bool Complete(uint64_t id, bool success);
     };
     struct PendingPeerFins {
         static constexpr size_t MaximumCandidates = 8;
@@ -160,6 +157,10 @@ private:
         std::optional<SyntheticDirectDelivery::PeerFinInjection> peerFinInjection;
         bool established = false;
         bool clientFinAcknowledged = false;
+        bool clientFinPayloadAcknowledged = false;
+        bool peerFinAcknowledged = false;
+        bool peerFinPayloadAcknowledged = false;
+        std::optional<bool> peerFinBeforeClientFin;
         bool peerFinObservedByClient = false;
         bool peerFinAmbiguous = false;
         bool pendingPeerFinOverflow = false;
@@ -186,6 +187,7 @@ private:
     };
     static Clock::time_point Due(const Flow& flow, uint8_t protocol);
     bool ConfirmPeerFin(Flow& flow, const PeerFinEndpoint& endpoint);
+    void UpdateConfirmedPeerFin(Flow& flow, const PeerFinEndpoint& endpoint);
     bool CanProbe(const Flow& flow, uint8_t protocol) const;
     void RefreshSuccessor(Flow& flow, const SocketTuple& tuple, Clock::time_point now);
     bool Usable(const Flow& flow, uint8_t protocol, Clock::time_point now) const;
@@ -203,7 +205,7 @@ private:
         const TcpPacketState* tcp, bool incoming);
     SocketDirectory& sockets_;
     std::unordered_map<FlowKey, Flow, FlowKeyHash> flows_;
-    std::unordered_map<uint64_t, Fin> firstFins_, secondFins_;
+    std::unordered_map<uint64_t, Fin> clientFins_, peerFins_;
     std::unordered_map<uint64_t, PendingPeerFins> pendingPeerFins_;
     DeadlineIndex<FlowKey, FlowKeyHash> deadlines_;
     uint64_t nextId_ = 0;

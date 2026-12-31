@@ -824,6 +824,131 @@
         capture("r10-old-fin-success-cannot-confirm-new-generation-end",
             tcp(false, replacedPendingPeerFin, peer, 0x11, 280, 3009, 224), fake);
 
+        // The two ordinary-path FINs carry the same payload and end. Client data
+        // between sends advances the peer's ACK without changing its FIN position.
+        // Exercise every ordering of the captured local ACK and the two send results.
+        const auto startR11 = [&](uint16_t port) {
+            hostRoute(false);
+            capture("r11-syn", start(port, fake, port + 200), peer);
+            capture("r11-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
+            capture("r11-handshake-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
+        };
+        const auto queueR11 = [&](const Packet& packet, OVERLAPPED* earlier = nullptr) {
+            const auto queued = pendingSends.size();
+            deferNextSend = true;
+            capture("r11-queue-peer-fin", packet, fake);
+            Check(pendingSends.size() == queued + 1, "expected another pending peer FIN");
+            return std::find_if(pendingSends.begin(), pendingSends.end(),
+                [earlier](const auto& send) { return send.first != earlier; })->first;
+        };
+        const auto completeR11 = [&](auto* operation, bool success) {
+            signalOperation(operation, success);
+            runtime->packetIo.reinject.Reap();
+        };
+        enum R11Event { LocalAck, EarlierResult, LaterResult };
+        const auto competingFinSends = [&](uint16_t port, const std::array<R11Event, 3>& order,
+            bool earlierSucceeds, bool laterSucceeds, bool identical) {
+            startR11(port);
+            const auto earlier = tcp(false, port, peer, 0x11, 230, 3001, 124, 7);
+            const auto later = tcp(false, port, peer, 0x11, 250, 3001, identical ? 124 : 137, 7);
+            const auto olderSend = queueR11(earlier);
+            capture("r11-client-data-between-fin-attempts",
+                tcp(true, port, fake, 0x18, 240, 124, 3001, 13), peer);
+            const auto newerSend = queueR11(later, olderSend);
+            bool ackObserved = false, successObserved = false, resultsPending = true;
+            for (size_t i = 0; i < order.size(); ++i) {
+                if (order[i] == LocalAck) {
+                    const bool olderPending = pendingSends.contains(olderSend);
+                    const bool newerPending = pendingSends.contains(newerSend);
+                    deferNextSend = true;
+                    capture("r11-only-local-ack-of-shared-end",
+                        tcp(true, port, fake, 0x10, 260, 137, 3009), peer);
+                    const auto ack = std::find_if(pendingSends.begin(), pendingSends.end(), [&](const auto& send) {
+                        return (!olderPending || send.first != olderSend) && (!newerPending || send.first != newerSend);
+                    });
+                    Check(ack != pendingSends.end(), "expected pending outbound ACK");
+                    completeR11(ack->first, false);
+                    ackObserved = true;
+                } else {
+                    const bool isEarlier = order[i] == EarlierResult;
+                    const bool success = isEarlier ? earlierSucceeds : laterSucceeds;
+                    completeR11(isEarlier ? olderSend : newerSend, success);
+                    successObserved |= success;
+                }
+                resultsPending = !pendingSends.empty();
+                if (ackObserved && successObserved && resultsPending) {
+                    hostRoute(true);
+                    capture("r11-close-end-is-fixed-while-another-attempt-is-pending",
+                        tcp(false, port, peer, 0x11, 270, 3009, 137), 0);
+                    capture("r11-ordinary-data-while-another-attempt-is-pending",
+                        tcp(true, port, fake, 0x18, 271, 137, 3008, 4), peer);
+                    capture("r11-retry-before-other-result-requires-unambiguous-packet",
+                        identical ? earlier : (earlierSucceeds && !laterSucceeds ? earlier : later), identical ? fake : 0);
+                }
+            }
+            Check(!resultsPending, "all FIN completion results should have been reaped");
+            hostRoute(true);
+            const bool ambiguous = earlierSucceeds && laterSucceeds && !identical;
+            capture("r11-earlier-variant-retry-after-results", earlier, !ambiguous && earlierSucceeds ? fake : 0);
+            capture("r11-later-variant-retry-after-results", later, !ambiguous && (laterSucceeds || identical) ? fake : 0);
+            capture("r11-different-end-rejected-after-results",
+                tcp(false, port, peer, 0x11, 280, 3009, 137), 0);
+        };
+        uint16_t r11Port = 54562;
+        std::array<R11Event, 3> order{LocalAck, EarlierResult, LaterResult};
+        do {
+            competingFinSends(r11Port++, order, false, true, false);
+            competingFinSends(r11Port++, order, true, false, false);
+            competingFinSends(r11Port++, order, true, true, false);
+            competingFinSends(r11Port++, order, true, false, true);
+        } while (std::next_permutation(order.begin(), order.end()));
+
+        // An ACK may already have been delivered before the successful FIN's
+        // completion. Resolve the variant without losing that final ACK.
+        const auto ackedRetryPort = r11Port++;
+        startR11(ackedRetryPort);
+        capture("r11-client-fin-before-competing-peer-fins",
+            tcp(true, ackedRetryPort, fake, 0x11, 225, 124, 3001), peer);
+        const auto stale = tcp(false, ackedRetryPort, peer, 0x11, 230, 3001, 124, 7);
+        const auto actual = tcp(false, ackedRetryPort, peer, 0x11, 240, 3001, 125, 7);
+        const auto staleSend = queueR11(stale);
+        const auto actualSend = queueR11(actual, staleSend);
+        capture("r11-successful-final-ack-before-fin-completions",
+            tcp(true, ackedRetryPort, fake, 0x10, 250, 125, 3009), peer);
+        completeR11(actualSend, true);
+        hostRoute(true);
+        const auto finOnly = tcp(false, ackedRetryPort, peer, 0x11, 260, 3008, 125);
+        capture("r11-delivered-final-ack-cannot-disambiguate-the-fin", finOnly, 0);
+        completeR11(staleSend, false);
+        capture("r11-delivered-final-ack-allows-recovered-retry-without-payload", finOnly, fake);
+        capture("r11-recovered-peer-fin-ack-keeps-first-client-fin-closed",
+            tcp(true, ackedRetryPort, fake, 0x11, 270, 124, 3001), 0);
+
+        const auto replacedRetryPort = r11Port++;
+        startR11(replacedRetryPort);
+        const auto retained = queueR11(tcp(false, replacedRetryPort, peer, 0x11, 230, 3001, 124, 7));
+        const auto delivered = queueR11(tcp(false, replacedRetryPort, peer, 0x11, 240, 3001, 125, 7), retained);
+        capture("r11-local-ack-before-generation-replacement",
+            tcp(true, replacedRetryPort, fake, 0x10, 245, 124, 3009), peer);
+        completeR11(delivered, true);
+        const auto r11Replacement = tcp(true, replacedRetryPort, fake, 0x02, 250, 223, 0);
+        owner(r11Replacement, "vpn-client.exe", 54903, 249);
+        capture("r11-replacement-syn", r11Replacement, peer);
+        capture("r11-replacement-syn-ack", tcp(false, replacedRetryPort, peer, 0x12, 251, 3000, 224), fake);
+        capture("r11-replacement-handshake-ack", tcp(true, replacedRetryPort, fake, 0x10, 252, 224, 3001), peer);
+        const auto replacementFin = tcp(false, replacedRetryPort, peer, 0x11, 260, 3001, 224, 7);
+        const auto replacementSend = queueR11(replacementFin, retained);
+        completeR11(retained, false);
+        completeR11(replacementSend, true);
+        deferNextSend = true;
+        capture("r11-only-local-ack-for-replacement",
+            tcp(true, replacedRetryPort, fake, 0x10, 270, 224, 3009), peer);
+        finishAck(false);
+        hostRoute(true);
+        capture("r11-old-variant-failure-keeps-replacement-fin-exact", replacementFin, fake);
+        capture("r11-old-variant-cannot-authorize-retry-in-replacement",
+            tcp(false, replacedRetryPort, peer, 0x11, 280, 3001, 124, 7), 0);
+
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
         capture("different-host-route-gateway-still-blocked", tcp(true, establishedPort, fake, 0x18, 279, 156, 3017, 32), 0);
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake);
