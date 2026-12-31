@@ -110,6 +110,9 @@
         constexpr uint16_t pinnedPeerFirst = 54545, pinnedClientFirst = 54546, pinnedFailedFin = 54547;
         constexpr uint16_t failedFinDataAck = 54548, failedFinRetry = 54549, failedOneFinSend = 54550;
         constexpr uint16_t failedOldFin = 54551, failedFinBeforePin = 54552, rejectedFinSend = 54553;
+        constexpr uint16_t ackBeforePeerFin = 54554, ackDeliveredAfterPeerFin = 54555, failedAckBeforePeerFin = 54556;
+        constexpr uint16_t clientFinBeforeCompletion = 54557, lateOneFinSend = 54558, replacedPendingPeerFin = 54559;
+        constexpr uint16_t failedFinBeforeDataAck = 54560, peerFinalAckBeforeCompletion = 54561;
         for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
             foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst, closingReset, timeWaitReset,
             replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin, closingPendingAck, closingFailedAck,
@@ -118,7 +121,9 @@
             acknowledgedPreRouteFin, earlierPreRouteFin, laterPreRouteFin, replacedPreRouteFin,
             overflowPreRouteFin, ambiguousPreRouteFin, pinBeforePeerFinAck, pinDuringCrossedClose,
             pinnedPeerFirst, pinnedClientFirst, pinnedFailedFin, failedFinDataAck, failedFinRetry,
-            failedOneFinSend, failedOldFin, failedFinBeforePin, rejectedFinSend}) {
+            failedOneFinSend, failedOldFin, failedFinBeforePin, rejectedFinSend, ackBeforePeerFin,
+            ackDeliveredAfterPeerFin, failedAckBeforePeerFin, clientFinBeforeCompletion, lateOneFinSend,
+            replacedPendingPeerFin, failedFinBeforeDataAck, peerFinalAckBeforeCompletion}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -445,11 +450,13 @@
             }
             return record;
         }, SendResult, CancelSend});
+        const auto signalOperation = [&](OVERLAPPED* operation, bool success) {
+            pendingSends.at(operation).cancelled = !success;
+            Check(SetEvent(operation->hEvent), "test send completion event was not signaled");
+        };
         const auto signalSend = [&](bool success) {
-            Check(pendingSends.size() == 1, "expected one pending FIN acknowledgment");
-            const auto pending = pendingSends.begin();
-            pending->second.cancelled = !success;
-            Check(SetEvent(pending->first->hEvent), "test send completion event was not signaled");
+            Check(pendingSends.size() == 1, "expected one pending FIN or acknowledgment");
+            signalOperation(pendingSends.begin()->first, success);
         };
         const auto finishAck = [&](bool success) {
             signalSend(success);
@@ -632,13 +639,13 @@
                 TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway);
             }
         };
-        for (const auto port : {failedFinDataAck, failedFinBeforePin, rejectedFinSend}) {
+        for (const auto port : {failedFinDataAck, failedFinBeforeDataAck, failedFinBeforePin, rejectedFinSend}) {
             if (port == failedFinBeforePin) hostRoute(false);
             deferNextSend = port != rejectedFinSend;
             rejectNextSend = port == rejectedFinSend;
             capture("r10-failed-peer-fin-send-at-receive-position",
                 tcp(false, port, peer, 0x11, 230, 3001, 124, 7), fake);
-            if (port == failedFinDataAck) finishAck(false);
+            if (port == failedFinBeforeDataAck) finishAck(false);
             if (port == failedFinBeforePin) {
                 // Leave the failure ready for the local ACK path to reap.
                 signalSend(false);
@@ -648,6 +655,7 @@
                 tcp(false, port, peer, 0x18, 240, 3001, 124, 8), fake);
             capture("r10-local-ack-of-data-overlapping-failed-fin-end",
                 tcp(true, port, fake, 0x10, 250, 124, 3009), peer);
+            if (port == failedFinDataAck) finishAck(false);
             runtime->packetIo.reinject.Reap();
             Check(pendingSends.empty(), "failed peer FIN completion was not reaped");
             capture("r10-real-peer-fin-after-data-ack-for-failed-fin-end",
@@ -710,6 +718,111 @@
             tcp(false, failedOldFin, peer, 0x11, 270, 3001, 224, 8), 0);
         capture("r10-local-ack-confirms-replacement-peer-fin",
             tcp(true, failedOldFin, fake, 0x10, 280, 224, 3009), peer);
+
+        for (const auto port : {ackBeforePeerFin, ackDeliveredAfterPeerFin, failedAckBeforePeerFin}) {
+            capture("r10-client-fin-before-pending-peer-fin-ack",
+                tcp(true, port, fake, 0x11, 230, 124, 3001), peer);
+            deferNextSend = true;
+            capture("r10-peer-fin-with-payload-pending",
+                tcp(false, port, peer, 0x11, 240, 3001, 125, 7), fake);
+            Check(pendingSends.size() == 1, "expected pending peer FIN");
+            const auto peerSend = pendingSends.begin()->first;
+            deferNextSend = true;
+            capture("r10-only-local-final-ack-while-peer-fin-is-pending",
+                tcp(true, port, fake, 0x10, 250, 125, 3009), peer);
+            Check(pendingSends.size() == 2, "expected pending peer FIN and local ACK");
+            const auto clientSend = pendingSends.begin()->first == peerSend
+                ? std::next(pendingSends.begin())->first : pendingSends.begin()->first;
+            if (port == ackDeliveredAfterPeerFin) {
+                signalOperation(peerSend, true);
+                runtime->packetIo.reinject.Reap();
+                Check(pendingSends.contains(clientSend), "local ACK should still be pending");
+                capture("r10-peer-fin-payload-cannot-be-omitted-while-local-ack-is-pending",
+                    tcp(false, port, peer, 0x11, 255, 3008, 125), 0);
+                finishAck(true);
+            } else {
+                signalOperation(clientSend, port != failedAckBeforePeerFin);
+                runtime->packetIo.reinject.Reap();
+                Check(pendingSends.contains(peerSend), "peer FIN should still be pending");
+                finishAck(true);
+            }
+            capture("r10-close-without-a-second-local-ack-rejects-peer-fin-at-new-end",
+                tcp(false, port, peer, 0x11, 260, 3009, 125), 0);
+            capture("r10-delivery-of-local-final-ack-controls-payload-omission",
+                tcp(false, port, peer, 0x11, 261, 3008, 125), port == failedAckBeforePeerFin ? 0 : fake);
+        }
+
+        deferNextSend = true;
+        capture("r10-pending-peer-fin-before-client-fin-with-ack",
+            tcp(false, clientFinBeforeCompletion, peer, 0x11, 230, 3001, 124), fake);
+        capture("r10-client-fin-acknowledges-pending-peer-fin",
+            tcp(true, clientFinBeforeCompletion, fake, 0x11, 240, 124, 3002), peer);
+        finishAck(true);
+        capture("r10-peer-first-fin-retry-is-rejected-after-delivered-client-fin-ack",
+            tcp(false, clientFinBeforeCompletion, peer, 0x11, 250, 3001, 124), 0);
+        capture("r10-late-peer-fin-completion-keeps-last-ack-reset-restriction",
+            tcp(false, clientFinBeforeCompletion, peer, 0x04, 251, 3002, 0), 0);
+
+        deferNextSend = true;
+        capture("r10-peer-fin-pending-before-client-fin-with-payload",
+            tcp(false, peerFinalAckBeforeCompletion, peer, 0x11, 230, 3001, 124), fake);
+        capture("r10-client-fin-with-payload-acknowledges-pending-peer-fin",
+            tcp(true, peerFinalAckBeforeCompletion, fake, 0x11, 240, 124, 3002, 3), peer);
+        capture("r10-peer-final-ack-delivered-before-peer-fin-completion",
+            tcp(false, peerFinalAckBeforeCompletion, peer, 0x10, 250, 3002, 128), fake);
+        finishAck(true);
+        capture("r10-peer-final-ack-allows-client-fin-retry-without-payload-after-completion",
+            tcp(true, peerFinalAckBeforeCompletion, fake, 0x11, 260, 127, 3002), peer);
+
+        const auto lateFin = tcp(false, lateOneFinSend, peer, 0x11, 230, 3001, 124, 7);
+        deferNextSend = true;
+        capture("r10-first-fin-attempt-pending-before-local-ack", lateFin, fake);
+        Check(pendingSends.size() == 1, "expected first pending peer FIN");
+        const auto stillPending = pendingSends.begin()->first;
+        deferNextSend = true;
+        capture("r10-second-fin-attempt-pending-before-local-ack", lateFin, fake);
+        capture("r10-only-local-ack-of-two-pending-fin-attempts",
+            tcp(true, lateOneFinSend, fake, 0x10, 240, 124, 3009), peer);
+        capture("r10-ordinary-client-data-while-two-fin-attempts-are-pending",
+            tcp(true, lateOneFinSend, fake, 0x18, 241, 124, 3009, 4), peer);
+        Check(pendingSends.size() == 2, "expected two pending peer FIN attempts");
+        const auto successfulSend = pendingSends.begin()->first == stillPending
+            ? std::next(pendingSends.begin())->first : pendingSends.begin()->first;
+        signalOperation(successfulSend, true);
+        runtime->packetIo.reinject.Reap();
+        capture("r10-one-successful-fin-confirms-while-another-attempt-remains-pending",
+            tcp(false, lateOneFinSend, peer, 0x11, 250, 3009, 128), 0);
+        finishAck(false);
+        capture("r10-later-fin-send-failure-cannot-undo-confirmed-close",
+            tcp(false, lateOneFinSend, peer, 0x11, 260, 3009, 128), 0);
+
+        deferNextSend = true;
+        capture("r10-old-peer-fin-pending-with-local-ack",
+            tcp(false, replacedPendingPeerFin, peer, 0x11, 230, 3001, 124, 7), fake);
+        Check(pendingSends.size() == 1, "expected old pending peer FIN");
+        const auto oldPeerSend = pendingSends.begin()->first;
+        capture("r10-local-ack-before-replacement",
+            tcp(true, replacedPendingPeerFin, fake, 0x10, 240, 124, 3009), peer);
+        hostRoute(false);
+        const auto newerSyn = tcp(true, replacedPendingPeerFin, fake, 0x02, 250, 223, 0);
+        owner(newerSyn, "vpn-client.exe", 54902, 249);
+        capture("r10-new-syn-while-acknowledged-old-fin-is-pending", newerSyn, peer);
+        capture("r10-new-syn-ack-while-old-fin-is-pending",
+            tcp(false, replacedPendingPeerFin, peer, 0x12, 251, 3000, 224), fake);
+        capture("r10-new-handshake-while-old-fin-is-pending",
+            tcp(true, replacedPendingPeerFin, fake, 0x10, 252, 224, 3001), peer);
+        hostRoute(true);
+        deferNextSend = true;
+        capture("r10-new-pending-peer-fin-at-old-end",
+            tcp(false, replacedPendingPeerFin, peer, 0x11, 260, 3001, 224, 7), fake);
+        capture("r10-new-generation-data-ack-at-old-end",
+            tcp(true, replacedPendingPeerFin, fake, 0x10, 270, 224, 3009), peer);
+        Check(pendingSends.size() == 2, "expected old and new pending peer FINs");
+        signalOperation(oldPeerSend, true);
+        runtime->packetIo.reinject.Reap();
+        finishAck(false);
+        capture("r10-old-fin-success-cannot-confirm-new-generation-end",
+            tcp(false, replacedPendingPeerFin, peer, 0x11, 280, 3009, 224), fake);
 
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
         capture("different-host-route-gateway-still-blocked", tcp(true, establishedPort, fake, 0x18, 279, 156, 3017, 32), 0);

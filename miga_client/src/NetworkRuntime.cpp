@@ -792,8 +792,7 @@ void NetworkRuntime::Impl::SendSyntheticDirectTcp(const uint8_t* bytes, size_t s
     const bool submitted = delivery ? packetIo.ReinjectObserved(bytes, size, &address, 1,
         [this, delivery = *delivery](bool success) { flows.CompleteSyntheticDirectDelivery(delivery, success); }, timing, true)
         : packetIo.SendDirect(bytes, size, address, timing);
-    if (submitted) flows.ConfirmSyntheticDirectPacket(send, tuple, view, address, payload, deferredGeneration != 0,
-        delivery && delivery->acknowledgedEnd.has_value());
+    if (submitted) flows.ConfirmSyntheticDirectPacket(send, tuple, view, address, payload, deferredGeneration != 0);
 }
 
 void NetworkRuntime::Impl::Maintenance() {

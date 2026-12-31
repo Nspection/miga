@@ -75,8 +75,7 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
     if (!proof.established || flow.reset || !proof.SameInterface(address)) return send;
 
     const bool fin = (tcp.flags & 1) != 0;
-    // Neither path establishes the peer's FIN endpoint until the local
-    // TCP stack ACKs it. A successful injection alone cannot prove receipt.
+    // A peer FIN needs both a successful injection and a matching local ACK.
     if (incoming && fin && !proof.peerFinEnd && !(tcp.flags & 4)) {
         send.pendingPeerFin = true;
         delivery.emplace(SyntheticDirectDelivery{key, flow.id, {}, {}, true, false});
@@ -98,33 +97,20 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
         }
         return send;
     }
+    uint64_t peerFinAckThrough = 0;
     if (!incoming && !proof.peerFinEnd && (tcp.flags & 0x16) == 0x10) {
         const auto pending = pendingPeerFins_.find(flow.id);
         const auto advance = tcp.acknowledgment - *proof.peerNext;
-        if (pending != pendingPeerFins_.end() && advance && advance < 0x80000000u) {
-            if (const auto* endpoint = pending->second.Find(tcp.acknowledgment)) {
-                auto received = endpoint->Candidate();
-                const auto& peerPacket = received.fin.packet;
-                const bool acknowledgesClient = !received.ambiguous && proof.clientFinEnd &&
-                    (peerPacket.flags & 0x16) == 0x10 && peerPacket.acknowledgment == *proof.clientFinEnd;
-                proof.peerFinEnd = tcp.acknowledgment;
-                proof.peerFinAmbiguous = received.ambiguous;
-                Touch(flow, tuple, address.Timestamp, Clock::now(), &peerPacket, true);
-                // The local FIN may already have crossed the path while the
-                // earlier peer FIN still waited for a local ACK.
-                if (received.beforeClientFin && proof.clientFinEnd) {
-                    auto clientFin = firstFins_.extract(flow.id);
-                    if (!clientFin.empty()) secondFins_.insert(std::move(clientFin));
+        if (pending != pendingPeerFins_.end() && advance < 0x80000000u) {
+            if (auto* endpoint = pending->second.Find(tcp.acknowledgment)) {
+                if (advance && !endpoint->localAck) {
+                    endpoint->localAck = PeerFinEndpoint::LocalAck{tuple, address.Timestamp, nextPeerFinSendId_,
+                        proof.clientFinEnd, !proof.clientFinAfterPeerFin.has_value()};
                 }
-                // The endpoint is known even if the ACK cannot distinguish
-                // between different packets ending there. Only replay an exact FIN.
-                if (!received.ambiguous) {
-                    auto& retries = received.beforeClientFin ? firstFins_ : secondFins_;
-                    retries.emplace(flow.id, std::move(received.fin));
+                if (endpoint->localAck) {
+                    peerFinAckThrough = endpoint->localAck->through;
+                    if (ConfirmPeerFin(flow, *endpoint)) pendingPeerFins_.erase(pending);
                 }
-                pendingPeerFins_.erase(pending);
-                if (acknowledgesClient)
-                    CompleteSyntheticDirectDelivery({key, flow.id, proof.clientFinEnd, {}, true, false}, true);
             }
         }
     }
@@ -139,11 +125,61 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
         if (fin && !proof.clientFinAfterPeerFin.has_value())
             proof.clientFinAfterPeerFin = proof.peerFinObservedByClient;
     }
-    if (!acknowledges) return send;
+    if (!acknowledges && !peerFinAckThrough) return send;
     const auto& sentEnd = incoming ? proof.peerFinEnd : proof.clientFinEnd;
-    const bool finalAck = sentEnd && (tcp.flags & 0x3f) == 0x10 && !tcp.payloadLength && tcp.sequence == *sentEnd;
-    delivery.emplace(SyntheticDirectDelivery{key, flow.id, otherEnd, {}, incoming, finalAck});
+    const bool pureAck = (tcp.flags & 0x3f) == 0x10 && !tcp.payloadLength;
+    const bool finalAck = pureAck && sentEnd == tcp.sequence;
+    delivery.emplace(SyntheticDirectDelivery{key, flow.id, tcp.acknowledgment, {}, incoming, finalAck});
+    delivery->peerFinAckThrough = peerFinAckThrough;
+    if (incoming && pureAck && !sentEnd) {
+        const auto pending = pendingPeerFins_.find(flow.id);
+        if (pending != pendingPeerFins_.end()) {
+            const auto* endpoint = pending->second.Find(tcp.sequence);
+            if (endpoint && endpoint->localAck) delivery->pendingPeerFinalAckSequence = tcp.sequence;
+        }
+    }
     return send;
+}
+
+bool FlowTable::ConfirmPeerFin(Flow& flow, const PeerFinEndpoint& endpoint) {
+    const auto& ack = endpoint.localAck;
+    auto& proof = *flow.syntheticDirect;
+    if (!ack || !endpoint.firstSuccessfulSend || endpoint.firstSuccessfulSend > ack->through ||
+        endpoint.end - *proof.peerNext >= 0x80000000u ||
+        flow.reset || flow.recheck || flow.policyRejected || !proof.established) return false;
+
+    auto received = endpoint.Candidate();
+    const auto& peerPacket = received.fin.packet;
+    const auto key = FlowKey::From(ack->tuple);
+    proof.peerFinEnd = endpoint.end;
+    proof.peerFinConfirmedSend = endpoint.firstSuccessfulSend;
+    proof.peerFinAmbiguous = received.ambiguous;
+    proof.peerFinObservedByClient = true;
+    proof.peerNext = endpoint.end;
+    if (ack->beforeClientFin && proof.clientFinAfterPeerFin.has_value()) proof.clientFinAfterPeerFin = true;
+    Touch(flow, ack->tuple, ack->timestamp, Clock::now(), &peerPacket, true);
+
+    // The client FIN may have crossed the path while the earlier peer FIN
+    // waited for either its send completion or its local ACK.
+    if (received.beforeClientFin && proof.clientFinEnd) {
+        auto clientFin = firstFins_.extract(flow.id);
+        if (!clientFin.empty()) secondFins_.insert(std::move(clientFin));
+    }
+    const bool acknowledgesClient = !received.ambiguous && ack->clientFinEnd &&
+        (peerPacket.flags & 0x16) == 0x10 && peerPacket.acknowledgment == *ack->clientFinEnd;
+    if (!received.ambiguous) {
+        auto& retries = received.beforeClientFin ? firstFins_ : secondFins_;
+        retries.emplace(flow.id, std::move(received.fin));
+    }
+    if (acknowledgesClient)
+        CompleteSyntheticDirectDelivery({key, flow.id, ack->clientFinEnd, {}, true, false}, true);
+    if (ack->deliveredThrough >= endpoint.firstSuccessfulSend) {
+        const bool finalAck = ack->finalDeliveredThrough >= endpoint.firstSuccessfulSend;
+        CompleteSyntheticDirectDelivery({key, flow.id, endpoint.end, {}, false, finalAck}, true);
+    }
+    if (ack->deliveredPeerFinalAck)
+        CompleteSyntheticDirectDelivery({key, flow.id, ack->deliveredPeerFinalAck, {}, true, true}, true);
+    return true;
 }
 
 bool FlowTable::HasPendingPeerFin(const SocketTuple& tuple) const {
@@ -169,9 +205,12 @@ void FlowTable::CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& d
             });
             if (endpoint != endpoints.end()) {
                 endpoint->Complete(send->id, success);
-                if (!endpoint->injected && endpoint->inFlight.empty()) endpoints.erase(endpoint);
+                if (success && ConfirmPeerFin(flow, *endpoint)) pendingPeerFins_.erase(pending);
+                else {
+                    if (!endpoint->injected && endpoint->inFlight.empty()) endpoints.erase(endpoint);
+                    if (endpoints.empty()) pendingPeerFins_.erase(pending);
+                }
             }
-            if (endpoints.empty()) pendingPeerFins_.erase(pending);
         }
     }
     if (!success || flow.reset || flow.recheck || flow.policyRejected || !proof.established) return;
@@ -184,19 +223,40 @@ void FlowTable::CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& d
             known = injection;
     }
     const auto& acknowledgedEnd = delivery.incoming ? proof.clientFinEnd : proof.peerFinEnd;
-    if (!delivery.acknowledgedEnd || acknowledgedEnd != delivery.acknowledgedEnd) return;
+    if (!delivery.acknowledgedEnd) return;
+    if (delivery.peerFinAckThrough && !proof.peerFinEnd) {
+        const auto pending = pendingPeerFins_.find(flow.id);
+        if (pending != pendingPeerFins_.end()) {
+            auto* endpoint = pending->second.Find(*delivery.acknowledgedEnd);
+            if (endpoint && endpoint->localAck && endpoint->localAck->through == delivery.peerFinAckThrough) {
+                auto& ack = *endpoint->localAck;
+                ack.deliveredThrough = delivery.peerFinAckThrough;
+                if (delivery.finalAck) ack.finalDeliveredThrough = delivery.peerFinAckThrough;
+            }
+        }
+        return;
+    }
+    if (acknowledgedEnd != delivery.acknowledgedEnd ||
+        (delivery.peerFinAckThrough && delivery.peerFinAckThrough < proof.peerFinConfirmedSend)) return;
+    if (delivery.pendingPeerFinalAckSequence && !proof.peerFinEnd) {
+        const auto pending = pendingPeerFins_.find(flow.id);
+        if (pending != pendingPeerFins_.end()) {
+            auto* endpoint = pending->second.Find(*delivery.pendingPeerFinalAckSequence);
+            if (endpoint && endpoint->localAck) endpoint->localAck->deliveredPeerFinalAck = delivery.acknowledgedEnd;
+        }
+    }
     if (delivery.incoming) proof.clientFinAcknowledged = true;
     const auto firstFin = firstFins_.find(flow.id);
     if (firstFin != firstFins_.end() && firstFin->second.incoming != delivery.incoming)
         firstFin->second.acknowledged = true;
-    if (delivery.finalAck) {
+    if (delivery.finalAck || (delivery.pendingPeerFinalAckSequence && delivery.pendingPeerFinalAckSequence == proof.peerFinEnd)) {
         const auto fin = secondFins_.find(flow.id);
         if (fin != secondFins_.end() && fin->second.incoming != delivery.incoming) fin->second.payloadAcknowledged = true;
     }
 }
 
 void FlowTable::ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
-    const PacketContext& address, const FinPayload& payload, bool deferred, bool observesFinAck) {
+    const PacketContext& address, const FinPayload& payload, bool deferred) {
     if (!send.flow) return;
     auto& flow = *send.flow;
     const auto flags = packet.tcp.flags;
@@ -211,8 +271,7 @@ void FlowTable::ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const Soc
         auto& finEnd = incoming ? proof.peerFinEnd : proof.clientFinEnd;
         const auto& otherEnd = incoming ? proof.clientFinEnd : proof.peerFinEnd;
         const bool acknowledges = (flags & 0x16) == 0x10;
-        // ACKs of the peer FIN are observed separately before forwarding.
-        if (!incoming && acknowledges && !observesFinAck && packet.tcp.acknowledgment - *proof.peerNext < 0x80000000u)
+        if (!incoming && acknowledges && packet.tcp.acknowledgment - *proof.peerNext < 0x80000000u)
             proof.peerNext = packet.tcp.acknowledgment;
         if ((flags & 1) && !finEnd && !send.pendingPeerFin) {
             Fin fin{packet.tcp, {}, incoming};
@@ -263,6 +322,7 @@ void FlowTable::PeerFinEndpoint::Complete(uint64_t id, bool success) {
     });
     if (attempt == inFlight.end()) return;
     if (success) {
+        if (!firstSuccessfulSend || id < firstSuccessfulSend) firstSuccessfulSend = id;
         if (injected) injected->Merge(attempt->candidate);
         else injected = std::move(attempt->candidate);
     }

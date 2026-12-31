@@ -64,6 +64,8 @@ public:
         bool incoming;
         bool finalAck;
         std::optional<PeerFinSend> peerFinSend;
+        uint64_t peerFinAckThrough = 0;
+        std::optional<uint32_t> pendingPeerFinalAckSequence;
     };
     SyntheticDirectSend PrepareSyntheticDirectSend(const SocketTuple& tuple, const PacketView& packet,
         const PacketContext& address, const FinPayload& payload, uint64_t deferredGeneration, bool pinned,
@@ -71,7 +73,7 @@ public:
     void CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& delivery, bool success);
     bool HasPendingPeerFin(const SocketTuple& tuple) const;
     void ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
-        const PacketContext& address, const FinPayload& payload, bool deferred, bool observesFinAck);
+        const PacketContext& address, const FinPayload& payload, bool deferred);
     void RejectEarlierSyntheticHandshake(const PacketView& packet);
     std::optional<PinnedDirect> SyntheticDirectPin(const PacketView& packet, const PacketContext& address,
         uint32_t fake, uint64_t policyEpoch, Clock::time_point now, const FinPayload& payload);
@@ -126,6 +128,18 @@ private:
         };
         std::optional<PendingPeerFin> injected;
         std::vector<Attempt> inFlight;
+        uint64_t firstSuccessfulSend = 0;
+        struct LocalAck {
+            SocketTuple tuple;
+            int64_t timestamp;
+            uint64_t through;
+            std::optional<uint32_t> clientFinEnd;
+            bool beforeClientFin;
+            uint64_t deliveredThrough = 0;
+            uint64_t finalDeliveredThrough = 0;
+            std::optional<uint32_t> deliveredPeerFinalAck;
+        };
+        std::optional<LocalAck> localAck;
         PendingPeerFin Candidate() const;
         void Complete(uint64_t id, bool success);
     };
@@ -142,6 +156,7 @@ private:
         uint32_t subInterface;
         std::optional<uint32_t> peerSyn, peerNext;
         std::optional<uint32_t> clientFinEnd, peerFinEnd;
+        uint64_t peerFinConfirmedSend = 0;
         std::optional<SyntheticDirectDelivery::PeerFinInjection> peerFinInjection;
         bool established = false;
         bool clientFinAcknowledged = false;
@@ -170,6 +185,7 @@ private:
         bool ownerIndependent = false;
     };
     static Clock::time_point Due(const Flow& flow, uint8_t protocol);
+    bool ConfirmPeerFin(Flow& flow, const PeerFinEndpoint& endpoint);
     bool CanProbe(const Flow& flow, uint8_t protocol) const;
     void RefreshSuccessor(Flow& flow, const SocketTuple& tuple, Clock::time_point now);
     bool Usable(const Flow& flow, uint8_t protocol, Clock::time_point now) const;
