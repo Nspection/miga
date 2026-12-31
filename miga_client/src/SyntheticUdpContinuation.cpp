@@ -43,7 +43,7 @@ bool Send(const WinDivertApi& api, HANDLE handle, const uint8_t* bytes, UINT siz
     return api.send(handle, bytes, size, &sent, &address) && sent == size;
 }
 
-// A receive is either in flight or ready. Cancel and join before closing its handle.
+// Cancellation joins the receive. Keep the handle and packet buffer alive until then.
 class Receiver : public WinDivertRead {
 public:
     enum class State { Error, Pending, Ready };
@@ -219,8 +219,8 @@ struct SyntheticUdpContinuation::Bridge {
     }
 
     void Run() {
-        Receiver observations(parent.api_, socket), packets(parent.api_, network);
         std::vector<uint8_t> bytes(65535);
+        Receiver observations(parent.api_, socket), packets(parent.api_, network);
         const HANDLE events[]{stop, observations.operation.hEvent, packets.operation.hEvent};
         while (WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) {
             bool progress = false;
@@ -280,8 +280,8 @@ struct SyntheticUdpContinuation::Bridge {
         // Windivert can reinject queued packets on close. Drain privately where possible;
         // any undispatched outbound F still reaches the lower-priority service guard.
         if (network != INVALID_HANDLE_VALUE && parent.api_.shutdown(network, WINDIVERT_SHUTDOWN_RECV)) {
-            Receiver packets(parent.api_, network);
             std::array<uint8_t, 65535> discard{};
+            Receiver packets(parent.api_, network);
             const auto deadline = Clock::now() + std::chrono::milliseconds(100);
             while (Clock::now() < deadline) {
                 const auto status = packets.Poll(discard.data(), static_cast<UINT>(discard.size()));
@@ -362,8 +362,8 @@ void SyntheticUdpContinuation::Protect() {
 }
 
 void SyntheticUdpContinuation::ReadPool(bool recovering) {
-    Receiver read(api_, pool_);
     std::vector<uint8_t> bytes(65535);
+    Receiver read(api_, pool_);
     const HANDLE events[]{stop_, read.operation.hEvent};
     bool ready = false;
     while (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT) {

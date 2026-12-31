@@ -2963,6 +2963,9 @@ struct SyntheticUdpContinuationTestAccess {
         static inline std::atomic<int> opens{0}, closes{0}, sends{0};
         static inline std::atomic<bool> failed{true}, deliver{false};
         static inline std::atomic<HANDLE> pending{nullptr};
+        static inline LPOVERLAPPED inFlight = nullptr;
+        static inline bool cancelled = false;
+        static inline int joined = 0;
         static inline uint32_t fake = 0;
         static HANDLE Handle() { return reinterpret_cast<HANDLE>(2); }
 
@@ -2972,9 +2975,26 @@ struct SyntheticUdpContinuationTestAccess {
             if (++opens == 1) { SetLastError(ERROR_OPEN_FAILED); return INVALID_HANDLE_VALUE; }
             return Handle();
         }
-        static BOOL Close(HANDLE handle) { assert(handle == Handle()); ++closes; return TRUE; }
-        static BOOL Cancel(HANDLE, LPOVERLAPPED) { return TRUE; }
-        static BOOL Result(HANDLE, LPOVERLAPPED, LPDWORD, BOOL) { SetLastError(ERROR_RETRY); return FALSE; }
+        static BOOL Close(HANDLE handle) {
+            assert(handle == Handle() && !inFlight);
+            ++closes;
+            return TRUE;
+        }
+        static BOOL Cancel(HANDLE handle, LPOVERLAPPED operation) {
+            assert(handle == Handle() && operation == inFlight && !cancelled);
+            cancelled = true;
+            return TRUE;
+        }
+        static BOOL Result(HANDLE handle, LPOVERLAPPED operation, LPDWORD, BOOL wait) {
+            assert(handle == Handle() && operation == inFlight && !!wait == cancelled);
+            if (wait) {
+                inFlight = nullptr;
+                cancelled = false;
+                ++joined;
+            }
+            SetLastError(wait ? ERROR_OPERATION_ABORTED : ERROR_RETRY);
+            return FALSE;
+        }
         static BOOL Send(HANDLE, const VOID*, UINT size, UINT* sent, const WINDIVERT_ADDRESS*) {
             ++sends;
             *sent = size;
@@ -3000,6 +3020,8 @@ struct SyntheticUdpContinuationTestAccess {
                 *addressSize = sizeof(*address);
                 return TRUE;
             }
+            assert(!inFlight);
+            inFlight = operation;
             pending.store(operation->hEvent);
             SetLastError(ERROR_IO_PENDING);
             return FALSE;
@@ -3042,6 +3064,7 @@ struct SyntheticUdpContinuationTestAccess {
         assert(continuation.Start() == ERROR_SUCCESS);
         assert(PoolIo::opens.load() == 2 && PoolIo::sends.load() == 0);
         assert(continuation.Stop() == ERROR_SUCCESS && PoolIo::closes.load() == 1);
+        assert(PoolIo::joined == 2); // One read during recovery and one on stop.
     }
 
     static void CapacityAndProof() {
