@@ -49,10 +49,14 @@ public:
         bool pendingPeerFin = false;
     };
     struct SyntheticDirectDelivery {
+        struct PeerFinInjection {
+            uint32_t receivePosition;
+            bool beforeClientFin;
+        };
         FlowKey key;
         uint64_t generation;
         std::optional<uint32_t> acknowledgedEnd;
-        std::optional<uint32_t> incomingFinEnd;
+        std::optional<PeerFinInjection> peerFinInjection;
         bool incoming;
         bool finalAck;
     };
@@ -97,19 +101,21 @@ private:
         TcpPacketState packet;
         FinDigest digest{};
         bool incoming = false;
+        bool acknowledged = false;
         bool payloadAcknowledged = false;
         bool Matches(bool fromPeer, const TcpPacketState& tcp, const FinPayload& payload) const;
         uint32_t End() const { return packet.sequence + packet.payloadLength + 1u; }
     };
     struct PendingPeerFin {
         Fin fin;
+        bool beforeClientFin;
         bool ambiguous = false;
     };
     struct PendingPeerFins {
         static constexpr size_t MaximumCandidates = 8;
         std::vector<PendingPeerFin> candidates;
         PendingPeerFin* Find(uint32_t end);
-        bool Remember(Fin fin);
+        bool Remember(Fin fin, bool beforeClientFin);
     };
     struct SyntheticDirectHandshake {
         TunnelRouteCache::Ipv4Path path;
@@ -118,9 +124,10 @@ private:
         uint32_t subInterface;
         std::optional<uint32_t> peerSyn, peerNext;
         std::optional<uint32_t> clientFinEnd, peerFinEnd;
+        std::optional<SyntheticDirectDelivery::PeerFinInjection> peerFinInjection;
         bool established = false;
         bool clientFinAcknowledged = false;
-        bool peerFinInjected = false, peerFinObservedByClient = false;
+        bool peerFinObservedByClient = false;
         bool peerFinAmbiguous = false;
         bool pendingPeerFinOverflow = false;
         std::optional<bool> clientFinAfterPeerFin;
@@ -161,7 +168,7 @@ private:
         const TcpPacketState* tcp, bool incoming);
     SocketDirectory& sockets_;
     std::unordered_map<FlowKey, Flow, FlowKeyHash> flows_;
-    std::unordered_map<uint64_t, Fin> unacknowledgedFirstFins_, secondFins_;
+    std::unordered_map<uint64_t, Fin> firstFins_, secondFins_;
     std::unordered_map<uint64_t, PendingPeerFins> pendingPeerFins_;
     DeadlineIndex<FlowKey, FlowKeyHash> deadlines_;
     uint64_t nextId_ = 0;

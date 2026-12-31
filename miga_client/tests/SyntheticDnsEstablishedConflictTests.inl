@@ -107,13 +107,15 @@
         constexpr uint16_t earlierPreRouteFin = 54538, laterPreRouteFin = 54539, replacedPreRouteFin = 54540;
         constexpr uint16_t overflowPreRouteFin = 54541, ambiguousPreRouteFin = 54542;
         constexpr uint16_t pinBeforePeerFinAck = 54543, pinDuringCrossedClose = 54544;
+        constexpr uint16_t pinnedPeerFirst = 54545, pinnedClientFirst = 54546, pinnedFailedFin = 54547;
         for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
             foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst, closingReset, timeWaitReset,
             replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin, closingPendingAck, closingFailedAck,
             finWaitPending, finWaitFailed, finWaitSuccess, timeWaitBeforeClientAck, timeWaitAfterClientAck,
             closingWithoutObservedAck, foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin,
             acknowledgedPreRouteFin, earlierPreRouteFin, laterPreRouteFin, replacedPreRouteFin,
-            overflowPreRouteFin, ambiguousPreRouteFin, pinBeforePeerFinAck, pinDuringCrossedClose}) {
+            overflowPreRouteFin, ambiguousPreRouteFin, pinBeforePeerFinAck, pinDuringCrossedClose,
+            pinnedPeerFirst, pinnedClientFirst, pinnedFailedFin}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -548,6 +550,57 @@
                 tcp(false, port, peer, 0x04, 260, 3001, 0), port == finWaitSuccess ? 0 : fake);
             if (port == finWaitPending) finishAck(false);
             if (port == finWaitSuccess) Check(pendingSends.empty(), "peer FIN+ACK completion was not reaped");
+        }
+
+        for (const auto port : {pinnedPeerFirst, pinnedClientFirst, pinnedFailedFin}) {
+            const bool clientFirst = port == pinnedClientFirst;
+            const auto clientFin = tcp(true, port, fake, 0x11, 242, 137, 3012, 3);
+            if (clientFirst) {
+                capture("r10-client-data-before-fin",
+                    tcp(true, port, fake, 0x18, 231, 124, 3001, 13), peer);
+                capture("r10-peer-data-before-client-fin",
+                    tcp(false, port, peer, 0x18, 232, 3001, 137, 11), fake);
+                capture("r10-client-first-fin", clientFin, peer);
+                auto changed = tcp(true, port, fake, 0x11, 243, 137, 3012, 3);
+                (*changed.bytes)[40] ^= 1;
+                capture("r10-changed-client-fin-before-peer-fin-rejected", changed, 0);
+                capture("r10-client-fin-with-changed-ack-before-peer-fin-rejected",
+                    tcp(true, port, fake, 0x11, 244, 137, 3011, 3), 0);
+                capture("r10-exact-client-fin-before-peer-fin", clientFin, peer);
+                capture("r10-client-data-retry-before-peer-fin",
+                    tcp(true, port, fake, 0x18, 245, 124, 3001, 13), peer);
+            }
+            capture("r10-foreign-pinned-fin-rejected",
+                tcp(false, port, peer, 0x11, 246, 3001, 124, 0, 8), 0);
+            if (port == pinnedFailedFin) deferNextSend = true;
+            capture("r10-distant-fin-on-pinned-route",
+                tcp(false, port, peer, 0x11, 247, 0x40000000, clientFirst ? 141 : 124), fake);
+            if (port == pinnedFailedFin) finishAck(false);
+            if (!clientFirst) {
+                capture("r10-client-data-after-unconfirmed-peer-fin",
+                    tcp(true, port, fake, 0x18, 248, 124, 3001, 13), peer);
+                capture("r10-peer-data-after-unconfirmed-peer-fin",
+                    tcp(false, port, peer, 0x18, 249, 3001, 137, 11), fake);
+                capture("r10-local-ack-of-ordinary-data",
+                    tcp(true, port, fake, 0x10, 250, 137, 3012), peer);
+            }
+            const auto peerFin = tcp(false, port, peer, 0x11, 251, 3012, clientFirst ? 141 : 137, 8);
+            capture("r10-correct-peer-fin-after-distant-pinned-fin", peerFin, fake);
+            auto changedPeerFin = tcp(false, port, peer, 0x11, 252, 3012, clientFirst ? 141 : 137, 8);
+            (*changedPeerFin.bytes)[40] ^= 1;
+            capture("r10-peer-fin-with-changed-data-before-local-ack-rejected", changedPeerFin, 0);
+            capture("r10-exact-peer-fin-before-local-ack", peerFin, fake);
+            capture("r10-local-ack-confirms-pinned-peer-fin",
+                tcp(true, port, fake, 0x10, 253, clientFirst ? 141 : 137, 3021), peer);
+            capture("r10-different-peer-fin-end-after-local-ack-rejected",
+                tcp(false, port, peer, 0x11, 254, 3021, clientFirst ? 141 : 137), 0);
+            if (!clientFirst) {
+                capture("r10-changed-peer-fin-after-local-ack-before-client-fin-rejected", changedPeerFin, 0);
+                capture("r10-exact-peer-fin-after-local-ack-before-client-fin", peerFin, fake);
+                capture("r10-client-fin-after-peer-fin-confirmation",
+                    tcp(true, port, fake, 0x11, 255, 137, 3021, 3), peer);
+                capture("r10-peer-final-ack", tcp(false, port, peer, 0x10, 256, 3021, 141), fake);
+            }
         }
 
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
