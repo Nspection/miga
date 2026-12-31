@@ -53,17 +53,23 @@ public:
             uint32_t receivePosition;
             bool beforeClientFin;
         };
+        struct PeerFinSend {
+            uint32_t end;
+            uint64_t id;
+        };
         FlowKey key;
         uint64_t generation;
         std::optional<uint32_t> acknowledgedEnd;
         std::optional<PeerFinInjection> peerFinInjection;
         bool incoming;
         bool finalAck;
+        std::optional<PeerFinSend> peerFinSend;
     };
     SyntheticDirectSend PrepareSyntheticDirectSend(const SocketTuple& tuple, const PacketView& packet,
-        const PacketContext& address, uint64_t deferredGeneration, bool pinned,
+        const PacketContext& address, const FinPayload& payload, uint64_t deferredGeneration, bool pinned,
         std::optional<SyntheticDirectDelivery>& delivery);
-    void ConfirmSyntheticDirectDelivery(const SyntheticDirectDelivery& delivery);
+    void CompleteSyntheticDirectDelivery(const SyntheticDirectDelivery& delivery, bool success);
+    bool HasPendingPeerFin(const SocketTuple& tuple) const;
     void ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const SocketTuple& tuple, const PacketView& packet,
         const PacketContext& address, const FinPayload& payload, bool deferred, bool observesFinAck);
     void RejectEarlierSyntheticHandshake(const PacketView& packet);
@@ -110,12 +116,24 @@ private:
         Fin fin;
         bool beforeClientFin;
         bool ambiguous = false;
+        void Merge(const PendingPeerFin& other);
+    };
+    struct PeerFinEndpoint {
+        uint32_t end;
+        struct Attempt {
+            uint64_t id;
+            PendingPeerFin candidate;
+        };
+        std::optional<PendingPeerFin> injected;
+        std::vector<Attempt> inFlight;
+        PendingPeerFin Candidate() const;
+        void Complete(uint64_t id, bool success);
     };
     struct PendingPeerFins {
         static constexpr size_t MaximumCandidates = 8;
-        std::vector<PendingPeerFin> candidates;
-        PendingPeerFin* Find(uint32_t end);
-        bool Remember(Fin fin, bool beforeClientFin);
+        std::vector<PeerFinEndpoint> endpoints;
+        PeerFinEndpoint* Find(uint32_t end);
+        bool Register(Fin fin, bool beforeClientFin, uint64_t id);
     };
     struct SyntheticDirectHandshake {
         TunnelRouteCache::Ipv4Path path;
@@ -130,6 +148,7 @@ private:
         bool peerFinObservedByClient = false;
         bool peerFinAmbiguous = false;
         bool pendingPeerFinOverflow = false;
+        size_t peerFinOverflowInFlight = 0;
         std::optional<bool> clientFinAfterPeerFin;
         bool SameInterface(const PacketContext& address) const;
     };
@@ -172,6 +191,7 @@ private:
     std::unordered_map<uint64_t, PendingPeerFins> pendingPeerFins_;
     DeadlineIndex<FlowKey, FlowKeyHash> deadlines_;
     uint64_t nextId_ = 0;
+    uint64_t nextPeerFinSendId_ = 0;
     std::unordered_map<ReverseKey, FlowKey, ReverseHash> reverse_;
     std::unordered_map<ReverseKey, Clock::time_point, ReverseHash> retiredTunnelUdpWires_;
     std::unordered_map<FlowKey, Clock::time_point, FlowKeyHash> retiredDirectUdpWires_;

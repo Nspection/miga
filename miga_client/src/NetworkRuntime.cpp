@@ -784,11 +784,13 @@ void NetworkRuntime::Impl::SendSyntheticDirectTcp(const uint8_t* bytes, size_t s
     const AsyncTunnelSender::Timing* timing, bool pinned) {
     auto tuple = address.Outbound ? view.tuple : view.IncomingTuple();
     tuple.remoteIp = fake;
+    if (!deferredGeneration && address.Outbound && (view.tcp.flags & 0x16) == 0x10 && flows.HasPendingPeerFin(tuple))
+        packetIo.reinject.Reap();
     std::optional<FlowTable::SyntheticDirectDelivery> delivery;
-    const auto send = flows.PrepareSyntheticDirectSend(tuple, view, address, deferredGeneration, pinned, delivery);
+    const auto send = flows.PrepareSyntheticDirectSend(tuple, view, address, payload, deferredGeneration, pinned, delivery);
     // Reinjection callbacks run on the network thread and do not replace flows.
     const bool submitted = delivery ? packetIo.ReinjectObserved(bytes, size, &address, 1,
-        [this, delivery = *delivery](bool success) { if (success) flows.ConfirmSyntheticDirectDelivery(delivery); }, timing, true)
+        [this, delivery = *delivery](bool success) { flows.CompleteSyntheticDirectDelivery(delivery, success); }, timing, true)
         : packetIo.SendDirect(bytes, size, address, timing);
     if (submitted) flows.ConfirmSyntheticDirectPacket(send, tuple, view, address, payload, deferredGeneration != 0,
         delivery && delivery->acknowledgedEnd.has_value());
@@ -1970,9 +1972,11 @@ std::optional<FlowTable::PinnedDirect> NetworkRuntime::Impl::ValidateSyntheticDi
     const PacketContext& address, uint32_t fake, Clock::time_point now, const FlowTable::FinPayload& payload) {
     if (prepared || !config->dnsResolverEnabled || (packetIo.UsingWinpk() && !packetIo.winpk.ContextCurrent(address)))
         return std::nullopt;
-    // A FIN acknowledgment can complete while we process the current receive batch.
-    // Collect it before checking reset eligibility or allowing a FIN retry.
-    if ((view.tcp.flags & 1) || (!address.Outbound && view.tcp.flags == 4)) packetIo.reinject.Reap();
+    auto tuple = address.Outbound ? view.tuple : view.IncomingTuple();
+    tuple.remoteIp = fake;
+    // Collect available close completions before evaluating a reset, FIN retry or local ACK.
+    if ((view.tcp.flags & 1) || (!address.Outbound && view.tcp.flags == 4) ||
+        (address.Outbound && (view.tcp.flags & 0x16) == 0x10 && flows.HasPendingPeerFin(tuple))) packetIo.reinject.Reap();
     auto pin = flows.SyntheticDirectPin(view, address, fake, routingEpoch, now, payload);
     if (!pin) return std::nullopt;
     const auto path = windowsRoutes.EquivalentSyntheticDirectPath(fake, pin->peer, true);
@@ -1980,8 +1984,6 @@ std::optional<FlowTable::PinnedDirect> NetworkRuntime::Impl::ValidateSyntheticDi
     if (path->revision != pin->revision && windowsRoutes.ChangesSince(pin->revision).NetworkChanged(address.Network.IfIdx))
         return std::nullopt;
     if (path->revision != windowsRoutes.Revision()) return std::nullopt;
-    auto tuple = address.Outbound ? view.tuple : view.IncomingTuple();
-    tuple.remoteIp = fake;
     flows.ConfirmSyntheticDirectPath(tuple, pin->generation, path->revision);
     pin->revision = path->revision;
     return pin;

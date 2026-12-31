@@ -108,6 +108,8 @@
         constexpr uint16_t overflowPreRouteFin = 54541, ambiguousPreRouteFin = 54542;
         constexpr uint16_t pinBeforePeerFinAck = 54543, pinDuringCrossedClose = 54544;
         constexpr uint16_t pinnedPeerFirst = 54545, pinnedClientFirst = 54546, pinnedFailedFin = 54547;
+        constexpr uint16_t failedFinDataAck = 54548, failedFinRetry = 54549, failedOneFinSend = 54550;
+        constexpr uint16_t failedOldFin = 54551, failedFinBeforePin = 54552, rejectedFinSend = 54553;
         for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
             foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst, closingReset, timeWaitReset,
             replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin, closingPendingAck, closingFailedAck,
@@ -115,7 +117,8 @@
             closingWithoutObservedAck, foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin,
             acknowledgedPreRouteFin, earlierPreRouteFin, laterPreRouteFin, replacedPreRouteFin,
             overflowPreRouteFin, ambiguousPreRouteFin, pinBeforePeerFinAck, pinDuringCrossedClose,
-            pinnedPeerFirst, pinnedClientFirst, pinnedFailedFin}) {
+            pinnedPeerFirst, pinnedClientFirst, pinnedFailedFin, failedFinDataAck, failedFinRetry,
+            failedOneFinSend, failedOldFin, failedFinBeforePin, rejectedFinSend}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -430,11 +433,16 @@
         }
 
         static bool deferNextSend = false;
+        static bool rejectNextSend = false;
         runtime->packetIo.reinject.SetApi({[](HANDLE handle, const VOID* bytes, UINT length, UINT* sent, UINT64 flags,
             const WINDIVERT_ADDRESS* addresses, UINT addressLength, OVERLAPPED* operation) -> BOOL {
             const auto record = SendMock(handle, bytes, length, sent, flags, addresses, addressLength, operation);
             if (std::exchange(deferNextSend, false))
                 return PendingSend(handle, bytes, length, sent, flags, addresses, addressLength, operation);
+            if (std::exchange(rejectNextSend, false)) {
+                SetLastError(ERROR_OPERATION_ABORTED);
+                return FALSE;
+            }
             return record;
         }, SendResult, CancelSend});
         const auto signalSend = [&](bool success) {
@@ -614,6 +622,94 @@
                 capture("r10-peer-final-ack", tcp(false, port, peer, 0x10, 260, 3021, 141), fake);
             }
         }
+
+        const auto hostRoute = [&](bool present) {
+            if (present) {
+                TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes, {{fake, fake}});
+                TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake);
+            } else {
+                TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes, {});
+                TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway);
+            }
+        };
+        for (const auto port : {failedFinDataAck, failedFinBeforePin, rejectedFinSend}) {
+            if (port == failedFinBeforePin) hostRoute(false);
+            deferNextSend = port != rejectedFinSend;
+            rejectNextSend = port == rejectedFinSend;
+            capture("r10-failed-peer-fin-send-at-receive-position",
+                tcp(false, port, peer, 0x11, 230, 3001, 124, 7), fake);
+            if (port == failedFinDataAck) finishAck(false);
+            if (port == failedFinBeforePin) {
+                // Leave the failure ready for the local ACK path to reap.
+                signalSend(false);
+                hostRoute(true);
+            }
+            capture("r10-ordinary-data-overlaps-failed-fin-end",
+                tcp(false, port, peer, 0x18, 240, 3001, 124, 8), fake);
+            capture("r10-local-ack-of-data-overlapping-failed-fin-end",
+                tcp(true, port, fake, 0x10, 250, 124, 3009), peer);
+            runtime->packetIo.reinject.Reap();
+            Check(pendingSends.empty(), "failed peer FIN completion was not reaped");
+            capture("r10-real-peer-fin-after-data-ack-for-failed-fin-end",
+                tcp(false, port, peer, 0x11, 260, 3009, 124), fake);
+            capture("r10-local-ack-of-real-peer-fin-after-failure",
+                tcp(true, port, fake, 0x10, 270, 124, 3010), peer);
+            capture("r10-real-peer-fin-end-stays-fixed-after-local-ack",
+                tcp(false, port, peer, 0x11, 280, 3010, 124), 0);
+        }
+
+        deferNextSend = true;
+        capture("r10-first-attempt-before-client-data",
+            tcp(false, failedFinRetry, peer, 0x11, 230, 3001, 124, 7), fake);
+        finishAck(false);
+        capture("r10-client-data-advances-ack-for-peer-fin-retry",
+            tcp(true, failedFinRetry, fake, 0x18, 240, 124, 3001, 13), peer);
+        capture("r10-peer-fin-retry-with-updated-ack-after-failure",
+            tcp(false, failedFinRetry, peer, 0x11, 250, 3001, 137, 7), fake);
+        capture("r10-stale-peer-fin-ack-is-rejected-after-retry",
+            tcp(false, failedFinRetry, peer, 0x11, 260, 3001, 124, 7), 0);
+        capture("r10-local-ack-of-retried-peer-fin",
+            tcp(true, failedFinRetry, fake, 0x10, 270, 137, 3009), peer);
+
+        const auto repeatedFin = tcp(false, failedOneFinSend, peer, 0x11, 230, 3001, 124, 7);
+        deferNextSend = true;
+        capture("r10-first-of-two-identical-fin-sends", repeatedFin, fake);
+        Check(pendingSends.size() == 1, "first peer FIN send was not pending");
+        const auto failedSend = pendingSends.begin()->first;
+        deferNextSend = true;
+        capture("r10-second-of-two-identical-fin-sends", repeatedFin, fake);
+        Check(pendingSends.size() == 2, "second peer FIN send was not pending");
+        pendingSends.at(failedSend).cancelled = true;
+        Check(SetEvent(failedSend->hEvent), "first peer FIN completion was not signaled");
+        runtime->packetIo.reinject.Reap();
+        Check(pendingSends.size() == 1, "failure reaped the wrong peer FIN send");
+        capture("r10-surviving-fin-send-still-rejects-changed-end",
+            tcp(false, failedOneFinSend, peer, 0x11, 250, 3001, 124, 8), 0);
+        finishAck(true);
+        capture("r10-local-ack-selects-the-other-fin-send",
+            tcp(true, failedOneFinSend, fake, 0x10, 260, 124, 3009), peer);
+        capture("r10-other-fin-send-confirms-close-after-one-failure",
+            tcp(false, failedOneFinSend, peer, 0x11, 270, 3009, 124), 0);
+
+        deferNextSend = true;
+        capture("r10-pending-peer-fin-before-generation-change",
+            tcp(false, failedOldFin, peer, 0x11, 230, 3001, 124, 7), fake);
+        hostRoute(false);
+        const auto replacementSyn = tcp(true, failedOldFin, fake, 0x02, 250, 223, 0);
+        owner(replacementSyn, "vpn-client.exe", 54901, 249);
+        capture("r10-replacement-syn-before-old-fin-failure", replacementSyn, peer);
+        capture("r10-replacement-syn-ack-before-old-fin-failure",
+            tcp(false, failedOldFin, peer, 0x12, 251, 3000, 224), fake);
+        capture("r10-replacement-handshake-before-old-fin-failure",
+            tcp(true, failedOldFin, fake, 0x10, 252, 224, 3001), peer);
+        hostRoute(true);
+        capture("r10-replacement-peer-fin-at-same-end-as-old-send",
+            tcp(false, failedOldFin, peer, 0x11, 260, 3001, 224, 7), fake);
+        finishAck(false);
+        capture("r10-old-fin-failure-keeps-replacement-candidate",
+            tcp(false, failedOldFin, peer, 0x11, 270, 3001, 224, 8), 0);
+        capture("r10-local-ack-confirms-replacement-peer-fin",
+            tcp(true, failedOldFin, fake, 0x10, 280, 224, 3009), peer);
 
         TunnelRouteCacheTestAccess::SetDirectPinPaths(routes, index, gateway, fake, gateway - 1);
         capture("different-host-route-gateway-still-blocked", tcp(true, establishedPort, fake, 0x18, 279, 156, 3017, 32), 0);
