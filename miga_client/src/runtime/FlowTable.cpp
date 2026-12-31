@@ -73,10 +73,10 @@ FlowTable::SyntheticDirectSend FlowTable::PrepareSyntheticDirectSend(const Socke
     if (!proof.established || flow.reset || !proof.SameInterface(address)) return send;
 
     const bool fin = (tcp.flags & 1) != 0;
-    // Before the host route appears, reinjection still follows the ordinary route.
-    // A FIN supplied to that route needs receive-side evidence before it can
-    // constrain teardown on a subsequently pinned route.
-    if (incoming && !pinned && fin && !proof.peerFinEnd && !(tcp.flags & 4)) {
+    // Once a FIN was supplied to the ordinary route, keep tracking candidates
+    // across the switch to the pinned path until the local TCP stack confirms one.
+    if (incoming && fin && !proof.peerFinEnd && !(tcp.flags & 4) &&
+        (!pinned || pendingPeerFins_.contains(flow.id))) {
         send.pendingPeerFin = true;
         return send;
     }
@@ -165,10 +165,7 @@ void FlowTable::ConfirmSyntheticDirectPacket(SyntheticDirectSend send, const Soc
             proof.peerNext = packet.tcp.acknowledgment;
         if ((flags & 1) && !finEnd) {
             Fin fin{packet.tcp, {}, incoming};
-            if (!send.pendingPeerFin) {
-                finEnd = fin.End();
-                if (incoming) pendingPeerFins_.erase(flow.id);
-            }
+            if (!send.pendingPeerFin) finEnd = fin.End();
             if (!packet.tcp.payloadLength || (payload.bytes.size() == packet.tcp.payloadLength &&
                 payload.hash && payload.hash(payload.bytes, fin.digest))) {
                 if (send.pendingPeerFin) {
@@ -265,8 +262,21 @@ std::optional<FlowTable::PinnedDirect> FlowTable::SyntheticDirectPin(const Packe
     if (barePeerReset && (!proof.established || proof.peerFinAmbiguous || proof.peerNext != packet.tcp.sequence))
         return std::nullopt;
     const auto& sent = address.Outbound ? proof.clientFinEnd : proof.peerFinEnd;
-    if ((packet.tcp.flags & 1) && sent && packet.tcp.sequence + packet.tcp.payloadLength + 1u != *sent)
-        return std::nullopt;
+    if (packet.tcp.flags & 1) {
+        const auto end = packet.tcp.sequence + packet.tcp.payloadLength + 1u;
+        if (sent && end != *sent) return std::nullopt;
+        if (!address.Outbound && !sent) {
+            const auto pending = pendingPeerFins_.find(flow.id);
+            if (pending != pendingPeerFins_.end()) {
+                // Retry only a known, exact candidate. A new FIN may begin at
+                // the last receive position reported by the local stack.
+                if (const auto* candidate = pending->second.Find(end)) {
+                    if (candidate->ambiguous || !candidate->fin.Matches(true, packet.tcp, payload)) return std::nullopt;
+                } else if (packet.tcp.sequence != *proof.peerNext ||
+                    pending->second.candidates.size() == PendingPeerFins::MaximumCandidates) return std::nullopt;
+            }
+        }
+    }
     if (flow.finIn && flow.finOut) {
         const auto& received = address.Outbound ? proof.peerFinEnd : proof.clientFinEnd;
         // After both FINs, allow final ACKs and validated FIN retries.

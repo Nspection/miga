@@ -106,13 +106,14 @@
         constexpr uint16_t distantPreRouteFin = 54536, acknowledgedPreRouteFin = 54537;
         constexpr uint16_t earlierPreRouteFin = 54538, laterPreRouteFin = 54539, replacedPreRouteFin = 54540;
         constexpr uint16_t overflowPreRouteFin = 54541, ambiguousPreRouteFin = 54542;
+        constexpr uint16_t pinBeforePeerFinAck = 54543, pinDuringCrossedClose = 54544;
         for (const auto port : {inboundReset, outboundReset, clientFirst, peerFirst, plainSecond, bareReset,
             foreignReset, advancedReset, crossedClientFirst, crossedPeerFirst, closingReset, timeWaitReset,
             replacedReset, pendingClientFin, pendingPeerFin, pendingReplacedFin, closingPendingAck, closingFailedAck,
             finWaitPending, finWaitFailed, finWaitSuccess, timeWaitBeforeClientAck, timeWaitAfterClientAck,
             closingWithoutObservedAck, foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin,
             acknowledgedPreRouteFin, earlierPreRouteFin, laterPreRouteFin, replacedPreRouteFin,
-            overflowPreRouteFin, ambiguousPreRouteFin}) {
+            overflowPreRouteFin, ambiguousPreRouteFin, pinBeforePeerFinAck, pinDuringCrossedClose}) {
             capture("teardown-control-syn", start(port, fake, port + 200), peer);
             capture("teardown-control-syn-ack", tcp(false, port, peer, 0x12, 210, 3000, 124), fake);
             capture("teardown-control-ack", tcp(true, port, fake, 0x10, 220, 124, 3001), peer);
@@ -176,6 +177,14 @@
             tcp(true, replacedPreRouteFin, fake, 0x10, 249, 224, 3010), peer);
         for (const auto port : {foreignPreRouteFin, foreignPreRouteReset, distantPreRouteFin})
             capture("r8-client-fin-on-original-route", tcp(true, port, fake, 0x11, 240, 124, 3001), peer);
+        capture("r8-client-fin-before-pending-crossed-fin",
+            tcp(true, pinDuringCrossedClose, fake, 0x11, 225, 124, 3001), peer);
+        for (const auto port : {pinBeforePeerFinAck, pinDuringCrossedClose}) {
+            capture("r8-fin-before-pin-and-local-ack",
+                tcp(false, port, peer, 0x11, 230, 3001, 124, 8), fake);
+            capture("r8-distant-fin-before-pin-and-local-ack",
+                tcp(false, port, peer, 0x11, 231, 0x40000000, 124), fake);
+        }
 
         TunnelRouteCacheTestAccess::NotifyIpv4HostRoute(routes, index, fake);
         TunnelRouteCacheTestAccess::SetFakeIpRoutes(routes, {{fake, fake}});
@@ -204,6 +213,29 @@
                 tcp(true, port, fake, 0x11, 285, 124, 3010), peer);
             capture("r8-peer-final-ack-matches-selected-fin",
                 tcp(false, port, peer, 0x10, 290, 3010, 125), fake);
+        }
+        for (const auto port : {pinBeforePeerFinAck, pinDuringCrossedClose}) {
+            const bool crossed = port == pinDuringCrossedClose;
+            capture("r8-pinned-fin-after-unconfirmed-end-is-rejected",
+                tcp(false, port, peer, 0x11, 240, 3010, 124), 0);
+            capture("r8-pinned-fin-retry-on-wrong-interface-is-rejected",
+                tcp(false, port, peer, 0x11, 241, 3001, 124, 8, 8), 0);
+            capture("r8-pinned-fin-retry-with-changed-payload-is-rejected", [&] {
+                auto changed = tcp(false, port, peer, 0x11, 242, 3001, 124, 8);
+                (*changed.bytes)[40] ^= 1;
+                return changed;
+            }(), 0);
+            capture("r8-exact-pinned-fin-retry-while-local-ack-is-pending",
+                tcp(false, port, peer, 0x11, 243, 3001, 124, 8), fake);
+            capture("r8-local-ack-confirms-fin-after-pin",
+                tcp(true, port, fake, 0x10, 245, crossed ? 125 : 124, 3010), peer);
+            if (!crossed)
+                capture("r8-client-fin-after-confirming-pinned-peer-fin",
+                    tcp(true, port, fake, 0x11, 250, 124, 3010), peer);
+            capture("r8-peer-acks-client-fin-after-pending-transition",
+                tcp(false, port, peer, 0x10, 260, 3010, 125), fake);
+            capture("r8-pinned-fin-after-confirmed-end-is-rejected",
+                tcp(false, port, peer, 0x11, 265, 3010, 124), 0);
         }
         capture("r8-overflow-does-not-admit-unproven-pinned-fin",
             tcp(false, overflowPreRouteFin, peer, 0x11, 260, 3102, 124), 0);
